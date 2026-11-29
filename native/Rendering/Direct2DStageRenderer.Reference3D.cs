@@ -3098,10 +3098,7 @@ internal sealed partial class Direct2DStageRenderer
                 sink.BeginFigure(
                     ToVector(contour.Points[0]),
                     contour.Closed ? FigureBegin.Filled : FigureBegin.Hollow);
-                for (var index = 1; index < contour.Points.Length; index++)
-                {
-                    sink.AddLine(ToVector(contour.Points[index]));
-                }
+                AppendReference3DContourLines(sink, contour.Points);
                 sink.EndFigure(contour.Closed ? FigureEnd.Closed : FigureEnd.Open);
                 hasGeometry = true;
             }
@@ -3228,14 +3225,24 @@ internal sealed partial class Direct2DStageRenderer
             sink.BeginFigure(
                 ToVector(contour.Points[0]),
                 contour.Closed ? FigureBegin.Filled : FigureBegin.Hollow);
-            for (var index = 1; index < contour.Points.Length; index++)
-            {
-                sink.AddLine(ToVector(contour.Points[index]));
-            }
+            AppendReference3DContourLines(sink, contour.Points);
             sink.EndFigure(contour.Closed ? FigureEnd.Closed : FigureEnd.Open);
             hasGeometry = true;
         }
         return hasGeometry;
+    }
+
+    private static void AppendReference3DContourLines(ID2D1GeometrySink sink, GdiPointF[] points)
+    {
+        if (points.Length <= 4)
+        {
+            for (var index = 1; index < points.Length; index++) sink.AddLine(ToVector(points[index]));
+            return;
+        }
+
+        var lines = new Vector2[points.Length - 1];
+        for (var index = 0; index < lines.Length; index++) lines[index] = ToVector(points[index + 1]);
+        sink.AddLines(lines);
     }
 
     private void DrawReference3DImportedSvg(StageControl stage, int objectIndex)

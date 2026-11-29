@@ -3620,7 +3620,7 @@ internal sealed partial class MainForm : Form
 
     private void PostPendingFrameCoalescedWork()
     {
-        if (!HasPendingFrameCoalescedWork()
+        if (!HasPendingFrameCoalescedWork(includeThrottledFreehand: false)
             || _postedFrameWorkGeneration == _frameWorkGeneration
             || IsDisposed
             || Disposing
@@ -3647,7 +3647,7 @@ internal sealed partial class MainForm : Form
         if (IsDisposed
             || Disposing
             || generation != _frameWorkGeneration
-            || !HasPendingFrameCoalescedWork())
+            || !HasPendingFrameCoalescedWork(includeThrottledFreehand: false))
         {
             return;
         }
@@ -3825,7 +3825,7 @@ internal sealed partial class MainForm : Form
         }
     }
 
-    private bool HasPendingFrameCoalescedWork()
+    private bool HasPendingFrameCoalescedWork(bool includeThrottledFreehand = true)
     {
         return _pendingLineToolScreen is not null
             || _pendingLineDragWorld is not null
@@ -3834,7 +3834,7 @@ internal sealed partial class MainForm : Form
             || _pendingSceneLightGizmoScreen is not null
             || _pendingSpatialTransformScreen is not null
             || _pendingHoverScreen is not null
-            || _pendingFreehandPreview;
+            || (_pendingFreehandPreview && (includeThrottledFreehand || !IsBrushPreviewThrottled()));
     }
 
     private bool ApplyPendingFillEdgeBezierPreview()
@@ -3867,6 +3867,8 @@ internal sealed partial class MainForm : Form
     private bool ApplyPendingFreehandPreview()
     {
         if (!_pendingFreehandPreview) return false;
+        // Leave the latest samples queued for the timer when this frame is too early.
+        if (IsBrushPreviewThrottled()) return true;
         _pendingFreehandPreview = false;
         if (!_freehandDrawing) return false;
         UpdateFreehandPreview();

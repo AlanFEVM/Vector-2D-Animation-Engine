@@ -10,13 +10,20 @@ internal static partial class Benchmark
         RunBrushGeometryCurvedTips();
         RunBrushGeometrySmoothing();
         RunBrushCurveSmoothnessRegression();
+        RunMouseBrushCornerRegression();
+        RunBrushOutlineJoinRegression();
+        RunBrushOutlineDetailRegression();
+        RunCompactBrushAndEraserRegression();
+        RunSmoothEraserCutoutRegression();
         RunBrushGeometrySinglePoints();
         RunBrushGeometryPressure();
         RunBrushGeometryPreparedProfileAndTrajectory();
         RunBrushGeometryStampFrequency();
         RunBrushGeometryHolesAndSnapshots();
+        RunRepeatedBrushFillMergeRegression();
         RunBrushGeometryInvalidInput();
         RunBrushPreviewTrajectoryCacheRegression();
+        RunBrushPreviewFrameHandoffRegression();
         RunFittedPolylineDistanceIndexRegression();
         RunBrushPolylineDistanceIndexRegression();
         RunBezierPointSamplingEquivalenceRegression();
@@ -474,7 +481,7 @@ internal static partial class Benchmark
     {
         var samples = Enumerable.Range(0, 129).Select(index =>
             new PointF(index * 50, MathF.Sin(index * 0.35f) * 80)).ToArray();
-        var trajectory = BrushStrokeBuilder.ProcessTrajectory(samples, 100, 1);
+        var trajectory = BrushStrokeBuilder.ProcessTrajectory(samples, 100, 25);
         double originalWobble = 0;
         double filteredWobble = 0;
         for (var index = 24; index < samples.Length - 24; index++)
@@ -485,7 +492,7 @@ internal static partial class Benchmark
         }
         AssertBrushGeometry(filteredWobble < originalWobble * 0.25
             && trajectory[0] == VectorUnits.Quantize(samples[0])
-            && trajectory[^1] == VectorUnits.Quantize(samples[^1]),
+            && trajectory[^1] == samples[^1],
             "Brush smoothing retained broad hand wobble or moved a stroke endpoint.");
 
         var smoothJoins = RequireMethod(typeof(BrushStrokeBuilder), "SmoothContourJoins",
@@ -518,6 +525,184 @@ internal static partial class Benchmark
         AssertBrushGeometry(nodes.SequenceEqual(original),
             "Contour alignment ignored a tight error bound.");
         Console.WriteLine("brush_curve_smoothness=ok,broad_wobble=attenuated,tangents=aligned,corners=preserved");
+    }
+
+    private static void RunMouseBrushCornerRegression()
+    {
+        PointF[] sparse = [new(0, 0), new(250, 0), new(250, 250)];
+        var turning = BrushStrokeBuilder.ProcessTrajectory(sparse, 100, 25);
+        AssertBrushGeometry(turning[0] == sparse[0] && turning[^1] == sparse[^1]
+            && BrushGeometryPolylineDistance(sparse[1], turning) > 25
+            && SmallestTurnCosine(turning) > 0.7f,
+            "A sparse right angle at maximum smoothing still has a sharp turn or lost a stroke endpoint.");
+        var softTip = BrushShape.CreateSoftRound();
+        var scene = NewBrushGeometryScene();
+        var objects = BrushStrokeBuilder.AddStroke(scene, 0, sparse, 200, Color.Coral, softTip, 100, 25);
+        AssertBrushGeometry(objects.Length == softTip.Layers.Count, "Rounded brush geometry lost an opacity layer.");
+        AssertBrushGeometryPath(scene, objects);
+        AssertBrushGeometry(turning.All(point => BrushGeometryContains(scene, objects, point)),
+            "A rounded corner left a gap in the swept stroke.");
+
+        var seam = Enumerable.Range(0, 257).Select(index => index <= 128
+            ? new PointF((index - 128) * 25, 0)
+            : new PointF(0, (index - 128) * 25)).ToArray();
+        var joined = BrushStrokeBuilder.ProcessTrajectory(seam, 100, 25);
+        AssertBrushGeometry(SmallestTurnCosine(joined) > 0.5f
+            && BrushGeometryPolylineDistance(PointF.Empty, joined) > 25,
+            "A turn on the trajectory span boundary retained its raw corner.");
+
+        static float SmallestTurnCosine(PointF[] points)
+        {
+            var cosine = 1f;
+            for (var index = 1; index < points.Length - 1; index++)
+            {
+                var before = points[index - 1];
+                var turn = points[index];
+                var after = points[index + 1];
+                var length = BrushGeometryDistance(before, turn) * BrushGeometryDistance(turn, after);
+                if (length <= 0) continue;
+                var alignment = ((turn.X - before.X) * (after.X - turn.X)
+                    + (turn.Y - before.Y) * (after.Y - turn.Y)) / length;
+                cosine = Math.Min(cosine, alignment);
+            }
+            return cosine;
+        }
+    }
+
+    private static void RunBrushOutlineJoinRegression()
+    {
+        var tip = BrushShape.CreateTraditionalBrush();
+        var corner = new PointF(-320, 320);
+        PointF[] path = [new(-800, 0), new(0, 0), new(0, 800)];
+        var unsmoothed = GetInsideJoins(0);
+        var smoothed = GetInsideJoins(100);
+        AssertBrushGeometry(unsmoothed.Any(cosine => cosine < 0.4f)
+            && smoothed.Length >= 2 && smoothed.All(cosine => cosine > 0.9f),
+            "A wide circular sweep retained an angular inside join in its editable outline at 100%.");
+
+        float[] GetInsideJoins(int smoothing)
+        {
+            var scene = NewBrushGeometryScene();
+            var objects = BrushStrokeBuilder.AddStroke(scene, 0, path, 640, Color.Coral, tip, smoothing, 25);
+            var retained = scene.NormalizePaintForInteractiveCommit(objects, enforceComplexityBudget: true);
+            AssertBrushGeometry(retained.Length == 1, "The wide brush did not produce one committed fill.");
+            var hasOutline = scene.TryGetPathBezierWorldContours(retained[0], out var contours);
+            AssertBrushGeometry(hasOutline && contours.Length == 1, "The wide brush lost its editable outline.");
+            var contour = contours[0];
+            var turns = new List<float>();
+            for (var index = 0; index < contour.Length; index++)
+            {
+                var node = contour[index];
+                if (BrushGeometryDistance(node.Anchor, corner) > 110) continue;
+                var previous = contour[(index + contour.Length - 1) % contour.Length];
+                var next = contour[(index + 1) % contour.Length];
+                var from = node.IncomingControl != node.Anchor ? node.IncomingControl : previous.Anchor;
+                var to = node.OutgoingControl != node.Anchor ? node.OutgoingControl : next.Anchor;
+                var lengths = BrushGeometryDistance(from, node.Anchor) * BrushGeometryDistance(node.Anchor, to);
+                if (lengths == 0) continue;
+                turns.Add(((node.Anchor.X - from.X) * (to.X - node.Anchor.X)
+                    + (node.Anchor.Y - from.Y) * (to.Y - node.Anchor.Y)) / lengths);
+            }
+            return turns.ToArray();
+        }
+    }
+
+    private static void RunBrushOutlineDetailRegression()
+    {
+        var coalesce = RequireMethod(typeof(BrushStrokeBuilder), "CoalesceShortOutlineSegments",
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+        var left = new PointF(-180, 0);
+        var right = new PointF(180, 0);
+        PointF[] corners = [left, right, new(180, 100), new(-180, 100)];
+        foreach (var height in new[] { -3, 3, 26 })
+        {
+            // Start within the cluster to cover joins across the closed contour's seam.
+            PointF[] outline = [new(0, height), new(8, 0), right, corners[2], corners[3], left, new(-8, 0)];
+            var nodes = outline.Select(point => new PathBezierNode(point, point, point)).ToArray();
+            var stabilized = (PathBezierNode[])coalesce.Invoke(null, [nodes, 5f])!;
+            var scene = NewBrushGeometryScene();
+            var index = scene.AppendPathBezierObjectContours(0, [stabilized], 0, Color.Coral, Color.Transparent,
+                (uint)stabilized.Length);
+            AssertBrushGeometry(index >= 0 && scene.TryGetPathBezierWorldContours(index, out var exact)
+                && exact.Length == 1, "The stabilized brush outline could not be stored.");
+            scene.TryGetPathBezierWorldContours(index, out var storedContours);
+            var stored = storedContours[0];
+            AssertBrushGeometry(corners.All(corner => stored.Any(node => node.Anchor == corner)),
+                "An outline correction removed a corner outside the short run.");
+            if (height == 26)
+            {
+                AssertBrushGeometry(stored.Any(node => node.Anchor == new PointF(0, height)),
+                    "Outline cleanup removed a feature beyond the deviation budget.");
+                continue;
+            }
+            var start = Array.FindIndex(stored, node => node.Anchor == left);
+            var end = stored[(start + 1) % stored.Length];
+            AssertBrushGeometry(stored.Length == 4 && end.Anchor == right
+                && stored[start].OutgoingControl.Y == 0 && end.IncomingControl.Y == 0,
+                "The stored brush contour retained a shallow bump or depression between adjacent short segments.");
+        }
+    }
+
+    private static void RunCompactBrushAndEraserRegression()
+    {
+        var shape = BrushShape.CreateTraditionalBrush();
+        var arc = Enumerable.Range(0, 421).Select(index =>
+        {
+            var angle = -2.3f + index / 420f * 4.5f;
+            return new PointF(MathF.Cos(angle) * 690, MathF.Sin(angle) * 690);
+        }).ToArray();
+        var profile = arc.Select(point => new PressureBrushPoint(point, 140)).ToArray();
+        var ink = new BrushStrokeBuilder.PressureInk(shape);
+        ink.Update(profile, 0, 100, 25);
+        var previewNodes = ink.Pieces.SelectMany(piece => piece).Sum(contour => contour.Length);
+        var brush = NewBrushGeometryScene();
+        var brushIds = ink.Commit(brush, 0, Color.Teal);
+        AssertBrushGeometry(brushIds.Length == 1 && brush.TryGetPathBezierWorldContours(brushIds[0], out var brushContours)
+            && brushContours.Sum(contour => contour.Length) * 2 < previewNodes
+            && arc.All(point => BrushGeometryContains(brush, brushIds, point)),
+            "Committing dense pressure preview samples failed to reduce editable anchors or preserve stroke coverage.");
+
+        var fitted = BrushStrokeBuilder.ProcessTrajectory(arc, 100, 25);
+        var footprint = VectorScene.CreateBrushEraserSweep(fitted, 140, shape, frequency: 1, continuous: true);
+        var eraserScene = NewBrushGeometryScene();
+        eraserScene.AddObject(0, PointF.Empty, new SizeF(2400, 2400), 0, 0, Color.Teal, 4, ShapeKind.Rectangle);
+        AssertBrushGeometry(eraserScene.EraseWithBrushSweep(0, footprint, eraseLines: false, eraseFills: true,
+            outlineError: BrushStrokeBuilder.EditableOutlineError(25, 140)), "The fitted eraser sweep did not cut the fill.");
+        var eraserIds = Enumerable.Range(0, eraserScene.ObjectCount).ToArray();
+        AssertBrushGeometry(eraserIds.Length == 1
+            && eraserScene.TryGetPathBezierWorldContours(eraserIds[0], out var cutContours)
+            && cutContours.Length == 2 && cutContours.SelectMany(contour => contour)
+                .Any(node => node.Anchor != node.OutgoingControl)
+            && fitted.All(point => !BrushGeometryContains(eraserScene, eraserIds, point))
+            && BrushGeometryContains(eraserScene, eraserIds, PointF.Empty),
+            "The continuous eraser left stamp gaps, lost the curved cut or erased retained fill.");
+    }
+
+    private static void RunSmoothEraserCutoutRegression()
+    {
+        var shape = BrushShape.CreateTraditionalBrush();
+        PointF[] mouseKnots = [new(-800, 0), new(0, 0), new(0, 800)];
+        var trajectory = BrushStrokeBuilder.ProcessTrajectory(mouseKnots, 100, 25);
+        var sweep = VectorScene.PrepareBrushEraserSweep(trajectory, 640, shape, frequency: 8,
+            continuous: true, smoothing: 100, worldPerPixel: 25);
+        AssertBrushGeometry(sweep.Curves.Length == 1 && sweep.Contours.Length == 1
+            && sweep.Curves[0].Length < sweep.Contours[0].Length,
+            "The smoothed eraser sweep did not create an editable curve with fewer anchors than its samples.");
+
+        var scene = NewBrushGeometryScene();
+        scene.AddObject(0, PointF.Empty, new SizeF(2800, 2800), 0, 0, Color.Teal, 4, ShapeKind.Rectangle);
+        AssertBrushGeometry(scene.EraseWithBrushSweep(0, sweep.Contours, eraseLines: false, eraseFills: true,
+            sweepCurves: sweep.Curves), "The smooth eraser did not subtract the displayed sweep.");
+        AssertBrushGeometry(scene.ObjectCount == 1, "The smooth eraser split a fill with an enclosed cut.");
+        var hasContours = scene.TryGetPathBezierWorldContours(0, out var contours);
+        var expected = sweep.Curves[0];
+        var reversed = expected.Select(node => new PathBezierNode(node.Anchor, node.OutgoingControl, node.IncomingControl));
+        AssertBrushGeometry(hasContours && contours.Length == 2
+            && contours.Any(contour => contour.Length == expected.Length
+                && (contour.ToHashSet().SetEquals(expected) || contour.ToHashSet().SetEquals(reversed)))
+            && trajectory.All(point => !scene.FillContainsPoint(0, point))
+            && scene.FillContainsPoint(0, new PointF(1100, 1100)),
+            "The cutout lost the actual eraser curves, changed coverage or refitted an intact outline.");
     }
 
     private static void RunBrushGeometrySinglePoints()
@@ -646,8 +831,9 @@ internal static partial class Benchmark
         {
             // Use a view scale with fitting error below the 20-unit curvature oracle.
             var processed = BrushStrokeBuilder.ProcessTrajectory(longCurve, smoothing, smoothing == 0 ? 10 : 1);
-            AssertBrushGeometry(processed.Length > 8 && processed[0] == VectorUnits.Quantize(longCurve[0])
-                && processed[^1] == VectorUnits.Quantize(longCurve[^1]),
+            var expectedEnd = smoothing == 0 ? VectorUnits.Quantize(longCurve[^1]) : longCurve[^1];
+            AssertBrushGeometry(processed.Length > 8 && processed[0] == longCurve[0]
+                && processed[^1] == expectedEnd,
                 "Preview trajectory fitting truncated a long stroke or moved its endpoints.");
             for (var peak = 48; peak < longCurve.Length; peak += 96)
             {
@@ -745,6 +931,53 @@ internal static partial class Benchmark
         AssertBrushGeometry(rejected && scene.ObjectCount == 0, "Invalid brush input partially mutated the scene.");
     }
 
+    private static void RunRepeatedBrushFillMergeRegression()
+    {
+        var scene = NewBrushGeometryScene();
+        var tip = BrushShape.CreateTraditionalBrush();
+        var paint = Color.FromArgb(160, Color.Coral);
+        PointF[] path = [new(-800, 200), new(-400, 0), new(0, -200), new(400, 0), new(800, 200)];
+        var first = BrushStrokeBuilder.AddStroke(scene, 0, path, 180, paint, tip, 100, 25);
+        AssertBrushGeometry(first.Length == 1, "The repeated brush fixture should start with one continuous fill.");
+        AssertBrushGeometry(scene.TryGetPathBezierWorldContours(first[0], out var original),
+            "The repeated brush fixture did not contain editable curves.");
+
+        for (var stroke = 0; stroke < 12; stroke++)
+        {
+            var added = scene.AppendPathBezierObjectContours(0, original, 0, paint, Color.Transparent, 600);
+            AssertBrushGeometry(added >= 0, "The over-budget brush fixture failed to append.");
+            scene.CompleteDeferredBuild();
+            AssertBrushGeometry(!scene.CanNormalizePaintInteractively([added], 0),
+                "The repeated brush fixture must exceed the overwrite budget.");
+            var order = scene.ObjectOrder[added];
+            var merged = scene.NormalizePaintForInteractiveCommit([added], enforceComplexityBudget: true);
+            AssertBrushGeometry(scene.ObjectCount == 1 && merged.Length == 1
+                && scene.ObjectOrder[merged[0]] == order && scene.Argb[merged[0]] == paint.ToArgb(),
+                "Repeated over-budget brush painting left unmerged fills or changed stack order or opacity.");
+            AssertBrushGeometry(scene.TryGetPathBezierWorldContours(merged[0], out var actual)
+                && actual.Length == original.Length
+                && actual.Zip(original).All(pair => pair.First.AsSpan().SequenceEqual(pair.Second)),
+                "Repainting identical coverage changed the original brush curves.");
+        }
+
+        var crossed = BrushStrokeBuilder.AddStroke(scene, 0, [new(0, -480), new(0, 420)], 150, paint, tip, 100, 25);
+        var crossingResult = scene.NormalizePaintForInteractiveCommit(crossed, enforceComplexityBudget: true);
+        AssertBrushGeometry(scene.ObjectCount == 1 && crossingResult.Length == 1
+            && BrushGeometryContains(scene, crossingResult, new PointF(0, 420))
+            && BrushGeometryContains(scene, crossingResult, path[^1]),
+            "Over-budget brush merge lost coverage at a crossing.");
+
+        var ringScene = NewBrushGeometryScene();
+        PointF[] outer = [new(-500, -500), new(500, -500), new(500, 500), new(-500, 500)];
+        PointF[] hole = [new(-250, -250), new(-250, 250), new(250, 250), new(250, -250)];
+        var ring = ringScene.AddPathObjectContours(0, [outer, hole], 0, paint, Color.Transparent, 600);
+        var island = BrushStrokeBuilder.AddStroke(ringScene, 0, [PointF.Empty], 80, paint, tip, 100, 25);
+        var islandResult = ringScene.NormalizePaintForInteractiveCommit(island, enforceComplexityBudget: true);
+        AssertBrushGeometry(ring >= 0 && ringScene.ObjectCount == 2 && islandResult.SequenceEqual(island)
+            && !ringScene.FillContainsPoint(ring, PointF.Empty),
+            "An isolated brush stroke inside a compound fill's hole merged with its distant boundary.");
+    }
+
     private static VectorScene NewBrushGeometryScene()
     {
         var scene = new VectorScene();
@@ -773,12 +1006,65 @@ internal static partial class Benchmark
             previousStableCount = (int)stableCount.GetValue(form)!;
         }
         AssertBrushGeometry(previous.SequenceEqual(BrushStrokeBuilder.ProcessTrajectory(samples, 70, 25))
-            && previousStableCount > 0 && previous[^1] == VectorUnits.Quantize(samples[^1]),
+            && previousStableCount > 0 && previous[^1] == samples[^1],
             "Incremental preview trajectory cache diverged from the complete committed trajectory.");
         RequireMethod(typeof(MainForm), "ClearBrushPreviewTrajectory").Invoke(form, null);
         AssertBrushGeometry((int)stableCount.GetValue(form)! == 0
             && ((List<PointF>)RequireField(typeof(MainForm), "_brushPreviewTrajectory").GetValue(form)!).Count == 0,
             "Clearing a brush gesture retained trajectory cache state.");
+    }
+
+    private static void RunBrushPreviewFrameHandoffRegression()
+    {
+        using var form = new MainForm { ShowInTaskbar = false };
+        var stage = (StageControl)RequireField(typeof(MainForm), "_stage").GetValue(form)!;
+        var settings = (DrawSettings)RequireField(typeof(MainForm), "_drawSettings").GetValue(form)!;
+        settings.BrushContinuous = true;
+        settings.PressureBrushSmoothing = 100;
+        RequireField(typeof(MainForm), "_tool").SetValue(form, ToolMode.Brush);
+        RequireField(typeof(MainForm), "_brushShape").SetValue(form, BrushShape.CreateTraditionalBrush());
+        var material = (MaterialEditorPanel)RequireField(typeof(MainForm), "_materialEditor").GetValue(form)!;
+        material.SetMaterial(Color.Coral, Color.Black, 1, 1);
+        material.SetGradient(false, Color.Coral, Color.Coral);
+        var color = RequireField(typeof(MainForm), "_freehandColor");
+        var pending = RequireField(typeof(MainForm), "_pendingFreehandPreview");
+        var updatedAt = RequireField(typeof(MainForm), "_shapeGradientPreviewUpdatedAt");
+        var applyPending = RequireMethod(typeof(MainForm), "ApplyPendingFreehandPreview");
+        var append = RequireMethod(typeof(MainForm), "AppendFreehandSample");
+        Point start = new(100, 100);
+        RequireMethod(typeof(MainForm), "BeginFreehandStroke").Invoke(form, [start, stage.ScreenToWorld(start), float.NaN]);
+        var first = stage.DragPreviewScene ?? throw new InvalidOperationException("Brush did not display its first preview.");
+        var firstRevision = first.GeometryRevision;
+        Point next = new(140, 120);
+        append.Invoke(form, [next, false, float.NaN, false]);
+        pending.SetValue(form, true);
+        updatedAt.SetValue(form, Stopwatch.GetTimestamp() + Stopwatch.Frequency);
+        applyPending.Invoke(form, null);
+        AssertBrushGeometry((bool)pending.GetValue(form)!
+            && ReferenceEquals(stage.DragPreviewScene, first) && first.GeometryRevision == firstRevision,
+            "A throttled brush update lost its pending input or changed the displayed contour.");
+
+        updatedAt.SetValue(form, 0L);
+        applyPending.Invoke(form, null);
+        var second = stage.DragPreviewScene ?? throw new InvalidOperationException("Brush removed its visible preview.");
+        AssertBrushGeometry(!(bool)pending.GetValue(form)! && !ReferenceEquals(first, second)
+            && first.GeometryRevision == firstRevision
+            && Enumerable.Range(0, second.ObjectCount).Any(index => second.FillContainsPoint(index, stage.ScreenToWorld(next))),
+            "The pending brush tail was not displayed without another pointer move.");
+
+        var secondRevision = second.GeometryRevision;
+        var nextColor = (Color)color.GetValue(form)!;
+        color.SetValue(form, Color.FromArgb(0, nextColor));
+        append.Invoke(form, [new Point(180, 150), false, float.NaN, false]);
+        updatedAt.SetValue(form, 0L);
+        pending.SetValue(form, true);
+        applyPending.Invoke(form, null);
+        AssertBrushGeometry(ReferenceEquals(stage.DragPreviewScene, second) && second.GeometryRevision == secondRevision
+            && !stage.FreehandPreviewVisible, "An empty brush replacement dropped the last complete frame.");
+
+        RequireMethod(typeof(MainForm), "CancelFreehandStroke").Invoke(form, null);
+        AssertBrushGeometry(stage.DragPreviewScene is null && !stage.FreehandPreviewVisible && !(bool)pending.GetValue(form)!,
+            "Cancelling the stroke left a buffered preview or queued input.");
     }
 
     private static bool BrushGeometryContains(VectorScene scene, IReadOnlyList<int> ids, PointF point) =>

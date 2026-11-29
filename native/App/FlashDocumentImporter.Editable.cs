@@ -135,12 +135,6 @@ internal static partial class FlashDocumentImporter
         }
         if (rows.Count == 0)
             rows.Add(new(drawing.LayerIds[0], "Layer", true, drawing.LayerColorArgb[0]));
-        foreach (var index in Enumerable.Range(0, source.ObjectCount).OrderBy(index => source.ObjectOrder[index]))
-        {
-            if (!mapping.TryGetValue(source.ObjectLayer[index], out var layer)) continue;
-            drawing.EditFrame = source.ObjectKeyframeFrame[index];
-            drawing.AppendClipboardObject(source, index, layer, PointF.Empty);
-        }
         // Scene masks have exclusive bindings. Duplicate only the native mask
         // surface for additional consumers, never a library symbol.
         var claimedMasks = new HashSet<string>(StringComparer.Ordinal);
@@ -161,6 +155,14 @@ internal static partial class FlashDocumentImporter
             Tracks = staging.Timeline.CreateSnapshot().Tracks.Where(track => ids.Contains(track.TargetId)).ToArray()
         };
         drawing.Timeline.RestoreSnapshot(importedTimeline);
+        // Clipboard append resolves ownership through the destination exposure.
+        // Restore the source keys before appending objects into those Cels.
+        foreach (var index in Enumerable.Range(0, source.ObjectCount).OrderBy(index => source.ObjectOrder[index]))
+        {
+            if (!mapping.TryGetValue(source.ObjectLayer[index], out var layer)) continue;
+            drawing.EditFrame = source.ObjectKeyframeFrame[index];
+            drawing.AppendClipboardObject(source, index, layer, PointF.Empty);
+        }
         drawing.CompleteDeferredBuild();
         scene.RestoreLayerSnapshot(new() { Layers = rows.ToArray(), DrawingScene = drawing.CreateSnapshot(), ActiveLayerId = rows[0].Id });
         foreach (var original in staging.Instances)

@@ -1452,8 +1452,9 @@ internal static partial class Benchmark
             || MainForm.ResolveSimpleFreehandSmoothing(ToolMode.Brush, 100) != 70
             || MainForm.ResolveSimpleFreehandSmoothing(ToolMode.Brush, 52, -1) != 0
             || MainForm.ResolveSimpleFreehandSmoothing(ToolMode.Brush, 52, 101) != 100
-            || MainForm.ResolveSimpleFreehandSmoothing(ToolMode.Eraser, 0) != 52
-            || MainForm.ResolveSimpleFreehandSmoothing(ToolMode.Eraser, 100) != 52)
+            || MainForm.ResolveSimpleFreehandSmoothing(ToolMode.Eraser, 0) != 70
+            || MainForm.ResolveSimpleFreehandSmoothing(ToolMode.Eraser, 100, 0) != 0
+            || MainForm.ResolveSimpleFreehandSmoothing(ToolMode.Eraser, 0, 100) != 100)
         {
             throw new InvalidOperationException("Pencil settings visibility or tool-specific smoothing isolation was incorrect.");
         }

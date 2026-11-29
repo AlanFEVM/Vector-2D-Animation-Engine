@@ -1244,7 +1244,8 @@ internal sealed partial class VectorScene
         }
     }
 
-    public int MergeSameColorFillsAround(int objectIndex, bool connectNearby = true, int frame = 0)
+    public int MergeSameColorFillsAround(int objectIndex, bool connectNearby = true, int frame = 0,
+        bool compactFallback = false)
     {
         var operationWatch = Stopwatch.StartNew();
         LastFillMergePlanMilliseconds = 0;
@@ -1272,20 +1273,34 @@ internal sealed partial class VectorScene
             {
                 if (other == current || IsCollisionTerrainLayer(ObjectLayer[other])) continue;
                 if (ObjectLocked[other] || ObjectKeyframeFrame[other] != ObjectKeyframeFrame[current]) continue;
-                if (!TryBuildSameColorFillMerge(current, other, connectNearby, mergeBounds, out var mergedPath)) continue;
-                if (!TryGetEditableFillBezierContours(current, out var currentBezierContours)
-                    || !TryGetEditableFillBezierContours(other, out var otherBezierContours))
+                if (!TryBuildSameColorFillMerge(current, other, connectNearby, mergeBounds,
+                    out var mergedPath, out var unchangedBoundary)) continue;
+                PathBezierNode[][] mergedBezierContours = [];
+                PathBezierNode[][] localBezier = [];
+                PointF[][] localSamples = [];
+                var reuseLocalBoundary = unchangedBoundary >= 0
+                    && !_objectDistortions.ContainsKey(unchangedBoundary)
+                    && TryGetPathBezierLocalContours(unchangedBoundary, out localBezier)
+                    && TryGetPathLocalContours(unchangedBoundary, out localSamples);
+                var center = reuseLocalBoundary ? new PointF(X[unchangedBoundary], Y[unchangedBoundary]) : default;
+                var size = reuseLocalBoundary ? new SizeF(Width[unchangedBoundary], Height[unchangedBoundary]) : default;
+                var angle = reuseLocalBoundary ? Angle[unchangedBoundary] : 0;
+                if (!reuseLocalBoundary && unchangedBoundary >= 0)
                 {
-                    continue;
+                    if (!TryGetEditableFillBezierContours(unchangedBoundary, out mergedBezierContours)) continue;
                 }
-
-                var sourceBezierContours = currentBezierContours.Concat(otherBezierContours).ToArray();
-                if (!TryRebuildBezierContoursFromBooleanBoundary(
-                        sourceBezierContours,
-                        mergedPath,
-                        out var mergedBezierContours))
+                else if (!reuseLocalBoundary)
                 {
-                    mergedBezierContours = mergedPath.Select(CreateLinearBezierContour).ToArray();
+                    if (!TryGetEditableFillBezierContours(current, out var currentBezierContours)
+                        || !TryGetEditableFillBezierContours(other, out var otherBezierContours)) continue;
+                    var sourceBezierContours = currentBezierContours.Concat(otherBezierContours).ToArray();
+                    if (!TryRebuildBezierContoursFromBooleanBoundary(sourceBezierContours, mergedPath, out mergedBezierContours))
+                    {
+                        if (compactFallback)
+                            mergedBezierContours = BrushStrokeBuilder.FitEditableOutline(mergedPath, 1.5f, smoothJoins: true);
+                        if (mergedBezierContours.Length != mergedPath.Length)
+                            mergedBezierContours = mergedPath.Select(CreateLinearBezierContour).ToArray();
+                    }
                 }
 
                 var layer = ObjectLayer[current];
@@ -1322,13 +1337,10 @@ internal sealed partial class VectorScene
                     remove[other] = true;
                     var oldToNew = CompactObjectsForMaterialization(remove);
                     var spatialIndexRemapped = TryRemapSpatialIndexAfterCompaction(oldToNew);
-                    current = AppendPathBezierObjectContours(
-                        layer,
-                        mergedBezierContours,
-                        0,
-                        fillColor,
-                        strokeColor,
-                        atoms);
+                    current = reuseLocalBoundary
+                        ? AppendPathBezierObjectLocalContours(layer, center, size, angle, localSamples, localBezier,
+                            0, fillColor, strokeColor, atoms)
+                        : AppendPathBezierObjectContours(layer, mergedBezierContours, 0, fillColor, strokeColor, atoms);
                     if (current < 0) throw new InvalidOperationException("Merged fill geometry was invalid.");
                     ObjectKeyframeFrame[current] = keyframeFrame;
                     ObjectOrder[current] = order;
@@ -1735,9 +1747,17 @@ internal sealed partial class VectorScene
     public int[] MergeSameColorFillsAroundNewObjects(
         IReadOnlyList<int> objectIndices,
         bool connectNearby = true,
-        int frame = 0)
+        int frame = 0,
+        bool compactFallback = false)
     {
         ArgumentNullException.ThrowIfNull(objectIndices);
+        if (objectIndices.Count == 1)
+        {
+            var source = objectIndices[0];
+            if ((uint)source >= ObjectCount || !IsFillShape(ShapeKind[source])
+                || IsCollisionTerrainLayer(ObjectLayer[source])) return [];
+            return [MergeSameColorFillsAround(source, connectNearby, frame, compactFallback)];
+        }
         var sourceKeys = objectIndices
             .Where(index => (uint)index < ObjectCount
                 && IsFillShape(ShapeKind[index])
@@ -1758,7 +1778,7 @@ internal sealed partial class VectorScene
             var source = keyIndex.Find(key.Layer, key.Keyframe, key.Order, key.SubOrder);
 
             if (source < 0 || !IsFillShape(ShapeKind[source])) continue;
-            var merged = MergeSameColorFillsAround(source, connectNearby, frame);
+            var merged = MergeSameColorFillsAround(source, connectNearby, frame, compactFallback);
             if ((uint)merged < ObjectCount)
             {
                 resultKeys.Add((
@@ -1944,14 +1964,6 @@ internal sealed partial class VectorScene
             foreach (var group in newObjects.GroupBy(index => (Layer: ObjectLayer[index], Keyframe: ObjectKeyframeFrame[index])))
             {
                 var cutterObjects = group.ToArray();
-                var cutters = cutterObjects
-                    .Select(index => new FillOverwriteCutter(
-                        index,
-                        GetObjectWorldBounds(index),
-                        ToClipperPaths(FillWorldContours(index))))
-                    .Where(cutter => cutter.Paths.Count > 0)
-                    .ToArray();
-                if (cutters.Length == 0) continue;
                 var bounds = GetObjectWorldBounds(cutterObjects[0]);
                 for (var index = 1; index < cutterObjects.Length; index++) bounds = RectangleF.Union(bounds, GetObjectWorldBounds(cutterObjects[index]));
 
@@ -1960,8 +1972,18 @@ internal sealed partial class VectorScene
                         && ObjectLayer[source] == group.Key.Layer
                         && ObjectKeyframeFrame[source] == group.Key.Keyframe
                         && !IsCollisionTerrainLayer(ObjectLayer[source])
-                        && HasFill(source))
+                        && HasFill(source)
+                        && cutterObjects.Any(cutter => HasGradient(cutter) || !SameFillMaterial(source, cutter)))
                     .ToArray();
+                if (candidates.Length == 0) continue;
+                var cutters = cutterObjects
+                    .Select(index => new FillOverwriteCutter(
+                        index,
+                        GetObjectWorldBounds(index),
+                        ToClipperPaths(FillWorldContours(index))))
+                    .Where(cutter => cutter.Paths.Count > 0)
+                    .ToArray();
+                if (cutters.Length == 0) continue;
                 var groupPlans = new FillOverwritePlan?[candidates.Length];
                 ParallelBatch.For(candidates.Length, 8, (_, start, end) =>
                 {
@@ -2092,9 +2114,11 @@ internal sealed partial class VectorScene
         }
 
         if (retained.Length == 0) return retained;
-        if (enforceComplexityBudget && !CanNormalizePaintInteractively(retained, frame)) return retained;
-        retained = ApplyFillOverwriteToNewObjectsCore(retained, frame, mergeMatchingShapeGradients: false);
-        return MergeSameColorFillsAroundNewObjects(retained, connectNearby, frame);
+        // Overwrite can cut many unrelated materials. Matching fills must still
+        // merge as their accumulated atom count or the document size grows.
+        if (!enforceComplexityBudget || CanNormalizePaintInteractively(retained, frame))
+            retained = ApplyFillOverwriteToNewObjectsCore(retained, frame, mergeMatchingShapeGradients: false);
+        return MergeSameColorFillsAroundNewObjects(retained, connectNearby, frame, compactFallback: enforceComplexityBudget);
     }
 
     internal bool CanNormalizePaintInteractively(

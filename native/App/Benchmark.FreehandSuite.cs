@@ -1914,7 +1914,7 @@ internal static partial class Benchmark
             && secondSolid.Length == 1
             && solidMerged.Length == 1
             && !solidNormalizeInteractively
-            && solidScene.ObjectCount == 2
+            && solidScene.ObjectCount == 1
             && solidWatch.Elapsed.TotalMilliseconds <= solidBudgetMilliseconds;
         Console.WriteLine($"complex_solid_brush_commit_ms={solidWatch.Elapsed.TotalMilliseconds:0.00}");
         Console.WriteLine($"complex_solid_brush_commit_budget_ms={solidBudgetMilliseconds:0.00}");

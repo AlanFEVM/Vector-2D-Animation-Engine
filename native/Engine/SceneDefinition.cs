@@ -151,16 +151,18 @@ internal sealed partial class SceneDefinition : ITimelineContext, ICompositionDe
 
     public void SynchronizeTimelineTracks()
     {
-        NormalizeLayers();
+        var layersById = NormalizeLayers();
         NormalizeShots();
         using var batchUpdate = _timeline.BeginBatchUpdate();
         _timeline.SynchronizeTracks(TimelineTargetIds, FrameCount, populateNewTracks: false);
+        var uncheckedDrawingCels = new HashSet<(string LayerId, int Frame)>();
+
         foreach (var track in _timeline.Tracks)
         {
-            if (FindShot(track.TargetId) is not null) track.TabGroupId = AnimationTimeline.ShotTabGroupId;
+            var isShot = FindShot(track.TargetId) is not null;
+            if (isShot) track.TabGroupId = AnimationTimeline.ShotTabGroupId;
             else if (track.TabGroupId == AnimationTimeline.ShotTabGroupId) track.TabGroupId = AnimationTimeline.DefaultTabGroupId;
-            if (FindLight(track.TargetId) is not null
-                || FindShot(track.TargetId) is not null)
+            if (isShot || FindLight(track.TargetId) is not null)
             {
                 if (track.Keyframes.Count == 0
                     || track.Keyframes[0].Frame > 0)
@@ -175,18 +177,29 @@ internal sealed partial class SceneDefinition : ITimelineContext, ICompositionDe
                 _timeline.InsertBlankKeyframe(track.Id, 0);
             }
 
-            var emptyKeyframeFrames = track.Keyframes
-                .Where(keyframe => ResolveKeyframeKindForLayerContent(
-                    track.TargetId,
-                    keyframe.Kind,
-                    keyframe.Frame) != keyframe.Kind)
-                .Select(keyframe => keyframe.Frame)
-                .ToArray();
-            foreach (var frame in emptyKeyframeFrames)
+            var layer = layersById.GetValueOrDefault(track.TargetId);
+            var isMask = layer?.Kind == SceneLayerKind.Mask;
+            if (!isMask && _instanceIndex.Any(track.TargetId)) continue;
+            for (var index = 0; index < track.Keyframes.Count; index++)
             {
-                _timeline.InsertBlankKeyframe(track.Id, frame);
+                var key = track.Keyframes[index];
+                if (!key.HasContent) continue;
+                if (!isMask) uncheckedDrawingCels.Add((track.TargetId, key.Frame));
+                else if (!MaskSceneHasContent(layer!.MaskScene, key.Frame))
+                    _timeline.InsertBlankKeyframe(track.Id, key.Frame);
             }
         }
+
+        // Each object proves occupancy of its own Cel. Stop as soon as all
+        // populated drawing keys have a matching object.
+        for (var index = 0; index < DrawingScene.ObjectCount && uncheckedDrawingCels.Count > 0; index++)
+        {
+            var layer = DrawingScene.ObjectLayer[index];
+            if (layer < DrawingScene.LayerCount)
+                uncheckedDrawingCels.Remove((DrawingScene.LayerIds[layer], DrawingScene.ObjectKeyframeFrame[index]));
+        }
+        foreach (var (layerId, frame) in uncheckedDrawingCels)
+            _timeline.InsertBlankKeyframe(_timeline.FindTrackByTargetId(layerId)!.Id, frame);
 
         SynchronizeMaskSceneDurations(FrameCount);
     }
@@ -1656,6 +1669,29 @@ internal sealed partial class SceneDefinition : ITimelineContext, ICompositionDe
         }
     }
 
+    internal void RestoreProjectInstances(
+        VectorProject project, IReadOnlySet<string> drawingObjectIds, IReadOnlyList<SceneObjectInstanceDefinition> instances)
+    {
+        if (!project.OwnsScene(this) || _instances.Count != 0)
+            throw new InvalidOperationException("Project instances require an empty scene owned by the project.");
+
+        var layersById = NormalizeLayers();
+        var instanceIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var instance in instances)
+        {
+            if (!drawingObjectIds.Contains(instance.DrawingObjectId)
+                || string.IsNullOrWhiteSpace(instance.Id) || !instanceIds.Add(instance.Id))
+                throw new InvalidOperationException("The scene instance reference or identifier is invalid for this project.");
+            if (layersById.GetValueOrDefault(instance.SceneLayerId ?? "")?.Kind != SceneLayerKind.Content)
+                instance.SceneLayerId = ResolveContentLayerId(instance.SceneLayerId);
+        }
+
+        // The caller restores the authoritative timeline after publishing all
+        // instances, so no per-instance track synchronization is needed here.
+        _instances.AddRange(instances);
+        _instanceIndex.Invalidate();
+    }
+
     internal bool RemoveInstance(DrawingObjectInstanceDefinition instance)
     {
         ArgumentNullException.ThrowIfNull(instance);
@@ -1697,16 +1733,21 @@ internal sealed partial class SceneDefinition : ITimelineContext, ICompositionDe
         foreach (var instance in InstancesInLayer(layerId)) instance.RemoveStateKeyframe(frame);
     }
 
-    private void NormalizeLayers()
+    private Dictionary<string, SceneLayerDefinition> NormalizeLayers()
     {
-        var validLayers = new HashSet<string>(StringComparer.Ordinal);
+        var validLayers = new Dictionary<string, SceneLayerDefinition>(_layers.Count, StringComparer.Ordinal);
         for (var index = _layers.Count - 1; index >= 0; index--)
         {
             var layer = _layers[index];
-            if (string.IsNullOrWhiteSpace(layer.Id) || !validLayers.Add(layer.Id)) _layers.RemoveAt(index);
+            if (string.IsNullOrWhiteSpace(layer.Id) || !validLayers.TryAdd(layer.Id, layer)) _layers.RemoveAt(index);
         }
 
-        if (_layers.Count == 0) _layers.Add(new SceneLayerDefinition { Name = "Layer 0001" });
+        if (_layers.Count == 0)
+        {
+            var layer = new SceneLayerDefinition { Name = "Layer 0001" };
+            _layers.Add(layer);
+            validLayers.Add(layer.Id, layer);
+        }
         foreach (var layer in _layers)
         {
             if (!Enum.IsDefined(layer.Kind)) layer.Kind = SceneLayerKind.Content;
@@ -1747,7 +1788,7 @@ internal sealed partial class SceneDefinition : ITimelineContext, ICompositionDe
         var reassignedInstance = false;
         foreach (var instance in _instances)
         {
-            var assignedLayer = FindLayer(instance.SceneLayerId);
+            var assignedLayer = validLayers.GetValueOrDefault(instance.SceneLayerId ?? "");
             if (assignedLayer?.Kind == SceneLayerKind.Content) continue;
 
             if (assignedLayer?.Kind == SceneLayerKind.Mask)
@@ -1759,8 +1800,7 @@ internal sealed partial class SceneDefinition : ITimelineContext, ICompositionDe
 
             // Legacy scene tracks were keyed by instance ID. Preserve those keys
             // by promoting each unassigned instance to a distinct scene layer.
-            var legacyLayer = FindLayer(instance.Id);
-            if (legacyLayer is null)
+            if (!validLayers.TryGetValue(instance.Id, out var legacyLayer))
             {
                 legacyLayer = new SceneLayerDefinition
                 {
@@ -1768,6 +1808,7 @@ internal sealed partial class SceneDefinition : ITimelineContext, ICompositionDe
                     Name = $"Layer {_layers.Count + 1:0000}"
                 };
                 _layers.Add(legacyLayer);
+                validLayers.Add(legacyLayer.Id, legacyLayer);
             }
             instance.SceneLayerId = legacyLayer.Id;
             reassignedInstance = true;
@@ -1775,8 +1816,9 @@ internal sealed partial class SceneDefinition : ITimelineContext, ICompositionDe
 
         if (reassignedInstance) _instanceIndex.Invalidate();
 
-        if (FindLayer(ActiveLayerId) is null) ActiveLayerId = _layers[0].Id;
+        if (ActiveLayerId is null || !validLayers.ContainsKey(ActiveLayerId)) ActiveLayerId = _layers[0].Id;
         DrawingScene.SynchronizeSceneLayers(_layers, ActiveLayerId);
+        return validLayers;
     }
 
     private bool HasDirectDrawingContent(string layerId, int frame)
@@ -1817,8 +1859,10 @@ internal sealed partial class SceneDefinition : ITimelineContext, ICompositionDe
     }
 
     private bool MaskSceneHasContent(string maskLayerId, int frame)
+        => MaskSceneHasContent(FindMaskScene(maskLayerId), frame);
+
+    private static bool MaskSceneHasContent(VectorScene? maskScene, int frame)
     {
-        var maskScene = FindMaskScene(maskLayerId);
         if (maskScene is null || frame < 0 || frame >= maskScene.FrameCount) return false;
         for (var objectIndex = 0; objectIndex < maskScene.ObjectCount; objectIndex++)
         {

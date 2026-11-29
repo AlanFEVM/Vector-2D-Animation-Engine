@@ -25,7 +25,7 @@ internal sealed partial class MainForm
     private void InitializeTimelineParenting()
     {
         _timeline.MotionParentTargetResolver = targetId =>
-            _timeline.Context.Timeline.GetMotionParentTargetId(targetId);
+            _timeline.BoundTimeline.GetMotionParentTargetId(targetId);
         _timeline.CanMotionParent = CanSetTimelineMotionParent;
         _timeline.MotionParentingAvailable = true;
         _timeline.MotionParentingVisible = true;
@@ -54,7 +54,7 @@ internal sealed partial class MainForm
         return !IsShotDirectorContext()
             && IsTimelineMotionContentLayer(childTargetId)
             && (string.IsNullOrEmpty(parentTargetId) || IsTimelineMotionContentLayer(parentTargetId))
-            && _timeline.Context.Timeline.CanSetMotionParent(childTargetId, parentTargetId);
+            && _timeline.BoundTimeline.CanSetMotionParent(childTargetId, parentTargetId);
     }
 
     private void SetTimelineMotionParent(TimelineParentRequestedEventArgs request)

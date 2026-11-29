@@ -1266,12 +1266,15 @@ internal sealed partial class VectorProject
             }
         }
 
+        var drawingObjectIds = drawingSnapshots.Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
         for (var index = 0; index < sceneSnapshots.Length; index++)
         {
             var scene = project._scenes[index];
-            foreach (var instance in sceneSnapshots[index].Instances)
+            var snapshotInstances = sceneSnapshots[index].Instances;
+            var instances = new SceneObjectInstanceDefinition[snapshotInstances.Length];
+            for (var instanceIndex = 0; instanceIndex < snapshotInstances.Length; instanceIndex++)
             {
-                if (!TryCreateRestartInstance(instance, out var restored))
+                if (!TryCreateRestartInstance(snapshotInstances[instanceIndex], out var restored))
                 {
                     throw new InvalidOperationException("The editor restart snapshot contains an invalid scene instance.");
                 }
@@ -1308,8 +1311,9 @@ internal sealed partial class VectorProject
                     HoldFrame = restored.HoldFrame
                 };
                 sceneInstance.RestoreStateKeyframes(restored.StateKeyframes);
-                scene.AddInstance(project, sceneInstance);
+                instances[instanceIndex] = sceneInstance;
             }
+            scene.RestoreProjectInstances(project, drawingObjectIds, instances);
             ValidateRestoredSceneLightIds(scene);
         }
 

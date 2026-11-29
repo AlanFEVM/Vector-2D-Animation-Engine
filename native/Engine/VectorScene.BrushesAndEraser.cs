@@ -578,25 +578,58 @@ internal sealed partial class VectorScene
         bool continuous = true,
         bool materializeAutoKeyframes = false)
     {
-        if ((!eraseLines && !eraseFills) || worldPoints.Count == 0) return false;
+        if (!eraseLines && !eraseFills) return false;
+        return EraseWithBrushSweep(frame, CreateBrushEraserSweep(worldPoints, diameter, brushShape, frequency, continuous),
+            eraseLines, eraseFills, materializeAutoKeyframes);
+    }
 
+    internal static PointF[][] CreateBrushEraserSweep(IReadOnlyList<PointF> worldPoints, float diameter,
+        BrushShape brushShape, int frequency, bool continuous)
+    {
         var centerline = NormalizeFreehandPoints(worldPoints);
-        if (centerline.Length == 0) return false;
-        var contour = brushShape.NormalizedContour(0.10f);
-        var sweepContours = CreateBrushSweepContours(
+        if (centerline.Length == 0) return [];
+        // Single-unit cutters and stamp mode use the high-precision stamp path.
+        var minimumDiameter = brushShape.IsTraditionalBrush
+            ? diameter * Math.Min(1, brushShape.TraditionalWidthPercent / 100f) : diameter;
+        if (continuous && minimumDiameter >= 4)
+        {
+            try
+            {
+                var swept = BrushStrokeBuilder.CreateContinuousBrushSweep(centerline, diameter, brushShape);
+                if (swept.Length > 0) return swept;
+            }
+            catch (Exception ex) when (ex is ClipperLibException or OverflowException or InvalidOperationException)
+            {
+                // The legacy sweep also handles tips degenerate at whole-unit resolution.
+            }
+        }
+        return CreateBrushSweepContours(
             centerline,
             diameter,
-            contour,
+            brushShape.NormalizedContour(0.10f),
             frequency,
             continuous,
             brushShape.StampSpacingScale,
             quantizeStampPoints: false);
+    }
+
+    internal bool EraseWithBrushSweep(int frame, PointF[][] sweepContours, bool eraseLines, bool eraseFills,
+        bool materializeAutoKeyframes = false, float outlineError = 1.5f, PathBezierNode[][]? sweepCurves = null)
+    {
+        if (!eraseLines && !eraseFills) return false;
         var cutter = ToClipperPaths(sweepContours, minimumAreaUnitsSquared: 0.001d);
         if (cutter.Count == 0) return false;
 
+        var cutterCurves = new Lazy<(PathBezierNode[][] Curves, Path64[] IntactBoundaries)>(() =>
+            sweepCurves is { Length: > 0 } && sweepCurves.Length == sweepContours.Length
+                ? (sweepCurves, sweepContours.Select(TrimmedBoundary).ToArray())
+                : (BrushStrokeBuilder.FitEditableOutline(sweepContours,
+                    Math.Min(outlineError, BooleanBezierMaximumErrorUnits), smoothJoins: true), []));
         var bitmapUpdates = new Dictionary<int, BitmapObjectData>();
         var plans = new List<BrushEraserPlan>();
-        for (var index = 0; index < ObjectCount; index++)
+        var bounds = ContourBounds(sweepContours);
+        bounds.Inflate(1, 1);
+        foreach (var index in QueryObjects(bounds, frame, limit: ObjectCount))
         {
             if (!IsObjectActive(index, frame)) continue;
             if (TryGetBitmapObjectData(index, out var bitmap))
@@ -634,7 +667,9 @@ internal sealed partial class VectorScene
                     sweepContours,
                     eraseLines,
                     eraseFills,
-                    out var plan))
+                    out var plan,
+                    cutterCurves: cutterCurves,
+                    outlineError: outlineError))
             {
                 plans.Add(plan);
             }
@@ -705,6 +740,63 @@ internal sealed partial class VectorScene
         return true;
     }
 
+    internal static (PointF[][] Contours, PathBezierNode[][] Curves) PrepareBrushEraserSweep(
+        IReadOnlyList<PointF> trajectory, float diameter, BrushShape shape, int frequency, bool continuous,
+        int smoothing, float worldPerPixel)
+    {
+        var contours = CreateBrushEraserSweep(trajectory, diameter, shape, frequency, continuous);
+        if (!continuous || smoothing <= 0) return (contours, []);
+        var curves = BrushStrokeBuilder.FitEraserOutline(contours, shape, diameter, smoothing, worldPerPixel);
+        if (curves.Length == 0 || !TryPreparePathBezierContours(curves, out var exact, out var sampled, out _,
+            calculateBounds: false)) return (contours, []);
+        return (sampled, exact);
+    }
+
+    private static Path64 TrimmedBoundary(PointF[] contour) =>
+        Clipper.TrimCollinear(ToClipperPath(contour, closed: true), false);
+
+    private static PathBezierNode[][] BuildErasedFillCurves(PointF[][] contours, PathBezierNode[][] source,
+        (PathBezierNode[][] Curves, Path64[] IntactBoundaries) cutter, float outlineError)
+    {
+        var result = new PathBezierNode[contours.Length][];
+        var unmatched = new List<int>();
+        for (var index = 0; index < contours.Length; index++)
+        {
+            var match = -1;
+            Path64? boundary = null;
+            if (cutter.IntactBoundaries.Length > 0)
+            {
+                boundary = TrimmedBoundary(contours[index]);
+                match = Array.FindIndex(cutter.IntactBoundaries, candidate => SameClipperBoundary(boundary, candidate));
+            }
+            if (match < 0)
+            {
+                unmatched.Add(index);
+                continue;
+            }
+            var exact = cutter.Curves[match];
+            // An intact cutout is usually a hole and needs the opposite winding.
+            result[index] = Math.Sign(Clipper.Area(boundary!)) == Math.Sign(Clipper.Area(cutter.IntactBoundaries[match]))
+                ? exact
+                : exact.Reverse().Select(node => new PathBezierNode(node.Anchor, node.OutgoingControl, node.IncomingControl)).ToArray();
+        }
+        if (unmatched.Count == 0) return result;
+
+        var pending = unmatched.Select(index => contours[index]).ToArray();
+        var reference = source.Concat(cutter.Curves).ToArray();
+        if (!TryRebuildBezierContoursFromBooleanBoundary(reference, pending, out var rebuilt))
+        {
+            // Fit the whole region together so the fallback still checks its
+            // compound topology, then retain any exactly matched cutout.
+            var compact = BrushStrokeBuilder.FitEditableOutline(contours, outlineError, smoothJoins: true);
+            if (compact.Length != contours.Length) return [];
+            foreach (var index in unmatched) result[index] = compact[index];
+            return result;
+        }
+        for (var index = 0; index < unmatched.Count; index++) result[unmatched[index]] = rebuilt[index];
+        return result;
+    }
+
     public bool IsBrushEraserStrokePath(int objectIndex)
     {
         return (uint)objectIndex < ObjectCount
@@ -721,7 +813,9 @@ internal sealed partial class VectorScene
         bool eraseLines,
         bool eraseFills,
         out BrushEraserPlan plan,
-        bool expandStrokeCutter = true)
+        bool expandStrokeCutter = true,
+        Lazy<(PathBezierNode[][] Curves, Path64[] IntactBoundaries)>? cutterCurves = null,
+        float outlineError = 0)
     {
         plan = null!;
         if (ShapeKind[source] == VectorAnimationEngine.ShapeKind.MixingStroke)
@@ -768,13 +862,12 @@ internal sealed partial class VectorScene
 
         if (hasFill)
         {
-            var unchangedBezierContours = !changedFill
-                && TryGetEditableFillBezierContours(source, out var editableBezierContours)
-                    ? editableBezierContours
-                    : Array.Empty<PathBezierNode[]>();
             var regions = changedFill
                 ? fillRegions
                 : ExecuteFillRegions(ToClipperPaths(FillWorldContours(source)), new Paths64());
+            var editableBezierContours = Array.Empty<PathBezierNode[]>();
+            if ((!changedFill && regions.Count == 1) || (cutterCurves is not null && regions.Count > 0))
+                TryGetEditableFillBezierContours(source, out editableBezierContours);
             foreach (var region in regions)
             {
                 var replacementGradientPaint = gradientPaint;
@@ -791,6 +884,9 @@ internal sealed partial class VectorScene
                     };
                 }
 
+                var curves = !changedFill && regions.Count == 1 ? editableBezierContours : [];
+                if (changedFill && cutterCurves is not null)
+                    curves = BuildErasedFillCurves(region.Contours, editableBezierContours, cutterCurves.Value, outlineError);
                 additions.Add(FillMaterialization(
                     DrawingElementKey.None,
                     layer,
@@ -802,9 +898,7 @@ internal sealed partial class VectorScene
                     region.Contours,
                     replacementGradientPaint,
                     fillAutoMergeProtected: FillAutoMergeProtected[source],
-                    bezierContours: regions.Count == 1
-                        ? unchangedBezierContours
-                        : Array.Empty<PathBezierNode[]>()));
+                    bezierContours: curves));
             }
         }
 
@@ -818,6 +912,9 @@ internal sealed partial class VectorScene
                 }
                 else
                 {
+                    var sourceCurves = Array.Empty<PathBezierNode[]>();
+                    if (cutterCurves is not null && strokeRegions.Count > 0)
+                        TryGetEditableFillBezierContours(source, out sourceCurves);
                     foreach (var region in strokeRegions)
                     {
                         // Matching fill and stroke colors marks a path that originated as a line.
@@ -829,7 +926,10 @@ internal sealed partial class VectorScene
                             strokeColor,
                             strokeColor,
                             0,
-                            region.Contours));
+                            region.Contours,
+                            bezierContours: cutterCurves is not null
+                                ? BuildErasedFillCurves(region.Contours, sourceCurves, cutterCurves.Value, outlineError)
+                                : []));
                     }
                 }
             }

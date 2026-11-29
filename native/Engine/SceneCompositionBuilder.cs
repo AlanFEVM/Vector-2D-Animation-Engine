@@ -1964,8 +1964,10 @@ internal static partial class SceneCompositionBuilder
                 preserveSourceGeometry: true);
         }
 
+        PointF[][] contours = [];
         if (shape == ShapeKind.Path
-            && source.TryGetPathWorldContours(sourceObject, out var contours))
+            && (source.TryGetPathBezierWorldContours(sourceObject, out var bezierContours)
+                || source.TryGetPathWorldContours(sourceObject, out contours)))
         {
             for (var contourIndex = 0; contourIndex < contours.Length; contourIndex++)
             {
@@ -1995,7 +1997,7 @@ internal static partial class SceneCompositionBuilder
             {
                 Distortions = distortions
             };
-            if (source.TryGetPathBezierWorldContours(sourceObject, out var bezierContours))
+            if (bezierContours.Length > 0)
             {
                 for (var contourIndex = 0; contourIndex < bezierContours.Length; contourIndex++)
                 {

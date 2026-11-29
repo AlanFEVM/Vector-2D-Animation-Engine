@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 namespace VectorAnimationEngine;
 
 internal sealed partial class MainForm
@@ -42,10 +44,92 @@ internal sealed partial class MainForm
         catch (Exception exception) when (exception is InvalidOperationException or ArgumentException
             or OverflowException or Clipper2Lib.ClipperLibException)
         {
+            if (_tool == ToolMode.Brush && KeepRegularBrushAreaPreview())
+            {
+                AppLog.Warn($"Brush area preview update failed; retaining the last contour: {exception.Message}");
+                return true;
+            }
             ClearShapeGradientBrushPreview();
             AppLog.Warn($"Brush area preview failed; the trajectory preview will be used: {exception.Message}");
             return false;
         }
+    }
+
+    private bool UsesRegularBrushAreaPreview() =>
+        _tool == ToolMode.Brush && ActiveBrushContinuous()
+        && (_freehandBrushSmoothing > 0 || !ActiveBrushShape().IsRadiallySymmetric);
+
+    private double RegularBrushAreaPreviewInterval() =>
+        Math.Max(ShapeGradientPreviewIntervalMilliseconds, PencilPreviewMinimumIntervalMilliseconds(_freehandSamples.Count));
+
+    private bool IsBrushPreviewThrottled()
+    {
+        if (!_freehandDrawing) return false;
+        if (_freehandErasing)
+        {
+            return _brushTrajectoryPreviewSampleCount > 0
+                && Stopwatch.GetElapsedTime(_brushTrajectoryPreviewUpdatedAt).TotalMilliseconds
+                    < RegularBrushAreaPreviewInterval();
+        }
+        return UsesRegularBrushAreaPreview() && IsBrushAreaPreviewBound
+            && Stopwatch.GetElapsedTime(_shapeGradientPreviewUpdatedAt).TotalMilliseconds < RegularBrushAreaPreviewInterval();
+    }
+
+    private (int Count, BrushShape? Shape, int Frequency, bool Continuous) _eraserSweepInput;
+    private (PointF[][] Contours, PathBezierNode[][] Curves) _eraserSweep = ([], []);
+
+    private void UpdateEraserSweep()
+    {
+        var shape = ActiveBrushShape();
+        var input = (Count: _freehandSamples.Count, Shape: shape, Frequency: _drawSettings.BrushFrequency,
+            Continuous: ActiveBrushContinuous());
+        if (input == _eraserSweepInput) return;
+        _eraserSweep = VectorScene.PrepareBrushEraserSweep(ProcessBrushPreviewTrajectory(), _freehandStrokeUnits,
+            shape, input.Frequency, input.Continuous, _freehandBrushSmoothing, _freehandPencilWorldPerPixel);
+        _eraserSweepInput = input;
+    }
+
+    private void UpdateEraserPreview()
+    {
+        if (_brushTrajectoryPreviewSampleCount == _freehandSamples.Count) return;
+        _brushTrajectoryPreviewUpdatedAt = Stopwatch.GetTimestamp();
+        UpdateEraserSweep();
+        if (_eraserSweep.Contours.Length == 0) return;
+        _brushTrajectoryPreviewSampleCount = _freehandSamples.Count;
+        if (_eraserSweep.Curves.Length > 0)
+            _stage.SetPressureInkPreview([_eraserSweep.Curves], _freehandColor);
+        else
+            _stage.SetFreehandPreview(_freehandSamples, _freehandColor, _freehandStrokeUnits,
+                sweptOutline: _eraserSweep.Contours);
+    }
+
+    private bool KeepRegularBrushAreaPreview()
+    {
+        if (!IsBrushAreaPreviewBound) return false;
+        _shapeGradientPreviewUpdatedAt = Stopwatch.GetTimestamp();
+        return true;
+    }
+
+    private int[] BuildRegularBrushAreaPreview(VectorScene scene, BrushShape shape)
+    {
+        var trajectory = ProcessBrushPreviewTrajectory();
+        scene.CreateEmpty(_scene.LayerCount, _scene.FrameCount);
+        if (!ReferenceEquals(_brushSweepPreview?.Shape, shape))
+            _brushSweepPreview = new BrushStrokeBuilder.TrajectoryPreview(shape);
+        return BrushStrokeBuilder.AddStroke(
+            scene,
+            _scene.ActiveLayer,
+            trajectory,
+            _freehandStrokeUnits,
+            _freehandColor,
+            shape,
+            _freehandBrushSmoothing,
+            _freehandPencilWorldPerPixel,
+            _drawSettings.BrushFrequency,
+            continuous: true,
+            trajectoryPrepared: true,
+            preview: _brushSweepPreview,
+            stablePointCount: _brushPreviewStablePointCount);
     }
 
     private int[] CommitPressureBrushPreview()
@@ -57,7 +141,9 @@ internal sealed partial class MainForm
             return _pressureInk.Commit(_scene, _scene.ActiveLayer, _freehandColor);
         }
         if (!TryUpdateBrushAreaPreview(force: true)) return [];
-        return BrushStrokeBuilder.AddPreparedBrushStroke(_scene, _scene.ActiveLayer, _brushAreaPreviewStage);
+        var outlineError = BrushStrokeBuilder.EditableOutlineError(_freehandPencilWorldPerPixel, _freehandStrokeUnits);
+        return BrushStrokeBuilder.AddPreparedBrushStroke(_scene, _scene.ActiveLayer, _brushAreaPreviewStage,
+            outlineError, smoothJoins: _freehandBrushSmoothing > 0);
     }
 
     private BrushStrokeBuilder.PressureInk? _pressureInk;
@@ -79,6 +165,7 @@ internal sealed partial class MainForm
     private readonly List<PointF> _brushPreviewTrajectory = [];
     private int _brushPreviewStableSourceCount;
     private int _brushPreviewStablePointCount;
+    private BrushStrokeBuilder.TrajectoryPreview? _brushSweepPreview;
     private readonly List<PressureBrushPoint> _brushPreviewPressureProfile = [];
     private int _brushPreviewPressureStableCount;
     private int _brushPreviewPressureSmoothing = -1;
@@ -131,20 +218,21 @@ internal sealed partial class MainForm
     {
         _brushPreviewTrajectory.RemoveRange(_brushPreviewStablePointCount,
             _brushPreviewTrajectory.Count - _brushPreviewStablePointCount);
-        while (_freehandSamples.Count - _brushPreviewStableSourceCount > BrushStrokeBuilder.TrajectoryFitSpan)
+        var stableSpanLength = BrushStrokeBuilder.TrajectoryFitSpan + BrushStrokeBuilder.TrajectoryLookAhead(_freehandBrushSmoothing);
+        while (_freehandSamples.Count - _brushPreviewStableSourceCount >= stableSpanLength)
         {
-            Append(BrushStrokeBuilder.TrajectoryFitSpan + 1);
+            AppendSpan(_brushPreviewStableSourceCount);
             _brushPreviewStableSourceCount += BrushStrokeBuilder.TrajectoryFitSpan;
             _brushPreviewStablePointCount = _brushPreviewTrajectory.Count;
         }
-        Append(_freehandSamples.Count - _brushPreviewStableSourceCount);
+        for (var first = _brushPreviewStableSourceCount; first < _freehandSamples.Count; first += BrushStrokeBuilder.TrajectoryFitSpan)
+            AppendSpan(first);
         return _brushPreviewTrajectory.ToArray();
 
-        void Append(int count)
+        void AppendSpan(int first)
         {
-            var span = _freehandSamples.GetRange(_brushPreviewStableSourceCount, count);
-            foreach (var point in BrushStrokeBuilder.ProcessTrajectory(
-                span, _freehandBrushSmoothing, _freehandPencilWorldPerPixel))
+            foreach (var point in BrushStrokeBuilder.FitTrajectorySpan(
+                _freehandSamples, first, _freehandBrushSmoothing, _freehandPencilWorldPerPixel))
             {
                 if (_brushPreviewTrajectory.Count == 0 || _brushPreviewTrajectory[^1] != point)
                     _brushPreviewTrajectory.Add(point);
@@ -154,9 +242,12 @@ internal sealed partial class MainForm
 
     private void ClearBrushPreviewTrajectory()
     {
+        _eraserSweepInput = default;
+        _eraserSweep = ([], []);
         _brushPreviewTrajectory.Clear();
         _brushPreviewStableSourceCount = 0;
         _brushPreviewStablePointCount = 0;
+        _brushSweepPreview = null;
         _brushPreviewPressureProfile.Clear();
         _brushPreviewPressureStableCount = 0;
         _brushPreviewPressureSmoothing = -1;

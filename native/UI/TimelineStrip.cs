@@ -617,6 +617,7 @@ internal sealed partial class TimelineStrip : Control
     }
 
     public ITimelineContext Context => _context;
+    internal AnimationTimeline BoundTimeline => _timeline;
 
     public bool AutoKeyframeEnabled
     {

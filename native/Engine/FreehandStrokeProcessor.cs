@@ -644,7 +644,7 @@ internal static class FreehandStrokeProcessor
         return result;
     }
 
-    private static List<PointF> Simplify(IReadOnlyList<PointF> source, float tolerance)
+    internal static List<PointF> Simplify(IReadOnlyList<PointF> source, float tolerance)
     {
         if (source.Count <= 2) return source.ToList();
 

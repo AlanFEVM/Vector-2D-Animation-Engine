@@ -86,6 +86,22 @@ internal static partial class FlashDocumentImporter
             catch (XmlException exception) { throw new InvalidDataException($"Invalid XFL XML [{relativePath}]: {exception.Message}", exception); }
         }
 
+        internal string ReadLegacyConversionReport()
+        {
+            const string report = "conversion-report.txt";
+            if (!HasEntry(report)) throw new InvalidDataException("The JPEXS output is missing its conversion report.");
+            using var stream = Open(report);
+            using var reader = new StreamReader(stream);
+            const int maximumCharacters = 16 * 1024;
+            var buffer = new char[maximumCharacters + 1];
+            var read = reader.ReadBlock(buffer, 0, buffer.Length);
+            if (read == 0) throw new InvalidDataException("The JPEXS conversion report is empty.");
+            return read <= maximumCharacters
+                ? new string(buffer, 0, read)
+                : new string(buffer, 0, maximumCharacters) + "\r\n"
+                    + UiLocalization.T("The conversion report has been truncated.");
+        }
+
         internal byte[] ReadBytes(string relativePath, long maximumBytes)
         {
             relativePath = SafeRelativePath(relativePath);
@@ -145,7 +161,8 @@ internal static partial class FlashDocumentImporter
             }
             bytes.Position = 0;
             using var reader = XmlReader.Create(bytes, settings);
-            var root = XElement.Load(reader);
+            // An all-whitespace <characters> node can be an authored text run.
+            var root = XElement.Load(reader, LoadOptions.PreserveWhitespace);
             if (root.Name.NamespaceName is not ("" or "http://ns.adobe.com/xfl/2008/"))
                 throw new InvalidDataException($"Unknown XFL namespace in {relativePath}.");
             if (root.Descendants().Any(node => node.Name.Namespace != root.Name.Namespace))

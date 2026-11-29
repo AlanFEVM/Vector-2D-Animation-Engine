@@ -29,7 +29,10 @@ internal static partial class BrushStrokeBuilder
         int smoothing,
         float worldPerPixel,
         int frequency = 8,
-        bool continuous = true)
+        bool continuous = true,
+        bool trajectoryPrepared = false,
+        TrajectoryPreview? preview = null,
+        int stablePointCount = 0)
     {
         Validate(scene, samples, diameter, shape);
         var profile = new List<PressureBrushPoint>(samples.Count);
@@ -39,7 +42,9 @@ internal static partial class BrushStrokeBuilder
             if (profile.Count == 0 || profile[^1].Point != point)
                 profile.Add(new PressureBrushPoint(point, Math.Max(VectorUnits.MinimumStrokeUnits, diameter)));
         }
-        return AddProfile(scene, layer, profile, color, shape, smoothing, worldPerPixel, frequency, continuous);
+        return AddProfile(scene, layer, profile, color, shape, smoothing, worldPerPixel, frequency, continuous,
+            trajectoryPrepared, roundSweepCorners: continuous && (shape.IsRadiallySymmetric || shape.IsTraditionalBrush
+                && shape.TraditionalTipKind == TraditionalBrushTipKind.Round), preview, stablePointCount);
     }
 
     public static int[] AddPressureStroke(
@@ -80,9 +85,8 @@ internal static partial class BrushStrokeBuilder
         return AddPressureProfile(scene, layer, profile, color, shape, smoothing, worldPerPixel, frequency, continuous);
     }
 
-    // Commit the exact editable contours already shown by the stroke preview. Copy local
-    // curves and their hit-test contours together, without resampling or fitting them again.
-    internal static int[] AddPreparedBrushStroke(VectorScene scene, int layer, VectorScene prepared)
+    internal static int[] AddPreparedBrushStroke(VectorScene scene, int layer, VectorScene prepared,
+        float outlineError = 0, bool smoothJoins = false)
     {
         ArgumentNullException.ThrowIfNull(scene);
         ArgumentNullException.ThrowIfNull(prepared);
@@ -101,11 +105,29 @@ internal static partial class BrushStrokeBuilder
             {
                 if (!prepared.TryGetPathLocalContours(source, out var sampled))
                     throw new InvalidOperationException("The brush preview has no stored contour.");
+                var color = Color.FromArgb(prepared.Argb[source]);
+                var hasCurves = prepared.TryGetPathBezierLocalContours(source, out var curves);
+                if (outlineError > 0 && prepared.TryGetPathWorldContours(source, out var worldContours))
+                {
+                    var compact = FitEditableOutline(worldContours, outlineError, smoothJoins);
+                    var nodeCount = compact.Sum(contour => contour.Length);
+                    var sourceNodeCount = (hasCurves ? curves.Select(contour => contour.Length)
+                        : sampled.Select(contour => contour.Length)).Sum();
+                    if (compact.Length == sampled.Length && nodeCount < sourceNodeCount)
+                    {
+                        var index = scene.AppendPathBezierObjectContours(layer, compact, 0, color, Color.Transparent,
+                            (uint)Math.Max(3, nodeCount));
+                        if (index >= 0)
+                        {
+                            added.Add(index);
+                            continue;
+                        }
+                    }
+                }
                 var points = sampled.Select(contour => contour.ToArray()).ToArray();
                 var center = new PointF(prepared.X[source], prepared.Y[source]);
                 var size = new SizeF(prepared.Width[source], prepared.Height[source]);
-                var color = Color.FromArgb(prepared.Argb[source]);
-                var objectIndex = prepared.TryGetPathBezierLocalContours(source, out var curves)
+                var objectIndex = hasCurves
                     ? scene.AppendPathBezierObjectLocalContours(layer, center, size, prepared.Angle[source],
                         points, curves.Select(contour => contour.ToArray()).ToArray(),
                         0, color, Color.Transparent, prepared.AtomCount[source])
@@ -154,38 +176,22 @@ internal static partial class BrushStrokeBuilder
         ArgumentNullException.ThrowIfNull(samples);
         smoothing = Math.Clamp(smoothing, 0, FreehandStrokeProcessor.MaximumBrushSmoothing);
         worldPerPixel = NormalizeWorldPerPixel(worldPerPixel);
-        var amount = smoothing / 100f * FreehandStrokeProcessor.BrushSmoothingScale;
-        var error = 1f + worldPerPixel * (0.01f + amount * amount * 0.8f);
         var raw = new List<PointF>(samples.Count);
         foreach (var sample in samples)
         {
             ValidatePoint(sample);
-            var point = VectorUnits.Quantize(sample);
+            var point = smoothing == 0 ? VectorUnits.Quantize(sample) : sample;
             if (raw.Count == 0 || raw[^1] != point) raw.Add(point);
         }
         if (raw.Count < 2) return raw.ToArray();
 
-        var spanCount = (raw.Count - 2) / FitSpanLimit + 1;
+        var spanCount = (raw.Count - 1) / TrajectoryFitSpan + 1;
         var sampledSpans = new PointF[spanCount][];
         ParallelBatch.For(spanCount, 1, (_, firstSpan, lastSpan) =>
         {
             for (var spanIndex = firstSpan; spanIndex < lastSpan; spanIndex++)
             {
-                var first = spanIndex * FitSpanLimit;
-                var span = raw.GetRange(first, Math.Min(FitSpanLimit + 1, raw.Count - first)).ToArray();
-                // Use a real neighbourhood filter before fitting. Repeated adjacent-point blends
-                // leave low-frequency hand wobble in the curve even with a larger fit tolerance.
-                if (smoothing > 0)
-                    span = FreehandStrokeProcessor.SmoothPressureProfile(
-                        span.Select(point => new PressureBrushPoint(point, 1)).ToArray(), smoothing)
-                        .Select(sample => sample.Point).ToArray();
-                var processed = smoothing == 0 ? span
-                    : FreehandStrokeProcessor.Process(span, smoothing, Math.Max(0.25f, error * 0.1f));
-                if (processed.Length < 2) processed = span;
-                var nodes = FitOpen(processed, error);
-                var sampled = TrySample(nodes, false, Math.Max(0.25f, error * 0.125f), out var adaptive)
-                    ? adaptive : span;
-                sampledSpans[spanIndex] = sampled.Length < 2 ? span : sampled;
+                sampledSpans[spanIndex] = FitTrajectorySpan(raw, spanIndex * TrajectoryFitSpan, smoothing, worldPerPixel);
             }
         }, maxWorkers: raw.Count >= 512 ? ParallelBatch.MaximumWorkerCount : 1);
         var trajectory = new List<PointF>();
@@ -228,7 +234,8 @@ internal static partial class BrushStrokeBuilder
     private static int[] AddProfile(
         VectorScene scene, int layer, IReadOnlyList<PressureBrushPoint> source,
         Color color, BrushShape shape, int smoothing, float worldPerPixel, int frequency, bool continuous,
-        bool trajectoryPrepared = false)
+        bool trajectoryPrepared = false, bool roundSweepCorners = false,
+        TrajectoryPreview? preview = null, int stablePointCount = 0)
     {
         if (source.Count == 0 || color.A == 0) return [];
         smoothing = Math.Clamp(smoothing, 0, FreehandStrokeProcessor.MaximumBrushSmoothing);
@@ -236,14 +243,14 @@ internal static partial class BrushStrokeBuilder
         var minimumDiameter = source.Min(sample => sample.Diameter);
         var amount = smoothing / 100f * FreehandStrokeProcessor.BrushSmoothingScale;
         var outlineError = 1.5f + Math.Min(worldPerPixel * (0.01f + amount * amount * 0.25f), minimumDiameter * 0.04f);
+        var cornerTrim = roundSweepCorners ? RoundBrushCornerTrim(worldPerPixel, minimumDiameter, amount) : 0;
         PressureBrushPoint[] profile;
         if (trajectoryPrepared) profile = source.ToArray();
         else
         {
             var trajectory = ProcessTrajectory(source.Select(sample => sample.Point).ToArray(), smoothing, worldPerPixel);
-            profile = trajectory.Length == 1
-                ? [new PressureBrushPoint(trajectory[0], source.Max(sample => sample.Diameter))]
-                : MapPressure(source, trajectory);
+            // The regular Brush has constant width along its fitted trajectory.
+            profile = trajectory.Select(point => new PressureBrushPoint(point, source[0].Diameter)).ToArray();
         }
         IEnumerable<PressureBrushPoint> sweepProfile = continuous
             ? profile : CreateStamps(profile, frequency, shape.StampSpacingScale);
@@ -266,9 +273,12 @@ internal static partial class BrushStrokeBuilder
                 var softLayer = shape.Layers[layerIndex];
                 var alpha = Math.Clamp((int)Math.Round(color.A * softLayer.Opacity), 1, 255);
                 var layerColor = Color.FromArgb(alpha, color.R, color.G, color.B);
-                foreach (var polygons in BuildSweep(profile, sweepProfile, tip, shape.IsRadiallySymmetric, continuous))
+                var sweeps = preview is null
+                    ? BuildSweep(profile, sweepProfile, tip, shape.IsRadiallySymmetric, continuous)
+                    : preview.BuildSweep(profile, stablePointCount, layerIndex, tip);
+                foreach (var polygons in sweeps)
                 {
-                    var contours = FitContours(polygons, outlineError, smoothing > 0);
+                    var contours = FitContours(polygons, outlineError, smoothing > 0, cornerTrim, compact: true);
                     if (contours.Length > 0) regionsForLayer.Add(new Region(contours, polygons, layerColor));
                 }
             }
@@ -333,49 +343,14 @@ internal static partial class BrushStrokeBuilder
         return Sweep(sweepProfile, tip, continuous);
     }
 
-    private static PressureBrushPoint[] MapPressure(
-        IReadOnlyList<PressureBrushPoint> source, IReadOnlyList<PointF> trajectory)
+    internal static PointF[][] CreateContinuousBrushSweep(IReadOnlyList<PointF> trajectory, float diameter, BrushShape shape)
     {
-        var sourceDistances = new double[source.Count];
-        for (var index = 1; index < source.Count; index++)
-            sourceDistances[index] = sourceDistances[index - 1] + Distance(source[index - 1].Point, source[index].Point);
-        var distances = new double[trajectory.Count];
-        for (var index = 1; index < trajectory.Count; index++)
-            distances[index] = distances[index - 1] + Distance(trajectory[index - 1], trajectory[index]);
-        if (distances[^1] < 0.001 || sourceDistances[^1] < 0.001)
-            return [new PressureBrushPoint(trajectory[0], source.Max(sample => sample.Diameter))];
-
-        var result = new List<PressureBrushPoint>(trajectory.Count + source.Count);
-        var sourceIndex = 0;
-        var knotIndex = 1;
-        var scale = distances[^1] / sourceDistances[^1];
-        for (var index = 0; index < trajectory.Count; index++)
-        {
-            if (index > 0)
-            {
-                while (knotIndex < source.Count - 1 && sourceDistances[knotIndex] * scale < distances[index])
-                {
-                    var target = sourceDistances[knotIndex] * scale;
-                    if (target > distances[index - 1]
-                        && (source[knotIndex].Diameter != source[knotIndex - 1].Diameter
-                            || source[knotIndex].Diameter != source[knotIndex + 1].Diameter))
-                    {
-                        var fraction = (float)((target - distances[index - 1]) / (distances[index] - distances[index - 1]));
-                        result.Add(new PressureBrushPoint(
-                            Lerp(trajectory[index - 1], trajectory[index], fraction), source[knotIndex].Diameter));
-                    }
-                    knotIndex++;
-                }
-            }
-            var sourceDistance = distances[index] / scale;
-            while (sourceIndex < source.Count - 2 && sourceDistances[sourceIndex + 1] < sourceDistance) sourceIndex++;
-            var next = Math.Min(sourceIndex + 1, source.Count - 1);
-            var length = sourceDistances[next] - sourceDistances[sourceIndex];
-            var amount = length < 0.001 ? 1f : (float)Math.Clamp((sourceDistance - sourceDistances[sourceIndex]) / length, 0, 1);
-            result.Add(new PressureBrushPoint(trajectory[index],
-                source[sourceIndex].Diameter + (source[next].Diameter - source[sourceIndex].Diameter) * amount));
-        }
-        return result.ToArray();
+        if (trajectory.Count == 0) return [];
+        var profile = trajectory.Select(point => new PressureBrushPoint(point, diameter)).ToArray();
+        var tip = shape.NormalizedContour(0.10f);
+        if (tip.Length < 3) return [];
+        return SweepPressureSamples(profile, tip, shape)
+            .Select(path => path.Select(point => new PointF(point.X, point.Y)).ToArray()).ToArray();
     }
 
     private static IEnumerable<PressureBrushPoint> CreateStamps(
@@ -619,52 +594,119 @@ internal static partial class BrushStrokeBuilder
     private static double Cross(PointF first, PointF second, PointF third) =>
         ((double)second.X - first.X) * (third.Y - first.Y) - ((double)second.Y - first.Y) * (third.X - first.X);
 
-    private static PathBezierNode[][] FitContours(Paths64 polygons, float error, bool smoothJoins)
+    internal static PathBezierNode[][] FitEditableOutline(PointF[][] contours, float error, bool smoothJoins) =>
+        FitContours(new Paths64(contours.Select(ToPath)), error, smoothJoins, compact: true);
+
+    internal static PathBezierNode[][] FitEraserOutline(PointF[][] contours, BrushShape shape, float diameter,
+        int smoothing, float worldPerPixel)
+    {
+        if (smoothing <= 0 || contours.Length == 0) return [];
+        worldPerPixel = NormalizeWorldPerPixel(worldPerPixel);
+        var amount = Math.Clamp(smoothing, 0, FreehandStrokeProcessor.MaximumBrushSmoothing) / 100f
+            * FreehandStrokeProcessor.BrushSmoothingScale;
+        var roundTip = shape.IsRadiallySymmetric || shape.IsTraditionalBrush
+            && shape.TraditionalTipKind == TraditionalBrushTipKind.Round;
+        var error = EditableOutlineError(worldPerPixel, diameter);
+        var cornerTrim = roundTip ? RoundBrushCornerTrim(worldPerPixel, diameter, amount) : 0;
+        var curves = FitContours(new Paths64(contours.Select(ToPath)), error, smoothJoins: true, cornerTrim, compact: true);
+        // Sub-unit tips can collapse on the editable grid. Keep their original
+        // sweep when there is no valid Bézier representation for every contour.
+        return curves.Length == contours.Length && curves.Any(contour =>
+            contour.Any(node => node.Anchor != node.IncomingControl || node.Anchor != node.OutgoingControl))
+            ? curves : [];
+    }
+
+    private static float RoundBrushCornerTrim(float worldPerPixel, float diameter, float smoothingAmount) =>
+        smoothingAmount * Math.Min(worldPerPixel * 0.8f, diameter * 0.06f);
+
+    internal static float EditableOutlineError(float worldPerPixel, float diameter) =>
+        Math.Max(1.5f, Math.Min(NormalizeWorldPerPixel(worldPerPixel) * 0.25f, diameter * 0.04f));
+
+    private static PathBezierNode[][] FitContours(Paths64 polygons, float error, bool smoothJoins, float cornerTrim = 0,
+        bool compact = false)
     {
         var source = polygons.Select(path => Clean(path.Select(point => new PointF(point.X, point.Y))))
             .Where(contour => contour.Length >= 3).ToArray();
         if (source.Length == 0) return [];
         if (source.Length > 256) return LinearFallback();
-        var fitted = source.Select(contour => FitClosed(contour, error, smoothJoins)).ToArray();
-        try
+        var fitted = source.Select(contour => FitClosed(contour, error, smoothJoins, compact)).ToArray();
+        Paths64? normalizedSource = null;
+        if (cornerTrim >= 2 && TryPolishOutline(fitted, out var polished)) return polished;
+        if (HasSameTopology(fitted)) return fitted;
+
+        if (compact)
         {
-            var sampledPoints = fitted.Select(SampleClosed).ToArray();
-            var sampled = sampledPoints.Select(ToPath).ToArray();
-            if (sampled.Any(path => path.Count < 3 || Math.Abs(Clipper.Area(path)) < 0.5)) return LinearFallback();
-            var operands = new[] { polygons, new Paths64(sampled) };
-            var normalized = new Paths64[2];
-            ParallelBatch.For(2, 1, (_, first, last) =>
+            var tighterFit = source.Select(contour => FitClosed(contour, error * 0.5f, smoothJoins, compact: false)).ToArray();
+            if (HasSameTopology(tighterFit)) return tighterFit;
+        }
+
+        var linear = LinearFallback();
+        return cornerTrim >= 2 && TryPolishOutline(linear, out polished) ? polished : linear;
+
+        bool TryPolishOutline(PathBezierNode[][] contours, out PathBezierNode[][] result)
+        {
+            // Keep the micro-detail pass inside a fraction of the fitting budget.
+            var detailTolerance = Math.Min(error * 0.5f, cornerTrim * 0.4f);
+            var stabilized = contours.Select(contour => CoalesceShortOutlineSegments(contour, detailTolerance)).ToArray();
+            result = stabilized.Select(contour => RoundSweepJoins(contour, cornerTrim)).ToArray();
+            if (!result.SequenceEqual(contours) && HasSameTopology(result)) return true;
+            if (stabilized.SequenceEqual(contours) || stabilized.SequenceEqual(result)) return false;
+            if (HasSameTopology(stabilized))
             {
-                for (var index = first; index < last; index++)
-                    normalized[index] = Union(operands[index], FillRule.EvenOdd);
-            }, maxWorkers: source.Sum(contour => contour.Length) >= 2048 ? Math.Min(2, ParallelBatch.MaximumWorkerCount) : 1);
-            var normalizedSource = normalized[0];
-            var normalizedFit = normalized[1];
+                result = stabilized;
+                return true;
+            }
+            result = contours.Select(contour => RoundSweepJoins(contour, cornerTrim)).ToArray();
+            return !result.SequenceEqual(contours) && HasSameTopology(result);
+        }
+
+        bool HasSameTopology(PathBezierNode[][] candidate)
+        {
+            var sampledPoints = candidate.Select(SampleClosed).ToArray();
+            var sampled = sampledPoints.Select(ToPath).ToArray();
+            if (sampled.Any(path => path.Count < 3 || Math.Abs(Clipper.Area(path)) < 0.5)) return false;
+            Paths64 normalizedFit;
+            try
+            {
+                if (normalizedSource is null)
+                {
+                    var operands = new[] { polygons, new Paths64(sampled) };
+                    var normalized = new Paths64[2];
+                    ParallelBatch.For(2, 1, (_, first, last) =>
+                    {
+                        for (var index = first; index < last; index++)
+                            normalized[index] = Union(operands[index], FillRule.EvenOdd);
+                    }, maxWorkers: source.Sum(contour => contour.Length) >= 2048
+                        ? Math.Min(2, ParallelBatch.MaximumWorkerCount) : 1);
+                    normalizedSource = normalized[0];
+                    normalizedFit = normalized[1];
+                }
+                else normalizedFit = Union(new Paths64(sampled), FillRule.EvenOdd);
+            }
+            catch (Exception exception) when (exception is ClipperLibException or OverflowException)
+            {
+                return false;
+            }
             if (normalizedSource.Count != normalizedFit.Count
                 || normalizedSource.Count(path => Clipper.Area(path) < 0) != normalizedFit.Count(path => Clipper.Area(path) < 0))
-                return LinearFallback();
+                return false;
             for (var inner = 0; inner < source.Length; inner++)
             {
-                if (Math.Sign(Clipper.Area(ToPath(source[inner]))) != Math.Sign(Clipper.Area(sampled[inner]))) return LinearFallback();
+                if (Math.Sign(Clipper.Area(ToPath(source[inner]))) != Math.Sign(Clipper.Area(sampled[inner]))) return false;
                 for (var outer = 0; outer < source.Length; outer++)
                 {
                     if (inner == outer) continue;
-                    if (Inside(source[inner][0], source[outer]) != Inside(fitted[inner][0].Anchor, sampledPoints[outer]))
-                        return LinearFallback();
+                    if (Inside(source[inner][0], source[outer]) != Inside(candidate[inner][0].Anchor, sampledPoints[outer]))
+                        return false;
                 }
             }
-            return fitted;
-
-        }
-        catch (Exception exception) when (exception is ClipperLibException or OverflowException)
-        {
-            return LinearFallback();
+            return true;
         }
 
         PathBezierNode[][] LinearFallback() => source.Select(LinearClosed).ToArray();
     }
 
-    private static PathBezierNode[] FitClosed(PointF[] contour, float error, bool smoothJoins)
+    private static PathBezierNode[] FitClosed(PointF[] contour, float error, bool smoothJoins, bool compact)
     {
         var cuts = new SortedSet<int> { 0 };
         var corners = new HashSet<PointF>();
@@ -722,7 +764,15 @@ internal static partial class BrushStrokeBuilder
         {
             for (var spanIndex = Interlocked.Increment(ref nextSpan); spanIndex < spans.Count;
                 spanIndex = Interlocked.Increment(ref nextSpan))
-                fittedSpans[spanIndex] = FitOpen(spans[spanIndex], error);
+            {
+                var span = spans[spanIndex];
+                var reduced = compact && span.Length > 8
+                    ? FreehandStrokeProcessor.Simplify(span, error * 0.25f)
+                    : null;
+                fittedSpans[spanIndex] = reduced is not null && reduced.Count < span.Length
+                    ? FitOpen(reduced.ToArray(), error * 0.75f)
+                    : FitOpen(span, error);
+            }
         });
         var result = new List<PathBezierNode>();
         foreach (var fittedSpan in fittedSpans) Join(result, fittedSpan);

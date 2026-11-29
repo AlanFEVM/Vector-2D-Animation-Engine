@@ -875,26 +875,36 @@ internal static partial class Benchmark
         ShortcutProfiles.TryCreateGesture(Keys.Control | Keys.Alt | Keys.F12, out var gesture);
         AssertTimeline(ShortcutProfiles.TrySetBinding(profile, ShortcutCommandIds.InsertFrame, [gesture], false,
             out profile, out _, out _), "Could not configure custom Insert Frame shortcut.");
-        RequireField(typeof(MainForm), "_applicationSettings").SetValue(form, new ApplicationSettings
+        var settingsField = RequireField(typeof(MainForm), "_applicationSettings");
+        var originalSettings = (ApplicationSettings)settingsField.GetValue(form)!;
+        try
         {
-            ActiveShortcutProfileId = profile.Id, CustomShortcutProfiles = [profile]
-        });
-        var shortcut = RequireMethod(typeof(MainForm), "ProcessCmdKey", [typeof(Message).MakeByRefType(), typeof(Keys)]);
-        var timeline = (TimelineStrip)RequireField(typeof(MainForm), "_timeline").GetValue(form)!;
-        var frameCount = timeline.Context.FrameCount;
-        shortcut.Invoke(form, [new Message(), Keys.F5]);
-        AssertTimeline(timeline.Context.FrameCount == frameCount, "Original Insert Frame shortcut remained active.");
-        AssertTimeline(shortcut.Invoke(form, [new Message(), Keys.Control | Keys.Alt | Keys.F12]) is true
-            && timeline.Context.FrameCount > frameCount, "Custom Insert Frame shortcut did not reach the timeline command.");
-        var editedFrameCount = timeline.Context.FrameCount;
-        RequireField(typeof(MainForm), "_freehandDrawing").SetValue(form, true);
-        shortcut.Invoke(form, [new Message(), Keys.Control | Keys.Alt | Keys.F12]);
-        RequireField(typeof(MainForm), "_freehandDrawing").SetValue(form, false);
-        AssertTimeline(timeline.Context.FrameCount == editedFrameCount, "Custom shortcut bypassed active-pointer protection.");
-        RequireMethod(typeof(MainForm), "RefreshShortcutMenuDisplay").Invoke(form, null);
-        var insertMenu = (ToolStripMenuItem)RequireField(typeof(TimelineStrip), "_insertFramesMenuItem").GetValue(timeline)!;
-        AssertTimeline(insertMenu.ShortcutKeys == Keys.None && insertMenu.ShortcutKeyDisplayString?.Contains("F12") == true,
-            "Timeline menu kept a fixed shortcut or stale display.");
+            settingsField.SetValue(form, originalSettings with
+            {
+                ActiveShortcutProfileId = profile.Id, CustomShortcutProfiles = [profile]
+            });
+            var shortcut = RequireMethod(typeof(MainForm), "ProcessCmdKey", [typeof(Message).MakeByRefType(), typeof(Keys)]);
+            var timeline = (TimelineStrip)RequireField(typeof(MainForm), "_timeline").GetValue(form)!;
+            var frameCount = timeline.Context.FrameCount;
+            shortcut.Invoke(form, [new Message(), Keys.F5]);
+            AssertTimeline(timeline.Context.FrameCount == frameCount, "Original Insert Frame shortcut remained active.");
+            AssertTimeline(shortcut.Invoke(form, [new Message(), Keys.Control | Keys.Alt | Keys.F12]) is true
+                && timeline.Context.FrameCount > frameCount, "Custom Insert Frame shortcut did not reach the timeline command.");
+            var editedFrameCount = timeline.Context.FrameCount;
+            RequireField(typeof(MainForm), "_freehandDrawing").SetValue(form, true);
+            shortcut.Invoke(form, [new Message(), Keys.Control | Keys.Alt | Keys.F12]);
+            RequireField(typeof(MainForm), "_freehandDrawing").SetValue(form, false);
+            AssertTimeline(timeline.Context.FrameCount == editedFrameCount, "Custom shortcut bypassed active-pointer protection.");
+            RequireMethod(typeof(MainForm), "RefreshShortcutMenuDisplay").Invoke(form, null);
+            var insertMenu = (ToolStripMenuItem)RequireField(typeof(TimelineStrip), "_insertFramesMenuItem").GetValue(timeline)!;
+            AssertTimeline(insertMenu.ShortcutKeys == Keys.None && insertMenu.ShortcutKeyDisplayString?.Contains("F12") == true,
+                "Timeline menu kept a fixed shortcut or stale display.");
+        }
+        finally
+        {
+            // Disposing MainForm can persist timeline preferences along with the active profile.
+            settingsField.SetValue(form, originalSettings);
+        }
         Console.WriteLine("configured_workbench_shortcut_routing=ok,pointer_guard=ok,menu_display=ok");
     }
 

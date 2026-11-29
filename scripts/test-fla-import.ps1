@@ -25,13 +25,16 @@ if ($Probe) {
     $result = $null
     $phase = 'import'
     try {
-        $result = $importer.GetMethod('Load', $flags).Invoke($null, @([string]$Source, $true))
+        $loadFlash = $importer.GetMethod('Load', $flags, $null, [type[]]@([string], [bool]), $null)
+        $result = $loadFlash.Invoke($null, @([string]$Source, $true))
         $phase = 'save'
         $store = $assembly.GetType('VectorAnimationEngine.ProjectVaultStore', $true)
         $manifest = Join-Path $OutputDirectory 'Project\Imported.v2dProject'
-        $manifest = $store.GetMethod('Save', $flags).Invoke($null, @($result.Project, [string]$manifest))
+        $saveProject = $store.GetMethod('Save', $flags, $null, [type[]]@($result.Project.GetType(), [string]), $null)
+        $manifest = $saveProject.Invoke($null, @($result.Project, [string]$manifest))
         $phase = 'reopen'
-        $reopened = $store.GetMethod('Load', $flags).Invoke($null, @([string]$manifest))
+        $loadProject = $store.GetMethod('Load', $flags, $null, [type[]]@([string]), $null)
+        $reopened = $loadProject.Invoke($null, @([string]$manifest))
         $phase = 'compare'
         foreach ($collection in @('DrawingObjects', 'Scenes')) {
             $before = @($result.Project.$collection | ForEach-Object Id | Sort-Object)

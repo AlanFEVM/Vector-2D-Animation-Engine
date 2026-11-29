@@ -128,6 +128,10 @@ The timeline group bar keeps the create-group plus beside group settings on the 
 
 The gutter is expanded by default and uses the compact “Parent links” header with a full hover description. Nodes align with layer rows, elbow arrows point to parent layers, and the active row and its ancestor chain are highlighted without highlighting sibling links.
 
+大型场景中，父子关系栏绘制和检查拖拽目标时直接读取当前绑定的时间轴，避免逐行同步整条场景时间轴。
+
+In large scenes, the Parent links gutter reads the bound timeline when drawing links and checking drag targets, avoiding full timeline synchronization for each row.
+
 时间轴提供默认展开的独立父子关系栏，使用两层相连的图标切换显示。从子图层节点拖到父图层节点建立关系；右键节点可解除关系或定位父层。关系线与文件夹缩进分开，不改变图层绘制顺序、文件夹归属、曝光或补间。普通内容层可以建立多级关系；新增或更换父级只允许同一时间轴分组（TabGroup）内操作，在“全部”视图中也不能跨组绑定；不允许自绑定、循环或跨时间轴引用。已有关系不会因本限制自动删除，仍可解除。折叠或筛选隐藏了父层时，关系仍保留并显示提示。
 
 Adding or changing a parent is allowed only between layers in the same timeline tab group, including in All view. Existing links are preserved and can still be detached.
@@ -597,17 +601,25 @@ Pressure Brush has independent session settings in the order shown above. Size s
 - Select 或 Free Transform 只选择实际命中的连通岛；`Shift` 可追加。移动、变形、删除或局部框选时会拆出所选岛，未选岛保持不变，操作仍可一次撤销。
 - Eraser 在启用 `Fill` 擦除时直接裁切区域网格，并把不再连接的剩余部分拆成独立区域。旧工程中的轨迹式 Mixing Brush 数据仍可读取和渲染。
 
-普通 Brush 使用笔尖面板的 `Smooth`（0–100%，默认 70%），适用于软圆、传统和导入笔尖。Pressure Brush 使用独立的“曲线平滑”（默认 100%）和圆形／椭圆形笔尖。百分比范围保持不变，内部平滑尺度扩大为原来的 3 倍：轨迹和轮廓允许更大的曲线拟合误差，压感笔刷同时扩大轨迹和宽度的局部平滑范围。较高数值在误差范围内减少可编辑贝塞尔段，而不只是防抖；0 保留更多手绘细节。连续模式沿拟合轨迹扫掠笔尖，圆形、椭圆形和形状笔尖不再依靠稀疏独立印章拼接；方形笔尖自身的真实角点仍保留。
+普通 Brush 使用笔尖面板的 `Smooth`（0–100%，默认 70%），适用于软圆、传统和导入笔尖。Pressure Brush 使用独立的“曲线平滑”（默认 100%）和圆形／椭圆形笔尖。普通笔刷的数值越高，防抖的距离范围和可圆滑的转弯范围越大。压感笔刷的数值同时控制轨迹与宽度的平滑。连续模式沿拟合轨迹扫掠笔尖。
 
-Brush uses the tip panel's `Smooth` control (0–100%, default 70%) for soft round, traditional, and imported tips. Pressure Brush has independent curve smoothing (default 100%) and a round/elliptical tip. The percentage range stays the same while the internal smoothing scale is tripled, allowing larger trajectory and outline fitting tolerances and widening the pressure brush's local position and width smoothing window. Higher values fit fewer editable Bezier segments within a bounded error rather than only stabilizing the pointer; zero retains more gesture detail. Continuous mode sweeps the tip along a fitted trajectory instead of joining sparse stamps. Real corners of a square tip remain intentional.
+Brush uses the tip panel's `Smooth` control (0–100%, default 70%) for soft round, traditional, and imported tips. Higher values widen the distance over which Brush stabilizes the path and rounds turns. Pressure Brush has independent curve smoothing (default 100%) for both position and width, with a round or elliptical tip. Continuous mode sweeps the tip along the fitted trajectory.
 
-普通笔刷在贝塞尔拟合前也使用有界邻域平滑，减少相邻点混合难以消除的连续抖动。平滑开启时，闭合轮廓会在拟合误差允许范围内对齐接头两侧的控制柄方向，减少分段连接的小折角；真实角点、笔触端点及孔洞/岛屿检查仍保留。0% 不启用新增的邻域平滑和接头调整。
+普通 Brush 直接记录鼠标事件的位置。开启 `Smooth` 后，按屏幕距离对轨迹两侧等长的邻域做防抖，并用相切的曲线连接转弯。事件密集的区段也按实际长度参与拟合。长笔触的预览复用已稳定的轨迹和笔尖扫掠区域。连续圆形、椭圆形和软圆笔尖在预览和落笔时都会检查轮廓接头，用局部相切的贝塞尔曲线修圆尖角。修圆范围受屏幕距离和笔尖直径限制，并检查孔洞和独立区域。起止点和方形笔尖自身的角保留。`Smooth` 为 0% 时保留轨迹中的急转细节。
 
-The ordinary brush also applies bounded neighborhood smoothing before Bezier fitting to reduce broader hand wobble. With smoothing enabled, closed contours align the handle directions at joins within the fitting error allowance to reduce small tangent kinks. Real corners, stroke endpoints, and hole/island checks remain intact. At 0%, the additional neighborhood filter and join adjustment are disabled.
+The ordinary Brush records the position of each accepted mouse event. With `Smooth` enabled, it stabilizes the path over equal screen distances on both sides of each sample and fits tangent curves around turns. Each portion contributes according to its length even when mouse events arrive closer together. Long previews reuse the settled trajectory and swept coverage. For continuous round, elliptical, and soft round tips, the live preview and committed stroke use local tangent Bézier curves to soften sharp outline joins. Screen distance and tip diameter limit the rounding, and the result is checked for holes and separate regions. Stroke endpoints and square tip corners are preserved. At 0%, sharp turns in the mouse path are retained.
+
+连续圆笔刷的轮廓拟合会尝试合并密集的短贝塞尔段，以减轻放大后可见的微小凸起和凹陷。合并后的曲线延续两端方向，并检查边缘偏差、孔洞和独立区域。
+
+Fitting a continuous round brush outline can join clusters of short Bézier segments to reduce small bumps and dents visible at high zoom. The replacement follows the original endpoint directions and is checked for edge deviation, holes, and separate regions.
 
 预览保留完整轨迹和压力，不按整笔长度重新抽取固定数量的点；预览更新受节流保护。Direct2D 与 GDI 复用既有预览、Path/贝塞尔填色与软边透明层接口；最终笔触仍为可编辑的闭合 Path，不引入新的绘制后端。关闭 `Continuous` 时保留独立盖章效果，由 `Freq` 控制间距。
 
 Previews retain the complete trajectory and pressure without selecting a fixed sample count over the growing stroke; updates are throttled. Both renderers reuse the existing preview and editable Path/Bezier fill interfaces, including soft-layer opacity. Turning `Continuous` off keeps separate stamps with spacing controlled by `Freq`.
+
+普通 Brush 的连续轮廓预览会保留上一帧完整笔迹，直到新轮廓可显示。暂停移动鼠标时，被节流延后的采样也会补画。
+
+The ordinary Brush keeps its current continuous outline visible until the replacement is ready. Samples deferred by throttling are drawn even if the mouse stops moving.
 
 压感笔刷持续绘画时，轨迹和宽度按相邻采样局部平滑，不再按不断变化的整笔总长度重新分配压力；已经稳定的笔迹不会随新采样来回摆动。平滑只重算笔尖附近的有界影响范围：100% 时最多 24 个采样（原来最多 8 个），并保留当前笔尖端点。启用锥度时，首尾渐细另按笔尖尺寸和锥度比例计算，尾部未稳定范围还包含该渐细距离。较高平滑值会让可调整的笔尖尾段更长。形状笔尖的未稳定尾段会替换旧预览，而不是叠加旧宽度；松笔使用相同的压力和平滑流程，不改写既有图形或底层绘制后端。
 
@@ -625,7 +637,13 @@ Solid Pressure Brush ink uses an incremental preview with retained completed pie
 
 On release, pending input is completed and editable boundaries are extracted from the displayed curves while preserving color. Unchanged input reuses its live preview. Object drawing, gradients, merging with existing paint and single-step undo retain their existing workflows.
 
-Brush 和 Pressure Brush 仍保存为闭合 Path 填色。普通同色笔刷填色相交或边界距离小于 `10 vu` 时可能自动合并；未接触的岛屿之间不会自动补成填色。
+Brush 和 Pressure Brush 保存为闭合 Path 填色。关闭对象绘制时，同一图层、同一 Cel 内符合条件的纯色填色会按相同颜色和透明度合并，边界接近时沿用 `10 vu` 的规则。复杂笔触超过异色裁切预算时，仍会执行同色合并。重复覆盖同一轮廓可复用原有贝塞尔曲线，独立岛屿之间保留空隙。
+
+Brush and Pressure Brush are stored as closed Path fills. With Object Drawing off, eligible solid fills on the same layer and Cel merge when their color and opacity match, including boundaries within the existing `10 vu` rule. Same-color merging still runs when a complex stroke exceeds the budget for cutting other colors. Repainting identical coverage can reuse the original Bézier curves, and separate islands retain their gaps.
+
+笔刷提交时会把预览轮廓拟合为更少的可编辑锚点。曲线拟合受局部偏差限制，并检查孔洞与独立区域。橡皮擦使用笔尖面板的 `Smooth` 设置做轨迹防抖和曲线拟合。连续擦除时，预览绘制贝塞尔轮廓，裁切使用这条轮廓的采样。圆形、椭圆形和软圆笔尖会修圆扫掠中的尖角。整条擦除边界都落在填色内时，切出的孔洞直接保留该曲线。
+
+Brush commits fit the preview outline to fewer editable anchors, with checks for local deviation, holes and separate regions. Eraser uses the tip panel's `Smooth` setting for pointer stabilization and curve fitting. In continuous mode it draws a Bézier outline and samples that same outline for clipping. Round, elliptical, and soft round tips soften sharp sweep joins. A cut enclosed by a vector fill retains the original eraser curves as the hole boundary.
 
 ### 对象绘制 / Object Drawing
 
@@ -1837,8 +1855,12 @@ Repeated Includes resolving to the same exact path and identical complete symbol
 | 来源 | 转换路径与实际边界 |
 | --- | --- |
 | Flash CS5、CS5.5、CS6、Flash Professional CC、Animate 的 ZIP/XFL 型 `.fla` | 直接读取容器，无需安装 Adobe。也可选择未压缩工程的 `.xfl` 或 `DOMDocument.xml`。支持范围取决于实际内容，而不是文件版本号。 |
-| Flash 8、CS3、CS4 的二进制 `.fla` | 自动识别后选择空目录，生成源副本、`convert.jsfl` 与状态文件。在已安装的 Flash CS5+ / Animate 中通过 `Commands > Run Command` 运行脚本，成功后回到 V2D 导入 `converted.fla`。本软件不直接解码旧二进制格式，也不自动启动或安装 Adobe。 |
+| Flash CS4 及更早版本的 OLE 二进制 `.fla` | 检测到 Java 与 JPEXS FLA Convert 时，`Import Flash Project...` 会用源文件的临时副本生成 CS6 ZIP/XFL，沿用现有导入器，并在保存前显示 JPEXS 的转换报告。缺少工具时仍可生成 `convert.jsfl`，在 Flash CS5+ / Animate 的 `Commands > Run Command` 中运行，再导入 `converted.fla`。 |
 | 直接映射不能表达的视觉内容 | 选择 `Create Flash Visual Bridge...`，在空目录生成脚本，在 Animate 2020+ 中运行，再通过 `Import Flash Project...` 选择生成的 `manifest.json`。视觉桥按场景顺序将逐帧 SVG 合成一条动画，原始库结构、可编辑补间、声音和脚本不保留。 |
+
+旧版二进制 FLA 的自动转换使用 Java 8 或更新版本。将 `fla_convert.jar` 放在 `%LOCALAPPDATA%\Vector2DAnimationEngine\Tools\JpexsFlaConvert\`，Java 可通过 `JAVA_HOME` 或 `PATH` 提供。已用 JPEXS 3.1.0 验证此路径。非 Unicode 旧文件沿用转换器的 Windows-1252 默认编码，使用其他代码页的文档需选用源代码页自行转成 XFL。转换结果仍受下文的 V2D 内容映射范围约束。[JPEXS FLA Convert](https://github.com/jindrapetrik/jpexs-fla-convert/releases/tag/v3.1.0)
+
+Automatic legacy OLE FLA conversion uses Java 8 or newer and looks for `fla_convert.jar` under `%LOCALAPPDATA%\Vector2DAnimationEngine\Tools\JpexsFlaConvert\`. Java is resolved via `JAVA_HOME` or `PATH`. This path was checked with JPEXS 3.1.0. V2D converts a temporary copy to CS6 ZIP/XFL, then presents the converter report before saving. The Adobe JSFL workflow remains available when Java or the converter is missing. The converter defaults to Windows-1252 for legacy ANSI strings. For other code pages, convert to XFL using the source charset before importing. V2D's content mapping limits still apply to the converted file. [JPEXS FLA Convert](https://github.com/jindrapetrik/jpexs-fla-convert/releases/tag/v3.1.0)
 
 直接导入保留多场景、库元件和嵌套引用、普通图层及文件夹、显示/锁定状态、图层颜色/轮廓显示、填色/实线描边、二维仿射变换、空白帧与曝光时长。每个源库元件对应一个可复用的 V2D 元件，同一元件的多个实例共享定义；库目录映射到 Vault 目录，也保留空目录。目录名遵循现有 V2D 命名规则；首尾空白被规范化时会在报告中说明，源元件引用仍按原始完整路径区分。图形元件的首帧和循环通过实例状态重采样，普通曝光保留原始关键帧与延续帧；支持的经典实例补间会烘焙为逐帧关键帧，并在转换报告中说明。支持作用于全部属性的 CustomEase 分段三次 Bézier 曲线，以及 quadIn、quadOut、quadInOut、cubicIn、cubicOut、cubicInOut；实际采样帧存在歧义或超调时仍拒绝。末尾关键帧上的 motion 标记按普通曝光处理；支持范围内的运动引导路径会烘焙为普通逐帧关键帧，不增加 V2D 引导层功能；自定义旋转仍不支持。导入成功后，可精确表示的矢量叶节点自动拆离为 V2D 原生路径、贝塞尔控制点和原生描边。渐变会生成原生材质；径向映射和微小轮廓允许有诊断的近似。默认原生导入遇到尚不支持的位图填充或超过拆离点预算的形状会停止，并报告具体位置，不保留需要用户二次拆离的 SVG。导入不会因此静默栅格化、简化或跳过部件。
 
@@ -1868,6 +1890,10 @@ Lossless bitmap import supports verified chunked-zlib `03 05` ARGB and `03 03` i
 
 Static text uses `size` in pixels, falling back to `bitmapSize / 20`, then 12 pixels when neither attribute exists. Conversion to points multiplies by 0.75; the existing 4–512 pt limit applies. Justified and multi-style text remain unsupported; glyph metrics and wrapping still require visual comparison.
 
+Animate 静态文字的零字符片段可记录插入位置样式。导入器按有字符的片段判定样式，空格和换行也计入文字内容。
+
+Animate static text may include zero-character runs that carry insertion styles. The importer checks styles on runs with content, including spaces and line breaks.
+
 直接导入的纯色透明度分别写入 SVG 填色与描边属性，并在可精确拆离时转换为可编辑的原生填色和描边，避免把透明纯色误当作渐变进行外观轮廓化。斜向方形端帽计入源图边界，防止端帽角部被裁切。不能精确拆离的形状以完整 SVG 矢量叶节点保留，并在报告中标明。
 
 视觉桥要求 Adobe 的 SVG 导出设置使用完整舞台范围、将文本转为轮廓、将位图嵌入；仅接纳有尺寸和解码预算校验的 PNG/JPEG 内嵌图片。外部资源、脚本或不兼容的 SVG 会报错，不能靠拉伸裁剪框掩盖尺寸差异。失败后查看桥目录的状态文件和 Adobe Output 面板；重新生成桥时使用新的空目录。
@@ -1878,7 +1904,7 @@ Visual bridge preparation shares direct import's FLA container reader, including
 
 转换先读取、校验并构建独立项目，再处理当前工程的未保存提示。取消或解析失败不会替换当前工程；解析窗口的取消会在当前解析结束后丢弃结果。源中的危险路径、重复条目、XML DTD、过大内容、悬空引用和递归嵌套会被拒绝。直接导入上限包括 512 MiB 容器及展开内容、单 XML 128 MiB、累计 XML 384 MiB、10,000 帧、16,384 个库元件；高复杂度文件还受节点、图元、SVG 和帧状态预算限制。
 
-这些路径覆盖 Flash 8 到 Animate 的格式代际；它们不等于已经用每一版本的真实 FLA 验证，也不等于所有 Flash 功能都能无损转移。[Adobe 的格式及旧功能转换说明](https://helpx.adobe.com/animate/desktop/multimedia-and-video/opening-cs6-files-cc.html)、[SVG 导出 API](https://github.com/AdobeDocs/developers-animatesdk-docs/blob/master/Document_object/docu6074.md)。
+旧版 OLE 和新版 ZIP/XFL 都有转换入口。跨版本保真度取决于转换器和 V2D 是否能表达源文档中的功能。脚本、交互按钮和部分文本布局仍属于未覆盖范围。[Adobe 的格式及旧功能转换说明](https://helpx.adobe.com/animate/desktop/multimedia-and-video/opening-cs6-files-cc.html) · [SVG 导出 API](https://github.com/AdobeDocs/developers-animatesdk-docs/blob/master/Document_object/docu6074.md)
 
 首次保存默认生成单个 `.v2d` 工程文件（类似 FLA 的单文件容器），复制、分享或移动工程时只需要处理这一个文件，素材不会在文件夹里散开。`.v2d` 内部打包了与传统文件夹工程完全相同的结构：
 
@@ -2538,6 +2564,10 @@ SVG 拆离直接生成可编辑的原生路径、贝塞尔曲线和描边，不�
 SVG Break Apart creates editable native paths, Bezier curves and strokes without bitmap tracing. Unsupported gradients, filters, clipping or embedded images report a conversion failure and preserve all objects from before the operation. Non-uniformly scaled strokes may become editable vector outlines. Strokes of different widths can split at centerline intersections while retaining their widths, colors and styles; existing layer, frame and minimum-fragment topology rules still apply.
 
 FLA 原生可编辑导入按实际库元件建立素材，不再为形状、文字、位图放置或场景时间轴生成 `XFL Shape`、`XFL Shape Part`、`XFL Text` 等辅助元件。形状直接写入所属元件的原生路径和描边，文字保持原生文字，位图引用图片资产；嵌套库元件继续共享定义。形状与实例混排时，可在原图层内增加绘制子层以保持遮挡顺序。场景文件夹内容展开为原生场景图层，并保留有效显示、锁定、轮廓和遮罩。没有任何库元件的文档仍受工程模型“至少一个元件”的限制，保留一个空的默认元件。
+
+使用二维矩阵的 Flash 元件以零挤出深度导入。已保存的 V2D 工程继续采用文件中的元件深度设置。
+
+Flash symbol instances with 2D matrices import with zero extrusion depth. Saved V2D projects use the depth stored in the project.
 
 Native editable FLA import creates assets for actual library symbols, without extra shape, text, bitmap-placement or scene-timeline helper symbols. Shapes become native paths and strokes, text remains native text, bitmap placements reference image assets, and nested symbols continue sharing their definitions. Mixed drawing/instance order may require drawing sublayers inside the source layer. Scene folder contents become native scene layers with effective visibility, locks, outlines and masks retained. Documents with no library symbols keep one empty default symbol because the project model requires at least one.
 

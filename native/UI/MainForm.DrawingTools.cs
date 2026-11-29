@@ -906,7 +906,6 @@ internal sealed partial class MainForm : Form
         _stage.Focus();
         _freehandSamples.Clear();
         ClearBrushPreviewTrajectory();
-        _freehandSamples.Add(VectorUnits.Quantize(world));
         _pressureBrushSamples.Clear();
         _mixingBrushRegionAccumulator = null;
         _freehandLastScreen = screen;
@@ -919,6 +918,8 @@ internal sealed partial class MainForm : Form
         _freehandPressureOptions = _drawSettings.PressureBrushOptions.Clamped();
         _freehandBrushSmoothing = _freehandPressureBrush
             ? _freehandPressureOptions.Smoothing : _drawSettings.PressureBrushSmoothing;
+        var fitBrushTrajectory = _tool is ToolMode.Brush or ToolMode.Eraser;
+        _freehandSamples.Add(fitBrushTrajectory && _freehandBrushSmoothing > 0 ? world : VectorUnits.Quantize(world));
         _freehandPencilWorldPerPixel = _stage.ScreenLengthToWorld(1);
         _freehandPencilPreviewSampleCount = 0;
         _freehandPencilPreviewUpdatedAt = 0;
@@ -976,16 +977,29 @@ internal sealed partial class MainForm : Form
         var dx = screen.X - previousScreen.X;
         var dy = screen.Y - previousScreen.Y;
         var distancePixels = MathF.Sqrt(dx * dx + dy * dy);
+        var fitBrushTrajectory = _tool is ToolMode.Brush or ToolMode.Eraser;
         if (!force && distancePixels < FreehandSampleSpacingPixels)
         {
+            if (fitBrushTrajectory) return;
             UpdatePressureBrushHoldTime(sampleTimestamp);
             UpdateLatestTabletPressure(tabletPressure);
             if (updatePreview) QueueFreehandPreview();
             return;
         }
 
-        var start = _freehandSamples[^1];
         var end = _stage.ScreenToWorld(screen);
+        if (fitBrushTrajectory)
+        {
+            // Keep the mouse event knots for the distance-based fit.
+            var point = _freehandBrushSmoothing > 0 ? end : VectorUnits.Quantize(end);
+            _freehandLastScreen = screen;
+            if (_freehandSamples[^1] == point) return;
+            _freehandSamples.Add(point);
+            if (updatePreview) QueueFreehandPreview();
+            return;
+        }
+
+        var start = _freehandSamples[^1];
         if (_freehandPressureBrush)
             end = _freehandPressureOptions.Stabilize(start, end, _freehandPencilWorldPerPixel);
         // Retain the device's pressure knots. Densifying the chord here hides the
@@ -1082,12 +1096,16 @@ internal sealed partial class MainForm : Form
 
     private void UpdateFreehandPreview()
     {
+        if (_freehandErasing)
+        {
+            UpdateEraserPreview();
+            return;
+        }
         if (_freehandPressureBrush && UpdatePressureInkPreview()) return;
         if (_freehandMixingBrush && TryUpdateMixingBrushPreview()) return;
-        if ((_freehandBrushStroke || _freehandPressureBrush)
-            && !_freehandMixingBrush && !_freehandErasing
-            && ActiveBrushContinuous() && (_freehandPressureBrush || !ActiveBrushShape().IsRadiallySymmetric)
+        if ((_freehandPressureBrush || UsesRegularBrushAreaPreview())
             && TryUpdateBrushAreaPreviewSafely()) return;
+        if (_tool == ToolMode.Brush) ClearShapeGradientBrushPreview();
 
         if ((_freehandBrushStroke || _freehandPressureBrush) && !_freehandMixingBrush && !_freehandErasing)
         {
@@ -1222,8 +1240,7 @@ internal sealed partial class MainForm : Form
         return tool switch
         {
             ToolMode.Pencil => Math.Clamp(pencilSmoothing, 0, 100),
-            ToolMode.Brush => Math.Clamp(brushSmoothing, 0, FreehandStrokeProcessor.MaximumBrushSmoothing),
-            ToolMode.Eraser => 52,
+            ToolMode.Brush or ToolMode.Eraser => Math.Clamp(brushSmoothing, 0, FreehandStrokeProcessor.MaximumBrushSmoothing),
             _ => 0
         };
     }
@@ -1239,111 +1256,78 @@ internal sealed partial class MainForm : Form
         }
 
         var now = Stopwatch.GetTimestamp();
+        var minimumInterval = _freehandPressureBrush ? ShapeGradientPreviewIntervalMilliseconds
+            : RegularBrushAreaPreviewInterval();
         if (!force && IsBrushAreaPreviewBound
             && Stopwatch.GetElapsedTime(_shapeGradientPreviewUpdatedAt, now).TotalMilliseconds
-                < ShapeGradientPreviewIntervalMilliseconds)
+                < minimumInterval)
         {
             return true;
         }
 
-        if (_brushAreaPreviewSampleCount == 0) ResetBrushAreaPreview();
-        for (var objectIndex = 0; objectIndex < _brushAreaPreviewStage.ObjectCount; objectIndex++)
-        {
-            _brushAreaPreviewStage.DisableLinearGradient(objectIndex);
-        }
-
-        var sourceCount = _freehandPressureBrush ? _pressureBrushSamples.Count : _freehandSamples.Count;
-        var extendPreview = sourceCount > _brushAreaPreviewSampleCount || _freehandPressureBrush;
-        if (extendPreview)
-        {
-            int[] additions;
-            if (_freehandPressureBrush)
-            {
-                additions = BuildPressureBrushAreaPreview();
-            }
-            else
-            {
-                var startIndex = _brushAreaPreviewSampleCount <= 0
-                    ? 0
-                    : Math.Min(_freehandSamples.Count - 1, _brushAreaPreviewSampleCount - 1);
-                var segment = _freehandSamples.GetRange(startIndex, _freehandSamples.Count - startIndex);
-                additions = BrushStrokeBuilder.AddStroke(
-                    _brushAreaPreviewStage,
-                    _scene.ActiveLayer,
-                    segment,
-                    _freehandStrokeUnits,
-                    _freehandColor,
-                    ActiveBrushShape(),
-                    _freehandBrushSmoothing,
-                    _freehandPencilWorldPerPixel,
-                    _drawSettings.BrushFrequency,
-                    ActiveBrushContinuous());
-            }
-
-            if (additions.Length > 0)
-            {
-                if (!_freehandPressureBrush)
-                    _brushAreaPreviewStage.MergeSameColorFillsAroundNewObjects(
-                        additions,
-                        connectNearby: false,
-                        frame: 0);
-                _brushAreaPreviewSampleCount = sourceCount;
-            }
-        }
-
-        var previewObjects = Enumerable.Range(0, _brushAreaPreviewStage.ObjectCount)
-            .Where(index => IsFillShape(_brushAreaPreviewStage.ShapeKind[index]))
-            .ToArray();
-        if (previewObjects.Length == 0)
-        {
-            ClearShapeGradientBrushPreview();
-            return false;
-        }
-
-        IReadOnlyList<PointF> gradientPath = _freehandPressureBrush
-            ? _pressureBrushSamples.Select(sample => sample.Point).ToArray()
-            : _freehandSamples;
         var gradient = _materialEditor.GetGradientPaintForTarget(strokeTarget: false);
-        if (gradient.Kind != GradientKind.ShapeRadial)
+        var scene = _brushAreaPreviewStage;
+        int[] previewObjects;
+        IReadOnlyList<PointF> gradientPath;
+        if (_freehandPressureBrush)
         {
-            ApplyFillGradientToBrushObjects(
-                _brushAreaPreviewStage,
-                previewObjects,
-                gradientPath,
-                gradientPath[0],
-                gradientPath[^1]);
-            _shapeGradientPreviewUpdatedAt = now;
-            _stage.ClearFreehandPreview();
-            _stage.BindDragPreviewScene(_brushAreaPreviewStage);
-            return true;
+            if (_brushAreaPreviewSampleCount == 0) ResetBrushAreaPreview();
+            for (var objectIndex = 0; objectIndex < scene.ObjectCount; objectIndex++)
+            {
+                scene.DisableLinearGradient(objectIndex);
+            }
+
+            if (BuildPressureBrushAreaPreview().Length > 0)
+                _brushAreaPreviewSampleCount = _pressureBrushSamples.Count;
+            previewObjects = Enumerable.Range(0, scene.ObjectCount)
+                .Where(index => IsFillShape(scene.ShapeKind[index]))
+                .ToArray();
+            if (previewObjects.Length == 0)
+            {
+                ClearShapeGradientBrushPreview();
+                return false;
+            }
+            gradientPath = _pressureBrushSamples.Select(sample => sample.Point).ToArray();
+            if (gradient.Kind == GradientKind.ShapeRadial)
+            {
+                _shapeGradientBrushPreviewStage.RestoreSnapshot(scene.CreateSnapshot());
+                _shapeGradientBrushPreviewStage.EditFrame = 0;
+                scene = _shapeGradientBrushPreviewStage;
+            }
+        }
+        else
+        {
+            var shape = ActiveBrushShape();
+            if (!force && IsBrushAreaPreviewBound && _brushAreaPreviewSampleCount == _freehandSamples.Count
+                && ReferenceEquals(_brushSweepPreview?.Shape, shape)) return true;
+
+            // Only rebuild the scene that the Stage is not currently displaying.
+            if (ReferenceEquals(_stage.DragPreviewScene, scene)) scene = _shapeGradientBrushPreviewStage;
+            previewObjects = BuildRegularBrushAreaPreview(scene, shape);
+            if (previewObjects.Length == 0) return KeepRegularBrushAreaPreview();
+            gradientPath = _freehandSamples;
         }
 
-        _shapeGradientBrushPreviewStage.RestoreSnapshot(_brushAreaPreviewStage.CreateSnapshot());
-        _shapeGradientBrushPreviewStage.EditFrame = 0;
-        ApplyFillGradientToBrushObjects(
-            _shapeGradientBrushPreviewStage,
-            previewObjects,
-            gradientPath,
-            gradientPath[0],
-            gradientPath[^1]);
+        ApplyFillGradientToBrushObjects(scene, previewObjects, gradientPath, gradientPath[0], gradientPath[^1]);
+        var hiddenSources = gradient.Kind == GradientKind.ShapeRadial
+            ? MergeBrushShapeGradientPreview(scene, previewObjects) : [];
+        if (!_freehandPressureBrush) _brushAreaPreviewSampleCount = _freehandSamples.Count;
+        _shapeGradientPreviewUpdatedAt = now;
+        _stage.ClearFreehandPreview(invalidate: false);
+        _stage.BindDragPreviewScene(scene, hiddenSources.Length > 0 ? _scene : null, hiddenSources);
+        return true;
+    }
 
+    private int[] MergeBrushShapeGradientPreview(VectorScene scene, int[] previewObjects)
+    {
         var matchingSources = ObjectDrawingActive ? [] : _scene.FindIntersectingMatchingShapeGradientFills(
-            _shapeGradientBrushPreviewStage,
-            previewObjects,
-            _frame,
-            maximumResults: 3);
-        if (matchingSources.Length == 0 || matchingSources.Length > 2)
-        {
-            _shapeGradientPreviewUpdatedAt = now;
-            _stage.ClearFreehandPreview();
-            _stage.BindDragPreviewScene(_shapeGradientBrushPreviewStage);
-            return true;
-        }
+            scene, previewObjects, _frame, maximumResults: 3);
+        if (matchingSources.Length == 0 || matchingSources.Length > 2) return [];
 
         foreach (var source in matchingSources)
         {
             var contours = _scene.GetObjectBoundaryContours(source);
-            var copy = _shapeGradientBrushPreviewStage.AddPathObjectContours(
+            var copy = scene.AddPathObjectContours(
                 _scene.ObjectLayer[source],
                 contours,
                 0,
@@ -1351,28 +1335,16 @@ internal sealed partial class MainForm : Form
                 Color.Transparent,
                 Math.Max(3u, _scene.AtomCount[source]));
             if (copy < 0) continue;
-            _shapeGradientBrushPreviewStage.SetGradientPaint(
+            scene.SetGradientPaint(
                 copy,
                 GradientKind.ShapeRadial,
                 _scene.GetGradientStops(source),
                 _scene.GetGradientStart(source),
                 _scene.GetGradientEnd(source));
-            _shapeGradientBrushPreviewStage.SetShapeGradientMapping(copy, contours);
+            scene.SetShapeGradientMapping(copy, contours);
         }
 
-        var mergedPreview = _shapeGradientBrushPreviewStage.ApplyFillOverwriteToNewObjects(previewObjects, 0);
-        if (mergedPreview.Length == 0)
-        {
-            _shapeGradientPreviewUpdatedAt = now;
-            _stage.ClearFreehandPreview();
-            _stage.BindDragPreviewScene(_shapeGradientBrushPreviewStage);
-            return true;
-        }
-
-        _shapeGradientPreviewUpdatedAt = now;
-        _stage.ClearFreehandPreview();
-        _stage.BindDragPreviewScene(_shapeGradientBrushPreviewStage, _scene, matchingSources);
-        return true;
+        return scene.ApplyFillOverwriteToNewObjects(previewObjects, 0).Length > 0 ? matchingSources : [];
     }
 
     private bool IsBrushAreaPreviewBound =>
@@ -1412,7 +1384,7 @@ internal sealed partial class MainForm : Form
             return;
         }
 
-        if (_freehandBrushStroke)
+        if (_freehandBrushStroke || _freehandErasing)
         {
             _stage.DeferCurrentInteractiveSynchronousPresent();
         }
@@ -1547,6 +1519,15 @@ internal sealed partial class MainForm : Form
             return;
         }
 
+        if (_freehandErasing)
+        {
+            UpdateEraserSweep();
+            EraseAlongBrushStroke();
+            CancelFreehandStroke();
+            _stage.Invalidate();
+            return;
+        }
+
         var smoothing = ResolveSimpleFreehandSmoothing(_tool, _freehandPencilSmoothing, _freehandBrushSmoothing);
         var tolerancePixels = _freehandBrushStroke ? 0.9f : 0.65f;
         var points = _freehandBrushStroke
@@ -1558,14 +1539,6 @@ internal sealed partial class MainForm : Form
         if (points.Length == 0)
         {
             CancelFreehandStroke();
-            return;
-        }
-
-        if (_freehandErasing)
-        {
-            EraseAlongBrushStroke(points);
-            CancelFreehandStroke();
-            _stage.Invalidate();
             return;
         }
 
@@ -1697,22 +1670,20 @@ internal sealed partial class MainForm : Form
         }
     }
 
-    private void EraseAlongBrushStroke(IReadOnlyList<PointF> points)
+    private void EraseAlongBrushStroke()
     {
-        if (points.Count == 0) return;
+        if (_eraserSweep.Contours.Length == 0) return;
         var snapshot = _scene.CreateSnapshot();
         var autoKeyframe = AutomaticKeyframesEnabledForCurrentScene();
         var previousLastFrame = Math.Max(0, _timeline.Context.FrameCount - 1);
-        if (!_scene.EraseWithBrushStroke(
+        if (!_scene.EraseWithBrushSweep(
                 _frame,
-                points,
-                _freehandStrokeUnits,
-                ActiveBrushShape(),
+                _eraserSweep.Contours,
                 _drawSettings.EraseLines,
                 _drawSettings.EraseFills,
-                _drawSettings.BrushFrequency,
-                ActiveBrushContinuous(),
-                materializeAutoKeyframes: autoKeyframe)) return;
+                materializeAutoKeyframes: autoKeyframe,
+                outlineError: BrushStrokeBuilder.EditableOutlineError(_freehandPencilWorldPerPixel, _freehandStrokeUnits),
+                sweepCurves: _eraserSweep.Curves)) return;
 
         ClearSelection();
         _stage.ClearHoveredLineElement();

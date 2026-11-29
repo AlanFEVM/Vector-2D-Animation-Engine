@@ -4332,7 +4332,8 @@ internal sealed partial class StageControl : Control
         float stroke,
         IReadOnlyList<float>? diameters = null,
         BrushShape? brushShape = null,
-        bool continuous = true)
+        bool continuous = true,
+        PointF[][]? sweptOutline = null)
     {
         PressureInkPieces = [];
         FreehandPreviewVisible = points.Count > 0;
@@ -4342,7 +4343,11 @@ internal sealed partial class StageControl : Control
         FreehandPreviewStroke = Math.Max(VectorUnits.MinimumStrokeUnits, stroke);
         FreehandPreviewBrushShape = brushShape;
         PressurePreviewLayers = [];
-        if (continuous && brushShape is { IsRadiallySymmetric: true }
+        if (sweptOutline is { Length: > 0 })
+        {
+            PressurePreviewLayers = [new PressurePreviewLayer(sweptOutline, color)];
+        }
+        else if (continuous && brushShape is { IsRadiallySymmetric: true }
             && (diameters is null || diameters.Count == points.Count) && points.Count > 0)
         {
             // Share the filled-preview layers with the constant-width brush, using its
@@ -4374,7 +4379,9 @@ internal sealed partial class StageControl : Control
         InvalidateOverlay();
     }
 
-    public void ClearFreehandPreview()
+    public void ClearFreehandPreview() => ClearFreehandPreview(invalidate: true);
+
+    internal void ClearFreehandPreview(bool invalidate)
     {
         PressureInkPieces = [];
         if (!FreehandPreviewVisible && FreehandPreviewPoints.Count == 0) return;
@@ -4383,7 +4390,7 @@ internal sealed partial class StageControl : Control
         FreehandPreviewDiameters = Array.Empty<float>();
         FreehandPreviewBrushShape = null;
         PressurePreviewLayers = [];
-        InvalidateOverlay();
+        if (invalidate) InvalidateOverlay();
     }
 
     public void SetBrushTipCursor(Point screen, BrushShape shape, float diameter, bool eraser)

@@ -2905,7 +2905,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
 
     private bool IsShotDirectorContext() =>
         IsSceneWorkspaceSelected && IsSceneCompositionContext()
-        && (_timeline.Context.Timeline.ActiveTabGroupId == AnimationTimeline.ShotTabGroupId
+        && (_timeline.BoundTimeline.ActiveTabGroupId == AnimationTimeline.ShotTabGroupId
             || SelectedTimelineShot() is not null);
 
     private bool IsSceneMaskEditing()

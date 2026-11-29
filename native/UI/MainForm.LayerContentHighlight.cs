@@ -86,7 +86,7 @@ internal sealed partial class MainForm
             ? null
             : string.IsNullOrWhiteSpace(selectedTrackId)
                 ? sceneDefinition.FindLayer(sceneDefinition.ActiveLayerId)
-                : sceneDefinition.Timeline.FindTrack(selectedTrackId) is { } track
+                : _timeline.BoundTimeline.FindTrack(selectedTrackId) is { } track
                     ? sceneDefinition.FindLayer(track.TargetId)
                     : null;
         if (sceneDefinition is null || layer is null)

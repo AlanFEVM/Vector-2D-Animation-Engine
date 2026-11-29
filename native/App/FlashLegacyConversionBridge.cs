@@ -50,27 +50,7 @@ internal static class FlashLegacyConversionBridge
 
     internal static FlashLegacyConversionPlan Prepare(string sourceFlaPath, string outputDirectory)
     {
-        var source = RequireAbsolutePath(sourceFlaPath, nameof(sourceFlaPath));
-        if (!string.Equals(Path.GetExtension(source), ".fla", StringComparison.OrdinalIgnoreCase))
-        {
-            throw new ArgumentException("The legacy source must be a .fla file.", nameof(sourceFlaPath));
-        }
-        EnsureSafePath(source);
-        if (!File.Exists(source)) throw new FileNotFoundException("The legacy FLA source does not exist.", source);
-
-        // Keep the source open without write sharing until the verified bytes have been copied.
-        using var sourceStream = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read);
-        if (sourceStream.Length is < 512 or > MaximumFlaBytes)
-        {
-            throw new InvalidDataException($"The binary FLA source must be between 512 and {MaximumFlaBytes} bytes.");
-        }
-        Span<byte> signature = stackalloc byte[8];
-        sourceStream.ReadExactly(signature);
-        if (!signature.SequenceEqual(OleSignature))
-        {
-            throw new InvalidDataException("Only legacy OLE compound-document FLA files can use this conversion bridge.");
-        }
-        sourceStream.Position = 0;
+        using var sourceStream = OpenBinarySource(sourceFlaPath);
 
         var directory = RequireAbsolutePath(outputDirectory, nameof(outputDirectory));
         EnsureSafePath(directory);
@@ -95,6 +75,33 @@ internal static class FlashLegacyConversionBridge
         WriteNewText(plan.CompletionPath, "PENDING\nRun convert.jsfl using Commands > Run Command in Flash CS5 or later / Adobe Animate.\n");
         WriteNewText(plan.ScriptPath, CreateScript(plan));
         return plan;
+    }
+
+    // Keep the source open without write sharing until the verified bytes have been copied.
+    internal static FileStream OpenBinarySource(string path)
+    {
+        var source = RequireAbsolutePath(path, nameof(path));
+        if (!Path.GetExtension(source).Equals(".fla", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("The legacy source must be a .fla file.", nameof(path));
+        EnsureSafePath(source);
+
+        var stream = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read);
+        try
+        {
+            if (stream.Length is < 512 or > MaximumFlaBytes)
+                throw new InvalidDataException($"The binary FLA source must be between 512 and {MaximumFlaBytes} bytes.");
+            Span<byte> signature = stackalloc byte[8];
+            stream.ReadExactly(signature);
+            if (!signature.SequenceEqual(OleSignature))
+                throw new InvalidDataException("Only legacy OLE compound-document FLA files can use this conversion bridge.");
+            stream.Position = 0;
+            return stream;
+        }
+        catch
+        {
+            stream.Dispose();
+            throw;
+        }
     }
 
     internal static bool TryGetCompletedPath(FlashLegacyConversionPlan plan, out string path, out string error)

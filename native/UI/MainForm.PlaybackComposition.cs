@@ -172,6 +172,9 @@ internal sealed partial class MainForm
 
         try
         {
+            // Playback composition already includes both the direct drawing and
+            // the instances from the editable underlay.
+            if (_stage.UnderlayScene is not null) _stage.BindUnderlayScene(null);
             _scene = prepared.Scene;
             _sceneCompositionResult = prepared.Composition;
             _stage.SetReference3DPlaybackComposition(

@@ -20,7 +20,8 @@ internal sealed partial class MainForm
         Cursor = Cursors.WaitCursor;
         try
         {
-            if (FlashLegacyConversionBridge.IsLegacyBinaryFla(dialog.FileName))
+            if (FlashLegacyConversionBridge.IsLegacyBinaryFla(dialog.FileName)
+                && FlashLegacyXflConverter.FindInstalled() is null)
             {
                 Cursor = Cursors.Default;
                 failureStage = "Preparing the Adobe conversion bridge";

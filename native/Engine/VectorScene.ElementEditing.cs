@@ -1456,12 +1456,17 @@ internal sealed partial class VectorScene
             return false;
         }
 
+        var x = X[objectIndex];
+        var y = Y[objectIndex];
+        var angle = Angle[objectIndex];
+        var cos = MathF.Cos(angle);
+        var sin = MathF.Sin(angle);
         contours = new PointF[localContours.Length][];
         for (var c = 0; c < localContours.Length; c++)
         {
             var local = localContours[c];
             var world = new PointF[local.Length];
-            for (var i = 0; i < local.Length; i++) world[i] = LocalToWorld(objectIndex, local[i].X, local[i].Y);
+            for (var i = 0; i < local.Length; i++) world[i] = LocalToWorld(local[i], x, y, cos, sin);
             contours[c] = world;
         }
 
@@ -1490,6 +1495,11 @@ internal sealed partial class VectorScene
             return false;
         }
 
+        var x = X[objectIndex];
+        var y = Y[objectIndex];
+        var angle = Angle[objectIndex];
+        var cos = MathF.Cos(angle);
+        var sin = MathF.Sin(angle);
         contours = new PathBezierNode[localContours.Length][];
         for (var contourIndex = 0; contourIndex < localContours.Length; contourIndex++)
         {
@@ -1499,9 +1509,9 @@ internal sealed partial class VectorScene
             {
                 var node = local[nodeIndex];
                 world[nodeIndex] = new PathBezierNode(
-                    LocalToWorld(objectIndex, node.Anchor.X, node.Anchor.Y),
-                    LocalToWorld(objectIndex, node.IncomingControl.X, node.IncomingControl.Y),
-                    LocalToWorld(objectIndex, node.OutgoingControl.X, node.OutgoingControl.Y));
+                    LocalToWorld(node.Anchor, x, y, cos, sin),
+                    LocalToWorld(node.IncomingControl, x, y, cos, sin),
+                    LocalToWorld(node.OutgoingControl, x, y, cos, sin));
             }
 
             contours[contourIndex] = world;

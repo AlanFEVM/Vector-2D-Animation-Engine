@@ -210,7 +210,10 @@ internal sealed partial class LibraryVaultPanel
         var tint = missing ? Theme.Warning : row.Folder is not null ? Theme.SecondaryText : Theme.Accent;
         using (var tileFill = new SolidBrush(Theme.Mix(surface, tint, 0.12f)))
             Theme.PaintUiSurface(g, tileFill, null, tile);
-        if (AssetThumbnail(row, tile.Width) is { } thumbnail)
+        // The native tree can dispatch owner draw during a bind, even for hidden
+        // rows. Generate thumbnails only when the tile can actually be seen.
+        if (_projectObjects.Visible && _projectObjects.ClientRectangle.IntersectsWith(tile)
+            && AssetThumbnail(row, tile.Width) is { } thumbnail)
             g.DrawImageUnscaled(thumbnail, tile.Location);
         else SvgIcons.Draw(g, row.LeadingIcon, Rectangle.Inflate(tile, -S(2), -S(2)), tint);
         var textLeft = tile.Right + S(6);

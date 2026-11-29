@@ -67,6 +67,7 @@ internal static partial class Benchmark
                 "Saving and reopening an imported Flash project replaced stable symbol identifiers.");
             AssertFlashAnimationProject(reopened, requireEditableGeometry: true);
 
+            RunConvertedLegacyXflRegression(root, document, symbol);
             RunFlashFillGapToleranceRegression(root);
             RunFlashLayerOrderRegression(root);
             RunFlashErrorReportRegression();
@@ -282,6 +283,35 @@ internal static partial class Benchmark
             && data.Content == "Hello\nFlash" && data.FontFamilyName == "V2D Missing Font Regression"
             && data.FontSizePoints == 18.75f, "Static text lost its content, requested font or size after Save/Open/composition.");
         Console.WriteLine("flash_static_text_import_save_composition=ok");
+        const string emptyTextRun =
+            "<DOMTextRun><characters></characters><textAttrs><DOMTextAttrs face='Arial' size='12'/></textAttrs></DOMTextRun>";
+        var trailingRun = Path.Combine(root, "StaticTextEmptyTrailingRun.fla");
+        var textFrame = xml[xml.IndexOf("<DOMFrame>", StringComparison.Ordinal)..xml.IndexOf("</frames>", StringComparison.Ordinal)];
+        var delayedFrame = textFrame.Replace("<DOMFrame>", "<DOMFrame index='29' duration='2'>", StringComparison.Ordinal)
+            .Replace("</textRuns>", emptyTextRun + "</textRuns>", StringComparison.Ordinal);
+        var laterFrame = textFrame.Replace("<DOMFrame>", "<DOMFrame index='44'>", StringComparison.Ordinal)
+            .Replace("Hello&#13;Flash", "Later", StringComparison.Ordinal);
+        var trailingRunXml = xml.Replace(textFrame, delayedFrame + laterFrame, StringComparison.Ordinal);
+        WriteFlashZipFixture(trailingRun, ("DOMDocument.xml", trailingRunXml));
+        var trailingRunProject = FlashDocumentImporter.Load(trailingRun).Project;
+        var trailingRunSaved = ProjectVaultStore.Save(trailingRunProject, Path.Combine(root, "StaticTextTrailingRunSaved", "Text.v2dProject"));
+        var trailingRunReopened = ProjectVaultStore.Load(trailingRunSaved);
+        foreach (var frame in new[] { 0, 28, 29, 30, 31, 44 })
+        {
+            SceneCompositionBuilder.Build(scene, trailingRunReopened.Scenes[0], trailingRunReopened.DrawingObjects, frame, imported.Fps);
+            var expected = frame switch { 29 or 30 => "Hello\nFlash", 44 => "Later", _ => null };
+            AssertTimeline(expected is null
+                ? scene.ObjectCount == 0
+                : scene.ObjectCount == 1 && scene.TryGetTextObjectData(0, out var trailingRunData)
+                    && trailingRunData.Content == expected && trailingRunData.FontFamilyName == "V2D Missing Font Regression"
+                    && trailingRunData.FontSizePoints == 18.75f,
+                $"Static text lost its content, style or exposure on frame {frame + 1} after Save/Open.");
+        }
+
+        var whitespaceRun = Path.Combine(root, "StaticTextWhitespaceRun.fla");
+        WriteFlashZipFixture(whitespaceRun, ("DOMDocument.xml",
+            trailingRunXml.Replace("<characters></characters>", "<characters> </characters>", StringComparison.Ordinal)));
+        ExpectInvalidData(() => FlashDocumentImporter.Load(whitespaceRun), "A differently styled whitespace run was treated as empty.");
         var bitmapSized = Path.Combine(root, "StaticTextBitmapSize.fla");
         WriteFlashZipFixture(bitmapSized, ("DOMDocument.xml", xml.Replace("size='25'", "bitmapSize='720'", StringComparison.Ordinal)));
         var bitmapSizedProject = FlashDocumentImporter.Load(bitmapSized).Project;
@@ -1240,6 +1270,27 @@ internal static partial class Benchmark
         }
     }
 
+    private static void RunConvertedLegacyXflRegression(string root, string document, string symbol)
+    {
+        var original = Path.Combine(root, "Legacy artwork.fla");
+        var converted = Path.Combine(root, "converted-legacy.flazip");
+        WriteFlashZipFixture(converted,
+            ("DOMDocument.xml", document), ("LIBRARY/Leaf.xml", symbol),
+            ("conversion-report.txt", "Example converter diagnostic"));
+        var result = FlashDocumentImporter.LoadConvertedLegacy(original, converted, editableGeometry: true, progress: null);
+        AssertFlashAnimationProject(result.Project, requireEditableGeometry: true);
+        AssertTimeline(result.Name == "Legacy artwork" && result.Project.Name == result.Name
+            && result.Diagnostics.Any(item => item.Code == "legacy-fla-converted"
+                && item.Message.Contains("Example converter diagnostic", StringComparison.Ordinal)),
+            "Legacy import lost its original filename or converter diagnostic.");
+
+        var missingReport = Path.Combine(root, "converted-without-report.flazip");
+        WriteFlashZipFixture(missingReport,
+            ("DOMDocument.xml", document), ("LIBRARY/Leaf.xml", symbol));
+        ExpectInvalidData(() => FlashDocumentImporter.LoadConvertedLegacy(original, missingReport, editableGeometry: true, progress: null),
+            "Legacy converter output without a report was accepted.");
+    }
+
     private static void RunFlashSymbolPlaybackRegression(string root)
     {
         var symbol = $"""
@@ -1401,8 +1452,10 @@ internal static partial class Benchmark
         var expected = new[] { Color.Red, Color.Blue, Color.Blue, Color.Red, Color.Blue };
         for (var frame = 0; frame < expected.Length; frame++)
         {
-            SceneCompositionBuilder.Build(destination, scene, project.DrawingObjects, frame, project.PlaybackFps);
+            var composition = SceneCompositionBuilder.Build(destination, scene, project.DrawingObjects, frame, project.PlaybackFps);
             AssertTimeline(destination.ObjectCount == 1, "Flash nested animation lost or duplicated its visible leaf.");
+            AssertTimeline(composition.ObjectPoses[0].ExtrusionVector == System.Numerics.Vector3.Zero,
+                "A planar Flash symbol acquired extrusion depth during composition.");
             AssertFlashBounds(destination, 0, new RectangleF(25, 0, 10, 10));
             AssertFlashFramePixel(destination, expected[frame]);
         }

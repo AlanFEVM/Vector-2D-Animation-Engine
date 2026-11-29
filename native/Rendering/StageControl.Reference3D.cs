@@ -1,6 +1,8 @@
 using System.Buffers;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 namespace VectorAnimationEngine;
 
@@ -308,6 +310,7 @@ internal readonly record struct Reference3DProjectedSolid(
     bool HasExtrusion)
 {
     public Vector3[] SideSurfacePoints { get; init; } = [];
+    public bool HasPreparedSelectionEdges { get; init; }
 }
 
 internal readonly record struct Reference3DRenderGroup(
@@ -396,8 +399,9 @@ internal sealed partial class StageControl
     private float[] _reference3DObjectDepths = [];
     private long _reference3DSortedLayerObjectsEpoch = -1;
     private Comparison<int>? _reference3DObjectDepthComparison;
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<(VectorScene Scene, int ObjectIndex),
-        (long GeometryRevision, long SummaryRevision, int EditFrame, Reference3DSourceContour[] Contours)>
+    // Cached contours must not keep evicted workspace or playback frames alive.
+    private readonly ConditionalWeakTable<VectorScene, ConcurrentDictionary<int,
+        (long GeometryRevision, long SummaryRevision, int EditFrame, Reference3DSourceContour[] Contours)>>
         _reference3DSourceContourCache = new();
     private readonly System.Collections.Concurrent.ConcurrentDictionary<(VectorScene Scene, int ObjectIndex), Reference3DProjectedContour[]>
         _reference3DProjectedContourCache = new();
@@ -577,6 +581,7 @@ internal sealed partial class StageControl
         CameraX = Math.Clamp(state.View.CameraX, -5_000_000f, 5_000_000f);
         CameraY = Math.Clamp(state.View.CameraY, -5_000_000f, 5_000_000f);
         Zoom = Math.Clamp(state.View.Zoom, 0.02f, 64f);
+        CanvasRotation = state.View.CanvasRotation;
         ReferenceDimension = Experimental3DEnabled ? state.Dimension : SceneDimension.TwoD;
         ReferenceProjection = Experimental3DEnabled ? state.Projection : CameraProjection.Orthographic;
         _reference2DViewDirection = Experimental3DEnabled ? state.ViewDirection : ReferenceViewDirection.Front;
@@ -1578,6 +1583,9 @@ internal sealed partial class StageControl
     }
 
     internal Reference3DProjectedSolid GetReference3DProjectedSolid(int objectIndex)
+        => GetReference3DProjectedSolid(objectIndex, includeSelectionEdges: true);
+
+    private Reference3DProjectedSolid GetReference3DProjectedSolid(int objectIndex, bool includeSelectionEdges)
     {
         if ((uint)objectIndex >= Scene.ObjectCount)
         {
@@ -1585,7 +1593,8 @@ internal sealed partial class StageControl
         }
 
         var key = (Scene, objectIndex);
-        if (_reference3DProjectedSolidCache.TryGetValue(key, out var cached))
+        if (_reference3DProjectedSolidCache.TryGetValue(key, out var cached)
+            && (!includeSelectionEdges || !cached.HasExtrusion || cached.HasPreparedSelectionEdges))
         {
             return cached;
         }
@@ -1607,7 +1616,8 @@ internal sealed partial class StageControl
                 objectIndex,
                 frontContours,
                 GetReference3DExtrusionSourceContours(objectIndex),
-                extrusion);
+                extrusion,
+                includeSelectionEdges);
         _reference3DProjectedSolidCache[key] = solid;
         return solid;
     }
@@ -1616,7 +1626,8 @@ internal sealed partial class StageControl
         int objectIndex,
         Reference3DProjectedContour[] frontContours,
         Reference3DSourceContour[] sourceContours,
-        Vector3? extrusionOverride = null)
+        Vector3? extrusionOverride = null,
+        bool includeSelectionEdges = false)
     {
         var extrusion = extrusionOverride ?? GetReference3DExtrusionVector(objectIndex);
         var hasExtrusion = Finite(extrusion)
@@ -1633,7 +1644,6 @@ internal sealed partial class StageControl
 
         var frontOffset = extrusion * -0.5f;
         var backOffset = extrusion * 0.5f;
-        var bodyFrontContours = ProjectReference3DContours(objectIndex, sourceContours, frontOffset);
         var backContours = ProjectReference3DContours(objectIndex, sourceContours, backOffset);
         // In an unlit orthographic front view, pure Z extrusion projects every
         // wall to a zero-area line. Avoid allocating/projecting four vertices
@@ -1647,13 +1657,15 @@ internal sealed partial class StageControl
             ? (Array.Empty<Reference3DProjectedContour>(), Array.Empty<Reference3DSurfacePlane>(),
                 Array.Empty<Reference3DSurfacePlaneKey>(), Array.Empty<Vector3>())
             : BuildReference3DSideSurfaces(objectIndex, sourceContours, frontOffset, backOffset);
-        var selectionEdges = BuildReference3DSelectionEdges(
-            objectIndex,
-            sourceContours,
-            bodyFrontContours,
-            backContours,
-            frontOffset,
-            backOffset);
+        var selectionEdges = includeSelectionEdges
+            ? BuildReference3DSelectionEdges(
+                objectIndex,
+                sourceContours,
+                ProjectReference3DContours(objectIndex, sourceContours, frontOffset),
+                backContours,
+                frontOffset,
+                backOffset)
+            : [];
         return new Reference3DProjectedSolid(
             frontContours,
             backContours,
@@ -1663,7 +1675,8 @@ internal sealed partial class StageControl
             selectionEdges,
             true)
         {
-            SideSurfacePoints = sideSurfacePoints
+            SideSurfacePoints = sideSurfacePoints,
+            HasPreparedSelectionEdges = includeSelectionEdges
         };
     }
 
@@ -1698,7 +1711,7 @@ internal sealed partial class StageControl
 
             var hasFill = HasVisibleReference3DFill(objectIndex, shape);
             var hasStroke = HasVisibleReference3DStroke(objectIndex, shape);
-            var solid = GetReference3DProjectedSolid(objectIndex);
+            var solid = GetReference3DProjectedSolid(objectIndex, includeSelectionEdges: false);
             var extrusionSolid = solid;
             var emitExtrusion = true;
             var sharedShellOwnerObjectIndex = -1;
@@ -4360,8 +4373,8 @@ internal sealed partial class StageControl
             || _distortPreviewOverrides.Count == 0;
         if (cacheable)
         {
-            var cacheKey = (scene, objectIndex);
-            if (_reference3DSourceContourCache.TryGetValue(cacheKey, out var cached)
+            var sceneCache = _reference3DSourceContourCache.GetOrCreateValue(scene);
+            if (sceneCache.TryGetValue(objectIndex, out var cached)
                 && cached.GeometryRevision == scene.GeometryRevision
                 && cached.SummaryRevision == scene.SummaryRevision
                 && cached.EditFrame == scene.EditFrame)
@@ -4370,7 +4383,7 @@ internal sealed partial class StageControl
             }
 
             var contours = BuildReference3DSourceContours(scene, objectIndex);
-            _reference3DSourceContourCache[cacheKey] = (
+            sceneCache[objectIndex] = (
                 scene.GeometryRevision,
                 scene.SummaryRevision,
                 scene.EditFrame,
@@ -4469,6 +4482,38 @@ internal sealed partial class StageControl
         var count = source.Count;
         if (count > 2 && ReferencePointDistance(source[0], source[^1]) <= 0.0001f) count--;
         if (count < 3 || count > (int.MaxValue - 2) / 2) return false;
+
+        var transform = GetReference3DFlatToScene(objectIndex);
+        if (transform.M13 == 0f && transform.M23 == 0f
+            && EffectiveReferenceYaw == 0f && EffectiveReferencePitch == 0f
+            && ReferenceProjectionBlend == 0f && PlanarCanvasRotation == 0f)
+        {
+            var sceneZ = transform.M43 + sceneOffset.Z;
+            var cameraDepth = (sceneZ - _referenceTargetZ) + _referenceDistance;
+            // Every point of this face has the same depth. The near plane
+            // either rejects the whole contour or leaves it intact.
+            if (!float.IsFinite(cameraDepth) || cameraDepth < ReferenceNearPlane) return false;
+
+            var points = new PointF[count];
+            var screenCenterX = Width * 0.5f;
+            var screenCenterY = Height * 0.58f;
+            var scale = 0.035f * _referenceZoomScale;
+            var depthSum = 0f;
+            for (var index = 0; index < count; index++)
+            {
+                var flat = source[index];
+                var scene = Vector3.Transform(new Vector3(flat.X, flat.Y, 0), transform) + sceneOffset;
+                if (!Finite(scene)) return false;
+                var x = screenCenterX + (scene.X - _referenceTargetX) * scale;
+                var y = screenCenterY - (-scene.Y - _referenceTargetY) * scale;
+                if (!float.IsFinite(x) || !float.IsFinite(y)) return false;
+                points[index] = new PointF(x, y);
+                depthSum += cameraDepth;
+            }
+
+            projected = new Reference3DProjectedContour(points, true, depthSum / count);
+            return true;
+        }
 
         var camera = ArrayPool<Vector3>.Shared.Rent(count * 2 + 2);
         var clippedCount = 0;

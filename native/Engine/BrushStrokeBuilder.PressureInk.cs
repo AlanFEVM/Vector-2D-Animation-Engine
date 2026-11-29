@@ -59,8 +59,9 @@ internal static partial class BrushStrokeBuilder
             // within the same small screen-space tolerance as the live ink.
             var polygons = Union(new Paths64(_pieces.SelectMany(piece => piece)
                 .Select(contour => ToPath(SampleClosed(contour)))), FillRule.NonZero);
-            var error = Math.Max(1, _scale * 0.05f);
-            var contours = CreatePressureContours(polygons, error, _smoothing > 0);
+            if (polygons.Count == 0) return [];
+            var error = EditableOutlineError(_scale, _last.Min(sample => sample.Diameter));
+            var contours = FitContours(polygons, error, _smoothing > 0, compact: true);
             if (contours.Length == 0) return [];
             return AppendRegions(scene, layer, [new Region(contours, polygons, color)]);
         }

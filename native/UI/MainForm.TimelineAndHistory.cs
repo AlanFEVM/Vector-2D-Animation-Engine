@@ -2587,7 +2587,7 @@ internal sealed partial class MainForm : Form
     private void RefreshLayerBlendModePanel(LayerBlendModePanel panel)
     {
         var context = _timeline.Context;
-        var activeTargetId = context.Timeline.FindTrack(_timeline.ActiveTrackId ?? "")?.TargetId;
+        var activeTargetId = _timeline.BoundTimeline.FindTrack(_timeline.ActiveTrackId ?? "")?.TargetId;
         if (string.IsNullOrWhiteSpace(activeTargetId))
         {
             panel.ClearLayer();

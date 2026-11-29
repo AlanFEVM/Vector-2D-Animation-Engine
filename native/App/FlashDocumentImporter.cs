@@ -25,18 +25,39 @@ internal static partial class FlashDocumentImporter
 
     internal static FlashDocumentImportResult Load(string path, bool editableGeometry, IProgress<FlashParseProgress>? progress)
     {
+        if (FlashLegacyConversionBridge.IsLegacyBinaryFla(path) && FlashLegacyXflConverter.FindInstalled() is { } converter)
+            return converter.Import(path, progress, editableGeometry);
+
+        return LoadXfl(path, path, editableGeometry, progress, convertedLegacy: false);
+    }
+
+    internal static FlashDocumentImportResult LoadConvertedLegacy(
+        string sourcePath, string convertedPath, bool editableGeometry, IProgress<FlashParseProgress>? progress)
+        => LoadXfl(convertedPath, sourcePath, editableGeometry, progress, convertedLegacy: true);
+
+    private static FlashDocumentImportResult LoadXfl(
+        string path, string sourcePath, bool editableGeometry, IProgress<FlashParseProgress>? progress, bool convertedLegacy)
+    {
         var temporaryFiles = new List<string>();
-        try { return LoadCore(path, temporaryFiles, editableGeometry, progress); }
+        try { return LoadCore(path, sourcePath, temporaryFiles, editableGeometry, progress, convertedLegacy); }
         catch { DeleteTemporaryImages(temporaryFiles); throw; }
     }
 
-    private static FlashDocumentImportResult LoadCore(string path, List<string> temporaryFiles, bool editableGeometry, IProgress<FlashParseProgress>? progress)
+    private static FlashDocumentImportResult LoadCore(string path, string sourcePath, List<string> temporaryFiles,
+        bool editableGeometry, IProgress<FlashParseProgress>? progress, bool convertedLegacy)
     {
         progress?.Report(new("Reading Flash document"));
         using var source = new XflSource(path);
         var document = source.ReadXml("DOMDocument.xml");
         if (document.Name.LocalName != "DOMDocument") throw Failure("document", "Expected DOMDocument root.");
         var diagnostics = new List<FlashImportDiagnostic>();
+        if (convertedLegacy)
+        {
+            var report = source.ReadLegacyConversionReport();
+            diagnostics.Add(new("legacy-fla-converted", Path.GetFileName(sourcePath),
+                UiLocalization.T("JPEXS converted the binary FLA to XFL. Review its conversion limits before importing.")
+                + "\r\n\r\n" + report));
+        }
         RejectVisualEffects(document, "document");
         var width = Number(document, "width", 550, 1, 100_000);
         var height = Number(document, "height", 400, 1, 100_000);
@@ -117,7 +138,7 @@ internal static partial class FlashDocumentImporter
             diagnostics.Add(new("media-not-converted", "library/" + Text(item, "name", item.Name.LocalName),
                 "Sound/video library data is not converted; placed video content is rejected."));
         var project = VectorProject.CreateEmpty();
-        project.Name = Directory.Exists(path) ? new DirectoryInfo(path).Name : Path.GetFileNameWithoutExtension(path);
+        project.Name = Directory.Exists(sourcePath) ? new DirectoryInfo(sourcePath).Name : Path.GetFileNameWithoutExtension(sourcePath);
         var folders = ImportLibraryFolders(project, document, library.Keys.Concat(
             document.Descendants().Where(node => node.Name.LocalName == "DOMBitmapItem").Select(item => Required(item, "name"))), diagnostics);
         var symbols = new Dictionary<string, DrawingObjectDefinition>(StringComparer.Ordinal);
@@ -481,8 +502,13 @@ internal static partial class FlashDocumentImporter
             {
                 EnsureChildNames(element, location, "matrix", "transformationPoint", "textRuns", "filters", "color", "persistentData");
                 var runs = Children(Child(element, "textRuns"), "DOMTextRun").ToArray();
-                if (runs.Length != 1) throw Failure(location, "Multi-style static text is not mapped.");
-                var attrs = Child(Child(runs[0], "textAttrs"), "DOMTextAttrs") ?? throw Failure(location, "Missing static text style.");
+                if (runs.Length == 0) throw Failure(location, "Missing static text run.");
+                // Animate can emit an empty run for the insertion style. Whitespace
+                // and line breaks still affect layout and must count as content.
+                var populatedRuns = runs.Where(run => Child(run, "characters")?.Value.Length > 0).ToArray();
+                if (populatedRuns.Length > 1) throw Failure(location, "Multi-style static text is not mapped.");
+                var textRun = populatedRuns.Length == 1 ? populatedRuns[0] : runs[0];
+                var attrs = Child(Child(textRun, "textAttrs"), "DOMTextAttrs") ?? throw Failure(location, "Missing static text style.");
                 var allowed = new[] { "aliasText", "lineHeight", "lineSpacing", "size", "bitmapSize", "face", "fillColor", "alpha", "bold", "italic", "alignment", "autoKern" };
                 if (Number(attrs, "lineSpacing", 0, -100000, 100000) != 0)
                     throw Failure(location, "Nonzero static-text lineSpacing is not mapped.");
@@ -505,7 +531,7 @@ internal static partial class FlashDocumentImporter
                     ? Number(attrs, "size", 12, TextGeometry.MinimumFontSizePoints / 0.75f, TextGeometry.MaximumFontSizePoints / 0.75f)
                     : Number(attrs, "bitmapSize", 240, TextGeometry.MinimumFontSizePoints / 0.75f * 20,
                         TextGeometry.MaximumFontSizePoints / 0.75f * 20) / 20;
-                var data = new TextObjectData(Child(runs[0], "characters")?.Value ?? "", family,
+                var data = new TextObjectData(Child(textRun, "characters")?.Value ?? "", family,
                     fontSizePixels * 0.75f,
                     Boolean(attrs, "bold", false) ? Boolean(attrs, "italic", false) ? TextFontStyle.BoldItalic : TextFontStyle.Bold
                         : Boolean(attrs, "italic", false) ? TextFontStyle.Italic : TextFontStyle.Regular, alignment,
@@ -654,7 +680,7 @@ internal static partial class FlashDocumentImporter
         if (sx > 1000 || MathF.Abs(sy) > 1000 || MathF.Abs(shear) > 10000)
             throw Failure(location, "Affine transform exceeds supported scale/skew limits.");
         return state with { X = VectorUnits.FromPixels(matrix.M31), Y = VectorUnits.FromPixels(matrix.M32),
-            ScaleX = sx, ScaleY = sy, RotationZ = rotation * 180 / MathF.PI,
+            ScaleX = sx, ScaleY = sy, ScaleZ = 0, RotationZ = rotation * 180 / MathF.PI,
             SkewX = MathF.Atan(shear) * 180 / MathF.PI, SkewY = 0 };
     }
 

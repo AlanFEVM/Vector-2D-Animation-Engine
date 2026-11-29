@@ -12,6 +12,9 @@ internal sealed class PolylineMatchIndex
         public bool Contains(MatchBounds other) => Left <= other.Left && Top <= other.Top
             && Right >= other.Right && Bottom >= other.Bottom;
 
+        public bool Overlaps(MatchBounds other) => Left <= other.Right && Top <= other.Bottom
+            && Right >= other.Left && Bottom >= other.Top;
+
         public static MatchBounds Union(MatchBounds first, MatchBounds second) => new(
             Math.Min(first.Left, second.Left), Math.Min(first.Top, second.Top),
             Math.Max(first.Right, second.Right), Math.Max(first.Bottom, second.Bottom));
@@ -20,10 +23,26 @@ internal sealed class PolylineMatchIndex
     private readonly record struct Node(MatchBounds Bounds, int First, int Count, int Left, int Right);
 
     public PolylineMatchIndex(IReadOnlyList<PointF[]> polylines, float tolerance)
+        : this(BuildBounds(polylines, tolerance))
+    {
+    }
+
+    internal PolylineMatchIndex(IReadOnlyList<RectangleF> rectangles)
+        : this(rectangles.Select(rectangle => new MatchBounds(rectangle.Left, rectangle.Top,
+            rectangle.Right, rectangle.Bottom)).ToArray())
+    {
+    }
+
+    private static MatchBounds[] BuildBounds(IReadOnlyList<PointF[]> polylines, float tolerance)
     {
         ArgumentNullException.ThrowIfNull(polylines);
         if (!float.IsFinite(tolerance) || tolerance < 0) throw new ArgumentOutOfRangeException(nameof(tolerance));
-        _bounds = polylines.Select(points => Bounds(points, tolerance)).ToArray();
+        return polylines.Select(points => Bounds(points, tolerance)).ToArray();
+    }
+
+    private PolylineMatchIndex(MatchBounds[] bounds)
+    {
+        _bounds = bounds;
         _indices = Enumerable.Range(0, _bounds.Length).ToArray();
         var horizontal = Comparer<int>.Create((first, second) => Compare(first, second, true));
         var vertical = Comparer<int>.Create((first, second) => Compare(first, second, false));
@@ -59,6 +78,12 @@ internal sealed class PolylineMatchIndex
     }
 
     public void FindCandidates(PointF start, PointF end, List<int> destination)
+        => CollectCandidates(start, end, destination, overlaps: false);
+
+    internal void FindOverlaps(PointF start, PointF end, List<int> destination)
+        => CollectCandidates(start, end, destination, overlaps: true);
+
+    private void CollectCandidates(PointF start, PointF end, List<int> destination, bool overlaps)
     {
         ArgumentNullException.ThrowIfNull(destination);
         destination.Clear();
@@ -71,12 +96,12 @@ internal sealed class PolylineMatchIndex
         var query = new MatchBounds(Math.Min(start.X, end.X), Math.Min(start.Y, end.Y),
             Math.Max(start.X, end.X), Math.Max(start.Y, end.Y));
         Collect(0);
-        destination.Sort();
+        if (!overlaps) destination.Sort();
 
         void Collect(int nodeIndex)
         {
             var node = _nodes[nodeIndex];
-            if (!node.Bounds.Contains(query)) return;
+            if (!Matches(node.Bounds)) return;
             if (node.Count == 0)
             {
                 Collect(node.Left);
@@ -86,9 +111,11 @@ internal sealed class PolylineMatchIndex
             for (var offset = 0; offset < node.Count; offset++)
             {
                 var index = _indices[node.First + offset];
-                if (_bounds[index].Contains(query)) destination.Add(index);
+                if (Matches(_bounds[index])) destination.Add(index);
             }
         }
+
+        bool Matches(MatchBounds bounds) => overlaps ? bounds.Overlaps(query) : bounds.Contains(query);
     }
 
     private static MatchBounds Bounds(PointF[] points, float tolerance)

@@ -410,7 +410,7 @@ internal sealed partial class VectorScene
         out PathBezierNode[][] exactContours,
         out PointF[][] sampledContours)
     {
-        return TryPreparePathBezierContours(localContours, out exactContours, out sampledContours, out _);
+        return TryPreparePathBezierContours(localContours, out exactContours, out sampledContours, out _, calculateBounds: false);
     }
 
     private static PointF[] SamplePathBezierContour(IReadOnlyList<PathBezierNode> contour)
@@ -862,8 +862,11 @@ internal sealed partial class VectorScene
         var angle = Angle[i];
         var cos = MathF.Cos(angle);
         var sin = MathF.Sin(angle);
-        return new PointF(X[i] + localX * cos - localY * sin, Y[i] + localX * sin + localY * cos);
+        return LocalToWorld(new PointF(localX, localY), X[i], Y[i], cos, sin);
     }
+
+    private static PointF LocalToWorld(PointF local, float x, float y, float cos, float sin)
+        => new(x + local.X * cos - local.Y * sin, y + local.X * sin + local.Y * cos);
 
     private static float DistanceToCubic(PointF point, PointF start, PointF control1, PointF control2, PointF end)
     {

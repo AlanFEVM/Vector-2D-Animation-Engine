@@ -15,6 +15,7 @@ internal sealed partial class Direct2DStageRenderer
         int Width,
         int Height,
         SceneDimension Dimension,
+        ReferenceViewDirection Direction,
         CameraProjection Projection,
         float ProjectionBlend,
         float Yaw,
@@ -24,6 +25,11 @@ internal sealed partial class Direct2DStageRenderer
         float TargetX,
         float TargetY,
         float TargetZ,
+        float CanvasRotation,
+        bool CameraTransitionActive,
+        bool UsesSceneOptics,
+        long GeometryRevision,
+        long SummaryRevision,
         SceneCompositionMaskPlan? CompositionMasks);
 
     private readonly record struct Reference3DPlaybackRasterRequestKey(
@@ -1091,6 +1097,11 @@ internal sealed partial class Direct2DStageRenderer
         var prepared = stage.Reference3DPlaybackRasterPreparation
             as Reference3DPlaybackPreparedCommands;
         var usePrepared = prepared is not null && prepared.Matches(stage, view);
+        if (usePrepared && prepared!.Commands.Length == 0)
+        {
+            LastReference3DCpuRasterFallbackReason = "vector_render_plan";
+            return false;
+        }
         var renderItems = usePrepared
             ? prepared!.RenderItems
             : stage.GetReference3DSceneRenderItems();
@@ -1158,6 +1169,15 @@ internal sealed partial class Direct2DStageRenderer
             // the preloader add the same historical time once per frame.
             ResetReference3DCpuRasterMetrics();
             if (RejectReference3DPlaybackRasterPreparation(stage)) return null;
+            if (stage.Scene.RequiresIsolatedLayerCompositing
+                || stage.SceneHasDistortionsForRendering(stage.Scene)
+                || stage.HasSceneCompositionMaskClips(stage.Scene))
+            {
+                LastReference3DCpuRasterFallbackReason = stage.Scene.RequiresIsolatedLayerCompositing
+                    ? stage.Scene.HasSymbolFilters ? "symbol_filters" : "non_normal_blend"
+                    : stage.SceneHasDistortionsForRendering(stage.Scene) ? "distortion" : "composition_mask";
+                return null;
+            }
             var renderItems = stage.GetReference3DSceneRenderItems();
             if (!TryPrepareReference3DCpuRasterCommands(
                     stage,
@@ -1170,7 +1190,12 @@ internal sealed partial class Direct2DStageRenderer
                     out var rasterScale,
                     out var drawnObjects))
             {
-                return null;
+                // Vector playback can reuse the projected plan even when the
+                // raster path cannot draw a stroke or editable Bezier path.
+                // Optical surfaces remain owned by the stage that built them.
+                return stage.UsesSceneOpticsProjection ? null : new Reference3DPlaybackPreparedCommands(
+                    stage.Scene, stage.Frame, stage.Width, stage.Height,
+                    CreateReference3DPlaybackViewKey(stage), renderItems, [], null, 1f, 0);
             }
 
             return new Reference3DPlaybackPreparedCommands(
@@ -1216,7 +1241,7 @@ internal sealed partial class Direct2DStageRenderer
         object? preparedRaster)
     {
         if (RejectReference3DPlaybackRasterPreparation(stage)) return null;
-        if (preparedRaster is not Reference3DPlaybackPreparedCommands prepared
+        if (preparedRaster is not Reference3DPlaybackPreparedCommands { Commands.Length: > 0 } prepared
             || !prepared.Matches(stage, CreateReference3DPlaybackViewKey(stage)))
         {
             return null;
@@ -1319,6 +1344,7 @@ internal sealed partial class Direct2DStageRenderer
             stage.Width,
             stage.Height,
             stage.ReferenceDimension,
+            stage.Reference2DViewDirection,
             stage.ReferenceProjection,
             stage.ReferenceProjectionBlend,
             stage.EffectiveReferenceYaw,
@@ -1328,6 +1354,11 @@ internal sealed partial class Direct2DStageRenderer
             stage.ReferenceTargetX,
             stage.ReferenceTargetY,
             stage.ReferenceTargetZ,
+            stage.PlanarCanvasRotation,
+            stage.ReferenceCameraTransitionActive,
+            stage.UsesSceneOpticsProjection,
+            stage.Scene.GeometryRevision,
+            stage.Scene.SummaryRevision,
             stage.CompositionMasksFor(stage.Scene));
 
     private static int GetReference3DPlaybackRasterWorkerLimit(int tileCount)

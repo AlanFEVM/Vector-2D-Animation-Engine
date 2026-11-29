@@ -12,9 +12,11 @@ internal sealed partial class VectorScene
         int b,
         bool connectNearby,
         RectangleF mergeBounds,
-        out PointF[][] mergedPath)
+        out PointF[][] mergedPath,
+        out int unchangedBoundary)
     {
         mergedPath = Array.Empty<PointF[]>();
+        unchangedBoundary = -1;
         if ((uint)a >= ObjectCount || (uint)b >= ObjectCount) return false;
         if (ObjectLocked[a] || ObjectLocked[b] || FillAutoMergeProtected[a] || FillAutoMergeProtected[b]) return false;
         if (ObjectLayer[a] != ObjectLayer[b] || Argb[a] != Argb[b]) return false;
@@ -30,17 +32,53 @@ internal sealed partial class VectorScene
         var pathsA = ToClipperPaths(contoursA);
         var pathsB = ToClipperPaths(contoursB);
         if (pathsA.Count == 0 || pathsB.Count == 0) return false;
-        if (ClipperPathsIntersect(pathsA, pathsB))
+        if (SameClipperBoundaries(pathsA, pathsB))
         {
-            mergedPath = BuildMergedFillPath(pathsA, pathsB);
-            return mergedPath.Length > 0;
+            unchangedBoundary = a;
+            return true;
         }
 
-        var distance = CompoundPolygonDistance(contoursA, contoursB, out var nearestA, out var nearestB);
-        if (distance > mergeDistance) return false;
+        if (!ClipperPathsIntersect(pathsA, pathsB) && !FillBoundariesWithin(contoursA, contoursB, mergeDistance))
+            return false;
 
-        mergedPath = BuildMergedFillPath(pathsA, pathsB);
+        var union = BuildMergedFillPaths(pathsA, pathsB);
+        if (union.Count == 0) return false;
+        if (SameClipperBoundaries(union, pathsA)) unchangedBoundary = a;
+        else if (SameClipperBoundaries(union, pathsB)) unchangedBoundary = b;
+        if (unchangedBoundary >= 0) return true;
+        mergedPath = FromClipperPaths(union);
         return mergedPath.Length > 0;
+    }
+
+    private static bool SameClipperBoundaries(Paths64 first, Paths64 second)
+    {
+        // This shortcut only saves reconstruction. Larger compound fills still
+        // use the normal union and curve recovery.
+        if (first.Count != second.Count || first.Count > 16) return false;
+        Span<bool> matched = stackalloc bool[second.Count];
+        matched.Clear();
+        foreach (var path in first)
+        {
+            var index = 0;
+            while (index < second.Count && (matched[index] || !SameClipperBoundary(path, second[index]))) index++;
+            if (index == second.Count) return false;
+            matched[index] = true;
+        }
+        return true;
+    }
+
+    private static bool SameClipperBoundary(Path64 first, Path64 second)
+    {
+        if (first.Count < 3 || first.Count != second.Count) return false;
+        var start = second.IndexOf(first[0]);
+        if (start < 0) return false;
+        var count = first.Count;
+        var direction = first[1] == second[(start + 1) % count] ? 1 : -1;
+        for (var offset = 1; offset < count; offset++)
+        {
+            if (first[offset] != second[(start + offset * direction + count) % count]) return false;
+        }
+        return true;
     }
 
     private static bool ClipperPathsIntersect(Paths64 subject, Paths64 clip)
@@ -61,8 +99,11 @@ internal sealed partial class VectorScene
     }
 
     private static PointF[][] BuildMergedFillPath(Paths64 subject, Paths64 clip)
+        => FromClipperPaths(BuildMergedFillPaths(subject, clip));
+
+    private static Paths64 BuildMergedFillPaths(Paths64 subject, Paths64 clip)
     {
-        if (subject.Count == 0 || clip.Count == 0) return Array.Empty<PointF[]>();
+        if (subject.Count == 0 || clip.Count == 0) return [];
         try
         {
             var solution = new Paths64();
@@ -71,14 +112,14 @@ internal sealed partial class VectorScene
             union.AddClip(clip);
             if (!union.Execute(ClipType.Union, FillRule.EvenOdd, solution) || solution.Count == 0)
             {
-                return Array.Empty<PointF[]>();
+                return [];
             }
 
-            return FromClipperPaths(solution);
+            return solution;
         }
         catch (Exception ex) when (ex is ClipperLibException or OverflowException)
         {
-            return Array.Empty<PointF[]>();
+            return [];
         }
     }
 
@@ -137,12 +178,16 @@ internal sealed partial class VectorScene
         rebuiltContours = [];
         if (sources.Count == 0 || booleanContours.Count == 0) return false;
 
+        var sourceIndex = IndexBooleanCurves(sources);
+        var candidates = sourceIndex is null ? Enumerable.Range(0, sources.Count).ToList() : [];
         var result = new PathBezierNode[booleanContours.Count][];
         for (var contourIndex = 0; contourIndex < booleanContours.Count; contourIndex++)
         {
             if (!TryRebuildBezierContourFromBooleanBoundary(
                     booleanContours[contourIndex],
                     sources,
+                    sourceIndex,
+                    candidates,
                     out result[contourIndex]))
             {
                 return false;
@@ -159,6 +204,21 @@ internal sealed partial class VectorScene
         IReadOnlyList<PreparedBezierCurve> sources,
         out PathBezierNode[] rebuiltContour)
     {
+        var sourceIndex = IndexBooleanCurves(sources);
+        var candidates = sourceIndex is null ? Enumerable.Range(0, sources.Count).ToList() : [];
+        return TryRebuildBezierContourFromBooleanBoundary(booleanContour, sources, sourceIndex, candidates, out rebuiltContour);
+    }
+
+    private static PolylineMatchIndex? IndexBooleanCurves(IReadOnlyList<PreparedBezierCurve> sources) =>
+        sources.Count >= 32 ? new PolylineMatchIndex(sources.Select(source => source.Bounds).ToArray()) : null;
+
+    private static bool TryRebuildBezierContourFromBooleanBoundary(
+        PointF[] booleanContour,
+        IReadOnlyList<PreparedBezierCurve> sources,
+        PolylineMatchIndex? sourceIndex,
+        List<int> candidates,
+        out PathBezierNode[] rebuiltContour)
+    {
         rebuiltContour = [];
         var anchors = OpenPolygon(booleanContour);
         if (anchors.Length < 3) return false;
@@ -170,9 +230,10 @@ internal sealed partial class VectorScene
             var end = anchors[(edgeIndex + 1) % anchors.Length];
             var midpoint = Midpoint(start, end);
             var bestScore = float.MaxValue;
-            for (var sourceIndex = 0; sourceIndex < sources.Count; sourceIndex++)
+            sourceIndex?.FindCandidates(start, end, candidates);
+            foreach (var candidate in candidates)
             {
-                var source = sources[sourceIndex];
+                var source = sources[candidate];
                 if (!source.Bounds.Contains(start)
                     || !source.Bounds.Contains(end)
                     || !source.Bounds.Contains(midpoint))
@@ -212,21 +273,23 @@ internal sealed partial class VectorScene
                     source.Curve.End,
                     minimumT,
                     maximumT);
-                var edgeCurve = new CubicBoundarySegment(
-                    edgeSubcurve.Start,
-                    edgeSubcurve.Control1,
-                    edgeSubcurve.Control2,
-                    edgeSubcurve.End);
-                if (SampleCubicSegment(edgeCurve).Any(point =>
-                        DistanceToSegment(point, start, end) > BooleanBezierMaximumErrorUnits))
+                // A cubic stays inside the convex hull of its controls. The
+                // segment's error capsule is convex, so it can prove a match
+                // without allocating another sampled curve.
+                if (!WithinError(edgeSubcurve.Start) || !WithinError(edgeSubcurve.Control1)
+                    || !WithinError(edgeSubcurve.Control2) || !WithinError(edgeSubcurve.End))
                 {
-                    continue;
+                    if (SampleCubicSegment(edgeSubcurve).Any(point =>
+                        DistanceToSegment(point, start, end) > BooleanBezierMaximumErrorUnits))
+                        continue;
                 }
 
                 var score = startDistance + endDistance + midpointDistance;
                 if (score >= bestScore) continue;
                 bestScore = score;
-                labels[edgeIndex] = sourceIndex;
+                labels[edgeIndex] = candidate;
+
+                bool WithinError(PointF point) => DistanceToSegment(point, start, end) <= BooleanBezierMaximumErrorUnits;
             }
 
         }
@@ -326,17 +389,17 @@ internal sealed partial class VectorScene
     }
 
     private static bool TryMatchBooleanCurveRun(
-        IReadOnlyList<PointF> runPoints,
+        PointF[] runPoints,
         PreparedBezierCurve source,
         out CubicBoundarySegment matched)
     {
         matched = default;
-        if (runPoints.Count < 2
+        if (runPoints.Length < 2
             || !TryGetClosestParameterOnCubic(source, runPoints[0], out var startT, out var startDistance)
             || !TryGetClosestParameterOnCubic(source, runPoints[^1], out var endT, out var endDistance)
             || !TryGetClosestParameterOnCubic(
                 source,
-                runPoints[runPoints.Count / 2],
+                runPoints[runPoints.Length / 2],
                 out var middleT,
                 out var middleDistance)
             || Math.Max(startDistance, Math.Max(endDistance, middleDistance)) > BooleanBezierMaximumErrorUnits
@@ -377,10 +440,7 @@ internal sealed partial class VectorScene
             runPoints[^1]);
 
         var matchedSamples = SampleCubicSegment(matched);
-        return runPoints.All(point =>
-                DistanceToPolyline(point, matchedSamples) <= BooleanBezierMaximumErrorUnits)
-            && matchedSamples.All(point =>
-                DistanceToPolyline(point, runPoints) <= BooleanBezierMaximumErrorUnits);
+        return BooleanPolylineMatches(runPoints, matchedSamples) && BooleanPolylineMatches(matchedSamples, runPoints);
     }
 
     private static RectangleF CurveSampleBounds(IReadOnlyList<CurveSample> samples)
@@ -547,15 +607,24 @@ internal sealed partial class VectorScene
             var actual = ClosePolyline(sampledContours[contourIndex]);
             if (expected.Length < 4
                 || actual.Length < 4
-                || expected.Any(point =>
-                    DistanceToPolyline(point, actual) > BooleanBezierMaximumErrorUnits)
-                || actual.Any(point =>
-                    DistanceToPolyline(point, expected) > BooleanBezierMaximumErrorUnits))
+                || !BooleanPolylineMatches(expected, actual)
+                || !BooleanPolylineMatches(actual, expected))
             {
                 return false;
             }
         }
 
+        return true;
+    }
+
+    private static bool BooleanPolylineMatches(PointF[] source, PointF[] target)
+    {
+        if (target.Length < 32)
+            return source.All(point => DistanceToPolyline(point, target) <= BooleanBezierMaximumErrorUnits);
+
+        using var index = new FittedPolylineDistanceIndex(target);
+        foreach (var point in source)
+            if (!(index.DistanceTo(point, 0, target.Length - 1) <= BooleanBezierMaximumErrorUnits)) return false;
         return true;
     }
 
@@ -1400,77 +1469,45 @@ internal sealed partial class VectorScene
         return area;
     }
 
-    private static float CompoundPolygonDistance(PointF[][] a, PointF[][] b, out PointF nearestA, out PointF nearestB)
+    // The polygon intersection has already ruled out area overlap. The nearby
+    // rule only needs a boundary pair within the existing distance.
+    private static bool FillBoundariesWithin(PointF[][] first, PointF[][] second, float distance)
     {
-        nearestA = a[0][0];
-        nearestB = b[0][0];
-        if (a.Any(contour => contour.Any(point => PointInCompoundPolygon(point, b)))
-            || b.Any(contour => contour.Any(point => PointInCompoundPolygon(point, a))))
+        var firstEdges = ClosedEdges(first).ToArray();
+        var indexed = firstEdges.Length >= 32 && second.Sum(contour => contour.Length) >= 8;
+        var index = indexed ? new PolylineMatchIndex(firstEdges.Select(edge => RectangleF.FromLTRB(
+            MathF.BitDecrement(Math.Min(edge.Start.X, edge.End.X) - distance),
+            MathF.BitDecrement(Math.Min(edge.Start.Y, edge.End.Y) - distance),
+            MathF.BitIncrement(Math.Max(edge.Start.X, edge.End.X) + distance),
+            MathF.BitIncrement(Math.Max(edge.Start.Y, edge.End.Y) + distance))).ToArray()) : null;
+        var candidates = new List<int>();
+        foreach (var edge in ClosedEdges(second))
         {
-            nearestA = nearestB = a[0][0];
-            return 0;
-        }
-
-        var best = float.MaxValue;
-        foreach (var contourA in a)
-        {
-            foreach (var contourB in b)
+            if (index is null)
             {
-                var distance = PolygonDistance(contourA, contourB, out var candidateA, out var candidateB);
-                if (distance >= best) continue;
-                best = distance;
-                nearestA = candidateA;
-                nearestB = candidateB;
+                foreach (var candidate in firstEdges)
+                    if (Near(candidate, edge)) return true;
+                continue;
             }
+            index.FindOverlaps(edge.Start, edge.End, candidates);
+            foreach (var candidate in candidates)
+                if (Near(firstEdges[candidate], edge)) return true;
         }
+        return false;
 
-        return best;
-    }
+        bool Near((PointF Start, PointF End) a, (PointF Start, PointF End) b) =>
+            TrySegmentIntersection(a.Start, a.End, b.Start, b.End, out _)
+            || DistanceToSegment(a.Start, b.Start, b.End) <= distance
+            || DistanceToSegment(a.End, b.Start, b.End) <= distance
+            || DistanceToSegment(b.Start, a.Start, a.End) <= distance
+            || DistanceToSegment(b.End, a.Start, a.End) <= distance;
 
-    private static float PolygonDistance(PointF[] a, PointF[] b, out PointF nearestA, out PointF nearestB)
-    {
-        nearestA = a[0];
-        nearestB = b[0];
-        if (a.Any(point => PointInPolygon(point, b)) || b.Any(point => PointInPolygon(point, a)))
+        static IEnumerable<(PointF Start, PointF End)> ClosedEdges(PointF[][] contours)
         {
-            nearestA = nearestB = a[0];
-            return 0;
+            foreach (var contour in contours)
+                for (var index = 0; index < contour.Length; index++)
+                    yield return (contour[index], contour[(index + 1) % contour.Length]);
         }
-
-        var best = float.MaxValue;
-        for (var i = 0; i < a.Length; i++)
-        {
-            var a0 = a[i];
-            var a1 = a[(i + 1) % a.Length];
-            for (var j = 0; j < b.Length; j++)
-            {
-                var b0 = b[j];
-                var b1 = b[(j + 1) % b.Length];
-                if (TrySegmentIntersection(a0, a1, b0, b1, out _))
-                {
-                    nearestA = nearestB = a0;
-                    return 0;
-                }
-
-                TryUpdateNearest(a0, b0, b1, ref best, ref nearestA, ref nearestB);
-                TryUpdateNearest(a1, b0, b1, ref best, ref nearestA, ref nearestB);
-                TryUpdateNearest(b0, a0, a1, ref best, ref nearestB, ref nearestA);
-                TryUpdateNearest(b1, a0, a1, ref best, ref nearestB, ref nearestA);
-            }
-        }
-
-        return best;
-    }
-
-    private static void TryUpdateNearest(PointF point, PointF segmentStart, PointF segmentEnd, ref float best, ref PointF nearestPoint, ref PointF nearestOnSegment)
-    {
-        var t = SegmentProjectionT(point, segmentStart, segmentEnd);
-        var projected = Lerp(segmentStart, segmentEnd, t);
-        var distance = Distance(point, projected);
-        if (distance >= best) return;
-        best = distance;
-        nearestPoint = point;
-        nearestOnSegment = projected;
     }
 
     private static bool PointInPolygonOrOnBoundary(PointF point, PointF[] polygon)

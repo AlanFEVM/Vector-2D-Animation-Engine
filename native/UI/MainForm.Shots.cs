@@ -245,7 +245,7 @@ internal sealed partial class MainForm
     private SceneShotDefinition? SelectedTimelineShot()
     {
         if (!IsSceneCompositionContext() || ActiveScene() is not { } scene
-            || _timeline.Context.Timeline.FindTrack(_timeline.ActiveTrackId ?? "") is not { } track
+            || _timeline.BoundTimeline.FindTrack(_timeline.ActiveTrackId ?? "") is not { } track
             || scene.FindShot(track.TargetId) is not { } shot || !IsSceneShotAllowed(shot)) return null;
         return shot;
     }
@@ -267,7 +267,7 @@ internal sealed partial class MainForm
     private void HandleShotTabGroupChanged()
     {
         if (IsSceneWorkspaceSelected && IsSceneCompositionContext()
-            && _timeline.Context.Timeline.ActiveTabGroupId == AnimationTimeline.ShotTabGroupId
+            && _timeline.BoundTimeline.ActiveTabGroupId == AnimationTimeline.ShotTabGroupId
             && SelectedTimelineShot() is null && ActiveScene() is { } scene)
         {
             var rememberedShotId = _activeShotBySceneId.GetValueOrDefault(scene.Id, "");
@@ -653,7 +653,7 @@ internal sealed partial class MainForm
         if (_workspaceTabs.SelectedView != WorkspaceView.ShotDirector
             || scene is null
             || string.IsNullOrWhiteSpace(_timeline.ActiveTrackId)
-            || _timeline.Context.Timeline.FindTrack(_timeline.ActiveTrackId) is not { } track
+            || _timeline.BoundTimeline.FindTrack(_timeline.ActiveTrackId) is not { } track
             || scene.FindShot(track.TargetId) is not { } shot)
         {
             return;
@@ -831,7 +831,7 @@ internal sealed partial class MainForm
         if (!IsSceneCompositionContext()
             || ActiveScene() is not { } scene
             || string.IsNullOrWhiteSpace(_timeline.ActiveTrackId)
-            || _timeline.Context.Timeline.FindTrack(_timeline.ActiveTrackId) is not { } track
+            || _timeline.BoundTimeline.FindTrack(_timeline.ActiveTrackId) is not { } track
             || scene.FindShot(track.TargetId) is not { } shot
             || !IsSceneShotAllowed(shot))
         {
