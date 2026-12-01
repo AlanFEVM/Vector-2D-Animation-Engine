@@ -29,14 +29,15 @@ internal sealed partial class MainForm : Form
 
         if (e.Kind == StageControl.PenPointerEventKind.Down)
         {
-            if (_tool == ToolMode.PressureBrush) EnsureSceneDrawingSurface();
+            var supportsPenInput = _tool is ToolMode.Brush or ToolMode.PressureBrush;
+            if (supportsPenInput) EnsureSceneDrawingSurface();
             EndTransientViewNavigation(restoreFeedback: false);
-            if (_tool != ToolMode.PressureBrush
+            if (!supportsPenInput
                 || !AllowsPressureBrushPointerInput(
                     EditingWorkspace,
                     IsSceneMaskEditing(),
                     IsSceneDrawingContext())
-                || !IsToolVisibleForCurrentContext(ToolMode.PressureBrush)
+                || !IsToolVisibleForCurrentContext(_tool)
                 || DrawingToolsBlocked()
                 || _spacePanHeld
                 || _brushColorPaletteActive
@@ -54,7 +55,7 @@ internal sealed partial class MainForm : Form
                 if (!sample.IsInContact
                     || sample.IsEraser
                     || sample.HasBarrelButton
-                    || !float.IsFinite(sample.Pressure))
+                    || _tool == ToolMode.PressureBrush && !float.IsFinite(sample.Pressure))
                 {
                     continue;
                 }
@@ -68,7 +69,9 @@ internal sealed partial class MainForm : Form
             e.Handled = true;
             _tabletPressurePointerId = e.PointerId;
             var firstContact = e.Samples[firstContactIndex];
-            _tabletPressureLastValue = Math.Clamp(firstContact.Pressure, 0f, 1f);
+            _tabletPressureLastValue = _tool == ToolMode.PressureBrush
+                ? Math.Clamp(firstContact.Pressure, 0f, 1f)
+                : float.NaN;
             BeginTabletPressureStroke(firstContact.Location, _tabletPressureLastValue);
             AppendTabletPressureSamples(e.Samples, firstContactIndex + 1, updatePreview: true);
             return;
@@ -82,7 +85,7 @@ internal sealed partial class MainForm : Form
             updatePreview: e.Kind != StageControl.PenPointerEventKind.Up);
 
         if (e.Kind != StageControl.PenPointerEventKind.Up) return;
-        if (e.Samples.Count > 0 && float.IsFinite(_tabletPressureLastValue))
+        if (e.Samples.Count > 0 && (!_freehandPressureBrush || float.IsFinite(_tabletPressureLastValue)))
         {
             AppendFreehandSample(
                 e.Samples[^1].Location,
@@ -122,12 +125,12 @@ internal sealed partial class MainForm : Form
         {
             var sample = samples[index];
             if (!sample.IsInContact) continue;
-            if (float.IsFinite(sample.Pressure))
+            if (_freehandPressureBrush && float.IsFinite(sample.Pressure))
             {
                 _tabletPressureLastValue = Math.Clamp(sample.Pressure, 0f, 1f);
             }
 
-            if (!float.IsFinite(_tabletPressureLastValue)) continue;
+            if (_freehandPressureBrush && !float.IsFinite(_tabletPressureLastValue)) continue;
             _lastMouse = sample.Location;
             _stage.SetBrushTipCursor(sample.Location, ActiveBrushShape(), ActiveStrokeUnits(), eraser: false);
             AppendFreehandSample(

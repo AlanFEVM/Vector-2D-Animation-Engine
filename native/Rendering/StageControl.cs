@@ -628,6 +628,9 @@ internal sealed partial class StageControl : Control
     private const int WmPointerDown = 0x0246;
     private const int WmPointerUp = 0x0247;
     private const int WmPointerCaptureChanged = 0x024C;
+    private const int WmTabletQuerySystemGestureStatus = 0x02CC;
+    private const int TabletDisablePressAndHold = 0x00000001;
+    private const int TabletDisableFlicks = 0x00010000;
     private const int MaxPenHistoryEntries = 512;
     private const int MaxSelectionOutlines = 512;
     private const float EndpointHandleHitRadiusPixels = 14;
@@ -3005,6 +3008,12 @@ internal sealed partial class StageControl : Control
 
     protected override void WndProc(ref Message message)
     {
+        if (message.Msg == WmTabletQuerySystemGestureStatus)
+        {
+            message.Result = new IntPtr(TabletDisablePressAndHold | TabletDisableFlicks);
+            return;
+        }
+
         if (message.Msg is WmPointerDown or WmPointerUpdate or WmPointerUp or WmPointerCaptureChanged
             && TryDispatchPenPointer(ref message))
         {

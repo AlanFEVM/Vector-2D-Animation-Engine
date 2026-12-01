@@ -24,6 +24,8 @@ internal static partial class Benchmark
         RunBrushGeometryInvalidInput();
         RunBrushPreviewTrajectoryCacheRegression();
         RunBrushPreviewFrameHandoffRegression();
+        RunBrushPreviewInputSchedulingRegression();
+        RunBrushNativePenInputRegression();
         RunFittedPolylineDistanceIndexRegression();
         RunBrushPolylineDistanceIndexRegression();
         RunBezierPointSamplingEquivalenceRegression();
@@ -1065,6 +1067,216 @@ internal static partial class Benchmark
         RequireMethod(typeof(MainForm), "CancelFreehandStroke").Invoke(form, null);
         AssertBrushGeometry(stage.DragPreviewScene is null && !stage.FreehandPreviewVisible && !(bool)pending.GetValue(form)!,
             "Cancelling the stroke left a buffered preview or queued input.");
+    }
+
+    private static void RunBrushPreviewInputSchedulingRegression()
+    {
+        foreach (var mode in new (int Smoothing, bool Continuous, TraditionalBrushTipKind Tip, GradientKind Gradient)[]
+        {
+            (0, true, TraditionalBrushTipKind.Round, GradientKind.Solid),
+            (100, true, TraditionalBrushTipKind.Round, GradientKind.Solid),
+            (100, true, TraditionalBrushTipKind.Square, GradientKind.Linear),
+            (100, false, TraditionalBrushTipKind.Round, GradientKind.Solid)
+        })
+        {
+            using var form = new MainForm { ShowInTaskbar = false };
+            var stage = (StageControl)RequireField(typeof(MainForm), "_stage").GetValue(form)!;
+            var host = (VectorScene)RequireField(typeof(MainForm), "_scene").GetValue(form)!;
+            var settings = (DrawSettings)RequireField(typeof(MainForm), "_drawSettings").GetValue(form)!;
+            settings.BrushContinuous = mode.Continuous;
+            settings.PressureBrushSmoothing = mode.Smoothing;
+            RequireField(typeof(MainForm), "_tool").SetValue(form, ToolMode.Brush);
+            RequireField(typeof(MainForm), "_brushShape").SetValue(form, BrushShape.CreateTraditionalBrush(mode.Tip));
+            var material = (MaterialEditorPanel)RequireField(typeof(MainForm), "_materialEditor").GetValue(form)!;
+            material.SetMaterial(Color.Coral, Color.Black, 1, 1);
+            material.SetGradientPreviewTarget(strokeTarget: false);
+            material.SetGradient(mode.Gradient, [new GradientStop(0, Color.Coral), new GradientStop(1, Color.RoyalBlue)]);
+            var pending = RequireField(typeof(MainForm), "_pendingFreehandPreview");
+            var areaUpdatedAt = RequireField(typeof(MainForm), "_shapeGradientPreviewUpdatedAt");
+            var trajectoryUpdatedAt = RequireField(typeof(MainForm), "_brushTrajectoryPreviewUpdatedAt");
+            var append = RequireMethod(typeof(MainForm), "AppendFreehandSample");
+            var revision = host.GeometryRevision;
+            Point start = new(100, 100);
+            RequireMethod(typeof(MainForm), "BeginFreehandStroke").Invoke(form,
+                [start, stage.ScreenToWorld(start), float.NaN]);
+            var timer = (System.Windows.Forms.Timer)RequireField(typeof(MainForm), "_lineDragPreviewTimer").GetValue(form)!;
+            timer.Start();
+            areaUpdatedAt.SetValue(form, 0L);
+            trajectoryUpdatedAt.SetValue(form, 0L);
+            append.Invoke(form, [new Point(160, 120), false, float.NaN, true]);
+            AssertCurrentTail();
+
+            var future = Stopwatch.GetTimestamp() + Stopwatch.Frequency;
+            areaUpdatedAt.SetValue(form, future);
+            trajectoryUpdatedAt.SetValue(form, future);
+            append.Invoke(form, [new Point(220, 140), false, float.NaN, true]);
+            RequireMethod(typeof(MainForm), "ApplyPendingFreehandPreview").Invoke(form, null);
+            AssertBrushGeometry((bool)pending.GetValue(form)! && timer.Enabled,
+                "A throttled ordinary brush discarded its pending tail instead of keeping a timer retry.");
+            areaUpdatedAt.SetValue(form, 0L);
+            trajectoryUpdatedAt.SetValue(form, 0L);
+            RequireMethod(typeof(MainForm), "TickLineDragPreview").Invoke(form, null);
+            AssertCurrentTail();
+
+            var samples = (List<PointF>)RequireField(typeof(MainForm), "_freehandSamples").GetValue(form)!;
+            var count = samples.Count;
+            samples.AddRange(Enumerable.Repeat(samples[^1], 8192));
+            AssertBrushGeometry((double)RequireMethod(typeof(MainForm), "RegularBrushAreaPreviewInterval").Invoke(form, null)! == 16,
+                "A long ordinary brush stroke added sample-count-dependent preview delay.");
+            samples.RemoveRange(count, samples.Count - count);
+            RequireMethod(typeof(MainForm), "CancelFreehandStroke").Invoke(form, null);
+            AssertBrushGeometry(!(bool)pending.GetValue(form)! && stage.DragPreviewScene is null
+                && !stage.FreehandPreviewVisible,
+                "Cancelling an ordinary brush left its pending input or visible preview behind.");
+
+            void AssertCurrentTail()
+            {
+                var raw = (List<PointF>)RequireField(typeof(MainForm), "_freehandSamples").GetValue(form)!;
+                AssertBrushGeometry(!(bool)pending.GetValue(form)! && host.GeometryRevision == revision,
+                    "An ordinary brush queued an eligible preview update or changed artwork before commit.");
+                if (stage.DragPreviewScene is { } preview)
+                    AssertBrushGeometry(Enumerable.Range(0, preview.ObjectCount)
+                        .Any(index => preview.FillContainsPoint(index, raw[^1])),
+                        "The ordinary brush contour omitted the newest pointer segment.");
+                else
+                    AssertBrushGeometry(stage.FreehandPreviewVisible && stage.FreehandPreviewPoints.Count > 0
+                        && stage.FreehandPreviewPoints[^1] == raw[^1],
+                        "The ordinary brush trajectory showed the preceding pointer segment.");
+            }
+        }
+        Console.WriteLine("brush_preview_input_scheduling=ok");
+    }
+
+    private static void RunBrushNativePenInputRegression()
+    {
+        foreach (var mode in new (int Smoothing, float Pressure)[] { (0, float.NaN), (100, 0.1f) })
+        {
+            using var form = new MainForm { ShowInTaskbar = false };
+            var tabs = (WorkspaceTabs)RequireField(typeof(MainForm), "_workspaceTabs").GetValue(form)!;
+            tabs.SelectedView = WorkspaceView.BasicDrawing;
+            var switchScope = RequireMethod(typeof(MainForm), "SwitchDrawingScope");
+            switchScope.Invoke(form, switchScope.GetParameters().Length == 1 ? [true] : [true, false]);
+            var settings = (DrawSettings)RequireField(typeof(MainForm), "_drawSettings").GetValue(form)!;
+            settings.BrushContinuous = true;
+            settings.PressureBrushSmoothing = mode.Smoothing;
+            RequireMethod(typeof(MainForm), "ActivateTool", [typeof(ToolMode)]).Invoke(form, [ToolMode.Brush]);
+            RequireField(typeof(MainForm), "_objectDrawingEnabled").SetValue(form, false);
+            RequireField(typeof(MainForm), "_brushShape").SetValue(form,
+                BrushShape.CreateTraditionalBrush(TraditionalBrushTipKind.Round));
+            var material = (MaterialEditorPanel)RequireField(typeof(MainForm), "_materialEditor").GetValue(form)!;
+            material.SetMaterial(Color.Coral, Color.Black, 1, 1);
+            material.SetGradientPreviewTarget(strokeTarget: false);
+            material.SetGradient(GradientKind.Solid, [new GradientStop(0, Color.Coral)]);
+            var stage = (StageControl)RequireField(typeof(MainForm), "_stage").GetValue(form)!;
+            var host = (VectorScene)RequireField(typeof(MainForm), "_scene").GetValue(form)!;
+            host.CreateEmpty();
+            var revision = host.GeometryRevision;
+            var undoStack = (System.Collections.ICollection)RequireField(typeof(MainForm), "_undoStack").GetValue(form)!;
+            var undoCount = undoStack.Count;
+            var pointerInput = RequireMethod(typeof(MainForm), "StagePenPointerInput");
+            var activePointer = RequireField(typeof(MainForm), "_tabletPressurePointerId");
+            var drawing = RequireField(typeof(MainForm), "_freehandDrawing");
+            var raw = (List<PointF>)RequireField(typeof(MainForm), "_freehandSamples").GetValue(form)!;
+            var pressureSamples = (List<PressureBrushSample>)RequireField(typeof(MainForm), "_pressureBrushSamples").GetValue(form)!;
+            var first = new StageControl.PenPointerSample(new Point(100, 100), mode.Pressure, true, true, false, false, 1);
+
+            foreach (var rejected in new[]
+            {
+                first with { IsInContact = false },
+                first with { IsEraser = true },
+                first with { HasBarrelButton = true }
+            })
+            {
+                AssertBrushGeometry(!Dispatch(77, StageControl.PenPointerEventKind.Down, rejected).Handled
+                    && !(bool)drawing.GetValue(form)!,
+                    "Brush consumed pen hover, eraser or barrel-button input as a drawing contact.");
+            }
+
+            AssertBrushGeometry(Dispatch(77, StageControl.PenPointerEventKind.Down, first).Handled
+                && activePointer.GetValue(form) is uint pointerId && pointerId == 77
+                && (bool)drawing.GetValue(form)! && raw.Count == 1
+                && host.GeometryRevision == revision && undoStack.Count == undoCount,
+                "Ordinary Brush did not start a transient native pen stroke on contact.");
+            AssertBrushGeometry(stage.DragPreviewScene is { ObjectCount: > 0 } || stage.FreehandPreviewVisible,
+                "Native pen contact did not publish an ordinary Brush dot before movement.");
+
+            RequireMethod(typeof(MainForm), "StageMouseDown").Invoke(form,
+                [stage, new MouseEventArgs(MouseButtons.Left, 1, 160, 160, 0)]);
+            RequireMethod(typeof(MainForm), "StageMouseMove").Invoke(form,
+                [stage, new MouseEventArgs(MouseButtons.Left, 0, 160, 160, 0)]);
+            var firstWorld = stage.ScreenToWorld(first.Location);
+            AssertBrushGeometry(raw.Count == 1
+                && raw[0] == (mode.Smoothing > 0 ? firstWorld : VectorUnits.Quantize(firstWorld)),
+                "Promoted mouse input duplicated or moved an active native Brush stroke.");
+
+            RequireField(typeof(MainForm), "_shapeGradientPreviewUpdatedAt").SetValue(form, 0L);
+            RequireField(typeof(MainForm), "_brushTrajectoryPreviewUpdatedAt").SetValue(form, 0L);
+            var next = first with { Location = new Point(102, 100), Pressure = 0.9f, TimestampMilliseconds = 2 };
+            var nextWorld = stage.ScreenToWorld(next.Location);
+            AssertBrushGeometry(Dispatch(77, StageControl.PenPointerEventKind.Update, next).Handled
+                && raw.Count == 2 && raw[^1] == (mode.Smoothing > 0 ? nextWorld : VectorUnits.Quantize(nextWorld))
+                && !(bool)RequireField(typeof(MainForm), "_freehandPressureBrush").GetValue(form)!
+                && pressureSamples.Count == 0 && host.GeometryRevision == revision,
+                "Ordinary Brush waited for a long pen drag or incorrectly enabled pressure-dependent width.");
+            if (stage.DragPreviewScene is { } preview)
+                AssertBrushGeometry(Enumerable.Range(0, preview.ObjectCount)
+                    .Any(index => preview.FillContainsPoint(index, raw[^1])),
+                    "Ordinary Brush native preview omitted a two-pixel movement.");
+            else
+                AssertBrushGeometry(stage.FreehandPreviewVisible && stage.FreehandPreviewPoints.Count > 0
+                    && stage.FreehandPreviewPoints[^1] == raw[^1],
+                    "Ordinary Brush native trajectory did not follow a two-pixel movement.");
+
+            var last = next with { Location = new Point(140, 100), IsInContact = false, Pressure = float.NaN };
+            AssertBrushGeometry(Dispatch(77, StageControl.PenPointerEventKind.Up, last).Handled
+                && host.ObjectCount > 0 && undoStack.Count == undoCount + 1
+                && Enumerable.Range(0, host.ObjectCount)
+                    .Any(index => host.FillContainsPoint(index, stage.ScreenToWorld(last.Location)))
+                && activePointer.GetValue(form) is null && !(bool)drawing.GetValue(form)!
+                && !stage.Capture && stage.DragPreviewScene is null && !stage.FreehandPreviewVisible,
+                "Native Brush release lost the final location, duplicated undo, or retained its pointer preview.");
+            AssertBrushGeometry(!Dispatch(77, StageControl.PenPointerEventKind.Up, last).Handled
+                && undoStack.Count == undoCount + 1,
+                "A repeated pen release committed an ordinary Brush stroke twice.");
+            AssertBrushGeometry(RequireMethod(typeof(MainForm), "UndoLastEdit").Invoke(form, null) is true
+                && host.ObjectCount == 0 && undoStack.Count == undoCount,
+                "A native Brush stroke did not undo as one gesture.");
+
+            revision = host.GeometryRevision;
+            Dispatch(78, StageControl.PenPointerEventKind.Down, first);
+            AssertBrushGeometry(!Dispatch(79, StageControl.PenPointerEventKind.CaptureLost).Handled
+                && (bool)drawing.GetValue(form)!, "Another pointer cancelled the native Brush gesture.");
+            AssertBrushGeometry(Dispatch(78, StageControl.PenPointerEventKind.CaptureLost).Handled
+                && activePointer.GetValue(form) is null && !(bool)drawing.GetValue(form)!
+                && !stage.Capture && stage.DragPreviewScene is null && !stage.FreehandPreviewVisible
+                && host.GeometryRevision == revision && undoStack.Count == undoCount,
+                "Losing native Brush capture changed artwork or retained the active stroke.");
+
+            settings.PressureBrushOptions = PressureBrushOptions.Default;
+            RequireMethod(typeof(MainForm), "ActivateTool", [typeof(ToolMode)]).Invoke(form, [ToolMode.PressureBrush]);
+            AssertBrushGeometry(!Dispatch(80, StageControl.PenPointerEventKind.Down,
+                first with { Pressure = float.NaN }).Handled,
+                "Pressure Brush accepted a native pen contact with no pressure data.");
+            AssertBrushGeometry(Dispatch(80, StageControl.PenPointerEventKind.Down,
+                first with { Pressure = 0.7f }).Handled && pressureSamples.Count == 1
+                && (bool)RequireField(typeof(MainForm), "_freehandPressureBrush").GetValue(form)!,
+                "Ordinary Brush native routing broke pressure-aware pen input.");
+            Dispatch(80, StageControl.PenPointerEventKind.CaptureLost);
+
+            object[] query = [Message.Create(IntPtr.Zero, 0x02CC, IntPtr.Zero, IntPtr.Zero)];
+            RequireMethod(typeof(StageControl), "WndProc", [typeof(Message).MakeByRefType()]).Invoke(stage, query);
+            AssertBrushGeometry(((Message)query[0]).Result.ToInt64() == 0x00010001,
+                "The Stage window still enables pen press-and-hold or flick recognition.");
+
+            StageControl.PenPointerEventArgs Dispatch(
+                uint pointerId, StageControl.PenPointerEventKind kind, params StageControl.PenPointerSample[] samples)
+            {
+                var input = new StageControl.PenPointerEventArgs(pointerId, kind, samples);
+                pointerInput.Invoke(form, [stage, input]);
+                return input;
+            }
+        }
+        Console.WriteLine("brush_native_pen_input=ok");
     }
 
     private static bool BrushGeometryContains(VectorScene scene, IReadOnlyList<int> ids, PointF point) =>

@@ -40,7 +40,7 @@ internal sealed partial class MainForm
             }
             _dismissedLayerContentHighlight = null;
         }
-        if (_playing || IsShotDirectorContext())
+        if (_playing || IsShotDirectorContext() || _tool is ToolMode.Brush or ToolMode.PressureBrush)
         {
             _stage.ClearLayerContentHighlight();
             return;

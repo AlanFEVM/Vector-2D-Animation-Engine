@@ -59,20 +59,38 @@ internal sealed partial class MainForm
         _tool == ToolMode.Brush && ActiveBrushContinuous()
         && (_freehandBrushSmoothing > 0 || !ActiveBrushShape().IsRadiallySymmetric);
 
+    private const double RegularBrushPreviewIntervalMilliseconds = 16;
+
     private double RegularBrushAreaPreviewInterval() =>
-        Math.Max(ShapeGradientPreviewIntervalMilliseconds, PencilPreviewMinimumIntervalMilliseconds(_freehandSamples.Count));
+        _tool == ToolMode.Brush ? RegularBrushPreviewIntervalMilliseconds
+            : Math.Max(ShapeGradientPreviewIntervalMilliseconds, PencilPreviewMinimumIntervalMilliseconds(_freehandSamples.Count));
 
     private bool IsBrushPreviewThrottled()
     {
         if (!_freehandDrawing) return false;
+        if (_freehandPressureBrush)
+        {
+            return IsBrushAreaPreviewBound
+                && Stopwatch.GetElapsedTime(_shapeGradientPreviewUpdatedAt).TotalMilliseconds
+                    < ShapeGradientPreviewIntervalMilliseconds;
+        }
+        if (_tool == ToolMode.Brush)
+        {
+            if (UsesRegularBrushAreaPreview() && IsBrushAreaPreviewBound)
+                return Stopwatch.GetElapsedTime(_shapeGradientPreviewUpdatedAt).TotalMilliseconds
+                    < RegularBrushAreaPreviewInterval();
+            return _brushTrajectoryPreviewSampleCount > 1
+                && _freehandSamples.Count > _brushTrajectoryPreviewSampleCount
+                && Stopwatch.GetElapsedTime(_brushTrajectoryPreviewUpdatedAt).TotalMilliseconds
+                    < RegularBrushPreviewIntervalMilliseconds;
+        }
         if (_freehandErasing)
         {
             return _brushTrajectoryPreviewSampleCount > 0
                 && Stopwatch.GetElapsedTime(_brushTrajectoryPreviewUpdatedAt).TotalMilliseconds
                     < RegularBrushAreaPreviewInterval();
         }
-        return UsesRegularBrushAreaPreview() && IsBrushAreaPreviewBound
-            && Stopwatch.GetElapsedTime(_shapeGradientPreviewUpdatedAt).TotalMilliseconds < RegularBrushAreaPreviewInterval();
+        return false;
     }
 
     private (int Count, BrushShape? Shape, int Frequency, bool Continuous) _eraserSweepInput;

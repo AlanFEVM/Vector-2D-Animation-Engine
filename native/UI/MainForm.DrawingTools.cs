@@ -1113,7 +1113,8 @@ internal sealed partial class MainForm : Form
             var sampleCount = _freehandPressureBrush ? _pressureBrushSamples.Count : _freehandSamples.Count;
             if (_brushTrajectoryPreviewSampleCount > 1 && sampleCount > _brushTrajectoryPreviewSampleCount
                 && Stopwatch.GetElapsedTime(_brushTrajectoryPreviewUpdatedAt, timestamp).TotalMilliseconds
-                    < Math.Max(16, PencilPreviewMinimumIntervalMilliseconds(sampleCount))) return;
+                    < (_tool == ToolMode.Brush ? RegularBrushPreviewIntervalMilliseconds
+                        : Math.Max(16, PencilPreviewMinimumIntervalMilliseconds(sampleCount)))) return;
             _brushTrajectoryPreviewUpdatedAt = timestamp;
             _brushTrajectoryPreviewSampleCount = sampleCount;
         }

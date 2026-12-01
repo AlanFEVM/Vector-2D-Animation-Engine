@@ -45,6 +45,8 @@ internal sealed partial class MainForm : Form
         RestoreDrawingToolPaint();
         _inspectorToolContextActive = true;
         _tool = tool;
+        if (tool is ToolMode.Brush or ToolMode.PressureBrush) ClearSelection();
+        RefreshStageLayerContentHighlight();
         RefreshSelectionArrowPresentation();
         if (IsBasicDrawingOnlyTool(tool) || IsLassoTool(tool)) EnsureSceneDrawingSurface();
         _stage.ClearDrawingPreview();

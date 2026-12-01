@@ -601,6 +601,10 @@ Pressure Brush has independent session settings in the order shown above. Size s
 - Select 或 Free Transform 只选择实际命中的连通岛；`Shift` 可追加。移动、变形、删除或局部框选时会拆出所选岛，未选岛保持不变，操作仍可一次撤销。
 - Eraser 在启用 `Fill` 擦除时直接裁切区域网格，并把不再连接的剩余部分拆成独立区域。旧工程中的轨迹式 Mixing Brush 数据仍可读取和渲染。
 
+使用 Brush 或 Pressure Brush 时不显示活动图层内容高亮；切换到这两种工具会清除已有选择，松笔后也不会自动选中新笔迹，包括 Object Drawing 模式。需要选择笔迹时请切换到选择工具。
+
+Brush and Pressure Brush do not highlight the active layer contents. Activating either tool clears the existing selection. Releasing a stroke does not automatically select it, including in Object Drawing mode. Switch to a selection tool to select strokes.
+
 普通 Brush 使用笔尖面板的 `Smooth`（0–100%，默认 70%），适用于软圆、传统和导入笔尖。Pressure Brush 使用独立的“曲线平滑”（默认 100%）和圆形／椭圆形笔尖。普通笔刷的数值越高，防抖的距离范围和可圆滑的转弯范围越大。压感笔刷的数值同时控制轨迹与宽度的平滑。连续模式沿拟合轨迹扫掠笔尖。
 
 Brush uses the tip panel's `Smooth` control (0–100%, default 70%) for soft round, traditional, and imported tips. Higher values widen the distance over which Brush stabilizes the path and rounds turns. Pressure Brush has independent curve smoothing (default 100%) for both position and width, with a round or elliptical tip. Continuous mode sweeps the tip along the fitted trajectory.
@@ -617,9 +621,13 @@ Fitting a continuous round brush outline can join clusters of short Bézier segm
 
 Previews retain the complete trajectory and pressure without selecting a fixed sample count over the growing stroke; updates are throttled. Both renderers reuse the existing preview and editable Path/Bezier fill interfaces, including soft-layer opacity. Turning `Continuous` off keeps separate stamps with spacing controlled by `Freq`.
 
-普通 Brush 的连续轮廓预览会保留上一帧完整笔迹，直到新轮廓可显示。暂停移动鼠标时，被节流延后的采样也会补画。
+普通 Brush 在预览刷新间隔已到时直接处理当前鼠标采样，不再额外排队到后续 UI 消息；预览采用固定 16 ms 刷新节流，不随笔画增长额外延长到 160 ms，这不是实际帧率保证。连续轮廓预览会保留上一帧完整笔迹，直到新轮廓可显示。连续与独立盖章模式都会保留等待中的尾段，暂停移动后由定时器补画，不必再动一下鼠标。笔尖、平滑、透明度及最终矢量路径规则不变。
 
-The ordinary Brush keeps its current continuous outline visible until the replacement is ready. Samples deferred by throttling are drawn even if the mouse stops moving.
+The ordinary Brush processes the current mouse sample directly when its preview refresh interval has elapsed, without an extra queued UI message. Preview throttling uses a fixed 16 ms interval rather than adding delays of up to 160 ms as the stroke grows; this is not a frame-rate guarantee. The current continuous outline stays visible until its replacement is ready. Both continuous and separate-stamp previews retain pending tail samples for a timer retry when the mouse stops. Tip shape, smoothing, opacity and final vector-path rules remain unchanged.
+
+普通画笔与压感笔刷均接收 Windows 原生数位笔事件和历史采样，接触时即建立预览，不依赖驱动提升的鼠标拖动事件。普通画笔不使用压力改变宽度，没有压力数据也可绘画。画布窗口禁用 Windows 数位笔长按与轻拂手势识别，不修改系统或驱动设置；其他控件和实际右键操作不变。仅提供鼠标事件的驱动仍使用鼠标输入。设备和驱动上的实际起笔效果需实测确认。
+
+Brush and Pressure Brush both accept native Windows pen events and historical samples, starting a preview on contact rather than relying on promoted mouse-drag events. Ordinary Brush keeps its configured width and accepts samples without pressure data. The canvas disables Windows pen press-and-hold and flick recognition locally, without changing system or driver settings; other controls and actual right-click input are unchanged. Mouse-only drivers retain the mouse input path. Actual pen-down behavior still requires verification with the device and driver.
 
 压感笔刷持续绘画时，轨迹和宽度按相邻采样局部平滑，不再按不断变化的整笔总长度重新分配压力；已经稳定的笔迹不会随新采样来回摆动。平滑只重算笔尖附近的有界影响范围：100% 时最多 24 个采样（原来最多 8 个），并保留当前笔尖端点。启用锥度时，首尾渐细另按笔尖尺寸和锥度比例计算，尾部未稳定范围还包含该渐细距离。较高平滑值会让可调整的笔尖尾段更长。形状笔尖的未稳定尾段会替换旧预览，而不是叠加旧宽度；松笔使用相同的压力和平滑流程，不改写既有图形或底层绘制后端。
 
@@ -630,6 +638,10 @@ Continuous pressure strokes smooth positions and widths locally without redistri
 Pressure Brush retains real mouse or pen input knots rather than inserting points every two pixels along straight event chords. Smoothing uses screen-distance limits and shared-tangent interpolation. Gradient strokes retain their existing contour preview.
 
 压感笔的纯色实时笔迹使用独立增量预览：已完成段保留，活动尾段替换，Direct2D 复用已完成段几何；GDI 使用相同曲线与非零绕组规则。整笔以一次填充显示，半透明笔迹的重叠段不会重复叠加透明度。松笔时才把显示曲线合并为可编辑路径。渐变笔迹保留原有预览流程。曲线插值与轮廓重建使用屏幕距离容差；这不是对 Adobe Animate 内部算法的完整复制，实际手写效果仍须结合输入设备与缩放检查。
+
+压感笔的纯色预览在每批数位笔采样或鼠标采样处理时更新，不再等待后续 UI 消息才显示最新一段。渐变预览保留刷新节流，但等待中的尾段会由定时器补齐，即使停止移动也不需要再动一下笔；稳定器设置、最终矢量路径和一次手势一次撤销的规则不变。
+
+Solid Pressure Brush previews update within each pen-sample batch or mouse-sample update rather than waiting for a later UI message to show the newest segment. Gradient previews retain their refresh throttle, but a timer completes the pending tail even when the pointer stops. Stabilizer settings, final vector paths and one undo step per gesture remain unchanged.
 
 Solid Pressure Brush ink uses an incremental preview with retained completed pieces and a replaceable tail. Direct2D reuses completed geometries; GDI draws the same curves with nonzero winding. One fill per stroke avoids repeated alpha accumulation at overlaps. Editable paths are extracted from the displayed curves on release. Gradient strokes retain their existing preview flow. Screen-space tolerances govern interpolation and contour construction; this is not a complete reproduction of Adobe Animate, and device/zoom behavior requires visual verification.
 

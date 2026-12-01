@@ -3570,6 +3570,12 @@ internal sealed partial class MainForm : Form
     {
         if (!_freehandDrawing) return;
         _pendingFreehandPreview = true;
+        if (_freehandPressureBrush || _tool == ToolMode.Brush)
+        {
+            ApplyPendingFreehandPreview();
+            if (_pendingFreehandPreview) _lineDragPreviewTimer.Start();
+            return;
+        }
         if (_lineDragPreviewTimer.Enabled)
         {
             PostPendingFrameCoalescedWork();

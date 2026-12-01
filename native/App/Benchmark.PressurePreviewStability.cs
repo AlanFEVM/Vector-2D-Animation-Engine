@@ -8,6 +8,7 @@ internal static partial class Benchmark
 {
     private static void RunPressurePreviewStabilityRegression()
     {
+        RunPressurePreviewInputSchedulingRegression();
         RunPressureInkRegression();
         RunPressurePreviewStablePrefixRegression();
         RunPressurePreviewTailReplacementRegression();
@@ -17,6 +18,86 @@ internal static partial class Benchmark
         RunPressurePathCurvatureAndWorkRegression();
         RunPressureInputKnotsRegression();
         Console.WriteLine("pressure_preview_stability=ok");
+    }
+
+    private static void RunPressurePreviewInputSchedulingRegression()
+    {
+        foreach (var tabletInput in new[] { false, true })
+        foreach (var gradient in new[] { GradientKind.Solid, GradientKind.Linear })
+        {
+            using var form = new MainForm { ShowInTaskbar = false };
+            var tabs = (WorkspaceTabs)RequireField(typeof(MainForm), "_workspaceTabs").GetValue(form)!;
+            tabs.SelectedView = WorkspaceView.BasicDrawing;
+            var switchScope = RequireMethod(typeof(MainForm), "SwitchDrawingScope");
+            switchScope.Invoke(form, switchScope.GetParameters().Length == 1 ? [true] : [true, false]);
+            var settings = (DrawSettings)RequireField(typeof(MainForm), "_drawSettings").GetValue(form)!;
+            settings.PressureBrushOptions = PressureBrushOptions.Default;
+            RequireMethod(typeof(MainForm), "ActivateTool", [typeof(ToolMode)]).Invoke(form, [ToolMode.PressureBrush]);
+            var material = (MaterialEditorPanel)RequireField(typeof(MainForm), "_materialEditor").GetValue(form)!;
+            material.SetGradientPreviewTarget(strokeTarget: false);
+            material.SetGradient(gradient, [new GradientStop(0, Color.Coral), new GradientStop(1, Color.RoyalBlue)]);
+            var stage = (StageControl)RequireField(typeof(MainForm), "_stage").GetValue(form)!;
+            var host = (VectorScene)RequireField(typeof(MainForm), "_scene").GetValue(form)!;
+            var revision = host.GeometryRevision;
+            Point[] locations = [new(100, 300), new(180, 260), new(260, 300)];
+            RequireMethod(typeof(MainForm), "BeginFreehandStroke").Invoke(form,
+                [locations[0], stage.ScreenToWorld(locations[0]), 0.7f]);
+            var timer = (System.Windows.Forms.Timer)RequireField(typeof(MainForm), "_lineDragPreviewTimer").GetValue(form)!;
+            timer.Start();
+            var pending = RequireField(typeof(MainForm), "_pendingFreehandPreview");
+            var updatedAt = RequireField(typeof(MainForm), "_shapeGradientPreviewUpdatedAt");
+            var samples = (List<PressureBrushSample>)RequireField(typeof(MainForm), "_pressureBrushSamples").GetValue(form)!;
+            var profile = (List<PressureBrushPoint>)RequireField(typeof(MainForm), "_brushAreaPressureProfile").GetValue(form)!;
+            foreach (var location in locations.Skip(1))
+            {
+                if (gradient != GradientKind.Solid)
+                    updatedAt.SetValue(form, Stopwatch.GetTimestamp() + Stopwatch.Frequency);
+                if (tabletInput)
+                {
+                    StageControl.PenPointerSample[] batch = [new(location, 0.7f, true, true, false, false, 0)];
+                    RequireMethod(typeof(MainForm), "AppendTabletPressureSamples").Invoke(form, [batch, 0, true]);
+                }
+                else
+                {
+                    RequireMethod(typeof(MainForm), "AppendFreehandSample").Invoke(form, [location, false, 0.7f, true]);
+                }
+
+                if (gradient != GradientKind.Solid)
+                {
+                    RequireMethod(typeof(MainForm), "ApplyPendingFreehandPreview").Invoke(form, null);
+                    AssertBrushGeometry((bool)pending.GetValue(form)! && timer.Enabled,
+                        "A throttled pressure gradient consumed its pending tail instead of retaining a timer retry.");
+                    updatedAt.SetValue(form, 0L);
+                    RequireMethod(typeof(MainForm), "TickLineDragPreview").Invoke(form, null);
+                }
+
+                AssertBrushGeometry(!(bool)pending.GetValue(form)! && profile.Count == samples.Count
+                    && profile[^1].Point == samples[^1].Point && host.GeometryRevision == revision,
+                    "Pressure input showed the preceding sample or mutated artwork before the gesture was committed.");
+                if (gradient == GradientKind.Solid)
+                {
+                    AssertBrushGeometry(stage.PressureInkPieces.Count > 0 && stage.FreehandPreviewVisible,
+                        "Pressure input did not publish live ink in the same pointer update.");
+                    var ink = (BrushStrokeBuilder.PressureInk)RequireField(typeof(MainForm), "_pressureInk").GetValue(form)!;
+                    var displayed = NewBrushGeometryScene();
+                    var objects = ink.Commit(displayed, 0, Color.Coral);
+                    AssertBrushGeometry(BrushGeometryContains(displayed, objects, samples[^1].Point),
+                        "The pressure ink published by the pointer update omitted the newest segment.");
+                }
+                else
+                {
+                    var preview = stage.DragPreviewScene!;
+                    AssertBrushGeometry(Enumerable.Range(0, preview.ObjectCount)
+                        .Any(index => preview.FillContainsPoint(index, samples[^1].Point)),
+                        "A paused pressure gradient did not finish its queued tail without another pointer event.");
+                }
+            }
+            RequireMethod(typeof(MainForm), "CancelFreehandStroke").Invoke(form, null);
+            AssertBrushGeometry(!(bool)pending.GetValue(form)! && !stage.FreehandPreviewVisible
+                && stage.PressureInkPieces.Count == 0 && stage.DragPreviewScene is null,
+                "Cancelling pressure input retained its queued update or visible tail.");
+        }
+        Console.WriteLine("pressure_preview_input_scheduling=ok");
     }
 
     private static void RunPressureInputKnotsRegression()
