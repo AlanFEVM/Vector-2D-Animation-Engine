@@ -37,8 +37,8 @@ internal sealed partial class TimelineStrip
     private static string ParentingText(string english, string chinese) => UiLocalization.CurrentLanguage == UiLanguage.SimplifiedChinese ? chinese : UiLocalization.T(english);
     private static string ParentingTitle => ParentingText("Layer parenting (2D edit following)", "图层父子关系（二维编辑跟随）");
     private static string ParentingUsageHint => ParentingText(
-        "Follows 2D pointer transforms only; parent animation is not inherited during playback.",
-        "仅跟随二维拖动与自由变换；播放时不继承父层动画。");
+        "Drag from child to parent. Arrows point from child to parent. Each child has at most one parent; rebinding replaces it. Follows 2D pointer transforms only; parent animation is not inherited during playback.",
+        "从子层拖向父层，箭头由子层指向父层；每个子层最多只有一个父级，重新绑定会替换原父级。仅跟随二维拖动与自由变换；播放时不继承父层动画。");
     private Rectangle MotionParentToggleBounds(TimelineLayout layout)
     {
         if (!MotionParentingAvailable) return Rectangle.Empty;
@@ -109,6 +109,7 @@ internal sealed partial class TimelineStrip
         var related = new HashSet<int>();
         var ancestor = active;
         while (ancestor >= 0 && related.Add(ancestor)) ancestor = MotionParentTrackIndex(MotionParentTarget(ancestor));
+        var links = new List<(int Child, int Parent, PointF Start, PointF End)>();
         foreach (var index in VisibleTrackIndices())
         {
             var node = MotionParentNode(index, layout);
@@ -140,14 +141,9 @@ internal sealed partial class TimelineStrip
                 if (parent >= 0 && VisibleTrackPosition(parent) >= 0)
                 {
                     var parentNode = MotionParentNode(parent, layout);
-                    var bend = bounds.Right - ScaleTimelineMetric(12 + index % 4 * 10);
-                    graphics.DrawLines(line, new[] { new PointF(node.X + ScaleTimelineMetric(4), node.Y),
-                        new PointF(bend, node.Y), new PointF(bend, parentNode.Y),
-                        new PointF(parentNode.X + ScaleTimelineMetric(6), parentNode.Y) });
-                    var arrow = ScaleTimelineMetric(3);
-                    graphics.DrawLines(line, new[] { new PointF(parentNode.X + arrow * 3, parentNode.Y - arrow),
-                        new PointF(parentNode.X + arrow * 2, parentNode.Y),
-                        new PointF(parentNode.X + arrow * 3, parentNode.Y + arrow) });
+                    if (Math.Max(node.Y, parentNode.Y) + _rowHeight / 2f >= layout.RowTop
+                        && Math.Min(node.Y, parentNode.Y) - _rowHeight / 2f < layout.RowBottom)
+                        links.Add((index, parent, node, parentNode));
                 }
                 else if (node.Y >= layout.RowTop && node.Y < layout.RowBottom)
                 {
@@ -160,25 +156,88 @@ internal sealed partial class TimelineStrip
                 }
             }
         }
+        var orderedLinks = links.OrderBy(link => Math.Abs(link.Start.Y - link.End.Y))
+            .ThenBy(link => link.Child).ToArray();
+        for (var emphasis = 0; emphasis < 2; emphasis++)
+        {
+            for (var linkIndex = 0; linkIndex < orderedLinks.Length; linkIndex++)
+            {
+                var link = orderedLinks[linkIndex];
+                var highlight = related.Contains(link.Child);
+                if (highlight != (emphasis == 1)) continue;
+                var color = MotionParentColor(link.Parent, highlight);
+                using var line = new Pen(color, highlight ? 2f : 1.2f) { LineJoin = LineJoin.Round };
+                var innerBend = bounds.Left + ScaleTimelineMetric(36);
+                var outerBend = Math.Max(innerBend, bounds.Right - ScaleTimelineMetric(8));
+                var bend = innerBend + (outerBend - innerBend) * linkIndex / Math.Max(1, orderedLinks.Length - 1);
+                DrawMotionParentCurve(graphics, line, link.Start, link.End, bend);
+            }
+        }
         // 最后绘制节点，避免其他图层的连线覆盖拖拽目标。
         foreach (var index in VisibleTrackIndices())
         {
             var node = MotionParentNode(index, layout);
             if (node.Y < layout.RowTop || node.Y >= layout.RowBottom) continue;
             var emphasized = related.Contains(index) || child >= 0 && MotionParentTargetAllowed(child, index);
-            var color = Theme.ReadableUiColor(Theme.PanelStrong, Enabled && emphasized ? Theme.Accent : Theme.Muted);
-            var radius = ScaleTimelineMetric(3);
-            using var fill = new SolidBrush(Theme.PanelStrong);
-            using var outline = new Pen(color, emphasized ? 2f : 1f);
-            graphics.FillEllipse(fill, node.X - radius, node.Y - radius, radius * 2, radius * 2);
-            graphics.DrawEllipse(outline, node.X - radius, node.Y - radius, radius * 2, radius * 2);
+            var color = MotionParentColor(index, emphasized);
+            var marker = new RectangleF(node.X - ScaleTimelineMetric(3), node.Y - ScaleTimelineMetric(6),
+                ScaleTimelineMetric(6), ScaleTimelineMetric(12));
+            if (emphasized)
+            {
+                var halo = RectangleF.Inflate(marker, ScaleTimelineMetric(3), ScaleTimelineMetric(2));
+                using var haloFill = new SolidBrush(Color.FromArgb(45, color));
+                graphics.FillRectangle(haloFill, halo);
+                using var outline = new Pen(color, 1f);
+                graphics.DrawRectangle(outline, halo.X, halo.Y, halo.Width, halo.Height);
+            }
+            using var fill = new SolidBrush(color);
+            graphics.FillRectangle(fill, marker);
+            using var edge = new Pen(Theme.ReadableText(color, Theme.Text), 1f);
+            graphics.DrawLine(edge, marker.Left, marker.Top, marker.Right, marker.Top);
         }
         if (child >= 0 && VisibleTrackPosition(child) >= 0)
         {
             using var preview = new Pen(Theme.Accent, 2) { DashStyle = DashStyle.Dash };
-            graphics.DrawLine(preview, MotionParentNode(child, layout), _motionParentPointer);
+            DrawMotionParentPreview(graphics, preview, MotionParentNode(child, layout), _motionParentPointer,
+                bounds.Right - ScaleTimelineMetric(8));
         }
         graphics.Restore(state);
+    }
+
+    private void DrawMotionParentCurve(Graphics graphics, Pen line, PointF child, PointF parent, float bend)
+    {
+        var start = new PointF(child.X + ScaleTimelineMetric(child.X > parent.X ? -4 : 4), child.Y);
+        var end = new PointF(parent.X + ScaleTimelineMetric(5), parent.Y);
+        DrawMotionParentConnection(graphics, line, start, end, bend, child.X > parent.X);
+    }
+
+    private void DrawMotionParentPreview(Graphics graphics, Pen line, PointF source, PointF pointer, float bend)
+    {
+        if (Math.Abs(pointer.X - source.X) + Math.Abs(pointer.Y - source.Y) < ScaleTimelineMetric(4)) return;
+        var start = new PointF(source.X + ScaleTimelineMetric(pointer.X < source.X ? -4 : 4), source.Y);
+        DrawMotionParentConnection(graphics, line, start, pointer, bend, Math.Abs(pointer.X - source.X) > ScaleTimelineMetric(8));
+    }
+
+    private void DrawMotionParentConnection(Graphics graphics, Pen line, PointF start, PointF end, float bend, bool stepped)
+    {
+        var edge = Math.Max(start.X, end.X);
+        var control = stepped ? (start.X + end.X) / 2f : Math.Max(edge + ScaleTimelineMetric(8), edge + (bend - edge) / 0.75f);
+        graphics.DrawBezier(line, start, new PointF(control, start.Y), new PointF(control, end.Y), end);
+        var arrow = ScaleTimelineMetric(2);
+        var direction = end.X >= control ? 1 : -1;
+        var dashStyle = line.DashStyle;
+        line.DashStyle = DashStyle.Solid;
+        graphics.DrawLines(line, new[] { new PointF(end.X - direction * arrow * 2, end.Y - arrow), end,
+            new PointF(end.X - direction * arrow * 2, end.Y + arrow) });
+        line.DashStyle = dashStyle;
+    }
+
+    private Color MotionParentColor(int track, bool emphasized)
+    {
+        var color = GetTrackColor(track);
+        if (!Enabled) color = Theme.Muted;
+        else if (!emphasized) color = Theme.Mix(Theme.PanelStrong, color, 0.72f);
+        return Theme.ReadableUiColor(Theme.PanelStrong, color);
     }
 
     private bool HandleMotionParentingMouseDown(MouseEventArgs args)
@@ -194,6 +253,7 @@ internal sealed partial class TimelineStrip
             return true;
         }
         if (MotionParentingColumnWidth == 0 || !MotionParentColumnBounds(layout).Contains(args.Location)) return false;
+        SetLayerControlToolTip("");
         if (!Enabled || !TryGetTrackIndex(args.Location, layout, out var track)) return true;
         Focus();
         if (args.Button == MouseButtons.Right)
@@ -238,6 +298,7 @@ internal sealed partial class TimelineStrip
         }
         if (_motionParentDragTrackId is not null)
         {
+            SetLayerControlToolTip("");
             if (!Enabled || MotionParentingColumnWidth == 0 || TrackIndexForId(_motionParentDragTrackId) < 0)
             {
                 CancelMotionParentingDrag();
@@ -246,29 +307,15 @@ internal sealed partial class TimelineStrip
             _motionParentPointer = point;
             var target = MotionParentColumnBounds(layout).Contains(point) && TryGetTrackIndex(point, layout, out var index) ? index : -1;
             Cursor = MotionParentTargetAllowed(TrackIndexForId(_motionParentDragTrackId), target) ? Cursors.Hand : Cursors.No;
-            SetLayerControlToolTip(ParentingTitle + "\n" + ParentingText("Drag child to parent; Escape cancels", "从子层拖向父层；Escape 取消")
-                + "\n" + ParentingUsageHint);
             Invalidate();
             return true;
         }
-        if (MotionParentToggleBounds(layout).Contains(point) || MotionParentingColumnWidth > 0 && MotionParentColumnBounds(layout).Contains(point))
+        if (toggleHovered || MotionParentingColumnWidth > 0 && MotionParentColumnBounds(layout).Contains(point))
         {
             Cursor = Enabled ? Cursors.Hand : Cursors.Default;
-            var hint = ParentingTitle + "\n" + ParentingUsageHint;
-            if (TryGetTrackIndex(point, layout, out var track))
-            {
-                _motionParentHoverTrackId = _timeline.Tracks[track].Id;
-                var target = MotionParentTarget(track);
-                var parent = MotionParentTrackIndex(target);
-                hint += "\n" + GetTrackName(track) + " → " + (parent >= 0 ? GetTrackName(parent)
-                    : string.IsNullOrEmpty(target) ? ParentingText("No parent", "无父级") : target);
-                if (parent >= 0 && VisibleTrackPosition(parent) < 0)
-                    hint += "\n" + ParentingText("Parent is collapsed or filtered out", "父级位于折叠组或筛选范围外");
-                else if (parent < 0 && !string.IsNullOrEmpty(target))
-                    hint += "\n" + ParentingText("Parent is outside this timeline", "父级不在当前时间轴中");
-            }
-            else _motionParentHoverTrackId = null;
-            SetLayerControlToolTip(hint);
+            _motionParentHoverTrackId = !toggleHovered && TryGetTrackIndex(point, layout, out var track)
+                ? _timeline.Tracks[track].Id : null;
+            SetLayerControlToolTip(toggleHovered ? ParentingTitle + "\n" + ParentingUsageHint : "");
             Invalidate();
             return true;
         }
@@ -356,8 +403,18 @@ internal sealed partial class TimelineStrip
         return -1;
     }
     private string MotionParentTarget(int index) => index >= 0 && index < TrackCount ? MotionParentTargetResolver?.Invoke(_timeline.Tracks[index].TargetId) ?? "" : "";
-    private PointF MotionParentNode(int index, TimelineLayout layout) => new(MotionParentColumnBounds(layout).Left + ScaleTimelineMetric(15),
-        layout.RowTop + (VisibleTrackPosition(index) - _firstVisibleTrack) * _rowHeight + _rowHeight / 2f);
+    private PointF MotionParentNode(int index, TimelineLayout layout)
+    {
+        var depth = 0;
+        var ancestor = MotionParentTrackIndex(MotionParentTarget(index));
+        while (ancestor >= 0 && depth < 3)
+        {
+            depth++;
+            ancestor = MotionParentTrackIndex(MotionParentTarget(ancestor));
+        }
+        return new PointF(MotionParentColumnBounds(layout).Left + ScaleTimelineMetric(15 + depth * 22),
+            layout.RowTop + (VisibleTrackPosition(index) - _firstVisibleTrack) * _rowHeight + _rowHeight / 2f);
+    }
     private bool MotionParentTargetAllowed(int child, int parent) => Enabled && MotionParentingAvailable
         && child >= 0 && child < TrackCount && parent >= 0 && parent < TrackCount && child != parent
         && CanMotionParent?.Invoke(_timeline.Tracks[child].TargetId, _timeline.Tracks[parent].TargetId) == true;

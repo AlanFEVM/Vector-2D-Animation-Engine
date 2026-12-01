@@ -124,9 +124,9 @@ The timeline group bar keeps the create-group plus beside group settings on the 
 
 ### 时间轴父子关系（二维编辑跟随）
 
-关系栏使用简短的“父子关系 / Parent links”表头，完整说明可通过悬停查看。父子关系图标位于时间轴顶部工具栏的“＋”与“独显”之间，点击切换关系栏显示。节点与图层行对齐，折线箭头指向父层；当前行及其祖先链突出显示，便于区分同一父层下的不同子层。
+关系栏使用简短的“父子关系 / Parent links”表头，完整说明仅在悬停工具栏的父子关系图标时显示；关系栏内悬停、点击或拖拽不弹出操作提示，避免遮挡节点和连线。父子关系图标位于时间轴顶部工具栏的“＋”与“独显”之间，点击切换关系栏显示。节点与图层行对齐，采用跟随图层颜色的实心竖方块；父层靠左、子层逐级右移，最多显示三级横向缩进，更深关系保留连接而不继续挤占栏宽。按“认父级”逻辑，细 S 形弧线由子层指向父层，连线使用父层颜色并保留小箭头；缩进达到上限时使用外侧弧线。当前行及其祖先链置顶加亮，节点增加细框光晕，便于追踪来源。每个子层最多只有一个父级，重新绑定时替换原父级，不会叠加多个父级；一个父层可以有多个子层。拖拽操作仍是从子层拖向父层，拖拽预览的箭头尖端始终位于鼠标指针位置，表示当前要认定的父层；松开后仍由子层指向父层，预览与最终关系方向一致。
 
-The gutter is expanded by default and uses the compact “Parent links” header with a full hover description. Nodes align with layer rows, elbow arrows point to parent layers, and the active row and its ancestor chain are highlighted without highlighting sibling links.
+The gutter is expanded by default and uses the compact “Parent links” header. The full description appears only when hovering over the toolbar parenting icon; hovering, clicking or dragging inside the gutter does not show operation tooltips that could obscure nodes and links. Solid vertical rectangular nodes align with layer rows and use their layer colors. Parents sit on the left and children step to the right, with indentation capped at three levels while deeper links remain connected. Fine S-shaped curves use the parent color and small arrowheads pointing from child to parent; links at the indentation limit use outer arcs. The active ancestor chain is brightened and drawn above other links, with thin halo frames around its nodes, without highlighting sibling links. Each child has at most one parent; rebinding replaces the previous parent, while a parent can have multiple children. Continue dragging from child to parent to bind; the drag preview places its arrowhead at the mouse pointer to show the target, and the committed relation keeps the same child-to-parent direction.
 
 大型场景中，父子关系栏绘制和检查拖拽目标时直接读取当前绑定的时间轴，避免逐行同步整条场景时间轴。
 
