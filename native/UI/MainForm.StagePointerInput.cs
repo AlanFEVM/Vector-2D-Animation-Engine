@@ -1282,7 +1282,6 @@ internal sealed partial class MainForm : Form
         _stage.SetDrawingPreview(
             session.Anchor,
             session.End,
-            ShapeKind.Line,
             session.StrokeColor,
             session.Stroke);
     }

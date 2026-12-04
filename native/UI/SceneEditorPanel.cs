@@ -65,9 +65,9 @@ internal sealed class SceneEditorPanel : UserControl
 
     public void SetInstanceSource(string? name)
     {
-        _instanceSource.Text = string.IsNullOrWhiteSpace(name)
+        UiLocalization.SetDataText(_instanceSource, () => string.IsNullOrWhiteSpace(name)
             ? UiLocalization.T("Choose a symbol in the library first.")
-            : string.Format(UiLocalization.T("Source: {0}"), name);
+            : string.Format(UiLocalization.T("Source: {0}"), name));
         _help.SetToolTip(_instanceSource, _instanceSource.Text);
         _addInstance.Enabled = _emptyAdd.Enabled = !string.IsNullOrWhiteSpace(name);
     }

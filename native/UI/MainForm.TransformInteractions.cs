@@ -1,4 +1,4 @@
-﻿﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.InteropServices;
 
@@ -153,6 +153,10 @@ internal sealed partial class MainForm : Form
             UpdateLassoPointer(e.Location);
             return;
         }
+
+        var extensionPointerMoveHandled = false;
+        HandleNativeExtensionStagePointerMove(e, ref extensionPointerMoveHandled);
+        if (extensionPointerMoveHandled) return;
 
         if (UpdateSpatialTransformKeyboardPointer(e.Location)) return;
 
@@ -621,8 +625,7 @@ internal sealed partial class MainForm : Form
         }
         else
         {
-            DismissStageLayerContentHighlight();
-            ClearSelection();
+            if (!IsShiftPressed()) ClearStageAndTimelineSelectionFromEmptyClick();
         }
 
         if (_sceneInstanceMoveActive)
@@ -647,7 +650,7 @@ internal sealed partial class MainForm : Form
             if (IsProjectedScene2DTransformView())
             {
                 if (hasSelectableTarget) SetSceneInstanceSelection(instance);
-                else ClearSelection();
+                else if (!IsShiftPressed()) ClearStageAndTimelineSelectionFromEmptyClick();
             }
             else if (ShouldBeginTransformMarquee(handle, hasSelectableTarget))
             {
@@ -1256,7 +1259,7 @@ internal sealed partial class MainForm : Form
                 {
                     BeginBlankMarqueeSelection(e.Location);
                 }
-                else ClearSelection();
+                else if (!IsShiftPressed()) ClearStageAndTimelineSelectionFromEmptyClick();
 
                 UpdateInspector();
                 UpdateTransformOverlay();
@@ -2459,11 +2462,11 @@ internal sealed partial class MainForm : Form
         ClearSelection(deferPresentation: true);
     }
 
-    private void FinalizePendingMarqueeSelectionCancellation()
+    private void FinalizePendingMarqueeSelectionCancellation(bool deferPresentation = false)
     {
         if (!_marqueeSelectionCancellationPending) return;
         _marqueeSelectionCancellationPending = false;
-        CancelStageSelection();
+        CancelStageSelectionCore(deferPresentation);
     }
 
     private void StageMouseUp(object? sender, MouseEventArgs e)
@@ -2516,6 +2519,10 @@ internal sealed partial class MainForm : Form
             else if (_fillEdgePreSelect is { } preSelect)
                 BeginFillEdgeNoUiArc(preSelect, _stage.ScreenToWorld(e.Location));
         }
+
+        var extensionPointerUpHandled = false;
+        HandleNativeExtensionStagePointerUp(e, ref extensionPointerUpHandled);
+        if (extensionPointerUpHandled) return;
 
         if (_fillEdgeNoUiArc.HasValue)
         {
@@ -3054,6 +3061,9 @@ internal sealed partial class MainForm : Form
 
     private void FinishPointerInteractionForContextChange()
     {
+        // Extension-owned pointer sessions (for example the block brush) must not survive a tool,
+        // frame or workspace change, so they finish through the same context-change path.
+        CommitNativeExtensionPointerSession();
         EndCanvasRotation(cancel: true);
         CancelStageNumericTransform();
         _duplicateDragArmed = false;

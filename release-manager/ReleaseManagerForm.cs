@@ -50,6 +50,8 @@ internal sealed class ReleaseManagerForm : Form
     private readonly Label _previewStatus = new();
     private readonly TextBox _outputDirectoryBox = new();
     private readonly Button _browseOutputButton = new();
+    private readonly ComboBox _packageKind = new();
+    private bool IsExtensionPackage => _packageKind.SelectedIndex == 1;
     private readonly Button _publishButton = new();
     private readonly Button _cancelPublishButton = new();
     private readonly Label _publishVersionLabel = new();
@@ -689,7 +691,14 @@ internal sealed class ReleaseManagerForm : Form
             Padding = new Padding(0, 7, 0, 6),
             WrapContents = false
         };
-        _publishButton.Text = T("Publish selected version", "发布所选版本");
+        _packageKind.DropDownStyle = ComboBoxStyle.DropDownList;
+        _packageKind.Width = 175;
+        _packageKind.BackColor = Theme.Field;
+        _packageKind.ForeColor = Theme.Text;
+        _packageKind.AccessibleName = T("Package type", "打包类型");
+        _packageKind.Items.AddRange([T("Engine (EXE)", "引擎（EXE）"), T("MC Scene Extension (ZIP)", "MC 场景扩展（ZIP）")]);
+        _packageKind.SelectedIndex = 0;
+        _publishButton.Text = T("Package selected version", "打包所选版本");
         _publishButton.Width = 180;
         _publishButton.Height = 32;
         Theme.StylePrimaryButton(_publishButton);
@@ -698,7 +707,7 @@ internal sealed class ReleaseManagerForm : Form
         _cancelPublishButton.Height = 32;
         _cancelPublishButton.Enabled = false;
         Theme.StyleButton(_cancelPublishButton);
-        panel.Controls.AddRange([_publishButton, _cancelPublishButton]);
+        panel.Controls.AddRange([_packageKind, _publishButton, _cancelPublishButton]);
         return panel;
     }
 
@@ -807,6 +816,12 @@ internal sealed class ReleaseManagerForm : Form
         {
             if (_tabs.SelectedTab == _previewPage) RefreshPreview();
             if (_tabs.SelectedTab == _publishPage) RefreshPublishState();
+        };
+        _packageKind.SelectedIndexChanged += (_, _) =>
+        {
+            _outputDirectoryBox.Text = Path.Combine(_store.RepositoryRoot, "artifacts", IsExtensionPackage ? "extensions" : "release");
+            ClearPublishResult();
+            RefreshPublishState();
         };
         _browseOutputButton.Click += (_, _) => BrowseOutputDirectory();
         _publishButton.Click += async (_, _) => await PublishAsync();
@@ -1477,7 +1492,7 @@ internal sealed class ReleaseManagerForm : Form
         var selectedVersion = _selectedRelease?.Version ?? T("No version selected", "未选择版本");
         _publishVersionLabel.Text = string.Format(
             CultureInfo.CurrentCulture,
-            T("Formal release {0}", "正式发布 {0}"),
+            IsExtensionPackage ? T("MC Scene extension {0}", "MC 场景扩展 {0}") : T("Formal engine release {0}", "引擎正式版 {0}"),
             selectedVersion);
         var selectedIsSavedSource = !_dirty
             && _selectedRelease is not null
@@ -1570,7 +1585,8 @@ internal sealed class ReleaseManagerForm : Form
                 _outputDirectoryBox.Text,
                 sourceFingerprints,
                 AppendPublishLog,
-                _publishCancellation.Token);
+                _publishCancellation.Token,
+                IsExtensionPackage);
             _resultPathBox.Text = result.Path;
             _resultHashBox.Text = result.Sha256;
             _resultSizeLabel.Text = $"{FormatBytes(result.SizeBytes)} / {FormatBytes(result.MaximumBytes)}";
@@ -1615,6 +1631,7 @@ internal sealed class ReleaseManagerForm : Form
         _saveButton.Enabled = !publishing;
         _browseOutputButton.Enabled = !publishing;
         _outputDirectoryBox.Enabled = !publishing;
+        _packageKind.Enabled = !publishing;
         _cancelPublishButton.Enabled = publishing;
         RefreshPublishState();
     }

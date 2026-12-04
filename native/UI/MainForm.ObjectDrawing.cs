@@ -39,7 +39,7 @@ internal sealed partial class MainForm
         UpdateToolbarTogglePresentation(button, active: false, name: "Object Drawing");
         button.MouseEnter += (_, _) => _toolTip.ShowFor(button,
             IsOpenDrawingScope
-                ? "Object Drawing: switch to Current scope"
+                ? "Object Drawing: switch to Symbol Canvas"
                 : "Draw each gesture as an independent editable group");
         button.MouseLeave += (_, _) => _toolTip.HideTip();
         button.Click += (_, _) =>
@@ -47,7 +47,7 @@ internal sealed partial class MainForm
             FinishPointerInteractionForFrameChange();
             if (IsOpenDrawingScope && IsDrawingWorkspaceContext)
             {
-                SwitchDrawingScope(current: true);
+                SwitchDrawingScope(current: true, notifyWhenUnavailable: false);
                 if (IsOpenDrawingScope) return;
                 _objectDrawingEnabled = true;
             }

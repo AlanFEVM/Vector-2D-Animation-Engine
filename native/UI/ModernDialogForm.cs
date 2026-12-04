@@ -175,7 +175,7 @@ internal class ModernDialogForm : Form
         return button;
     }
 
-    private static bool CommitNumericDrafts(Control parent)
+    protected static bool CommitNumericDrafts(Control parent)
     {
         foreach (Control child in parent.Controls)
         {

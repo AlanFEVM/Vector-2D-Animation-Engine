@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Text.Json;
 
 namespace VectorAnimationEngine;
@@ -14,6 +15,10 @@ internal static class MinecraftSectionImport
     private const long MaxCombinedTextureBytes = 128L * 1024 * 1024;
     private const string Descriptor = "minecraft-scene.v2dextension";
     internal const int DefaultCellSize = 16;
+    internal const string PlaceholderTextureName = "missing_texture";
+    private const int PlaceholderTextureSize = 16;
+    private static readonly object PlaceholderGate = new();
+    private static Texture? Placeholder;
     internal sealed record Texture(string Path, string Hash, int Width, int Height);
     internal sealed record Tile(string Id, int X, int Y, int Depth, bool Occludes, string TextureSuffix = "")
     {
@@ -25,24 +30,93 @@ internal static class MinecraftSectionImport
         internal int LightFilter { get; init; }
         internal int? BiomeTintArgb { get; init; }
         internal bool BiomeTintGrassSide { get; init; }
+        // The export asked the world whether a block sits on the camera side of this cell; when one
+        // does the cell is inside the terrain instead of being exposed to the open air.
+        internal bool Covered { get; init; }
     }
     internal sealed record Plan(string Name, int Width, int Height, int CellSize, int SourceCount,
         Tile[] Tiles, Dictionary<string, Texture> Textures, string[] Missing, int MissingCount,
         Tile[]? GridTiles = null, bool ProceduralLighting = false, int MissingHiddenCount = 0, int LightDepth = 0,
         SceneBlockLightQuality LightQuality = SceneBlockLightQuality.Low, int SectionDepth = 0, Tile[]? ChunkTiles = null,
-        bool NightVision = false);
+        bool NightVision = false, int[]? Horizon = null);
+
+    /// <summary>
+    /// First terrain row of every column, stored one entry per column. When the export marks the
+    /// cells that have a block on the camera side, the terrain starts one row above the topmost
+    /// marked cell, because the exposed surface row itself carries no mark. Exports without that
+    /// mark fall back to the topmost block of the front slice, which already separates "stacked on
+    /// the surface" from "inside the body". Columns without a front-slice block stay -1.
+    /// </summary>
+    private static int[]? Horizon(int columns, int rows, List<Tile> candidates)
+    {
+        var front = candidates.Where(tile => tile.Depth == 0 && tile.Occludes
+            && !BlockGridMaterial.IsTreeTrunk(tile.Id)).ToArray();
+        var horizon = new int[columns];
+        Array.Fill(horizon, -1);
+        foreach (var group in front.GroupBy(tile => tile.X))
+        {
+            var top = Math.Clamp(group.Min(tile => tile.Y), 0, rows - 1);
+            var covered = group.Where(tile => tile.Covered).Select(tile => tile.Y).DefaultIfEmpty(-1).Min();
+            horizon[group.Key] = covered >= 0 ? Math.Max(0, covered - 1) : top;
+        }
+        return horizon;
+    }
 
     internal static string DefaultTextureDirectory(string baseDirectory)
     {
-        var directory = Path.Combine(baseDirectory, "Extensions", "MinecraftScene", "Textures");
+        var extensionDirectory = FindExtensionDirectory(baseDirectory);
+        if (extensionDirectory is null) return string.Empty;
+        var directory = Path.Combine(extensionDirectory, "Textures");
         return Directory.Exists(directory) ? directory : string.Empty;
     }
 
-    internal static bool IsAvailable(string baseDirectory)
+    private static string InstalledExtensionDirectory => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "Vector2DAnimationEngine", "Extensions", "MinecraftScene");
+
+    private static string? FindExtensionDirectory(string baseDirectory)
+    {
+        var installed = InstalledExtensionDirectory;
+        if (HasValidDescriptor(installed)) return installed;
+        var bundled = Path.Combine(baseDirectory, "Extensions", "MinecraftScene");
+        return HasValidDescriptor(bundled) ? bundled : null;
+    }
+
+    /// <summary>
+    /// Generated magenta/black checker used for visible blocks whose texture is missing. It is
+    /// materialized once per session because the asset importer copies a real source file.
+    /// </summary>
+    private static Texture PlaceholderTexture()
+    {
+        lock (PlaceholderGate)
+        {
+            if (Placeholder is not null) return Placeholder;
+            var directory = Path.Combine(Path.GetTempPath(), "Vector2DAnimationEngine", "Textures");
+            Directory.CreateDirectory(directory);
+            var path = Path.Combine(directory, PlaceholderTextureName + ".png");
+            byte[] bytes;
+            using (var image = new Bitmap(PlaceholderTextureSize, PlaceholderTextureSize))
+            {
+                for (var y = 0; y < PlaceholderTextureSize; y++)
+                    for (var x = 0; x < PlaceholderTextureSize; x++)
+                        image.SetPixel(x, y, x / 8 + y / 8 == 0 || x / 8 + y / 8 == 2 ? Color.Magenta : Color.Black);
+                using var buffer = new MemoryStream();
+                image.Save(buffer, System.Drawing.Imaging.ImageFormat.Png);
+                bytes = buffer.ToArray();
+            }
+            File.WriteAllBytes(path, bytes);
+            return Placeholder = new Texture(path, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)),
+                PlaceholderTextureSize, PlaceholderTextureSize);
+        }
+    }
+
+    internal static bool IsAvailable(string baseDirectory) => FindExtensionDirectory(baseDirectory) is not null;
+
+    private static bool HasValidDescriptor(string directory)
     {
         try
         {
-            var path = Path.Combine(baseDirectory, "Extensions", "MinecraftScene", Descriptor);
+            var path = Path.Combine(directory, Descriptor);
             using var document = ReadJson(path, 4096);
             var root = document.RootElement;
             return root.GetProperty("formatVersion").GetInt32() == 1
@@ -54,6 +128,75 @@ internal static class MinecraftSectionImport
         {
             return false;
         }
+    }
+
+    internal static void InstallExtensionPackage(string archivePath)
+    {
+        const long maximumBytes = 128L * 1024 * 1024;
+        var destination = InstalledExtensionDirectory;
+        Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+        var staging = destination + ".install-" + Guid.NewGuid().ToString("N");
+        var backup = staging + ".backup";
+        try
+        {
+            using var package = File.OpenRead(archivePath);
+            if (package.Length >= maximumBytes) throw new InvalidDataException("Extension ZIP is too large.");
+            using var archive = new ZipArchive(package, ZipArchiveMode.Read);
+            if (archive.Entries.Count > 50_000) throw new InvalidDataException("Too many extension files.");
+            var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            long remaining = maximumBytes;
+            var buffer = new byte[64 * 1024];
+            foreach (var entry in archive.Entries)
+            {
+                var name = entry.FullName.Replace('\\', '/');
+                var parts = name.TrimEnd('/').Split('/');
+                var isDirectory = name.EndsWith('/');
+                var isDescriptor = name == Descriptor;
+                if ((!isDescriptor && (parts[0] != "Textures" || (!isDirectory && parts.Length < 2)))
+                    || parts.Any(part => part.Length == 0 || part.EndsWith('.') || part.EndsWith(' ')
+                        || part.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0
+                        || System.Text.RegularExpressions.Regex.IsMatch(part.Split('.')[0],
+                            @"^(CON|PRN|AUX|NUL|COM[0-9¹²³]|LPT[0-9¹²³]|CONIN\$|CONOUT\$)$",
+                            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant)))
+                    throw new InvalidDataException("Unsupported path in the extension ZIP.");
+                if (isDirectory) continue;
+                if ((!isDescriptor && Path.GetExtension(name).ToLowerInvariant() is not (".png" or ".mcmeta"))
+                    || !files.Add(name) || entry.Length > remaining || entry.Length > (isDescriptor ? 4096 : MaxTextureBytes))
+                    throw new InvalidDataException("Unsupported file or size in the extension ZIP.");
+
+                var target = Path.Combine(staging, Path.Combine(parts));
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                using var input = entry.Open();
+                using var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write);
+                long written = 0;
+                for (int read; (read = input.Read(buffer)) != 0;)
+                {
+                    written += read;
+                    if (written > entry.Length) throw new InvalidDataException("Invalid extension file size.");
+                    output.Write(buffer, 0, read);
+                }
+                if (written != entry.Length) throw new InvalidDataException("Incomplete extension file.");
+                remaining -= written;
+            }
+            if (!HasValidDescriptor(staging)) throw new InvalidDataException("Missing or unsupported extension descriptor.");
+
+            if (Directory.Exists(destination)) Directory.Move(destination, backup);
+            try { Directory.Move(staging, destination); }
+            catch
+            {
+                if (Directory.Exists(backup)) Directory.Move(backup, destination);
+                throw;
+            }
+            DeleteExtensionStaging(backup);
+        }
+        finally { DeleteExtensionStaging(staging); }
+    }
+
+    private static void DeleteExtensionStaging(string path)
+    {
+        try { if (Directory.Exists(path)) Directory.Delete(path, recursive: true); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 
     internal static Plan Prepare(string jsonPath, string textureDirectory, string mappingPath,
@@ -114,8 +257,16 @@ internal static class MinecraftSectionImport
             var occludes = id is not ("minecraft:torch" or "minecraft:wall_torch")
                 && (!block.TryGetProperty("occlude", out var opacity) || opacity.GetBoolean());
             candidates.Add(new(id, screenX, screenY, depth, occludes, suffix)
-                { Emission = emission, LightFilter = filter, BiomeTintArgb = MinecraftLightMaterials.ReadBiomeTint(id, suffix, block) });
+            {
+                Emission = emission, LightFilter = filter,
+                BiomeTintArgb = MinecraftLightMaterials.ReadBiomeTint(id, suffix, block),
+                Covered = block.TryGetProperty("covered", out var covered) && covered.ValueKind == JsonValueKind.True
+            });
         }
+
+        // The terrain body starts where the export found a block on the camera side; the exposed top
+        // of each column is then the row above the topmost covered cell.
+        var horizon = Horizon(columns, rows, candidates);
 
         var tiles = new List<Tile>();
         var chunkTiles = editable ? new List<Tile>() : null;
@@ -143,7 +294,7 @@ internal static class MinecraftSectionImport
 
         if (importLighting)
         {
-            var volume = new SceneBlockLightVolume(columns, rows, lightDepth, quality, nightVision);
+            var volume = new SceneBlockLightVolume(columns, rows, lightDepth, quality, nightVision, horizon);
             foreach (var tile in candidates)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -162,7 +313,7 @@ internal static class MinecraftSectionImport
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     var tile = faces[i];
-                    var face = volume.Shade(tile.Cell);
+                    var face = volume.Shade(tile.Cell, SceneBlockGrid.IsCrossSectionCell(tile.Cell, horizon));
                     if ((face.Shadows | face.Warmth) != 0)
                         faces[i] = tile with { ShadowCorners = face.Shadows, WarmLightCorners = face.Warmth };
                     if (chunkTiles is not null) shaded.Add(tile.Cell, faces[i]);
@@ -205,12 +356,20 @@ internal static class MinecraftSectionImport
             if (!File.Exists(torch) && bundled.Length != 0) torch = TexturePath(bundled, "torch");
             if (File.Exists(torch)) textures.Add(MinecraftLightMaterials.Torch, ReadTexture(torch));
         }
+        if (missing.Count != 0)
+        {
+            // Visible blocks with no texture are still generated: the placeholder keeps their
+            // geometry, depth and lighting while making the gap obvious. Hidden blocks keep
+            // reporting MissingHiddenCount so block edits still refuse to reveal them.
+            var placeholder = PlaceholderTexture();
+            foreach (var key in missing) textures[key] = placeholder;
+        }
         var sceneName = Path.GetFileNameWithoutExtension(jsonPath);
         return new(sceneName[..Math.Min(80, sceneName.Length)], (int)width, (int)height, cellSize,
             blocks.GetArrayLength(), tiles.Select(ResolveGrassFace).ToArray(), textures, missing.Take(12).ToArray(), missing.Count,
             editable ? candidates.Select(ResolveGrassFace).ToArray() : null, importLighting, missingHidden, lightDepth,
             importLighting ? quality : SceneBlockLightQuality.Low, editable ? sectionDepth : 0,
-            chunkTiles?.Select(ResolveGrassFace).ToArray(), importLighting && nightVision);
+            chunkTiles?.Select(ResolveGrassFace).ToArray(), importLighting && nightVision, horizon);
 
         Tile ResolveGrassFace(Tile tile)
         {
@@ -292,7 +451,6 @@ internal static class MinecraftSectionImport
 
     internal static (SceneDefinition Scene, ImageAssetRestartSnapshot[] Assets) CreateScene(VectorProject project, Plan plan)
     {
-        if (plan.MissingCount != 0) throw new InvalidDataException("Resolve missing textures before generating.");
         var uniqueTextures = plan.Textures.Values.Distinct().ToArray();
         if (project.ImageAssets.Count + uniqueTextures.Length > VectorProject.MaxImageAssetCount)
             throw new InvalidDataException("This project does not have enough room for the textures.");
@@ -384,7 +542,10 @@ internal static class MinecraftSectionImport
                     LightDepth = plan.LightDepth,
                     LightQuality = plan.LightQuality,
                     NightVision = plan.NightVision,
-                    Positions = positions, Materials = materials
+                    Positions = positions, Materials = materials,
+                    CrossSection = gridTiles.Where(tile => tile.Depth == 0)
+                        .Select(tile => (long)tile.Y * columns + tile.X).ToArray(),
+                    Horizon = plan.Horizon, HorizonVersion = SceneBlockGrid.CurrentHorizonVersion
                 });
                 scene.BlockGrid = grid;
                 var tab = scene.Timeline.CreateTabGroup(SceneBlockChunk.SceneLayerGroupName);

@@ -26,7 +26,8 @@ internal static partial class Benchmark
             activeIndex.SetValue(form, 0);
             refresh.Invoke(form, null);
             var tab = (DrawingScopeButton)tabs.Controls[0];
-            var add = tabs.Controls[1];
+            var caption = (DrawingObjectNameLabel)tabs.Controls[1];
+            var add = tabs.Controls[2];
             var tabHandle = tab.Handle;
             var addHandle = add.Handle;
             var additions = 0;
@@ -34,8 +35,9 @@ internal static partial class Benchmark
             tabs.ControlAdded += (_, _) => additions++;
             tabs.ControlRemoved += (_, _) => removals++;
             for (var iteration = 0; iteration < 100; iteration++) refresh.Invoke(form, null);
-            AssertTimeline(additions == 0 && removals == 0 && tabs.Controls.Count == 2
-                && ReferenceEquals(tabs.Controls[0], tab) && ReferenceEquals(tabs.Controls[1], add)
+            AssertTimeline(additions == 0 && removals == 0 && tabs.Controls.Count == 3
+                && ReferenceEquals(tabs.Controls[0], tab) && ReferenceEquals(tabs.Controls[1], caption)
+                && ReferenceEquals(tabs.Controls[2], add)
                 && tab.Handle == tabHandle && add.Handle == addHandle && !tab.IsDisposed,
                 "Repeated symbol presentation refresh recreated controls or native handles.");
 
@@ -43,8 +45,10 @@ internal static partial class Benchmark
             activeIndex.SetValue(form, project.DrawingObjects.Count - 1);
             refresh.Invoke(form, null);
             AssertTimeline(ReferenceEquals(tabs.Controls[0], tab) && Equals(tab.Tag, second.Id)
-                && tab.Text == second.Name && tab.AccessibleName == second.Name
-                && tab.Width == tab.PreferredScopeWidth && tab.CurrentScope == !second.IsOpenCanvas,
+                && tab.Text == second.Name && tab.AccessibleName == UiLocalization.T("Current scope")
+                && tab.AccessibleDescription == second.Name
+                && tab.Width == tab.PreferredScopeWidth && tab.CurrentScope == !second.IsOpenCanvas
+                && caption.Visible && caption.Text == second.Name,
                 "Reused symbol tab did not follow the active object or its presentation.");
             AssertTimeline(project.TryRemoveDrawingObject(project.DrawingObjects[0].Id, out _),
                 "UI refresh fixture could not remove the preceding symbol.");
@@ -53,13 +57,17 @@ internal static partial class Benchmark
             RequireMethod(typeof(Control), "OnClick").Invoke(tab, [EventArgs.Empty]);
             var openCanvas = project.DrawingObjects[(int)activeIndex.GetValue(form)!];
             AssertTimeline(openCanvas.IsOpenCanvas && Equals(tab.Tag, openCanvas.Id) && !tab.CurrentScope
-                && ReferenceEquals(tabs.Controls[0], tab) && ReferenceEquals(tabs.Controls[1], add)
+                && caption.Text == UiLocalization.T("Open Canvas")
+                && ReferenceEquals(tabs.Controls[0], tab) && ReferenceEquals(tabs.Controls[1], caption)
+                && ReferenceEquals(tabs.Controls[2], add)
                 && tab.Handle == tabHandle && add.Handle == addHandle
                 && additions == 0 && removals == 0,
                 "Reused symbol scope button did not switch to the open canvas without recreating controls.");
             RequireMethod(typeof(Control), "OnClick").Invoke(tab, [EventArgs.Empty]);
             AssertTimeline((int)activeIndex.GetValue(form)! == 0 && Equals(tab.Tag, second.Id) && tab.CurrentScope
-                && ReferenceEquals(tabs.Controls[0], tab) && ReferenceEquals(tabs.Controls[1], add)
+                && caption.Text == second.Name
+                && ReferenceEquals(tabs.Controls[0], tab) && ReferenceEquals(tabs.Controls[1], caption)
+                && ReferenceEquals(tabs.Controls[2], add)
                 && tab.Handle == tabHandle && add.Handle == addHandle
                 && additions == 0 && removals == 0,
                 "Reused symbol scope button did not return to the remembered symbol without recreating controls.");

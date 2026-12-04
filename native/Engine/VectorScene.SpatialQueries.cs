@@ -585,10 +585,17 @@ internal sealed partial class VectorScene
     }
 
     public int[] QueryDrawingObjects(RectangleF worldBounds, int frame, int limit = 100_000)
+        => QueryDrawingObjectsCore(worldBounds, frame, limit, selectableOnly: false);
+
+    internal int[] QuerySelectableDrawingObjects(RectangleF worldBounds, int frame, int limit = 100_000)
+        => QueryDrawingObjectsCore(worldBounds, frame, limit, selectableOnly: true);
+
+    private int[] QueryDrawingObjectsCore(RectangleF worldBounds, int frame, int limit, bool selectableOnly)
     {
         var bounds = Normalize(worldBounds);
         return QueryObjects(bounds, frame, limit)
-            .Where(index => ObjectGeometryIntersectsBounds(index, bounds) && HasExposedPathFill(index, frame))
+            .Where(index => (!selectableOnly || IsObjectSelectable(index, frame))
+                && ObjectGeometryIntersectsBounds(index, bounds) && HasExposedPathFill(index, frame))
             .ToArray();
     }
 
@@ -601,12 +608,17 @@ internal sealed partial class VectorScene
     internal const int MarqueeWholeElementObjectLimit = 256;
 
     public DrawingElementHit[] QueryDrawingElementsInsideBounds(RectangleF worldBounds, int frame, int limit = 100_000)
+        => QueryDrawingElementsInsideBoundsCore(worldBounds, frame, limit, selectableOnly: false);
+
+    internal DrawingElementHit[] QuerySelectableDrawingElementsInsideBounds(RectangleF worldBounds, int frame, int limit = 100_000)
+        => QueryDrawingElementsInsideBoundsCore(worldBounds, frame, limit, selectableOnly: true);
+
+    private DrawingElementHit[] QueryDrawingElementsInsideBoundsCore(
+        RectangleF worldBounds, int frame, int limit, bool selectableOnly)
     {
         var bounds = Normalize(worldBounds);
         var result = new List<DrawingElementHit>();
-        // QueryDrawingObjects already resolved the exposure of every returned object, so the
-        // occlusion union per object must not run a second time here.
-        var marqueeObjects = QueryDrawingObjects(bounds, frame, limit);
+        var marqueeObjects = QueryDrawingObjectsCore(bounds, frame, limit, selectableOnly);
         if (marqueeObjects.Length > MarqueeWholeElementObjectLimit)
         {
             var bulk = new List<DrawingElementHit>(marqueeObjects.Length * 2);

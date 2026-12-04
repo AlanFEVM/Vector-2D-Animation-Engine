@@ -6,8 +6,8 @@ In the timeline's All tab, right-click a layer and choose Collapse Layer Group t
 
 开发维护 Wiki 配图时，可使用[离屏配图导出脚本](WIKI_IMAGES.md)，按指定主题、工作区背景色和控件生成图片，无需截取正在运行的编辑器窗口。
 
-二维舞台移动对象、自由变换移动及非投影实例移动时，原位保留 25% 不透明度的参考图像，并先于移动内容绘制，避免原位反馈覆盖移动对象。时间轴分组、图层、帧选区移动与分组排序对话框保留淡化的源位提示；素材树仅在移动落点有效时淡化源节点（含展开的子节点），复制拖入不淡化源素材。放下或取消后恢复正常显示。三维／参考投影仍使用原有空间拖动反馈，不套用二维快照。
-2D object moves, Free Transform translation and non-projected instance moves retain a 25%-opacity origin reference beneath the moving content. Timeline group, layer and frame-selection moves and the group-order dialog retain faded source cues. The asset tree fades the source subtree only for a valid move target, not for copy placement. Drop or cancellation restores normal display. 3D/reference projections retain their spatial feedback rather than using 2D snapshots.
+二维舞台移动对象、自由变换移动及非投影实例移动时，原位保留 25% 不透明度的参考图像，并先于移动内容绘制，避免原位反馈覆盖移动对象。时间轴分组、帧选区移动与分组排序对话框保留淡化的源位提示；素材树仅在移动落点有效时淡化源节点（含展开的子节点），复制拖入不淡化源素材。放下或取消后恢复正常显示。三维／参考投影仍使用原有空间拖动反馈，不套用二维快照。
+2D object moves, Free Transform translation and non-projected instance moves retain a 25%-opacity origin reference beneath the moving content. Timeline group and frame-selection moves and the group-order dialog retain faded source cues. The asset tree fades the source subtree only for a valid move target, not for copy placement. Drop or cancellation restores normal display. 3D/reference projections retain their spatial feedback rather than using 2D snapshots.
 
 面向创作者的操作入门请阅读 [中文图文使用手册（HTML）](manual/index.html)，包含实机截图、绘制与动画步骤，以及可离线传递的单文件版本。
 
@@ -54,6 +54,10 @@ Inspector sections collapse independently: lights group basic, lighting, transfo
 
 After a marquee selection, the canvas presents the selection before refreshing the inspector on the following UI message. Complex-curve properties do not block the first selection frame; geometry splitting, selection, materials and single-step undo are unchanged.
 
+带有大量重复贴图的场景会在同一次高亮遮挡计算中复用素材查询结果，减少松开框选后等待高亮的时间。
+
+Scenes with repeated textures reuse image asset lookups within each highlight occlusion calculation, reducing the delay between releasing the marquee and seeing the selection.
+
 位图经过倾斜、镜像或自由变形后，选择命中会按相同的图像映射还原坐标，避免可见图像与可点击区域错位。
 
 位图的直线仿射倾斜、镜像及其后续移动和缩放可直接使用 Direct2D 绘制共享原图，避免每次交互重新烘焙像素。实际帧率取决于图片数量、像素尺寸、可见范围及设备。
@@ -82,9 +86,13 @@ On a hardware-accelerated 2D Stage, Distort prepares the texture and curved mesh
 
 Bitmap picking applies the image mapping's inverse after skew, mirroring or free deformation, keeping the clickable region aligned with the visible image.
 
-时间轴局部刷新会限制分组栏的绘制边界，避免拖动播放头时边框污染相邻像素。状态栏帧数读数在连续拖动时保持布局稳定，字体或 DPI 改变时重新测量首选尺寸，避免文字被固定高度裁切。
+上方秒行每五帧划一格，未添加帧的区域也会显示秒数。开启循环后，秒行会单独标出当前播放范围，时间轴的滚动位置和播放头可拖动的范围保持不变。拖动高亮条左、右端的箭头可调整起始帧和结束帧，松手保存，按 `Esc` 取消。图层组标签位于时间轴顶部。用滚轮上下浏览图层，按住 `Shift` 滚轮则横向移动帧区。秒行与帧行省略零点数字，帧行的零点格不加高亮。播放头的尖头和当前帧数字贴齐上方秒数标尺的顶边。时间轴局部刷新会限制分组栏的绘制边界，避免拖动播放头时边框污染相邻像素。状态栏帧数读数在连续拖动时保持布局稳定，字体或 DPI 改变时重新测量首选尺寸，避免文字被固定高度裁切。
 
-Timeline partial repaints clip the group bar to its own bounds so its border cannot bleed into adjacent pixels during scrubbing. The status-bar frame readout keeps its layout stable while scrubbing and remeasures its preferred size when the font or DPI changes to avoid clipping text.
+The upper ruler has divisions every five frames and displays seconds even where no frames have been added. Enabling looping highlights the current playback range without changing the scroll position or the range in which the playhead can be dragged. Drag either arrow to adjust the start or end frame, release to save, or press `Esc` to cancel. Layer group tabs sit at the top of the timeline. Use the mouse wheel to scroll through layers, or hold `Shift` to scroll through frames. Both rulers omit zero labels, and the zero cell on the frame ruler has no highlight. The playhead pointer and current-frame badge align with the top edge of the seconds ruler. Timeline partial repaints clip the group bar to its own bounds so its border cannot bleed into adjacent pixels during scrubbing. The status-bar frame readout keeps its layout stable while scrubbing and remeasures its preferred size when the font or DPI changes to avoid clipping text.
+
+补间箭头使用加粗线条、更大的箭头尖端和对比描边，便于在曝光色带中辨认；传统补间与形状补间保留各自颜色，中断补间仍使用虚线箭杆。
+
+Tween arrows use thicker strokes, larger arrowheads and a contrasting outline for visibility over exposure bands. Classic and shape tweens retain their distinct colors, and interrupted tweens retain dashed shafts.
 
 时间轴普通内容轨道使用连贯的曝光色带：实心短竖片标记有内容的关键帧，厚边空心短竖片标记空白曝光，两种竖片均在各自帧格内居中；段尾留出小间隔以区分相邻曝光。相邻关键帧任一端为空白时，中间色带使用正常曝光色的浅淡版本；两个有内容的关键帧之间保留正常颜色，末尾空白曝光同样显示浅淡色带。此配色仅作状态提示，不改变实际持有内容。传统补间和形状补间都显示各自颜色的右向实线箭头。两个空白关键帧之间可以创建占位补间，只显示箭头，不生成内容。在补间内部执行「插入关键帧」，左右两段各显示一个完整箭头；执行「插入空白关键帧」，原起点到截断点改为虚线箭杆，仍保留实线箭头头部。普通空白曝光不会显示虚线。色带内不再贯穿整格网线，每五帧保留稍强的边缘刻度。相机关键帧保留菱形标记。
 
@@ -98,6 +106,9 @@ Merged outlines for large selections retain world coordinates and reuse drawing 
 
 初次使用时，可悬停顶部工作区标签查看用途与快捷键：在“基础绘制”独立制作可复用元件（Ctrl+1），或直接在“场景与动画”的二维正面视图绘制、装配并制作逐帧动画（Ctrl+2）；相机构图在场景时间轴的“镜头”分组中完成（Ctrl+3）。吸附栏的网格、对象、对齐和角度按钮提供用途与开关状态提示；总吸附关闭时会说明前置条件，数值框会解释单位和步长。提示随中英文语言与当前设置更新，不改变已选的吸附选项。
 
+文档名称、图层、场景、元件、实例、自定义分组和素材名称属于工程内容，显示时保留工程中的原名，切换界面语言不会重新翻译或重命名。旧工程及导入名称同样保留；系统导航项、按钮、属性标题与提示仍随界面语言切换。名称包含 `Scene`、`Layer`、`Mask`、`Folder`、`Symbol` 或 `&` 时也按原文显示。
+Document, layer, scene, symbol, instance, custom group and asset names are project content. Their stored names remain unchanged when the interface language changes, including existing projects and imported names. System navigation, buttons, property headings and hints still follow the interface language. Names containing `Scene`, `Layer`, `Mask`, `Folder`, `Symbol` or `&` are displayed literally.
+
 ## 窗口与任务栏 / Window and taskbar
 
 主窗口保留自绘标题栏，并使用 Windows 标准窗口机制处理最小化、最大化和还原，包括从任务栏点击还原。系统过渡动画遵循 Windows 的动画与辅助功能设置；关闭系统窗口动画或处于受限的远程桌面环境时，动画可能不会显示。最大化仍使用当前显示器的工作区域，不遮挡任务栏。
@@ -107,6 +118,10 @@ Merged outlines for large selections retain world coordinates and reuse drawing 
 The main window keeps its custom title bar while using standard Windows minimize, maximize, and restore behavior, including restoration from the taskbar. Transitions follow Windows animation and accessibility settings and may not appear when system window animations are disabled or in restricted remote desktop sessions. Maximizing continues to use the current monitor's working area without covering the taskbar.
 
 Custom title-bar buttons change the WinForms window state directly rather than sending additional system-menu commands. Native window styles retain system transition support without displaying a second title bar. The maximized client area is constrained to the target monitor's working area so native frame overhang cannot clip the custom title bar or window buttons.
+
+主窗口按钮和工具栏图标的悬浮提示在鼠标停留约 0.7 秒后显示。快速扫过按钮时不会弹出提示。
+
+Hover over a main window button or toolbar icon for about 0.7 seconds to see its tooltip. Moving quickly across the buttons does not open tooltips.
 
 ## 使用本指南
 
@@ -124,7 +139,7 @@ The timeline group bar keeps the create-group plus beside group settings on the 
 
 ### 时间轴父子关系（二维编辑跟随）
 
-关系栏使用简短的“父子关系 / Parent links”表头，完整说明仅在悬停工具栏的父子关系图标时显示；关系栏内悬停、点击或拖拽不弹出操作提示，避免遮挡节点和连线。父子关系图标位于时间轴顶部工具栏的“＋”与“独显”之间，点击切换关系栏显示。节点与图层行对齐，采用跟随图层颜色的实心竖方块；父层靠左、子层逐级右移，最多显示三级横向缩进，更深关系保留连接而不继续挤占栏宽。按“认父级”逻辑，细 S 形弧线由子层指向父层，连线使用父层颜色并保留小箭头；缩进达到上限时使用外侧弧线。当前行及其祖先链置顶加亮，节点增加细框光晕，便于追踪来源。每个子层最多只有一个父级，重新绑定时替换原父级，不会叠加多个父级；一个父层可以有多个子层。拖拽操作仍是从子层拖向父层，拖拽预览的箭头尖端始终位于鼠标指针位置，表示当前要认定的父层；松开后仍由子层指向父层，预览与最终关系方向一致。
+关系栏使用简短的“父子关系 / Parent links”表头，完整说明仅在悬停图层表头右侧的父子关系图标时显示；关系栏内悬停、点击或拖拽不弹出操作提示，避免遮挡节点和连线。父子关系图标位于图层表头右端，紧邻时间轴网格。点击展开或收起关系栏，收起时仍可拖动竖分隔线调整图层栏宽度。节点与图层行对齐，采用跟随图层颜色的实心竖方块；父层靠左、子层逐级右移，最多显示三级横向缩进，更深关系保留连接而不继续挤占栏宽。按“认父级”逻辑，细 S 形弧线由子层指向父层，连线使用父层颜色并保留小箭头；缩进达到上限时使用外侧弧线。当前行及其祖先链置顶加亮，节点增加细框光晕，便于追踪来源。每个子层最多只有一个父级，重新绑定时替换原父级，不会叠加多个父级；一个父层可以有多个子层。拖拽操作仍是从子层拖向父层，拖拽预览的箭头尖端始终位于鼠标指针位置，表示当前要认定的父层；松开后仍由子层指向父层，预览与最终关系方向一致。
 
 The gutter is expanded by default and uses the compact “Parent links” header. The full description appears only when hovering over the toolbar parenting icon; hovering, clicking or dragging inside the gutter does not show operation tooltips that could obscure nodes and links. Solid vertical rectangular nodes align with layer rows and use their layer colors. Parents sit on the left and children step to the right, with indentation capped at three levels while deeper links remain connected. Fine S-shaped curves use the parent color and small arrowheads pointing from child to parent; links at the indentation limit use outer arcs. The active ancestor chain is brightened and drawn above other links, with thin halo frames around its nodes, without highlighting sibling links. Each child has at most one parent; rebinding replaces the previous parent, while a parent can have multiple children. Continue dragging from child to parent to bind; the drag preview places its arrowhead at the mouse pointer to show the target, and the committed relation keeps the same child-to-parent direction.
 
@@ -132,7 +147,7 @@ The gutter is expanded by default and uses the compact “Parent links” header
 
 In large scenes, the Parent links gutter reads the bound timeline when drawing links and checking drag targets, avoiding full timeline synchronization for each row.
 
-时间轴提供默认展开的独立父子关系栏，使用两层相连的图标切换显示。从子图层节点拖到父图层节点建立关系；右键节点可解除关系或定位父层。关系线与文件夹缩进分开，不改变图层绘制顺序、文件夹归属、曝光或补间。普通内容层可以建立多级关系；新增或更换父级只允许同一时间轴分组（TabGroup）内操作，在“全部”视图中也不能跨组绑定；不允许自绑定、循环或跨时间轴引用。已有关系不会因本限制自动删除，仍可解除。折叠或筛选隐藏了父层时，关系仍保留并显示提示。
+时间轴提供默认收起的独立父子关系栏，使用两层相连的图标切换显示。从子图层节点拖到父图层节点建立关系；右键节点可解除关系或定位父层。关系线与文件夹缩进分开，不改变图层绘制顺序、文件夹归属、曝光或补间。普通内容层可以建立多级关系；新增或更换父级只允许同一时间轴分组（TabGroup）内操作，在“全部”视图中也不能跨组绑定；不允许自绑定、循环或跨时间轴引用。已有关系不会因本限制自动删除，仍可解除。折叠或筛选隐藏了父层时，关系仍保留并显示提示。
 
 Adding or changing a parent is allowed only between layers in the same timeline tab group, including in All view. Existing links are preserved and can still be detached.
 
@@ -238,8 +253,8 @@ VectorAnimationEngine-<version>-win-x64.exe
 
 主界面分为五个区域：
 
-- 顶部栏：主菜单、工程名称、FPS 和窗口控制。属性、时间轴布局按钮位于画布工具栏右侧、缩放按钮左侧；工作区颜色位于“编辑 → 设置 → 常规 → 外观”。
-- 横向主菜单为右上角重启、最小化、最大化／还原和关闭按钮预留独立空间。窗口变窄时菜单可通过溢出入口访问其余分类，工程标题和 FPS 按可用空间收紧，避免互相遮挡。悬停右上角按钮会显示重启、最小化、最大化／还原或关闭提示，最大化按钮的提示随窗口状态切换。The horizontal menu reserves space for the top-right window controls; narrow windows retain overflow access to menu categories and reduce title/FPS presentation to prevent overlap. Hovering a window button shows its action, with Maximize/Restore following the current window state.
+- 顶部栏：主菜单、工程名称、FPS 和窗口控制。属性、时间轴布局按钮位于画布工具栏右侧、缩放按钮左侧；工作区颜色位于“编辑 → 设置 → 外观”。
+- 横向主菜单为右上角设置（齿轮）、最小化、最大化／还原和关闭按钮预留独立空间。齿轮按钮直接打开设置窗口，替代原来的刷新／重启按钮；原有菜单设置入口仍可使用。窗口变窄时菜单可通过溢出入口访问其余分类，工程标题和 FPS 按可用空间收紧，避免互相遮挡。悬停各按钮显示对应操作提示，最大化按钮的提示随窗口状态切换。The top-right gear opens Settings instead of restarting the editor; the existing Settings menu remains available. The horizontal menu reserves space for the window controls, keeps overflow access in narrow windows, and adjusts the title/FPS presentation to prevent overlap. Hover tips identify each action, with Maximize/Restore following the window state.
 - 左侧悬浮工具栏：绘制、选择、变形、填充、擦除及 Vault。选择顶部工具栏布局后，工具栏会在切换工作区和调整窗口大小后按最终可用空间重新排列；场景工作区不会因隐藏的元件与吸附栏位置而误缩成紧凑图标。
 - 中央舞台：绘制、选择、预览和场景装配。
 - 右侧检查器：基础着色、对象、图层混合、场景和动画参数。在场景与动画的“镜头”分组或“全部”中选中相机时，显示相机管理面板和取景预览；选回普通图层恢复原检查器。
@@ -249,9 +264,16 @@ VectorAnimationEngine-<version>-win-x64.exe
 
 工作区标签和元件标签会随 Windows 显示缩放比例同步调整按钮尺寸；顶部工程标题按实际字体高度居中。在高 DPI 或大屏幕缩放环境中，图标放大时文字仍会保留足够显示空间，过长名称则使用省略号。
 
-属性和时间轴布局按钮与缩放按钮在画布工具栏右侧垂直对齐，切换工作区及隐藏面板后仍可使用，也可按 `F1`／`F2` 切换相应面板。元件标签与吸附栏使用工作区标题的第二行。元件实例检查器的标签、输入框和面板高度随 DPI 同步调整；窄窗口中的透明度滑条为百分比数值保留空间。
+顶部标签行只给当前工作区填充强调底色：未选中的工作区与标题栏同色，仅保留次级文字，不再叠加第二条选中下划线；标签宽度按当前语言的实际文字测量，因此英文 `Scene & Animation` 完整显示，`&` 按普通字符绘制而不会被当作快捷键。在“场景与动画”中不再预留空的元件标签行，画布工具行紧接标签行；当工具栏位置偏好设为顶部时，仍会保留该行供工具栏使用。工具栏位于左侧时，只要标签行右侧还有空间，基础绘制的“当前 / 开放”切换、当前元件名和“+ 元件”会压进同一行；元件名过长时以省略号收尾，再放不下才恢复第二行。吸附开关移至下方舞台操作栏右侧，位于面板与缩放按钮左侧；窄窗口下折叠为一个按钮，网格间距与角度步长仍可从吸附选项菜单设置。
+Snapping toggles sit on the right of the stage action bar below the workspace tabs, before the panel and zoom buttons. Narrow windows fold them into one menu button; grid spacing and angle steps remain available in the snapping options menu.
 
-Properties and Timeline layout buttons sit to the left of the zoom buttons on the right of the canvas toolbar. They remain available across workspaces and when their panels are hidden; `F1`/`F2` also toggle the panels. Workspace color is under Edit → Settings → General → Appearance. Symbol tabs and snapping occupy the second workspace header row. Symbol Instance labels, fields and panel height scale together with DPI, and the opacity slider reserves room for its percentage in narrow inspectors.
+网格区与标尺统一为一套控件度量：分组标题与百分比读数使用 9 逻辑像素的次级文字，透明度滑条不再绘制刻度点，网格类型图标不再显示分组角标，标尺按钮按语言显示“标尺 / Rulers”。画布工具行右侧的缩放入口与属性／时间轴开关按组排列，并与标签行的右边缘对齐。
+
+Workspace tabs fill only the current workspace: inactive tabs share the header surface and use secondary text without a second selection underline, while the active tab keeps the accent surface. Tab widths follow the measured localized caption, so the English `Scene & Animation` is complete and its ampersand renders as text. Scene & Animation no longer reserves an empty symbol row, so the canvas toolbar sits directly under the tabs; the top toolbar position preference still keeps that row when it needs it. With the left tool palette, Basic Drawing folds its scope switch, symbol caption, Add Symbol button and snapping toggles into the tab row whenever that row has room, so both workspaces share one header height; a long symbol name ellipsizes, the toggles then collapse into one menu button, and only a genuinely narrow row falls back to the second line. Grid controls share one 9-logical-pixel caption/readout scale, the opacity slider drops its tick marks, the grid-type icon drops its corner badge, and the ruler button is localized as `标尺 / Rulers`. Zoom and panel toggles on the canvas toolbar are grouped and share the tab row's right edge.
+
+属性和时间轴布局按钮与缩放按钮在画布工具栏右侧垂直对齐，切换工作区及隐藏面板后仍可使用，也可按 `F1`／`F2` 切换相应面板。元件标签与吸附栏默认使用工作区标题的第二行；工具栏位于左侧且标签行还有空间时并入标签行，详见上一节。元件实例检查器的标签、输入框和面板高度随 DPI 同步调整；窄窗口中的透明度滑条为百分比数值保留空间。
+
+Properties and Timeline layout buttons sit to the left of the zoom buttons on the right of the canvas toolbar. They remain available across workspaces and when their panels are hidden; `F1`/`F2` also toggle the panels. Workspace color is under Edit → Settings → Appearance. Symbol tabs and snapping default to the second workspace header row; with the left tool palette they join the tab row whenever that row has room, with the snapping toggles butting against the grid controls (see above). Symbol Instance labels, fields and panel height scale together with DPI, and the opacity slider reserves room for its percentage in narrow inspectors.
 
 底部状态栏中的“渲染 FPS”统计实际完成呈现的画面次数；即使时间轴帧号未变化，重复呈现也会计入。它与项目设置的“动画 FPS”是两个独立指标。
 
@@ -274,9 +296,15 @@ Properties and Timeline layout buttons sit to the left of the zoom buttons on th
 
 The scene list offers Rename/Delete, including F2/Delete with list focus, and explains deletion scope before confirmation. At least one scene remains. Scene switches preserve history and playhead position. Undo/Redo follows the global edit order and activates the relevant scene, within the history count and memory budgets. Lists share the panel scroll path. A single click selects a placement, while double-click edits its shared symbol. The panel names the source used by Add Instance; new instances appear near the viewport center with an overlap offset, are selected and can be undone.
 
-基础绘制顶部的“当前 / 开放”（`Current scope` / `Open scope`）切换实际编辑范围。“当前”沿用原有逻辑，整个画布为当前元件服务；“开放”进入独立的项目画布，不改变当前元件的几何。开放画布随工程保存、打开，不在 Vault 的可复用元件列表中显示，也不能拖入场景。切换画布会结束当前绘制操作并清空该编辑上下文的撤销记录。
+基础绘制顶部的模式菜单明确提供“自由画布 / Free Canvas”和“元件画布 / Symbol Canvas”。自由画布用于类似矢量设计软件的独立绘制；元件画布中，整个画布为当前可复用元件服务。自由画布随工程保存、打开，不在 Vault 的可复用元件列表中显示，也不能拖入场景。切换不会移动或转换作品，会先结束绘制操作并停止播放；重复选择当前模式不会重新绑定画布。
 
-在开放画布中选中图案后，点击“＋元件”（`Symbol`）或按 `F8`，仅将当前帧选中的图案复制成新元件；未选内容不会加入，开放画布原内容保持不变，并继续留在开放画布。生成操作可以在该上下文中用 `Ctrl+Z` 撤销；切回“当前”会编辑最近生成的元件。当前支持同一个未锁定绘制图层中的图案（含选中 Fill/Stroke 部分），不支持跨图层或嵌套实例选区；空选区不创建元件并显示提示。要编辑其它元件，从 Vault 打开即可返回“当前”。
+模式选择器旁显示正在编辑的元件名，过长时以省略号收尾；自由画布不重复显示同名标题。元件名是用户数据，不随界面语言翻译。菜单勾选项来自实际编辑目标；工程没有库元件时，“元件画布”置灰，可通过“新建元件…”创建空白元件。模式选择器不再兼作拖拽入口，拖拽元件使用素材库。
+
+The mode menu explicitly selects Free Canvas or Symbol Canvas and checks the actual editing target. Symbol names appear separately, are ellipsized when long and are never translated. Symbol Canvas is disabled when there is no reusable symbol; New Symbol… can create one. Drag symbols from the library rather than the mode selector.
+
+“新建元件… / New Symbol…”菜单明确提供“新建空白元件”和“从选区创建元件”。前者在命名后创建并进入空白元件，不受自由画布是否有选区影响；后者复用 `F8` 的选择校验与转换流程，无可用选区时置灰。在自由画布中，该操作仅复制当前帧选中的图案，保留原画布并继续停留在自由画布，可用 `Ctrl+Z` 撤销；切到元件画布会编辑最近生成的元件。在元件画布中，按原有 `F8` 逻辑将选区转换为嵌套元件。支持同一个未锁定绘制图层中的图案（含选中 Fill/Stroke 部分），不支持跨图层或混合嵌套实例选区。命名取消不会创建元件。要编辑其它元件，从 Vault 打开即可。
+
+New Symbol… offers New Blank Symbol (create and edit) and Create Symbol from Selection (the existing F8 command). On Free Canvas, selection creation copies the current artwork into a symbol and stays on the free canvas without removing the original; on Symbol Canvas, the existing nested-symbol conversion applies. Invalid selections disable the menu action. Canceling the name dialog creates nothing.
 
 操作提示：
 
@@ -317,9 +345,13 @@ Light-theme selectors no longer produce black text ghosting. Expanding Harmony r
 - 检查器的“图层”和“着色”模块标题统一采用较小的常规字号和随背景变化的柔和颜色，靠近左侧边缘。图层与下方检查器之间使用两端贴齐面板边缘的模块分隔线，颜色与着色内部分组线一致、粗细为其 1.5 倍。标题、输入行及模块之间保留较宽松的间距。
 - 画布右上角吸附开关选中后显示与时间轴开关一致的圆角胶囊底色；未选中时跟随工具栏背景。
 - 舞台右键菜单按任务分组：`Delete`（删除嵌套实例）与 `Break Apart` 为一级命令；`Line / 线条` 收纳 `Convert Line(s) to Fill` 与 `Merge and Simplify Lines`；`Transform / 变换` 收纳水平／垂直翻转和 `Bring Forward`／`Send Backward`；`Symbol / 元件` 收纳 SVG 导出、`.V2DSymbol` 导出与导入；`Fracture / 破碎` 收纳 `Add Collision Terrain` 与 `Random Fracture`。分组在没有可用命令时不显示；3D 场景视图的 `Add light` 子菜单与绘制模式下的右键菜单共用同一套分组。
-- 工作区颜色移至“编辑 → 设置 → 常规 → 外观”，显示色样和 Hex，点击颜色按钮展开专业调色浮层，可使用 HSV 色域、Hue、RGB、Hex 和预设色。调整实时预览，关闭调色浮层后保留在设置草稿中；点击设置的“保存”后持久化，取消或关闭设置恢复上次保存的颜色。它只改变编辑背景，不写入工程内容，也不改变对象材质。
+- 工作区颜色移至“编辑 → 设置 → 外观”，左对齐的紧凑按钮显示色样和 Hex，点击按钮展开专业调色浮层，可使用 HSV 色域、Hue、RGB、Hex 和预设色。调整实时预览，关闭调色浮层后保留在设置草稿中；点击设置的“保存”后持久化，取消或关闭设置恢复上次保存的颜色。它只改变编辑背景，不写入工程内容，也不改变对象材质。
 
-  Workspace color is under Edit → Settings → General → Appearance. The color button opens the HSV/RGB/Hex picker with presets and previews changes immediately. Closing the picker retains the draft; Save in Settings persists it, while Cancel or closing Settings restores the saved color. It affects only the editor background, not project content or object materials.
+  Workspace color is under Edit → Settings → Appearance. The compact color button shows the swatch and Hex value and opens the HSV/RGB/Hex picker with presets and previews changes immediately. Closing the picker retains the draft; Save in Settings persists it, while Cancel or closing Settings restores the saved color. It affects only the editor background, not project content or object materials.
+
+- 元件原位编辑与 MC 区块编辑共用白色遮罩不透明度设置，位于 **编辑 → 设置 → 外观**。默认 **85%**，范围 **0–100%**，保存后生效。
+
+  In-place symbol editing and MC chunk editing share the white overlay opacity setting under **Edit → Settings → Appearance**. It defaults to **85%** and accepts **0–100%**. Save Settings to apply it.
 
 镜头与导演工作区中，舞台、相机面板按钮或时间轴获得焦点时，Ctrl+Z 撤销最近的场景／镜头编辑；文字和数值编辑框获得焦点时优先保留控件自身的编辑按键。
 
@@ -343,49 +375,97 @@ Large scenes containing only regular blocks can reuse Direct2D pixel chunks in t
 
 平移或缩放大型场景时，密集位图图层的编辑高亮会暂时隐藏，视图停稳后恢复。作品、图层和对象选中状态不变。 / While panning or zooming large scenes, dense bitmap layer highlights are temporarily hidden and restored when the view settles. Artwork, layers, and object selection are unchanged.
 
-开发构建默认使用 MC 扩展自带的 `Textures` 目录，无需手动选贴图；点「贴图目录」旁的浏览按钮可换成自己的资源包。完整贴图库不内嵌进正式单 EXE，正式版可手动选目录，或将贴图库放到应用目录下的 `Extensions/MinecraftScene/Textures` 以自动使用。
+发布管理器的打包页可选择 **引擎（EXE）** 或 **MC 场景扩展（ZIP）**，默认分别输出到 `artifacts/release` 和 `artifacts/extensions`。在编辑器打开 **扩展 → 导入扩展...**（若顶栏未显示，先勾选 **视图 → 显示扩展**），拖入 `MinecraftScene-<版本>.zip` 或点击浏览。安装成功后重启编辑器。安装目录位于当前 Windows 用户的本地应用数据下，更新引擎 EXE 后无需重新安装。扩展默认使用包内贴图，也可以通过「贴图目录」旁的浏览按钮替换。开发构建仍可使用随源码提供的贴图。
 
-顶栏 **扩展 → MC 场景生成...** 打开右侧检查器中的 **扩展** 页，不遮挡舞台。**场景来源**、**场景布局** 和 **场景检查** 可独立折叠。选取 Ortho Camera 的剖面 JSON、本地 PNG 贴图目录和可选的方块映射 JSON。**单格尺寸** 默认 16 px，舞台的适配缩放不改变画布像素尺寸。点 **检查场景** 查看可见方块数、深度层数、画布大小、受阴影影响的方块数和缺失贴图。没有缺失的可见贴图才可 **生成场景**。生成会新增一张 2D 场景，普通方块贴图存入工程素材库；生成可整体撤销，不覆盖其他场景。
+In Release Manager, choose **Engine (EXE)** or **MC Scene Extension (ZIP)**. In the editor, open **Extensions → Import Extension...**, then drop the ZIP or browse for it. Restart after installation. The package is installed for the current Windows user and persists across engine updates.
+
+顶栏 **扩展 → MC 场景生成...** 打开右侧检查器中的 **扩展** 页，不遮挡舞台。**方块编辑**、**场景来源**、**场景布局** 和 **场景检查** 可独立折叠，其中 **方块编辑** 默认收起，进入区块时自动展开、返回后恢复原来的展开状态。选取 Ortho Camera 的剖面 JSON、本地 PNG 贴图目录和可选的方块映射 JSON。**单格尺寸** 默认 16 px，舞台的适配缩放不改变画布像素尺寸。点 **检查场景** 查看可见方块数、深度层数、画布大小、受阴影影响的方块数和缺失贴图；**检查场景** 与 **生成场景** 并排显示，缺失贴图超过 8 种时只列出前 8 种并注明其余数量。缺少贴图的可见方块会使用内置占位贴图（品红黑棋盘）参与生成，不再阻止 **生成场景**；生成后仍可补上贴图重新生成。被遮挡方块缺贴图不影响生成，但方块编辑器仍会阻止把它们露出来。生成会新增一张 2D 场景，普通方块贴图存入工程素材库；生成可整体撤销，不覆盖其他场景。生成成功后需要再点一次 **检查场景** 才能再次生成，避免重复创建同一张场景和同一套贴图。
 
 **Extensions → Minecraft Scene...** opens the **Extensions** page in the right inspector without covering the Stage. The page takes an Ortho Camera section JSON, a PNG texture folder, and an optional block mapping JSON. **Check Scene** reports visible blocks, depth layers, canvas size, shaded blocks, and missing textures. When all visible textures are available, **Generate Scene** adds a new 2D scene with project-managed textures. Undo removes the import as one operation.
 
-**可编辑场景层**默认开启。新生成的场景按导出边界切成 16×16×16 格区块。时间轴 **MC 场景** 下，每 16 格深度只占一个外层图层。比如总深度 64 格就有四层，32×32 格的截面在每层平铺四个区块。素材库 **MC 元件** 按场景和深度层列出区块。几个区块在正视图上重叠时，先在外层时间轴选深度层，再双击舞台上的区块，也可直接从素材库打开。区块时间轴有 16 条内部深度轨道，导出边界外的轨道不能编辑。编辑时，重叠的其他深度地形临时让开，区块外画面淡化为参考。点左上角的 **返回场景** 或按 **Esc** 返回。旧工程中的地形保留原有结构，从原 JSON 重新生成即可使用新的区块结构。
+**可编辑场景层**默认开启。新生成的场景按导出边界切成 16×16×16 格区块。时间轴 **MC 场景** 下，每 16 格深度占一个外层图层（和以前一样，总深度 64 格就是四层），32×32 格的截面在每层平铺四个区块。素材库 **MC 元件** 按场景和 16 格深度层列出区块，区块名后会标出它所属的深度范围（如 `Z 0–15`），因此不同深度层中同坐标的区块可以区分。几个区块在正视图上重叠时，先在外层时间轴选深度层，再双击舞台上的区块，也可直接从素材库打开。区块时间轴有 16 条内部深度轨道，对应这个元件自己的 16 格深度：每条轨道可单独隐藏或锁定，隐藏后该深度的方块不再绘制、后面的方块自动露出，锁定后该深度不能再编辑；导出边界外的轨道不能编辑。编辑时，重叠的其他深度地形临时让开，区块外画面淡化为参考。点左上角的 **返回场景** 或按 **Esc** 返回。旧工程中的地形保留原有结构，从原 JSON 重新生成即可使用新的区块结构。
 
-在正视图第 0 帧，点区块时间轴的图层名切换编辑深度。用 **定位** 点舞台可自动跳层，右键可列出同一位置的深度。选择 **擦除**、**铺设 / 覆盖** 或 **光照点** 后，点击可修改当前区块内可见且未锁定的一格。光照可跨区块更新。编辑支持撤销和重做，结果随工程保存。角色请放到普通场景图层。
+在正视图第 0 帧，点区块时间轴的图层名切换编辑深度。用 **定位** 点舞台可自动跳层，右键可列出同一位置的深度。面板的方块工具下拉只有 **定位 / 删除 / 放置** 三项。黑白箭头在区块里始终表示 **定位**：用箭头点画面只读取方块，下拉会自动回到 **定位**，不会因为先前选过放置或删除就把箭头变成方块笔刷。要改方块必须用下拉（或左侧工具栏与原生 **工具** 页的方块放置/擦除图标）切到方块笔刷，三处仍是同一个工具状态。在 **方块材质** 里点一个方块图标当颜料（支持搜索），然后在舞台上按住左键拖动：拖动过程中**不会即时落格**，经过的每一格都会被盖上带叉的方格（小叉叉）作为标记，松手时这些格子一次性落格并一次性重算光影。跨格拖动会补齐中间格子。两个工具都直接作用在 **时间轴选中的那一层**：放置会把该格的方块换成当前颜料，擦除会清空该格，不需要先给深度上锁（深度锁不阻止方块笔刷）。鼠标悬停时显示带叉的方格标出落点，指针同时换成精确的小十字（十字尖就是落点），所以格子按格吸附、手也跟得动。一次拖动算一步撤销；切换工具、切换帧或返回主场景会结束当前笔画（已画的部分保留）。拖动期间当前图层的半透明高亮会让路，松手后先保持隐藏约 1.5 秒，再淡入并以原来的呼吸节奏回来，所以刚改完的方块不会立刻被高亮盖住。光照可跨区块更新，结果随工程保存。角色请放到普通场景图层。
 
-在正视图选中 **MC 场景** 的外层时间轴图层，舞台会用图层色标出这一组有方块的位置，即使它们在其他地形后面。进入区块后，只有当前深度轨道在该区块内的方块会高亮。高亮不写进作品或导出画面。
+区块元件内部的时间轴从上到下按深度由近到远排列。例如 `MC Z 0–15` 区块的首行是 `MC Z 0`，末行是 `MC Z 15`。保存并重新打开工程后，双击舞台上的方块会选中当前区块内对应的深度。放置与擦除的落点按舞台上显示的网格对齐。
 
-点外层图层左侧的眼睛可隐藏或显示整组区块。区块内部轨道用于选择编辑深度，目前不支持逐层隐藏。
+从素材库删除贴图后，使用这张贴图的旧方块仍记录在原深度。可用 **删除** 擦除该格，也可用其他材质覆盖。附近的方块可继续编辑。
 
-New editable terrain uses 16×16×16 sections. **MC Scene Layers** shows one outer layer per 16 blocks of exported depth, and **MC Symbols** groups the tiled chunks by that layer. Select the desired outer layer before double-clicking overlapping chunks on the front-view stage, or open a chunk from the library. Its timeline has 16 depth tracks. Other terrain at the same stage position is temporarily hidden, and the rest of the stage fades. Press **Esc** or choose **Back to scene** to return. Existing terrain retains its layout until reimported.
+在正视图选中 **MC 场景** 的外层时间轴图层，舞台会用图层色标出这一组有方块的位置，即使它们在其他地形后面。这一层中被更靠前的方块挡住、因此没有画到画面上的位置，用同一个图层色的透明度做呼吸：从与可见格相同的基础色淡到完全透明（约 1.2 秒），完全透明后停 3 秒，再淡回基础色。淡到完全透明时这些位置不画任何颜色，露出底下的真实画面。只有整列都被更靠前的不透明方块挡住的位置才呼吸；这一层在这些位置上有方块露出来的列保持基础色、不参与呼吸，所以两者不会互相覆盖。进入区块后，只有当前深度轨道在该区块内的方块会高亮，且不再显示遮挡呼吸。高亮不写进作品或导出画面。
+
+点外层图层左侧的眼睛可隐藏或显示整组区块。进入区块后，16 条内部轨道各自管这个元件的一格深度：隐藏会让该深度的方块消失（后面的方块随之露出），并**当作空气参与全局光照**——光会透进这一格深度，露出来的方块重新受光，相邻区块的光影也一起更新；锁定只禁止编辑该深度，不隐藏。改动即时生效，返回主场景前会弹一次确认。隐藏后，这个区块后面的深度会自动显示出来，洞里看到的是主场景里会看到的真实地形，而不是空白背景。隐藏和锁定随工程保存，可撤销。
+
+New editable terrain uses 16×16×16 sections. **MC Scene Layers** shows one outer layer per 16 blocks of exported depth, and **MC Symbols** groups the tiled chunks by that layer. Each chunk name also states its depth range (for example `Z 0–15`), so same-coordinate chunks in different layers stay distinguishable. Select the desired outer layer before double-clicking overlapping chunks on the front-view stage, or open a chunk from the library. Its timeline has 16 depth tracks that belong to that chunk alone: hiding a track stops drawing that depth, reveals the blocks behind it and counts the slice as air for lighting, so the revealed blocks and neighbouring chunks re-light with it; locking a track only blocks edits there. Edits apply immediately and returning to the main scene asks for confirmation once. Tracks outside the exported bounds are read-only. Other terrain at the same stage position is temporarily hidden — except the depths behind a hidden depth, which stay visible so the hole shows the real terrain instead of empty background — and the rest of the stage fades. Press **Esc** or choose **Back to scene** to return. Existing terrain retains its layout until reimported.
+
+Inside an MC chunk, the timeline lists depths from nearest at the top to farthest at the bottom. For example, the first row in chunk `MC Z 0–15` is `MC Z 0` and the last is `MC Z 15`.
 
 In the front view, selecting an outer MC timeline layer tints its occupied cells on the stage, even behind other terrain. Inside a chunk, only the selected depth within that chunk is highlighted. The tint is an editor overlay and is not exported.
 
-Use the eye beside an outer layer to hide or show the entire group. Inner tracks select the editing depth and do not have independent visibility.
+Use the eye beside an outer layer to hide or show the entire group. Inside a chunk the 16 tracks each control one depth of that chunk: hiding removes that depth's blocks (the blocks behind them appear) and counts the slice as air for lighting, so light reaches the revealed blocks and neighbouring chunks re-light with it; locking only blocks edits there. Edits apply immediately and returning to the main scene asks for confirmation once. Hidden and locked depths are saved with the project and can be undone.
 
 **计算场景光照** 默认开启。引擎用剖面内的立体方块和空气计算天空光、火把等常见发光方块的光，以及方块边角的接触阴影。不读取导出的亮度，也不添加阴影 PNG 或叠片。天空光从剖面顶部进入；剖面以外的遮挡、光源和游戏昼夜不参与计算。光照剖面的空间上限是 8,388,608 格（含空气）；超出时需缩小导出范围。
 
-生成前可在 **场景布局 → 光影档位** 选择 **低 / 中 / 高**。低保留原本的高对比表现，中保留更多阴影里的纹理，高（默认）给最前面的人工剖面补光，并计算近处台阶和岩壁投到后方的局部阴影。补光只改变显示，不会为洞穴或方块背后增加光源。所有档位都支持实时编辑；档位随生成的场景保存。对已有场景换档或使用新版高档效果，需要从原 JSON 重新检查并生成。
+生成前可在 **场景布局 → 光影档位** 选择 **低 / 中 / 高**。低保留原本的高对比表现，中保留更多阴影里的纹理，高（默认）给地平线以下的前沿人工剖面补光，并计算近处台阶和岩壁的局部接触阴影。补光只改变显示，不会为洞穴或方块背后增加光源。后方可见面从紧邻其正面的空气格采光，不借用前沿洞口；狭窄井道的天空光显示还会随深度和围合程度衰减。实际天空光等级沿无遮挡的竖井向下传播不衰减，横向传播和穿过滤光材质时衰减。挖洞、堵洞、放置或移除火把都会更新受影响面（包括前沿剖面）的明暗和暖色；开合洞顶会更新整条竖井，而不只更新洞顶附近。天然洞穴和挖开的洞使用同一套规则。所有档位都支持实时编辑，档位随场景保存；已有场景要完整采用修正后的初始光影，请从原 JSON 重新检查并生成。
 
 **场景布局 → 夜视** 默认开启，在任一光影档位下抬高暗部亮度，保留接触阴影、天空光和火把的实时变化。想保留深黑阴影，可在生成前关闭。夜视不使用导出的亮度，也不会改动已有场景；要应用到旧场景，请用原 JSON 重新生成。
 
+**剖面范围** 在导入时固定，每列记录一条地平线，点 **方块编辑 → 显示剖面范围** 可以查看。前沿切片在地平线及以下使用剖面补光，地平线上方的方块使用普通面着色；树叶、草等 `occlude: false` 方块，以及原版原木、木头、菌柄、菌核和竹块，不用于抬高地平线，但仍参与原有遮挡、滤光和光照传播。兼容可选的 `covered` 标记；实际 OrthoCamera JSON 通常没有此标记，此时按前沿最上面的非树干遮挡方块推断，而不是把导出的 `faceSky: 0` 当成被埋住的证据（黑暗洞穴的正面空气也可能没有天光）。悬垂地形仍受这一推断的限制。挖洞或放置方块不移动已记录的地平线；旧工程的逐格记录仍按每列最上方记录迁移。
+
+进入区块编辑后，工具栏的 **剖面绘制** 默认关闭，只能在时间轴选中 **剖面（深度 0）** 时开启。用方块画笔补画地形时，开启后新画的方块使用剖面光照，关闭后新画的装饰使用普通外露面光照。开关只影响后续笔画，切到其他层时会关闭并变灰，切回来需要手动开启。方块的光照类型随工程保存，也会随笔画一起撤销或重做。
+
+In chunk editing, **Section Drawing** starts off and can only be enabled on the **Section (depth 0)** track. With it on, the Block Paint Tool gives newly painted blocks cut-face lighting. With it off, newly painted decoration uses exposed-face lighting. The toggle affects future strokes only. Switching tracks turns it off and disables it until you return to the section track. Each painted block's lighting type is saved with the project and follows stroke undo and redo.
+
+旧工程中将树干顶端误记为地平线的列会一次性迁移到下方地形；修正版本随工程保存，后续把地面改成原木不会再次移动边界。进入区块编辑时会重新计算规则方块的显示阴影，首次编辑也会同步尚未刷新的旧阴影，避免原有树干与同深度、同采光的新画树干使用两套明暗。刷新不改变方块内容、顺序或材质染色，已单独变换或拆散的位图不自动改写。已有工程仍沿用保存的光影档位与夜视设置。
+
+地平线上方、最前沿新增方块的正面按剖面外的无遮挡天光显示，不从自身实体内部取光，也不把同平面相邻方块当作正面遮挡。因此连续放置 8×8 土墙不会出现边缘亮、中心发黑的假阴影。这只影响外露正面的显示采样，不为剖面内或后方洞穴增加天光；后方真实遮挡、火把光与接触阴影仍按原有体积计算。
+
+从地表垂直挖井时，真实天空光继续沿井内无遮挡空气向下传播；井壁和井底之外的人工剖面补光不再混入地平线以下井内空气的亮度，避免跨实心方块和矿石边界出现发白光带。补光仍保留地表边缘的平滑过渡，火把传播及后方可见面的真实采光不变。已有场景需要重新生成，或在受影响区域编辑以刷新保存的着色。
+
+井壁的天空光显示会按上方空气通道的累计围合程度衰减：通道越窄、进入越深，井壁越暗；开口较宽时衰减较弱，无遮挡露天区域不按绝对高度变暗。这是显示采光近似，不是完整的路径追踪或光影 Mod 复刻；实际天空光等级仍沿直通天空的空气保持不衰减，火把等局部光源独立计算，夜视保留暗部亮度下限。挖宽、封口、重新打开和撤销恢复后会重新计算；旧场景需要重新生成或编辑受影响区域以刷新已有着色。
+
+Visible shaft walls use a depth- and enclosure-dependent skylight display falloff: narrow shafts become darker farther below their opening, while wider openings attenuate less and unobstructed outdoor faces do not darken with absolute altitude. This is a display approximation, not path tracing or a shader-mod reproduction. Direct skylight levels remain unchanged; torches keep their own propagation and night vision retains its brightness floor. Widening, closing, reopening or restoring a shaft refreshes its shading. Regenerate older scenes or edit the affected area to update stored shading.
+
+所有井宽使用同一条显示衰减曲线：逐层测量空气通道在水平和纵深方向两侧实体之间的实际净宽，以较窄的受围合方向为准，按累计“深度 / 半开口宽度”计算天空可见度，不再仅搜索附近四格，也不按最近墙距的平方衰减。同样的深宽比例得到相同的显示采光；宽井在同一深度自然更亮，但继续向下仍会变暗，不存在切换算法的宽度门槛。完全敞开、没有相对两侧实体的方向不累计围合遮挡；模型边界以外的未知地形不当作墙体。高档井壁使用低于人工剖面补光的暗部下限，夜视也保留这一区分。现有接触阴影保留，不额外绘制黑色轮廓，不限制火把照明或无遮挡地表的满亮度。改变通道宽度时刷新该高度以下的横向显示范围，避免宽井远端保留旧着色。
+
+All shaft widths use one display curve based on accumulated depth divided by half the actual clear opening width. Width is measured between opposing solid walls along both horizontal axes, using the narrower enclosed direction, without the former four-cell search cutoff or nearest-wall inverse-square weighting. Equal depth-to-width ratios produce equal display skylight; wider shafts naturally look brighter at the same depth but still darken farther down. An unbounded direction contributes no enclosure, and unknown terrain outside the imported volume is not treated as a wall. High-quality shading and night vision retain separate ambient floors for ordinary faces and cut sections. Existing contact shadows, torch lighting and full outdoor brightness remain. Width edits refresh the downstream horizontal display range, including faces beyond the ordinary block-light radius.
+
+洞道转弯时，间接天空光会继承进光路径上的遮蔽，避免弯后墙面突然变亮。
+
+Indirect skylight in bends retains the shading from its incoming path, avoiding abrupt bright patches on cave walls just past a turn.
+
 正视图下，按近邻模式绘制的方块贴图在缩放后共用屏幕像素边界，避免相邻方块之间露出细线。舞台顶部的「网格」透明度只控制参考线，与方块接缝无关。
+
+在场景的二维正视图中按 Enter 预览剖面时，独立地形场景直接按时间轴播放。Direct2D 在同一段曝光内复用方块贴图，播放到新的曝光时更新地形画面。
+
+Press Enter in the 2D front view to preview a standalone terrain scene on the timeline. Direct2D reuses block textures throughout a held exposure and updates the terrain display when the exposure changes.
 
 重新从剖面 JSON 生成时，支持的草、蕨类及树叶会按 `biome` 群系染色。标准草方块侧面只染上方草层，保留泥土原色；没有群系的方块、雪面和已有固定颜色的樱花叶不染色。染色独立于光影档位，随工程保存，不会在贴图目录生成新文件。
 
-在 **舞台编辑** 里用 **铺设 / 覆盖** 选择 `minecraft:torch`（需要 `torch.png`），火把放下或擦掉时，周围的明暗和暖色马上重新计算。也可以选 **打光点**，在当前深度的空气或非实心方块上点击设置光强（1–15）；将光强设为 0 或右键选择 **移除打光点** 可删除。堵住开口、移除洞顶也会更新光照。编辑只重算受影响的区域，播放时复用结果。光源和光照结果支持撤销并随工程保存。关闭 **可编辑场景层** 时只生成初始光照，不能用方块工具修改。编辑会露出缺图方块时会被拒绝。旧场景不改外观，要使用新光照请用原 JSON 重新生成。
+在 **舞台编辑** 里用 **放置** 选择 `minecraft:torch`（需要 `torch.png`），火把放下或用 **删除** 擦掉时，周围的明暗和暖色马上重新计算。堵住开口、移除洞顶也会更新光照。编辑只重算受影响的区域，播放时复用结果。光照结果支持撤销并随工程保存。关闭 **可编辑场景层** 时只生成初始光照，不能用方块工具修改。编辑会露出缺图方块时会被拒绝。旧场景不改外观，要使用新光照请用原 JSON 重新生成。
 
-**Grid layers** retains hidden blocks and uses one timeline layer per depth. In the front view at frame 0, enable **Edit on Stage**, then select a layer in the timeline, click with **Locate**, or right-click to choose a block. **Erase** and **Stamp block** edit one cell on the selected visible, unlocked block layer. **Block lighting** calculates sky light, common emissive blocks such as torches, and contact shadows from the section geometry. No exported light levels, shadow textures, or overlays are used. The top admits sky; the calculation does not model lighting or obstructions beyond the section or the game's day/night cycle. The lighting volume is limited to 8,388,608 cells, including air.
+**Grid layers** retains hidden blocks and uses one timeline layer per depth. In the front view at frame 0, enable **Edit on Stage**, then select a layer in the timeline, click with **Locate**, or right-click to choose a block. Opening a chunk adds **Block Paint Tool** and **Block Erase Tool** to the left toolbar and to the native **Tools** page, but the extension panel's **Block tool** list is what decides between **Locate**, **Remove block** and **Place block**. In a chunk the black and white arrows always mean **Locate**: clicking with an arrow only reads blocks and switches the list back to **Locate**, so an earlier place or remove choice never turns an arrow into a block brush. Changing blocks therefore needs **Place block** or **Remove block** in the list (or the toolbar/tools page icons), and all entry points share one tool state. Pick a block tile under **Block material** (search supported) as the pigment, then press and drag on the Stage: nothing is written while the drag runs, every cell the pointer crosses gets a square with a cross as a marker, and releasing the button lands those cells at once with one lighting pass. Crossed cells are filled in. Both tools act on the layer selected in the timeline: paint replaces the block in that cell with the current pigment and erase clears it, without locking the depth first (a depth lock does not stop the block brush). Hovering shows the target cell as a square with a cross and the pointer becomes a precise crosshair whose tip is the exact point, so the cell stays snapped to the grid without the hand losing its reference. One drag is one undo step, and switching tools, frames or returning to the main scene ends the stroke (what was already applied stays). The translucent highlight of the current layer steps aside while the drag runs and stays hidden for about 1.5 seconds after the release, then fades in and resumes its breathing cycle, so freshly edited blocks are not covered by it right away. **Erase** and **Stamp block** are gone from the panel: every block edit now runs through the stroke brush of **Remove block** or **Place block** on the layer selected in the timeline. **Block lighting** calculates sky light, common emissive blocks such as torches, and contact shadows from the section geometry. No exported light levels, shadow textures, or overlays are used. The top admits sky; the calculation does not model lighting or obstructions beyond the section or the game's day/night cycle. The lighting volume is limited to 8,388,608 cells, including air.
+
+After saving and reopening a project, double-click a block on the Stage to select its depth within the opened chunk. Painting and erasing snap to the grid shown on the Stage. If a texture was deleted from the Vault, you can still erase its cells, paint them with another material, or edit nearby blocks.
 
 Under **Scene layout → Lighting quality**, **Low** retains the original high contrast, **Medium** preserves more texture in shadows, and **High** (default) adds display-only fill on the front cut and detailed local shadows under nearer ledges. The fill does not add a light source to the cave. Edits update lighting in every grade. Regenerate from the source JSON to change the grade or use the revised High profile on an older scene.
 
 **Scene layout → Night vision** is on by default. It lifts dark tones in any quality grade without replacing contact shadows, skylight or live torch lighting. Turn it off before generating for darker shadows. Regenerate older scenes from the source JSON to apply it.
 
+**Terrain range** records a fixed horizon per column on import. Front-slice cells at or below it use cut-face fill; cells above it use ordinary face shading. Non-occluding foliage and vanilla logs, wood, stems, hyphae and bamboo blocks do not raise the horizon; their existing occlusion, filtering and light propagation remain intact. Optional `covered` marks are supported; OrthoCamera exports without them fall back to the topmost occluding non-trunk front-slice block. Overhangs remain a limitation of this inference. Exported light levels are not used as burial markers. Deeper visible faces sample their adjacent front air, not the section's front opening or an artificial distance falloff. Skylight travels down unobstructed shafts without loss. Roof edits update the whole affected shaft, and torch edits update the front cut as well as deeper faces.
+
+Legacy columns whose horizon incorrectly starts at a tree trunk migrate once to the terrain below. The correction version is saved, so replacing ground with timber later does not move the boundary again. Entering chunk editing recomputes regular block shading, and the first edit also synchronizes unrefreshed saved shading, keeping imported and painted trunks consistent at the same depth and exposure. Refreshing preserves block content, order and biome tint; individually transformed or broken-apart bitmaps are not rewritten. Saved lighting quality and night vision settings remain unchanged.
+
+Above the fixed horizon, newly placed blocks on the front slice sample unobstructed exterior skylight for their visible faces, not their own solid interiors or coplanar neighbours as occluders. An 8×8 dirt wall therefore has no artificial bright rim and dark centre. This display sample does not inject skylight into the volume or rear caves; rear occlusion, torch light and contact shadows retain the volume calculation.
+
+When digging a vertical shaft, actual skylight still travels down unobstructed shaft air. Display fill on the artificial cut excludes shaft-air brightness below the fixed terrain horizon, avoiding pale bands across solid walls, the shaft floor and ore boundaries. Surface-edge smoothing, torch propagation and actual lighting on exposed rear faces remain intact. Regenerate existing scenes or edit the affected area to refresh stored shading.
+
+Displayed skylight on shaft walls attenuates with accumulated enclosure along the air column: deeper, narrower passages appear darker, while wider openings attenuate less and unobstructed outdoor areas do not darken solely with absolute height. This is a display-lighting approximation, not full path tracing or a shader-mod reproduction. Actual skylight levels still travel down open shafts without loss; local torch light is independent and night vision retains its shadow brightness floor. Widening, closing, reopening and undo restoration recompute the result. Regenerate older scenes or edit affected areas to refresh stored shading.
+
 In the front view, nearest-neighbor block textures share screen-pixel edges when zoomed, preventing lines between adjacent tiles. The Stage grid opacity controls only the reference grid.
 
 When regenerated from section JSON, supported grass, ferns and foliage use the exported `biome` to resolve their tint. A standard grass-block side colors only the upper grass layer; dirt, snowy faces, fixed-color cherry leaves and blocks without a biome are left unchanged. Tint is saved with the scene, works independently of lighting quality, and does not create any texture files.
 
-Stamp or erase `minecraft:torch` (requires `torch.png`) to change the surrounding brightness and warmth. **Light point** sets a source on air or a non-solid block on the current depth layer. Set its strength to 0 or right-click **Remove light point** to remove it. Only the affected area recalculates, and playback reuses the result. Sources and lighting support undo and survive save/reopen. Without **Grid layers**, the same initial lighting is generated but cannot be edited with these tools. Edits that would reveal a missing texture are blocked. To use the new lighting in an older scene, regenerate it from its original JSON.
+**Place** or **Remove** `minecraft:torch` (requires `torch.png`) to change the surrounding brightness and warmth. Only the affected area recalculates, and playback reuses the result. Lighting supports undo and survives save/reopen. Without **Grid layers**, the same initial lighting is generated but cannot be edited with these tools. Edits that would reveal a missing texture are blocked. To use the new lighting in an older scene, regenerate it from its original JSON.
 
 移走应用目录下的 `Extensions/MinecraftScene/minecraft-scene.v2dextension` 并重启，即可拆下此扩展；恢复文件后重启可重新启用。没有可用扩展时显示 **可用扩展...**。已保存的场景不依赖扩展文件。 / Move `Extensions/MinecraftScene/minecraft-scene.v2dextension` out of the application directory and restart to detach the extension. Restore the file and restart to enable it again. With no extensions present, the menu shows **Available Extensions...**. Saved scenes do not depend on the extension file.
 
@@ -404,7 +484,7 @@ Stamp or erase `minecraft:torch` (requires `torch.png`) to change the surroundin
 
 Canvas size, background scale, offsets and opacity use the shared numeric controls with px or % units. Image previews load in the background; Apply waits for a usable preview. Switching the image or closing the dialog invalidates older results and releases their resources, although an already-started decoder may finish its work.
 
-预设卡片显示名称、尺寸和画幅示意；颜色按钮显示色块，透明色使用棋盘格。直角和微圆角界面均保留这些提示。弹窗默认展示画布尺寸、背景类型及对应的常用选项；「高级设置」默认折叠，展开后可调整不透明度、图片等比缩放、显示宽高、偏移、对齐，以及画布外压暗，并查看图片来源和原始尺寸。折叠只隐藏控件，不重置已有设置；左侧预览和底部应用按钮保持独立可见。
+预设卡片显示名称、尺寸和画幅示意；颜色按钮显示色块，透明色使用棋盘格。直角和圆角界面均保留这些提示。弹窗默认展示画布尺寸、背景类型及对应的常用选项；「高级设置」默认折叠，展开后可调整不透明度、图片等比缩放、显示宽高、偏移、对齐，以及画布外压暗，并查看图片来源和原始尺寸。折叠只隐藏控件，不重置已有设置；左侧预览和底部应用按钮保持独立可见。
 
 参数行按标签 48% / 输入 52% 分配宽度，字段标签使用与检查器一致的浅色次级文字。背景类型、项目图片和图片适配的下拉框沿用标准字段高度与标签字号，收起状态与相邻输入框对齐；展开菜单保留原有字号、行高及键盘选择行为。首次设置画布时默认选择白色纯色背景；已有画布的无背景、纯色或图片设置保持原值，取消弹窗不会创建背景。
 
@@ -464,7 +544,7 @@ Use **File → Canvas & background…** from the top menu, or **Canvas & backgro
 
 Preset cards show their names, dimensions and aspect-ratio illustrations. Color buttons include swatches, with a checkerboard for transparency, in both square and subtly rounded interface styles. Common canvas and background choices appear first; Advanced settings starts collapsed and contains opacity, proportional image sizing, offsets, alignment, source details and outside dimming. Collapsing never resets values, and the preview and action footer stay separate from the scrolling settings.
 
-弹窗恢复各自的原有尺寸（逻辑像素）：设置 820×700、操作偏好 620×380、快捷键方案 860×680、画布与背景 900×680、图层组管理 1000×640，不再统一放大。常规设置内容超出可见区域时可滚动；画布与背景保留高级设置折叠和预览布局。
+弹窗恢复各自的原有尺寸（逻辑像素）：设置 900×700、画布与背景 900×680、图层组管理 1000×640，不再统一放大。设置各页内容超出可见区域时可滚动；画布与背景保留高级设置折叠和预览布局。
 
 Dialogs retain their original sizes in logical pixels: Settings 820×700, operation preferences 620×380, shortcut profiles 860×680, canvas backgrounds 900×680 and layer-group management 1000×640. General settings scroll when content exceeds the visible area; canvas backgrounds retain collapsible advanced settings and the preview layout.
 
@@ -535,11 +615,11 @@ Switching scene dimensions rebuilds the current composition and rebinds the appr
 
 ## 5. 绘制工具
 
-浅色（White）主题下，未选中的工具栏图标使用柔和的灰色轮廓，减少近黑描边的突兀感；工具栏背景、边框、深色主题和选中状态保持原有样式。高对比度模式沿用系统颜色。
+浅色（White）主题采用 Google 风格的白色面板、浅灰顶栏与字段、蓝色选中反馈；画布外围使用更沉稳的中灰，避免大面积亮底刺眼，同时与白色内容面板明确分层。未选中的工具栏图标使用清晰的灰色轮廓。时间轴普通帧格线加深，每五帧的主刻度进一步加深，曝光色带上下的短刻度也更明显，但不会贯穿遮挡曝光内容。深色与炭灰主题配色不变，高对比度模式沿用系统颜色。The White theme uses Google-inspired white panels, light-gray chrome and fields, blue selection feedback, and a calmer medium-gray workspace surround. Timeline grid lines and five-frame divisions have stronger contrast, with longer edge ticks beside exposures. Dark, Charcoal, and system high-contrast palettes remain unchanged.
 
 常用工具：
 
-- `Shape`：Rectangle、Ellipse、Triangle、Polygon、Star。拖动时按 `Shift` 保持等比，按 `Ctrl` 从中心绘制。
+- `Shape`：Rectangle、Ellipse、Triangle、Polygon、Star。拖动时实时显示当前填色（含透明度与渐变）和描边（含颜色、透明度与线宽）。按 `Shift` 保持等比，按 `Ctrl` 从中心绘制。 Shape previews use the current fill, including transparency and gradients, and the current stroke color, opacity, and width. Hold `Shift` to keep proportions or `Ctrl` to draw from the center.
 - `Line`：绘制按二次贝塞尔编辑的独立线段；拖动预览直接使用当前 `Stroke` 颜色和线宽，`Shift` 按当前角度步长约束方向。切换到 `Select` 后，直接拖动端点手柄或未选中线段的中段可拉出平滑弧线，保持单控制点的二次编辑；`Ctrl+拖动` 中段会从命中处拆成两条独立线段并拖动它们共享的角点，`Alt+拖动` 端点会延伸出相连的分支线段。
 - `Pen`：连续建立直线或三次贝塞尔路径；拖动新锚点建立方向手柄，单击首锚点闭合。
 - `Simple Pen`：逐段绘制二次贝塞尔曲线，使用一个控制点调整曲率。
@@ -602,6 +682,10 @@ Pressure Brush has independent session settings in the order shown above. Size s
 - Eraser 在启用 `Fill` 擦除时直接裁切区域网格，并把不再连接的剩余部分拆成独立区域。旧工程中的轨迹式 Mixing Brush 数据仍可读取和渲染。
 
 使用 Brush 或 Pressure Brush 时不显示活动图层内容高亮；切换到这两种工具会清除已有选择，松笔后也不会自动选中新笔迹，包括 Object Drawing 模式。需要选择笔迹时请切换到选择工具。
+
+箭头工具选中填充笔迹后，缩放复用世界坐标选择遮罩和 Direct2D 路径，不重复合并相同的填充轮廓；选择点阵仍保持屏幕像素尺寸。含描边的选择继续按缩放更新宽度和曲线细分。
+
+When an arrow tool selects filled paint, zooming reuses world-space selection coverage and Direct2D paths without merging unchanged fill contours again. Selection stipples keep their screen-pixel size. Selections containing strokes still update stroke widths and curve tessellation for the current zoom.
 
 Brush and Pressure Brush do not highlight the active layer contents. Activating either tool clears the existing selection. Releasing a stroke does not automatically select it, including in Object Drawing mode. Switch to a selection tool to select strokes.
 
@@ -668,7 +752,7 @@ In the top toolbar, this toggle is labeled **Object Drawing**; the adjacent **Va
 - 支持 `Current` 和场景二维绘图层；不用于遮罩、碰撞地形、文字/填充改色、橡皮擦或已有几何编辑。`Open` 范围不承载嵌套实例：在 Open 点击此按钮会明确切回 Current 并开启对象绘制，不移动 Open 的既有内容。关闭开关仅影响之后的绘制，不转换现有对象。
 - 新对象遵循当前实例层序规则，后画的实例位于先画的实例上方；宿主原始图形与实例之间仍沿用现有组合顺序，不引入任意混排的新渲染机制。
 
-`Object Drawing` defaults to off. In Current scope or a scene's 2D drawing layer, each shape, line, pencil or brush gesture becomes one independent group hidden from the Vault; all soft layers stay together. Pen tools collect the complete path before wrapping it. Groups support selection, movement, transforms, double-click editing (following the symbol-edit preference), PageUp to return, single-step creation undo and Save/Open. Copying or pasting a group, or copying a symbol that contains groups, copies private group contents independently. Open scope switches explicitly to Current without moving its contents. Masks, collision terrain, text/fill editing and erasing are not wrapped; raw geometry and instances retain their established composition order.
+`Object Drawing` defaults to off. On Symbol Canvas or a scene's 2D drawing layer, each shape, line, pencil or brush gesture becomes one independent group hidden from the Vault; all soft layers stay together. Pen tools collect the complete path before wrapping it. Groups support selection, movement, transforms, double-click editing (following the symbol-edit preference), PageUp to return, single-step creation undo and Save/Open. Copying or pasting a group, or copying a symbol that contains groups, copies private group contents independently. Free Canvas switches explicitly to Symbol Canvas without moving its contents. Masks, collision terrain, text/fill editing and erasing are not wrapped; raw geometry and instances retain their established composition order.
 
 在舞台右键菜单或编辑菜单选择 `Group / 组`（`Ctrl+G`），可将同一未锁定绘图层顶部连续选中的绘制形状成组，不询问元件名称、不加入素材库。此入口当前不接受元件／组实例与形状混选，也不支持跨层或实例成组；它沿用现有绘制对象与实例的叠放契约。`Convert to Symbol / 转换为元件` 仍用于创建可复用的库元件。
 
@@ -680,7 +764,7 @@ In the top toolbar, this toggle is labeled **Object Drawing**; the adjacent **Va
 
 ### 吸附与绘制设置
 
-`Basic Drawing` 的元件标签行右侧提供 Snap、Grid、Objects、Tight fit（紧贴）、Align、Angle 六个开关；紧贴位于 Objects 与 Align 之间，与旧版本位置一致。窄窗口仍保留这些开关，恢复宽窗口后数值输入框重新显示。总 `Snap` 关闭时其他吸附不生效。
+`Basic Drawing` 的吸附区提供 Snap、Grid、Objects、Tight fit（紧贴）、Align、Angle 六个开关；紧贴位于 Objects 与 Align 之间，与旧版本位置一致。工具栏位于左侧且标签行放得下时，元件切换与这些开关同处一行，开关紧靠右侧的网格控件；放不下时折叠为一个吸附按钮，点击展开全部开关、网格间距和角度步长。窄窗口仍保留这些开关，恢复宽窗口后数值输入框重新显示。总 `Snap` 关闭时其他吸附不生效。
 
 - `Grid`：吸附到当前缩放级别的可见网格。
 - `Objects`：吸附到附近对象或线端点。
@@ -707,6 +791,8 @@ The black and white selection cursors share the toolbar's dart silhouette and ke
 
 选择工具组区分 `Black Arrow`（黑箭头，传统键位 `V`）与 `White Arrow`（白箭头，传统键位 `A`）。黑箭头默认分别选择填色与描边：点中填色只以 Animate 风格的细密黑白雪花点纹覆盖该填色，不连带高亮描边、不显示外接框或节点；点中描边只强调该段描边。点纹保留原色可辨，不覆盖孔洞和被不透明上层填色遮挡的区域，也不写入作品或导出。拖动沿用既有填色/描边分离与撤销流程。打散状态的填色、线条和描边可用黑箭头框选局部，沿框边切分并只选中框内部分；未编辑就取消选区会恢复临时切分。组、元件实例、文字、未打散图片和整体 SVG 保持整体选择，以整体选框反馈，不因局部框选被拆开。黑白箭头共享线身弯曲、端点移动、曲率与节点插入等几何交互；黑箭头默认不显示悬停路径、节点或控制柄轮廓。黑箭头弯曲、插入节点和移动端点期间不显示雪花；松手后结束临时几何选中，不自动转为可移动的整条线，再次拖线身仍可继续弯曲。单击不拖动才选中描边并显示雪花，之后拖动已选主体才是移动；`Shift` 追加选择不启动弯曲。白箭头保留可见路径、锚点和控制柄的编辑反馈。上述区别跟随设置中的箭头角色，交换角色后也随之交换。选择多个对象不会自动建立组。
 
+在「设置 → 编辑 → 选择与编辑」中，可将「元件选中轮廓」从默认的「矩形轮廓」切换为「路径描边」。此设置适用于二维舞台上的原生元件实例和 FLA 导入元件，元件仍按整体选中。In Settings → Editing → Selection and editing, set Symbol selection outline to Rectangular outline (default) or Path outline for native and FLA-imported symbols on the 2D stage.
+
 黑箭头普通点选填色或描边仅更新选区，不会因为边缘命中检查就把矩形、椭圆等转换为路径；实际拖动弯曲时才进入几何编辑。白箭头路径编辑仍沿原有流程准备几何。Black-arrow selection hit testing is read-only; primitive-to-path conversion is deferred until reshaping.
 
 黑箭头已显示密集雪花的选区只接受移动：在选中的填色内部、边缘、描边或端点拖动，均移动原有选区，不切换为弯曲、节点插入、端点编辑或分支延伸；`Ctrl` / `Alt` 不会绕过此规则。移动时保留多选和局部框选范围，不因点到边缘缩成单个描边。`Shift` 追加选择、空白处取消选区及未选中区域的编辑仍保留；要编辑已选区域的形状，先取消雪花选区或切换白箭头。规则跟随设置中的箭头角色。
@@ -731,7 +817,7 @@ Partial marquee/lasso selection reuses prepared curves and a per-operation spati
 
 移动打散填色并松手时，不透明填色会沿真实填色边界截去同图层、同 Cel 内被覆盖的未选中描边，保留填色范围外的线段及曲率；孔洞中的线段不被截去。恰好沿填色边界的描边不视为被内部覆盖：弯曲带缺口的填色边缘后保留其余原有描边，不自动补齐缺口。Boundary-aligned strokes survive fill-edge bending, and existing outline gaps remain open. 一起移动的所选描边、其他图层/Cel、锁定内容、元件实例与未打散的图片/文字/SVG 不受该切分影响，半透明填色不破坏下方描边。移动与截断沿用同一次撤销，不在拖动预览期间破坏原描边。
 
-完整配置统一放在右上角 `Settings > Selection and editing`（设置 > 选择与编辑），工具面板只提供黑白箭头快速切换。可分别把两个箭头配置为“填色 / 描边选择”或“路径编辑”，并设置双击进入元件编辑、整体选框四角标记、整体选框标签、整体选框粗细与屏幕像素命中容差；角标与标签默认关闭，且不附加到单独的填色/描边选区。恢复推荐设置后，仍需在设置主窗口点击保存。整体选框强调色沿用全局高亮颜色，快捷键沿用已有快捷键方案编辑器，不另建一套映射。共享元件始终需要显式进入编辑；关闭双击进入后仍可通过已有元件编辑入口打开。
+完整配置统一放在右上角 `Settings > Editing > Selection and editing`（设置 > 编辑 > 选择与编辑），工具面板只提供黑白箭头快速切换。可分别把两个箭头配置为“填色 / 描边选择”或“路径编辑”，并设置双击进入元件编辑、整体选框四角标记、整体选框标签、整体选框粗细与屏幕像素命中容差；角标与标签默认关闭，且不附加到单独的填色/描边选区。恢复推荐设置后，仍需在设置主窗口点击保存。整体选框强调色沿用全局高亮颜色，快捷键沿用已有快捷键方案编辑器，不另建一套映射。共享元件始终需要显式进入编辑；关闭双击进入后仍可通过已有元件编辑入口打开。
 
 雪花点纹用于普通二维绘制画布，密度按屏幕像素固定，不随缩放变成大格子；Reference 3D / 空间投影视图保留既有投影选择反馈，不把二维覆盖层套在透视、深度和遮罩结果上。
 
@@ -743,15 +829,19 @@ Overlapping selected raw fills, strokes and endpoints share one visible coverage
 
 整条 `Line`（含移动后转为整体选中的线段）沿真实直线或贝塞尔中心线及原线宽覆盖点纹，不沿外接矩形描边，不在线条两侧额外生成点纹边带。Whole-line selection uses the actual straight or Bezier centerline and original stroke width, including after dragging; it never outlines the line's bounding rectangle.
 
-Black Arrow selects fills and strokes independently. An Animate-like, screen-pixel stipple covers only the selected region, preserving holes and opaque-fill occlusion without highlighting an unselected boundary stroke. Selection feedback never changes artwork or exports. Its marquee cuts raw fills and strokes at the rectangle and selects only the enclosed portions; cancelling an unedited selection restores temporary cuts. Groups, instances, text, bitmaps and whole SVGs remain whole selections. Both arrows share curve bending, endpoint movement and node insertion. Black Arrow shows no hover path or handle outlines, suppresses stipple during geometry edits, and releases the temporary selection afterward so the next body drag can keep bending. A plain click explicitly selects the stroke for movement; Shift preserves additive selection. White Arrow retains visible path and handle feedback. These differences follow the configured arrow roles. Committing a moved opaque raw fill cuts covered unselected strokes in the same layer and Cel, preserving holes, outside curves, jointly selected strokes and other layers; translucent fills do not cut strokes. The cut belongs to the same undo operation as movement. Settings > Selection and editing owns arrow roles, symbol entry, optional whole-selection corner marks/labels, outline width and hit tolerance. Corner marks and labels default to off. Shared symbols require explicit editor entry. The stipple applies to ordinary 2D drawing canvases; spatial projection retains its existing feedback.
+Black Arrow selects fills and strokes independently. An Animate-like, screen-pixel stipple covers only the selected region, preserving holes and opaque-fill occlusion without highlighting an unselected boundary stroke. Selection feedback never changes artwork or exports. Its marquee cuts raw fills and strokes at the rectangle and selects only the enclosed portions; cancelling an unedited selection restores temporary cuts. Groups, instances, text, bitmaps and whole SVGs remain whole selections. Both arrows share curve bending, endpoint movement and node insertion. Black Arrow shows no hover path or handle outlines, suppresses stipple during geometry edits, and releases the temporary selection afterward so the next body drag can keep bending. A plain click explicitly selects the stroke for movement; Shift preserves additive selection. White Arrow retains visible path and handle feedback. These differences follow the configured arrow roles. Committing a moved opaque raw fill cuts covered unselected strokes in the same layer and Cel, preserving holes, outside curves, jointly selected strokes and other layers; translucent fills do not cut strokes. The cut belongs to the same undo operation as movement. Settings > Editing > Selection and editing owns arrow roles, symbol entry, optional whole-selection corner marks/labels, outline width and hit tolerance. Corner marks and labels default to off. Shared symbols require explicit editor entry. The stipple applies to ordinary 2D drawing canvases; spatial projection retains its existing feedback.
 
 默认工具栏依次提供三个独立的折叠按钮：“选择”收纳黑箭头与白箭头；“套索”收纳 `Polygon Lasso` 与 `Freehand Lasso`；“变换”收纳 `Free Transform`、`3D Transform`、`Distort` 与 `Gradient`，默认启用任意变形。套索不再挤在变换菜单里，渐变不单独占用工具栏按钮。各组保留上次启用的工具；点击工具组默认显示列表，同时启用当前工具。左侧还支持悬停展开，顶部还支持右键展开；点击列表内的工具后收起。3D 工具仍按原有上下文规则显示。
 
 顶部工具栏使用紧凑的图标按钮，工具名称由悬停提示和无障碍名称提供；工具区紧邻元件上下文，选择、变换、绘制、填充与资源入口通过留白分组。按钮采用固定较小高度，图标保持各自原始比例并居中。
 
+左侧工具栏因舞台高度不足换成多列时，按实际可容纳的完整按钮行数计算列数和宽度；空间较矮时可超过三列，保证最右侧工具图标不会被裁切。换列或恢复单列时立即重画让出的舞台区域和重新排列的按钮，避免旧图标停留在舞台与时间轴交界处；栏位不变时不额外强制重画。工具组子菜单贴在整块工具栏外侧，并限制在工作区可见范围内，不再压在其他工具列下面。窗口布局变化会同步调整已展开菜单的位置和前后层级；拉伸时间轴时收起旧菜单，结束后可重新悬停或点击展开。
+
 The default toolbar has three separate grouped buttons in order: Select contains Black Arrow and White Arrow; Lasso contains Polygon Lasso and Freehand Lasso; Transform contains Free Transform, 3D Transform, Distort and Gradient, defaulting to Free Transform. Lasso tools no longer share the Transform menu, and Gradient has no standalone button. Each group remembers its last active tool. Clicking a group opens its list by default and activates its current tool. Hover also opens groups on the left, and right-click remains available on top. Choosing a tool from the list closes it. Existing context rules still control 3D tool visibility.
 
 The top toolbar uses compact icon buttons, with tool names available through hover tips and accessible names. It sits beside the symbol context and uses whitespace to group selection, transform, drawing, paint and resource actions. Buttons use a fixed short height, while icons retain their native proportions and remain centered.
+
+When limited Stage height wraps the left tool palette, its column count and width follow the number of complete button rows that actually fit. Very short layouts may use more than three columns so rightmost tool icons are not clipped. Reflowing or restoring a single column immediately repaints the vacated Stage area and rearranged buttons so old tool icons do not linger near the timeline boundary; unchanged palette bounds do not force another repaint. Group flyouts open outside the whole palette and stay within the workspace rather than beneath other tool columns. Layout changes update open flyout positions and stacking. Timeline height dragging closes stale flyouts; hover or click a group again after resizing to reopen it.
 
 开发模式下变更工具栏分组结构时，旧窗口会沿用保状态重启流程以重建工具按钮；新工具组尚未初始化时不会中断旧窗口布局或阻止重启。
 
@@ -797,10 +887,14 @@ Free Transform 控制框：
 - 已旋转的矩形、椭圆、三角形、多边形和星形进行非等比缩放时，若产生剪切，会自动转为路径以保留真实轮廓，避免形状偏离光标；等比缩放及无需剪切的缩放仍保留参数形状。一次撤销可恢复变换前的形状类型。
 
   Rotated rectangles, ellipses, triangles, polygons, and stars become paths when nonuniform scaling introduces shear, preserving the affine outline. Uniform and shear-free scaling retain parametric shapes; one undo restores the original shape type.
-- 拖动缩放手柄时，`Shift` 会临时切换等比／自由缩放，方向由 `Settings → General → Operation preferences...` 中的「使用 Shift 启用等比缩放」决定。该偏好默认**开启**：不按 `Shift` 时自由缩放，按住 `Shift` 时等比缩放。关闭后反过来：不按 `Shift` 时等比缩放，按住 `Shift` 时自由缩放。所有对象（矢量形状、元件、图片、文本与导入 SVG）的角手柄和边手柄都遵循同一规则；拖动中按下或松开 `Shift` 会切换当前缩放模式。
-- 角外圆形手柄：旋转。
+- 拖动缩放手柄时，`Shift` 会临时切换等比／自由缩放，方向由 `Settings → Editing → Operation preferences...` 中的「使用 Shift 启用等比缩放」决定。该偏好默认**开启**：不按 `Shift` 时自由缩放，按住 `Shift` 时等比缩放。关闭后反过来：不按 `Shift` 时等比缩放，按住 `Shift` 时自由缩放。所有对象（矢量形状、元件、图片、文本与导入 SVG）的角手柄和边手柄都遵循同一规则；拖动中按下或松开 `Shift` 会切换当前缩放模式。
+- 将鼠标移到方框角外附近，出现旋转光标后按住拖动即可旋转。
+
+  Hover just outside a corner and drag when the rotate cursor appears.
 - 旋转拖动期间，控制框与图形一起刚性转动，不再按旋转后的包围盒逐次重算方框尺寸，因此抓住的手柄始终停在光标下方，框体不会在拖动中来回跳动。按下的瞬间会记录当前框体、旋转中心和各边长度；一次拖动结束后控制框才回到紧贴图形的新包围盒。
-- 边外菱形手柄：倾斜。
+- 将鼠标移到方框边中点外侧附近，出现倾斜光标后按住拖动即可倾斜。
+
+  Hover just outside an edge midpoint and drag when the skew cursor appears.
 - 元件倾斜拖动时直接预览剪切后的轮廓，首次拖动与松手后的结果保持一致；源元件几何不受预览修改。
 - 位图仍是整体对象，没有可编辑顶点，但支持自由变换倾斜、旋转后的非等比缩放以及水平／垂直翻转；已有包络扭曲会一起变换。变形只作用于当前放置对象，不改写共享图片资源；含位图的元件实例在场景中倾斜或翻转也保留真实图像形状。导入 SVG 与文本的整体编辑限制不变。
 
@@ -886,7 +980,7 @@ When a closed boundary crosses itself into two filled faces, both faces remain, 
 | 橙色路径轮廓（锚点 + 方向柄） | Line、Pencil 描边、Path 描边 | 编辑曲线锚点与曲率 |
 | 绿色填色边界（锚点 + 方向柄） | 可编辑填色 | 逐顶点变形 |
 | 薄荷矩形包围框（四角缩放手柄） | 矩形、椭圆、多边形、路径、位图、导入 SVG、文本等填充 / 整体对象 | 整体移动、四角缩放 |
-| 蓝色虚线框（方柄缩放、圆柄旋转、菱形倾斜、中心十字） | `Free Transform` | 缩放、旋转、倾斜 |
+| 蓝色细框（方柄缩放、角外旋转、边中点外侧倾斜、中心十字） | `Free Transform` | 缩放、旋转、倾斜 |
 | 绿色虚线网格包络（方锚点 + 圆方向柄） | `Distort` | 包络扭曲 |
 | 薄荷矩形框（中心十字锚点，与主舞台填充对象同款） | 元件 / 组合实例 | 整体变换 |
 
@@ -949,7 +1043,7 @@ The add-group `+` follows the last visible group tab, with the settings gear fix
 In All view, layer rows in the same group share a background tint and swatch, using the custom group colour or a stable fallback. Selection remains highlighted. Individual group views retain each layer's original colour display. This affects timeline presentation only.
 
 - `+`：新增普通图层并切换到新层，清除此前的帧选区，仅突出新层当前帧；撤销新增会恢复原图层和帧选区。新建 Folder、Mask 或地形层同样清除旧帧选区。
-- 文件夹加号图标：新建 Folder，并把当前绘制层收纳到该 Folder 中；可在文件夹内继续新建图层，或把其他图层拖入其中。
+- 在基础绘制、元件和场景与动画的时间轴中，单击文件夹加号图标可新建 Folder。场景时间轴会把当前选中的场景图层及其关联遮罩收纳进去。没有选中场景图层时创建空文件夹。文件夹可展开、折叠，也可接收拖入的图层。新建操作可一步撤销，文件夹归属随项目保存。
 - 眼睛：显示或隐藏。
 - 锁：禁止选择和编辑。
 - 彩色方块：显示图层颜色和 Outline 状态。
@@ -959,7 +1053,7 @@ In All view, layer rows in the same group share a background tint and swatch, us
 
 时间轴图层列表上方的眼睛、锁和方块列头是图层总控：单击眼睛可显示或隐藏全部图层，单击锁可锁定或解锁全部绘制图层，单击方块可在正常显示与全部 Outline 之间切换。图标会反映当前是否全部开启；存在混合状态时，下一次点击会统一开启。每次总控操作只产生一条撤销记录，元件时间轴中的嵌套实例也会跟随可视总控同步显示或隐藏。
 
-拖动排序时，被拖动的图层或文件夹组会跟随指针，被跨越的图层会平滑让出目标位置；高亮插入线表示松手后的最终顺序。拖到 Folder 中部或兼容的 Mask/内容层中部时，整行目标高亮表示放入文件夹或建立遮罩关系。拖动 Mask 行会搬动整个遮罩组；拖动已被遮罩的内容层到普通位置或 Folder 会自动将它移出原遮罩层。动画只用于预览，松手后才提交一次可撤销的结构修改；关闭系统动画后会立即显示目标位置。
+拖动图层名称排序时，图层行留在原位，高亮插入线随指针指示落点。拖到 Folder 中部或兼容的 Mask/内容层中部时，整行目标高亮表示放入文件夹或建立遮罩关系。拖动 Mask 行会搬动整个遮罩组；拖动已被遮罩的内容层到普通位置或 Folder 会自动将它移出原遮罩层。松开鼠标后应用调整，整个操作可一步撤销。
 
 多选图层：
 
@@ -971,7 +1065,8 @@ In All view, layer rows in the same group share a background tint and swatch, us
 
 ### Folder 与 Mask
 
-- Folder 用于收纳图层。隐藏、锁定或 Outline 文件夹会影响其子层；折叠只改变时间轴显示。
+- Folder 用于收纳图层。单击文件夹图标或左侧箭头可展开或折叠子层，操作只改变时间轴列表。隐藏、锁定或 Outline 文件夹会影响其子层。
+  Click the folder icon or the arrow to its left to expand or collapse its child layers. Add Folder Layer also works in Scene & Animation. It wraps the selected scene layer and its linked mask, or creates an empty folder when no scene layer is selected. Folder membership is saved with the project.
 - Mask 位于内容层上方，使用当前 Cel 中的封闭填色裁切内容。锁定 Mask 后隐藏遮罩图形本身，只保留裁切结果。
 - 右键已被遮罩的内容层并选择 `Move Out of Mask Layer`，可解除遮罩关系并把该层保留在原 Mask 后方；该操作适用于绘制时间轴和 Scene Mask。
 - 空、隐藏或当前帧没有内容的 Mask 不会显示被遮罩层。
@@ -1053,13 +1148,45 @@ Selecting a layer in the timeline layer list automatically outlines that layer's
 
 ## 9. 时间轴与关键帧
 
+框选多个帧格后，在选区内任意一格右键会保留完整选区。“插入帧”按各轨道选中的帧格批量插入。在选区外的帧格右键会选中该格。
+
+After marquee-selecting multiple frame cells, right-click any selected cell to keep the full selection. Insert Frames applies to the selected cells on each track. Right-clicking a frame cell outside the selection selects that cell.
+
+左键点击舞台空白、时间轴标尺或轨道下方的空白可取消帧选区和舞台选取。时间轴中超出当前曝光长度的帧格仍可选中，用于插帧。
+
+- **转换成关键帧**在所选曝光内的原帧建立关键帧，保留该处的内容或空白。已有关键帧保持原样。
+- **转换成空白关键帧**在所选曝光内的原帧置入空白关键帧，空白保持到下一关键帧。
+- **清除帧**清空选中区间，保留时长、后续帧号与选区外的曝光。选区边界穿过补间时，此命令不可用。
+- **清除关键帧**移除选中的关键帧，继承前一段曝光。首帧清除后保留空白关键帧。
+
+这四项右键命令可作用于多轨选区，每次操作可一步撤销。
+
+Click empty Stage space, the timeline ruler, or the empty area below the tracks to clear the frame and Stage selections. Cells beyond the current exposure remain selectable as insertion targets.
+
+- **Convert to Keyframes** creates keys at the selected exposure cells, preserving their content or blank state and leaving existing keys intact.
+- **Convert to Blank Keyframes** places blank keys at the selected exposure cells. Each blank exposure holds until the next key.
+- **Clear Frames** blanks the selected ranges while preserving duration, later frame numbers, and exposure outside the selection. The command is unavailable if a selection boundary cuts through a tween.
+- **Clear Keyframes** removes selected keys and extends the preceding exposure. Clearing the first key leaves a blank key at the first frame.
+
+Each context-menu command can act on a multi-track selection and can be undone in one step.
+
+在已有曝光范围之后选中远处帧格并插入普通帧（`F5` 或右键“插入帧”），会把该轨道最后一段曝光连续延长至目标帧，保留原有关键帧与内容／空白状态，不会额外创建关键帧。曝光显示与横向滚动范围按真实轨道帧长更新，不受自定义播放结束帧截断；自定义播放范围保持原有设置，默认跟随时间轴末尾的播放范围继续随帧长更新。
+
+Select a distant cell after an existing exposure and insert ordinary frames (`F5` or Insert Frames in the context menu) to extend the track's final held exposure through the target frame without adding a keyframe or changing its content/blank state. Exposure rendering and horizontal scrolling follow the actual track duration, independently of a custom playback end. Custom playback ranges remain unchanged, while a range already following the timeline end continues to grow with it.
+
+帧格线与曝光范围边界按每行的实际底色配色，适用于深色、浅色、炭灰及自定义配色。普通网格线使用比行底色更深的柔和辅助色，不使用提亮的白线，每五帧的主刻度稍深；曝光色带旁只显示短刻度，避免网格抢过帧长轮廓。保持曝光使用清晰、连续的上下边线和起止端线表示帧长；空白曝光也保留边界，隐藏图层仍显示帧格与曝光轮廓。关键帧继续以实心／空心标记区分内容与空白。系统高对比度模式继续使用系统颜色。
+
+Frame grid lines and exposure outlines adapt to each row's actual background in dark, light, charcoal, and custom palettes. Ordinary grid lines use subtle shades darker than the row background rather than brightened white lines, with slightly darker marks every five frames and short ticks beside exposure bands so the grid does not compete with duration outlines. Clear, continuous top/bottom edges and end caps show held-frame duration, including blank exposures; hidden layers retain frame grids and exposure outlines. Filled/hollow keyframe markers still distinguish content from blank frames. System high-contrast mode retains system colors.
+
 时间轴面板左上角使用左侧双圆环与分段竖线、右侧两组长短圆角横线组成的时间轴图标标识，悬停显示 `Timeline / 时间轴` 提示；图标颜色随界面主题调整，浅色主题使用柔和灰色，高对比度模式使用系统颜色。图标与添加图层、独显、全部按钮紧邻排列并垂直居中，按钮仅在悬停时显示高亮底色；拖动图层列宽不会移动这组控件。相机轨道模式继续显示 `Cameras / 相机` 标题。
 
-时间轴顶部与图层栏分界处的拖动手柄采用短三点提示，替代长线和密集刻度；原有高度与列宽拖动区域保留。固定表头的“图层”文字采用浅灰辅助色，随主题变化。图层区采用中性背景和内缩的选中底色，当前行显示短图层色标；隐藏或锁定图层的名称弱化，悬停显示轻量底色。时间轴左侧图层区默认宽度为 360 像素，拖动图层区右边的分隔线可继续调整列宽；顶部工具栏位置不随列宽变化，窄窗口会限制图层区宽度，为帧格保留空间。
+时间轴顶部与图层栏分界处的拖动手柄采用短三点提示，替代长线和密集刻度；原有高度与列宽拖动区域保留。固定表头的“图层”文字采用浅灰辅助色，随主题变化。图层显示／隐藏、锁定和轮廓按钮位于图层名称右侧，对应的表头按钮可批量操作。隐藏或锁定图层的名称弱化，当前行显示短图层色标。时间轴左侧图层区默认宽度为 360 像素，拖动图层区右边的分隔线可继续调整列宽；顶部工具栏位置不随列宽变化，窄窗口会限制图层区宽度，为帧格保留空间。
 
-图层行使用柔和的中性底色，仅保留少量图层颜色作为底色提示；活动图层通过左侧强调色标记和轻微加亮区分，图层色块继续显示实际图层颜色。创建图层的短暂反馈沿用界面强调色，不再闪现大面积高饱和绿色；图层颜色不会改变作品材质。
+在“全部”标签中，轨道背景保持中性，选中图层由短色标区分。图层色块显示实际图层颜色。创建图层的短暂反馈沿用界面强调色，不再闪现大面积高饱和绿色；图层颜色不会改变作品材质。
 
-时间轴顶部的洋葱皮与运动轨范围输入保留统一宽度；切换相对帧数与绝对帧范围时，不会推动旁边的开关或输入框。
+时间轴网格上方同时显示秒数和帧号。秒刻度根据工程的播放 FPS 换算，并随帧宽和横向滚动调整。两行标尺采用相同高度，播放头手柄和当前帧标签位于秒数行，竖线贯穿秒数、帧号和网格。工具栏的播放／暂停键位于范围输入右侧，循环键与播放设置同步。新工程默认关闭循环。首次开启时，如果尚未设置局部播放范围，会从播放头起选取连续四帧。靠近末帧时范围向前补齐，不足四帧的时间轴使用全部可用帧。关闭后重新开启会沿用当前范围。
+
+The timeline ruler shows elapsed seconds above the frame numbers using the project playback FPS. The toolbar plays or pauses the animation and toggles looping. Looping is off by default in new projects. If no shorter range is configured, first enabling it selects four consecutive frames starting at the playhead. Near the end, the range shifts back to fit. Timelines shorter than four frames use all available frames. Turning looping off and back on keeps the current range.
 
 时间轴的核心概念：
 
@@ -1082,7 +1209,7 @@ Blank exposures on ordinary content tracks use only the faint band and thick out
 
 Adding a timeline layer inserts and selects it above the current layer in the same tab group. New layers inside folders remain siblings; masked layers stay together, with the new layer above their mask block. The addition remains a single undo step. New documents retain the current workspace: Scene & Animation keeps its scene timeline and Shots group, and selecting a normal layer does not switch to a symbol-editing context or lose its tools.
 
-Drag layer names vertically to change stacking order; dragging past the top or bottom edge of the layer list scrolls the view. Upper layers cover lower layers. Local drawing and nested symbols follow their host layers in both symbol editing and scene composition. Within one layer, symbols appear above local drawing, and clicks or double-clicks target the visible symbol first.
+When dragging a layer name to reorder it, the rows stay in place and the insertion line shows where the layer will land. Release the mouse to apply the reorder. Dragging past the top or bottom edge of the layer list scrolls the view. Upper layers cover lower layers. Local drawing and nested symbols follow their host layers in both symbol editing and scene composition. Within one layer, symbols appear above local drawing, and clicks or double-clicks target the visible symbol first.
 
 场景与动画以场景图层中是否存在元件实例来判定关键帧内容。空场景图层始终显示空心关键帧，包括旧工程中残留了有内容曝光标记的情况；实例仅被隐藏时仍属于图层内容。
 
@@ -1092,7 +1219,11 @@ Drag layer names vertically to change stacking order; dragging past the top or b
 
 包含大量图层的工程在播放时，时间轴只重绘顶部播放时间、相关标尺列、播放头和当前可见帧格，帧摘要在底部状态栏更新。播放头到达可见范围边缘后，视窗会按区段向前跟随，而不会在之后的每一帧滚动并重绘整个时间轴面板。播放调度同时只保留一个等待或执行中的界面更新；繁忙帧不会继续向消息队列堆叠刷新请求，绘制和输入仍可获得处理机会。
 
-拖动时间轴顶部的高度调整条或改变窗口尺寸时，时间轴文字与帧格绘制遵守局部刷新边界，避免旧文字残影和越界重绘引起的闪烁；共享的列表、树和下拉框文字绘制也保留刷新裁剪。时间轴尺寸改变时不复制旧窗口像素，拖动的每次尺寸更新后立即重绘，避免旧底部滚动条短暂出现在新位置。拖动高度或按 `Esc` 恢复高度时，底边保持固定，顶部位置与高度一次更新，避免先缩放再重新停靠时短暂露出大块工作台背景。时间轴与状态栏之间只保留状态栏的分隔线，底部滚动条按整像素绘制，避免重复底边和半像素边缘。此修正不改变帧选区、曝光或播放行为。
+拖动时间轴顶部的高度调整条或改变窗口尺寸时，时间轴文字与帧格绘制遵守局部刷新边界，避免旧文字残影和越界重绘引起的闪烁；共享的列表、树和下拉框文字绘制也保留刷新裁剪。时间轴尺寸改变时不复制旧窗口像素；拖动高度合并最新指针位置，尺寸变化只更新可视布局，不重建轨道数据、不重复通知补间检查器。舞台改尺寸时保留旧渲染目标到新帧绘制入口，再连续完成目标尺寸调整、绘制和呈现，在尺寸处理返回前提交新帧，避免 GPU 交换链先变为空缓冲、拖动中出现黑块而松手后才恢复。停靠容器只补画剩余失效区域，不再重复使整块舞台失效。松手时应用最后的位置，不再额外完整刷新时间轴；滚动位置仅在超出新高度的有效范围时收敛，不因当前编辑图层在视窗外而突然跳转。拖动高度或按 `Esc` 恢复高度时，底边保持固定，顶部位置与高度一次更新，避免先缩放再重新停靠时短暂露出大块工作台背景。时间轴与状态栏之间只保留状态栏的分隔线，底部滚动条按整像素绘制，避免重复底边和半像素边缘。此修正不改变帧选区、曝光或播放行为。
+
+拖动时间轴高度时，最新位置可由鼠标消息直接提交，繁忙时合并等待中的位置，避免每次移动都重新等待定时器。缩小时间轴时先扩展并绘制上方工作区，再下移时间轴；增高时先绘制时间轴，再收缩工作区。仅改变高度时，工具栏只重新计算必要的纵向换列，不重复设置和重绘每个工具按钮，也不重排顶部工具栏。不改变绘制精度，也不保证所有工程达到固定帧率。实时拉伸仍可能出现瞬时边界错帧，尚未达到所有渲染后端无闪烁的验收。
+
+Timeline height dragging submits ready pointer updates directly and coalesces pending positions without restarting a timer for every move. Shrinking the timeline first expands and paints the workspace above it; growing the timeline paints its relocated surface before shrinking the workspace. Height-only changes recalculate vertical tool wrapping without restyling and repainting every tool button or relaying out the top toolbar. Stage resizing retains the old render target until drawing and presents the new frame before returning. Rendering precision, selection, exposures and playback are unchanged; a fixed frame rate is not guaranteed for all projects. Transient boundary mismatches can still occur during live resizing; flicker-free acceptance across all rendering backends remains incomplete.
 
 选中的帧格使用暖色半透明高亮，配合持续缓慢的呼吸效果和流动虚线边框；存在帧选区时优先突出选区，不再单独高亮其他图层的当前帧。播放头的竖线与光晕也随呼吸同步呈现柔和亮度变化，关键帧标记、曝光条和补间类型仍可辨认。动画只重绘可见帧区，隐藏或禁用时间轴后停止；系统关闭界面动画或启用高对比时保留静态高亮。播放头帧号标签与拖动标签遵循局部重绘裁剪；跳帧时同时刷新旧、新帧号标签的完整范围，避免多位数帧号留下残影。
 
@@ -1121,7 +1252,9 @@ Drag layer names vertically to change stacking order; dragging past the top or b
 
 框选拖动期间，选框和时间轴游标实时更新；舞台内容与检查器在松开鼠标后统一同步到最终选区和帧，避免逐格重建复杂场景造成卡顿。同一帧格内移动不会重复计算选区；鼠标移出控件后松开仍会采用边界内的最终位置。
 选中至少两个时间帧后右键选择 `Reverse Frames`，会按每条轨道的选中范围翻转帧顺序，并同步处理空白帧、绘制 Cel、场景实例状态、灯光和遮罩内容；一次 `Ctrl+Z` 可撤销整个操作。
-框选后，选区四周会显示变换框：在框内拖动可整体平移选中的帧；拖动左右边可进行水平拉伸，拖动四角可同时拉伸水平和垂直方向，上下边不提供单独的操作手柄。拉伸会按目标网格重采样曝光内容，放大时填充目标范围，缩小时合并碰撞位置；超出时间轴或图层边界会自动夹取。移动和缩放始终覆盖目标格，不推动后续帧。变换会同步处理绘制 Cel、实例状态、灯光和遮罩内容；跨图层时实例状态按实例 ID、元件 ID 和图层内顺序映射，目标帧中未匹配的旧状态会被覆盖清除。不兼容的轨道类型不会执行；一次拖拽只产生一条撤销记录，按 `Escape` 可取消预览。
+框选后，选区四周会显示变换框。在框内拖动可整体平移选中的帧，拖动左右边可进行水平拉伸，拖动四角可同时拉伸水平和垂直方向。移动和拉伸后，每段连续的保持曝光只在目标位置的第一格建立关键帧，其余帧延续该曝光。超出时间轴或图层边界会自动夹取。移动和缩放覆盖目标格，不推动后续帧。变换同步处理绘制 Cel、实例状态、灯光和遮罩内容。跨图层时实例状态按实例 ID、元件 ID 和图层内顺序映射，目标帧中未匹配的旧状态会被覆盖清除。不兼容的轨道类型不会执行。一次拖拽产生一条撤销记录，按 `Escape` 可取消预览。
+
+After selecting timeline cells, drag inside the transform box to move them. Drag the left or right edge to scale horizontally, or a corner to scale horizontally and vertically. Each continuous held exposure starts with one keyframe at its destination and holds through the remaining cells in that exposure. Destinations are clamped to the timeline and track bounds. Move and scale overwrite destination cells without shifting later frames. The operation carries drawing Cels, instance states, lights and masks. Across layers, instance states map by instance ID, drawing-object ID and order within the layer. Unmatched destination states are cleared. Incompatible track types are rejected. One drag creates one undo entry. Press `Escape` to cancel the preview.
 
 ### 镜头与导演
 
@@ -1318,6 +1451,22 @@ Camera and shot-frame drags hide the floating operation tooltip; hover hints rem
 
 The shot preview display clock limits refresh dispatch and leaves time for UI events after drawing. A display whose vertical-sync wait returns immediately does not continuously queue preview updates ahead of interaction or undo.
 
+生成镜头预览时，使用同一张贴图的对象共享素材查询和解码结果，减少创建镜头及重新取景时的等待。
+
+Objects that share a texture reuse the image lookup and decoded pixels within each shot preview, reducing delays when creating or reframing a shot.
+
+在二维前视舞台平移或缩放编辑视图时，预览窗口复用固定二维镜头的画面。镜头参数、场景内容或播放头变化时会刷新画面。
+
+Panning or zooming the 2D front editor view reuses the fixed 2D shot's preview. Changes to the shot, scene content or playhead refresh the preview.
+
+导演台的二维前视舞台会在滚轮刻度之间平滑补帧，连续滚动时累积缩放量，并保持编辑视图中心。
+
+The director's 2D front Stage interpolates between wheel steps, accumulates consecutive input and keeps the editor view centered.
+
+导演台二维前视图会合批绘制符合条件的地块背景，并按场景顺序绘制上方图形，减少创建镜头后平移和缩放舞台的开销。
+
+The director's 2D front view batches eligible terrain behind foreground artwork in scene order to reduce the cost of panning and zooming after creating a shot.
+
 镜头与导演工作区始终显示当前场景的所有相机框，包括未选中相机、空白曝光和播放期间。选中的镜头框以橙色加粗高亮显示，未选中的框以普通蓝色细线显示；取消选择不会隐藏相机框。仅选中的镜头显示并可拖动缩放点、旋转环、轴杆和镜头滑杆；未选中的框不显示操作手柄。拖动选中镜头时其他框保持显示，播放期间手柄仅显示、不接受拖动。通过右侧相机列表或时间轴选择镜头，使用相机检查器调整位置、旋转、焦距和正交尺寸；框线随当前帧求值更新。离开导演工作区后隐藏这些辅助框。 同一视图下，绘制和命中查询复用相机框与手柄的投影结果；旋转视图、缩放、窗口尺寸、相机参数或舞台尺寸变化后重新计算，保留全部框线、操作手柄及近裁剪。
 
 ### 传统补间与形状补间
@@ -1349,13 +1498,17 @@ The shot preview display clock limits refresh dispatch and leaves time for UI ev
 ### Onion Skin
 
 时间轴左侧标题图标使用随工具栏背景变化的柔和线条颜色，并保留可辨识的对比度。
-左侧标题图标、图层操作（文件夹／新增／父子关系）、独显与全部之间使用上下留白的短竖分割线，组间保留间距。元件／场景名称及当前帧／末帧移至底部状态栏，位于缩放之后、模块重载提示之前，随当前时间轴上下文和帧号更新。
+左侧标题图标、图层操作（文件夹／新增）、独显与全部之间使用上下留白的短竖分割线，组间保留间距。元件／场景名称及当前帧／末帧移至底部状态栏，位于缩放之后、模块重载提示之前，随当前时间轴上下文和帧号更新。
 
-时间轴的独显按钮使用居中的单图层，右下角带眼睛图标，全部按钮使用叠层右下角带眼睛图标，悬停显示原有操作提示。独显按钮左侧新增“仅解锁选中的图层”按钮，图标为单图层加打开的锁；点击后选中图层及其父文件夹保持解锁，其余图层全部锁定，选中状态与独显按钮一样随实际锁定状态高亮。工具栏文件夹、新增、父子关系和自动关键帧采用线性图标，按钮命中区域保持原有大小。界面自绘控件统一移除虚线焦点框，键盘焦点改为短实线提示；时间轴图标保持线性轮廓，不添加内部半透明填色，按钮仅在悬停与选中时显示胶囊底色，键盘操作保持可用。时间轴操作图标的线条粗度和选中圆角底色统一对齐洋葱皮；独显／全部高亮互斥，单图层时按最近一次独显／全部操作区分；其他情况反映实际可见状态，父子关系高亮反映开关状态，新增／文件夹仅在交互时显示底色。左侧操作图标缩为统一紧凑尺寸，独显／全部按钮宽度和组间距同步收紧，保留悬停提示。顶部动画帧率标签完整显示 FPS，数值显示一位小数，采用辅助文字颜色；时间轴新增、独显及帧格控件的中文说明补齐。时间轴工具栏采用 48 逻辑像素高度，图标、输入框和文字垂直居中。中间集中显示自动关键帧、运动轨、洋葱皮与前后范围输入，整组随窗口宽度居中；图层操作保留在左侧，播放时间保留在右侧可用空间。动画开关与范围输入之间、整组两侧使用较短、柔和的细竖分割线，线与控件之间保留留白；图标之间和前后范围之间保持适度间距。
+新建普通图层时，以当前界面语言生成名称并写入项目。中文名称从“图层 1”开始，英文名称从“Layer 1”开始，序号按实际位数显示。切换界面语言时，既有图层照常显示创建时或手动设置的名称。帧高使用紧凑的三档滑块，低、中、高分别为 22、28、34 逻辑像素，默认使用中档，图层名称的字号随档位变化。小窗口重载后，展开的时间轴至少容纳一整行最高档图层。
+
+New content layers store a name in the current interface language, starting at “Layer 1” in English and “图层 1” in Chinese. Existing layers keep their stored names when the interface language changes. The compact frame-height slider snaps to Low, Medium and High at 22, 28 and 34 logical pixels respectively. Medium is the default, and layer label text scales with the preset. In a small window, an expanded timeline has room for at least one full High row after reload.
+
+时间轴的独显按钮使用居中的单图层，右下角带眼睛图标，全部按钮使用叠层右下角带眼睛图标，悬停显示原有操作提示。独显按钮左侧新增“仅解锁选中的图层”按钮，图标为单图层加打开的锁；点击后选中图层及其父文件夹保持解锁，其余图层全部锁定，按压反馈与图标共用固定位置，松开按钮后结束按压高亮。文件夹、新增、父子关系和自动关键帧采用线性图标，按钮命中区域保持原有大小。界面自绘控件统一移除虚线焦点框，键盘焦点改为短实线提示；时间轴图标保持线性轮廓，不添加内部半透明填色，按钮仅在悬停与选中时显示胶囊底色，键盘操作保持可用。时间轴操作图标的线条粗度和选中圆角底色统一对齐洋葱皮；独显／全部高亮互斥，单图层时按最近一次独显／全部操作区分；其他情况反映实际可见状态，父子关系高亮反映开关状态，新增／文件夹仅在交互时显示底色。左侧操作图标缩为统一紧凑尺寸，独显／全部按钮宽度和组间距同步收紧，保留悬停提示。顶部动画帧率标签完整显示 FPS，数值显示一位小数，采用辅助文字颜色；时间轴新增、独显及帧格控件的中文说明补齐。时间轴工具栏采用 48 逻辑像素高度，图标、输入框和文字垂直居中。中间集中显示自动关键帧、运动轨、洋葱皮与前后范围输入，整组随窗口宽度居中；图层操作保留在左侧，播放时间保留在右侧可用空间。动画开关与范围输入之间、整组两侧使用较短、柔和的细竖分割线，线与控件之间保留留白；图标之间和前后范围之间保持适度间距。
 
 洋葱皮与运动轨使用加粗的统一矢量线稿，图标保持居中；洋葱皮双层方框逆时针旋转 45° 呈菱形，避免与复制图标混淆。运动轨不再经过位图缩放与横向压缩。两个图标紧凑排列，开启时图标背后显示中性灰色圆角方块底色，图标保持清晰的前景色；关闭时底色消失，不显示下划线或额外边框。保留原有点击区域和图标位置，顶部高度调整条不穿过图标区域。
 
-两个图标不是互斥选项，可以同时开启并分别关闭。工具栏按 Auto Key、运动轨、洋葱皮和范围输入紧邻排列，图标不再随右侧帧宽／帧高控件的显隐左右移动；切换运动轨的范围模式、选中状态或实例可用状态不会改变图标位置。前／后模式使用较窄的数值框和标签间距，开始／结束模式保留可完整显示六位帧号的宽度。窄窗口优先保留两个开关及范围输入，再显示右侧帧尺寸控件；空间仍不足时隐藏范围输入。极窄窗口若连图标也放不下，则隐藏越界图标，不压缩点击区域或改变其他控件位置。帧摘要显示在底部状态栏，不占用顶部图标或输入框空间。
+两个图标不是互斥选项，可以同时开启并分别关闭。工具栏按 Auto Key、运动轨、洋葱皮和范围输入紧邻排列，图标不再随右侧帧宽／帧高控件的显隐左右移动；切换运动轨的范围模式、选中状态或实例可用状态不会改变图标位置。前／后模式使用较窄的数值框和标签间距，开始／结束模式保留可完整显示六位帧号的宽度。窄窗口优先保留播放、循环、动画开关和范围输入，再显示右侧帧尺寸控件；空间仍不足时隐藏范围输入。极窄窗口若连图标也放不下，则隐藏越界图标，不压缩点击区域或改变其他控件位置。帧摘要显示在底部状态栏，不占用顶部图标或输入框空间。
 
 洋葱皮使用可选中的双层菱形图标按钮，不再显示滑块或 `Onion` 文字：左侧前框完整清晰，右侧后框淡化并只露出未被遮挡的轮廓，重叠处没有穿透线。点击切换，选中时显示圆角方块底色；悬停显示洋葱皮提示，聚焦后可用空格切换。`Prev` / `Next` 设置前后范围，数值输入框采用紧凑高度并在工具栏中垂直居中。
 
@@ -1589,7 +1742,11 @@ Instance playback FPS, mode, hold frame and opacity identify mixed selections se
 - 普通、不透明度为 100% 的图层使用原生预乘透明度快速合成；带滤镜时只合成包含完整光晕和投影的实际受影响区域。滤镜输入像素、区域尺寸、缩放和参数完全相同时复用最近使用的多组结果，减少多个元件交替重绘时的重复计算；内容或边缘采样发生变化会重新计算。每个合成器的 GPU 结果缓存最多 8 组、输入与输出合计不超过 32 MiB，并随合成器释放。滤镜像素和 CPU 工作缓冲区复用数组池，减少大数组反复分配引起的停顿。
   Normal layers at full opacity use native premultiplied composition. The last filter result is reused only when input pixels, dimensions, scale and every filter parameter match exactly.
 
-元件入口的开放／当前滑块仅按开放／当前文字和图标确定紧凑宽度，较长元件名称以省略号显示，滑块显示软件图标，目前仅提供 UI 状态切换；切到当前约两秒后显示当前元件名称，不改变编辑范围或添加元件逻辑。
+基础绘制顶部的模式菜单提供“自由画布 / Free Canvas”和“元件画布 / Symbol Canvas”，勾选项反映实际编辑目标，不再使用“开放／当前”滑块。自由画布用于独立绘制；元件画布返回上次编辑的可复用元件，名称单独显示并在过长时省略。切换会结束当前操作并停止播放，不搬移或转换画布内容；重复选择当前模式不会重置编辑状态。
+
+“新建元件… / New Symbol…”菜单始终明确列出两个操作：“新建空白元件 / New Blank Symbol”在命名后创建并进入空白元件；“从选区创建元件 / Create Symbol from Selection”复用 `F8` 命令，在自由画布复制图案并保留原内容，在元件画布沿用嵌套元件转换，保留既有撤销流程。无可用选区时置灰。命名取消不会创建元件。
+
+In Basic Drawing, choose Free Canvas for independent artwork or Symbol Canvas to return to the last edited reusable symbol. Switching never moves artwork. New Symbol… offers New Blank Symbol and Create Symbol from Selection (F8). The latter copies artwork on Free Canvas and uses nested-symbol conversion on Symbol Canvas, preserving the existing undo behavior. Canceling the name dialog creates nothing. Drag reusable symbols from the library, not the mode selector.
 
 2D 舞台批量移动图片时，会在当前绘制帧内复用素材查找结果和遮挡计算缓冲区；多个不相交的可见矩形使用独立裁剪，保持图片透明度、层级和移动原位反馈。每帧结束后释放素材查找索引，后续替换、删除、撤销和切换工程按最新素材绘制。实际帧率仍取决于视口、缩放、可见图片面积和显卡；缩小到全图与放大局部的性能可能不同。
 
@@ -1601,7 +1758,7 @@ For ordinary 2D bitmap scenes, zooming and panning reuse unchanged world-space h
 
 ### Vault
 
-左侧工具栏的 Vault 打开项目素材库。面板标题沿用右侧检查器页脚的 8.5pt 常规字重，去除副标题文案，并配合数量徽标、图标分类导航，以及 26 逻辑像素高的紧凑素材行（比时间轴默认图层行高 5 像素）：左侧显示素材真实内容的缩略图与名称，右侧显示元件帧数、图片尺寸、SVG 类型或文件夹内当前列出的项目数；元件缩略图显示当前帧内容，图片和 SVG 显示素材原貌；空内容或不可用内容保留状态图标。失效素材显示警告状态，已分配的标签保留颜色标记。卡片具有独立的悬停、选中和键盘焦点反馈，底部显示筛选后的素材数量与拖放提示。搜索框、标签筛选与右侧标签管理入口集中在分类下方；右上角保留新建／导入和打开／放置操作。文件夹展开、Ctrl／Shift 多选、拖放、悬停预览与右键操作沿用原有行为。颜色与边角随主题及直角／微圆角偏好变化。
+左侧工具栏的 Vault 打开项目素材库。面板标题沿用右侧检查器页脚的 8.5pt 常规字重，去除副标题文案，并配合数量徽标、图标分类导航，以及 26 逻辑像素高的紧凑素材行（比时间轴默认图层行高 5 像素）：左侧显示素材真实内容的缩略图与名称，右侧显示元件帧数、图片尺寸、SVG 类型或文件夹内当前列出的项目数；元件缩略图显示当前帧内容，图片和 SVG 显示素材原貌；空内容或不可用内容保留状态图标。失效素材显示警告状态，已分配的标签保留颜色标记。卡片具有独立的悬停、选中和键盘焦点反馈，底部显示筛选后的素材数量与拖放提示。搜索框、标签筛选与右侧标签管理入口集中在分类下方；右上角保留新建／导入和打开／放置操作。文件夹展开、Ctrl／Shift 多选、拖放、悬停预览与右键操作沿用原有行为。颜色与边角随主题及直角／圆角偏好变化。
 The Vault panel uses a muted heading, consistent category buttons and compact themed search/tag filters. Asset rows are 26 logical pixels tall, five pixels taller than default timeline layer rows; actual-content thumbnails, names and metadata share one line. Symbols show their current-frame content, while images and SVGs show their source appearance. Empty or unavailable content retains a status icon. The tag icon manages tags for the selected asset; controls follow the theme and corner preference.
 
 图片列表缩略图在后台按当前可见行逐张生成；尚未就绪时先显示图片图标，完成后自动补齐。快速滚动会丢弃已离开视口的待处理请求。小尺寸缩略图使用独立缓存，返回已浏览区域或重新筛选时复用，不占用舞台的原图纹理缓存；更换工程或修改素材后更新。缩略图保留裁剪、翻转、透明度和采样设置。
@@ -1695,9 +1852,9 @@ Selection and layer-content highlights follow object stacking: opaque fills and 
 
 在主菜单选择 `Import Image...`，或在 Vault 的 `图片` 分类中点击添加按钮，可一次多选图片导入素材库；也可把单张图片直接拖到 Basic Drawing 舞台的一个位置放下，或把一批图片拖入素材库的资产列表区域。支持 `PNG`、`JPEG`、`BMP`、`GIF`、`TIFF` 和 `WebP`。
 
-批量导入会先读取有效文件，再统一确认设置，最后写入素材库。默认单批不超过 **50 张**时，成功导入的图片还会一起放到当前舞台视图中心并全部选中，舞台放置支持一次撤销；超过 50 张时仅入库，结束提示中会说明。可在 `Settings → Operation preferences / 设置 → 操作偏好` 调整“图片导入自动放置上限”（0–1000，0 表示始终仅入库）。数量以确认设置后保留的有效新文件计算，取消大型批次时已完成的少量图片也不会意外自动上台。独立进度窗口分别显示读取／写入阶段的数量与百分比；`Cancel / 取消`、`Esc` 或关闭窗口会停止后续导入并保留已入库素材，取消设置对话框会停止整批导入。重复路径及预览中移除的图片计为跳过，单个文件失败不会阻止后续文件。工程图片素材上限仍为 4096 张。
+批量导入会先读取有效文件，再统一确认设置，最后写入素材库。默认单批不超过 **50 张**时，成功导入的图片还会一起放到当前舞台视图中心并全部选中，舞台放置支持一次撤销；超过 50 张时仅入库，结束提示中会说明。可在 `Settings → Editing → Operation preferences / 设置 → 编辑 → 操作偏好` 调整“图片导入自动放置上限”（0–1000，0 表示始终仅入库）。数量以确认设置后保留的有效新文件计算，取消大型批次时已完成的少量图片也不会意外自动上台。独立进度窗口分别显示读取／写入阶段的数量与百分比；`Cancel / 取消`、`Esc` 或关闭窗口会停止后续导入并保留已入库素材，取消设置对话框会停止整批导入。重复路径及预览中移除的图片计为跳过，单个文件失败不会阻止后续文件。工程图片素材上限仍为 4096 张。
 
-Image imports add assets to the library. Batches of at most **50** valid new files also place and select all successful images at the current view center with one placement undo step. Larger batches remain in the library. Change the limit (0–1000; 0 means library only) in **Settings → Operation preferences**. The count is determined after import settings and preview removals; cancelling a large batch does not auto-place its partially completed imports.
+Image imports add assets to the library. Batches of at most **50** valid new files also place and select all successful images at the current view center with one placement undo step. Larger batches remain in the library. Change the limit (0–1000; 0 means library only) in **Settings → Editing → Operation preferences**. The count is determined after import settings and preview removals; cancelling a large batch does not auto-place its partially completed imports.
 
 在库中用 `Ctrl`／`Shift` 多选图片、SVG 或元件后，可把整组选中项拖到舞台落点，也可使用右键 `Place on Stage / 放置到舞台` 或顶部使用按钮。图片与 SVG 按库中的显示顺序叠放在落点，元件建立引用实例；整个放置操作只需撤销一次，库素材及源文件保留。失效引用、跨工程拖放、循环元件引用和不可编辑的目标会拒绝放置。单项拖放保留原有预览；多项悬停只反馈可放置状态，不提前写入工程。
 
@@ -1876,6 +2033,10 @@ Automatic legacy OLE FLA conversion uses Java 8 or newer and looks for `fla_conv
 
 直接导入保留多场景、库元件和嵌套引用、普通图层及文件夹、显示/锁定状态、图层颜色/轮廓显示、填色/实线描边、二维仿射变换、空白帧与曝光时长。每个源库元件对应一个可复用的 V2D 元件，同一元件的多个实例共享定义；库目录映射到 Vault 目录，也保留空目录。目录名遵循现有 V2D 命名规则；首尾空白被规范化时会在报告中说明，源元件引用仍按原始完整路径区分。图形元件的首帧和循环通过实例状态重采样，普通曝光保留原始关键帧与延续帧；支持的经典实例补间会烘焙为逐帧关键帧，并在转换报告中说明。支持作用于全部属性的 CustomEase 分段三次 Bézier 曲线，以及 quadIn、quadOut、quadInOut、cubicIn、cubicOut、cubicInOut；实际采样帧存在歧义或超调时仍拒绝。末尾关键帧上的 motion 标记按普通曝光处理；支持范围内的运动引导路径会烘焙为普通逐帧关键帧，不增加 V2D 引导层功能；自定义旋转仍不支持。导入成功后，可精确表示的矢量叶节点自动拆离为 V2D 原生路径、贝塞尔控制点和原生描边。渐变会生成原生材质；径向映射和微小轮廓允许有诊断的近似。默认原生导入遇到尚不支持的位图填充或超过拆离点预算的形状会停止，并报告具体位置，不保留需要用户二次拆离的 SVG。导入不会因此静默栅格化、简化或跳过部件。
 
+拆离得到的原生路径仍属于同一个源元件：在 Stage 上点选其中任意一部分，整个导入元件作为一个整体被选中，显示与其他元件一致的矩形选择框，而不是沿路径轮廓的描边高亮；移动、缩放、删除等操作同样作用于整个元件。该分组随工程保存与重开保留，只对重新导入的内容生效。
+
+Converted native paths stay one imported source component: clicking any part selects the whole imported component, which shows the same rectangular selection box as other components instead of a highlight tracing the path contours, and moving, scaling or deleting acts on the component as a whole. The grouping survives Save/Open and applies to content imported from now on.
+
 Flash guide 层的参考图不参与导出，会从 V2D 图层中省略，并报告 guide-layer-omitted。绑定该层的经典实例补间可沿单条开放、无分叉的直线／二次 Bézier 描边路径烘焙，按弧长和已有缓动计算每帧位置，支持反向路径、形状／组的二维变换和元件 transformationPoint；Orient to Path 会生成每帧朝向。结果是可编辑、可保存重开的普通关键帧，报告 guide-motion-baked。路径在整个补间区间必须保持静态，实例绑定点须与路径两端在 0.25 舞台像素内匹配；数值弧长采样容差为 0.01 舞台像素。闭合、分叉、分离的多路径、路径中段绑定、变化的变换中心或与端点旋转不一致的朝向暂不支持，直接导入仍会指出位置并停止；可使用 Adobe 视觉桥获得逐帧导出。尚未完成 Adobe 画面逐帧对比，导入通过不代表视觉完全一致。
 
 主场景直接映射到 V2D 场景图层，实例保留二维位置、变换、外观、播放状态与真实库元件引用。场景文件夹内容展开为普通场景图层，继承有效隐藏、锁定与轮廓状态，不额外建立场景分组素材；共享遮罩按场景独占绑定规则复制原生遮罩表面。库元件内部仍保留源文件夹结构。形状与实例混排时可增加内部子图层，以保持前后绘制顺序。
@@ -1960,11 +2121,17 @@ Project Folder/
 
 ## 13. 设置与快捷键
 
-`Settings → General` 中可调整语言、Dark/White/Charcoal 主题、主题色和高亮色。主题与圆角会实时预览，点击主窗口 `Save / 保存` 才写入本机偏好；`Cancel / 取消` 或关闭窗口恢复已保存的外观。主题滑条的连续变化合并刷新，不逐次写盘。语言、普通开关及 Codex / MCP 配置也在主窗口保存后应用；保存失败时显示错误，设置窗口与草稿保留。
+设置窗口左侧提供「常规」「外观」「编辑」「快捷键」和「Codex / MCP」五个页面。「快捷键」使用按键图标，「Codex / MCP」使用机器人图标。当前分类高亮，右侧顶部固定显示栏目标题，下方内容可独立滚动。切换分类会保留当前草稿，底部始终可访问「保存」和「取消」。
 
-**Operation preferences... / 操作偏好...**、**Shortcut profiles... / 快捷键方案...** 和 **Selection and editing / 选择与编辑** 为独立子窗口。点击子窗口的 `Apply / 应用` 会立即保存并应用该类偏好，随后返回设置；不需要再点主窗口保存。取消子窗口只放弃该次子窗口草稿，取消主窗口也不会撤销已经 Apply 的偏好。设置及现代对话框可拖动边缘调整大小，首次打开会限制在当前屏幕工作区内。普通消息详情可选择、滚动，并用“复制详情”或 `Ctrl+A / Ctrl+C` 复制；复制不会关闭窗口。
+语言选项始终显示为 English 和 简体中文。保存语言设置后，舞台标尺菜单、材质编辑器提示和 Minecraft 场景检查结果会按所选语言显示。点击开关图标切换设置，也可以按 Tab 聚焦开关，再按空格键切换。
 
-Theme and corner changes preview immediately and are persisted only by the main **Save** action. Cancel restores the saved appearance. Saving failures retain the settings window and its draft. Operation, shortcut and selection child dialogs use **Apply** to save their own preferences immediately; canceling the parent does not undo an applied child preference. Modern dialogs can be resized, and message details support scrolling, selection and copying.
+The Settings sidebar has five pages (General, Appearance, Editing, Shortcuts and Codex / MCP). Shortcuts uses a key icon and Codex / MCP uses a robot icon. The sidebar highlights the active page. Its title stays at the top of the right pane while the content below scrolls independently. Switching pages keeps pending edits, with Save and Cancel always available at the bottom.
+
+「常规」包含语言、快速导航预览和实验功能。「外观」包含 Dark/White/Charcoal 主题、主题色、高亮色、工作区颜色及圆角。主题与圆角会实时预览，点击主窗口 `Save / 保存` 才写入本机偏好；`Cancel / 取消` 或关闭窗口恢复已保存的外观。主题滑条的连续变化合并刷新，不逐次写盘。语言、普通开关及 Codex / MCP 配置也在主窗口保存后应用；保存失败时显示错误，设置窗口与草稿保留。
+
+「编辑」页显示操作偏好与选择设置。「快捷键」页用于选择方案、搜索命令和修改绑定。鼠标悬停在相关控件上可查看说明。设置底部的“保存”会应用修改，关闭或取消会放弃草稿。设置及现代对话框可拖动边缘调整大小，首次打开会限制在当前屏幕工作区内。普通消息详情可选择、滚动，并用“复制详情”或 `Ctrl+A / Ctrl+C` 复制。复制后窗口保持打开。
+
+Theme and corner changes preview immediately and are persisted only by the main **Save** action. Cancel restores the saved appearance. Saving failures retain the settings window and its draft. Editing contains operation and selection preferences. Shortcuts contains profiles, command search and key bindings. Click Save to apply the changes. Hover over a control to see its help. Modern dialogs can be resized, and message details support scrolling, selection and copying.
 
 `Codex / MCP` 可在设置窗口中切换查看，内容超出可用高度时滚动。主题色、亮度和饱和度改变后，文字、边框、禁用态、焦点态以及颜色编辑器中的控件会按实际背景重新校正对比度；HSV/RGB/Lab 色域、渐变和工作区色样本不会被改色逻辑覆盖。
 
@@ -1980,7 +2147,7 @@ The color panel uses native C# / WinForms controls: fill uses a solid swatch and
 
 The **Charcoal** theme adds neutral charcoal panels, darker fields, subtle borders and cyan accents. Dark and White remain available. Existing theme and accent adjustments still apply; switching themes does not alter scene backgrounds or artwork colors.
 
-在 `Settings → General` 勾选 **Simple selection highlight / 简洁选中高亮**，再点击 `Save`，可将线条、填色和元件选区切换为静态细轮廓，去掉多层光晕与呼吸动画，同时保留控制点、变换手柄及线条/填色的颜色区分。默认关闭以保留原有样式；取消勾选并保存即可恢复。偏好自动持久化，不改变工程内容。简洁模式的二次贝塞尔线条使用金黄色高亮，三次贝塞尔线条使用橙色高亮，主选与多选均保留区分；旧版光晕样式不变。
+在「设置 → 编辑」中，「华丽高亮」默认开启，为线条、填色和元件的选区显示多层光晕与呼吸动画。关闭「华丽高亮」并保存后，选区改用静态细轮廓，仍显示控制点和变换手柄，并区分线条及填色的颜色。静态样式下，二次贝塞尔线条使用金黄色高亮，三次贝塞尔线条使用橙色高亮，主选与多选均保留区分。
 
 ### 个性化
 
@@ -1988,19 +2155,19 @@ The **Charcoal** theme adds neutral charcoal panels, darker fields, subtle borde
 
 FPS、缩放、帧与预渲染状态统一在底部状态栏显示，重复统计已移除，辅助文字采用柔和灰色。绘制计数属于开发诊断，默认隐藏；设置环境变量 `V2D_STATUS_DEBUG=1` 启动后才会显示。
 
-时间轴工具栏和页签栏下沿使用柔和分隔线；按钮、色块、输入框、场景列表和菜单外框统一使用分隔线风格的柔和描边，文本输入框使用单层柔和边框与居中的文字留白，并跟随直角／微圆角设置；和谐色选择框使用紧凑宽度，容器高度跟随控件，完整显示底边；着色面板、颜色对话框及工作区颜色浮层的 HEX 输入使用独立主题输入组件，按字体和显示缩放预留完整高度，保留编辑、粘贴及提交行为，选中状态通过底色显示。菜单外框和下拉选项的选中底色跟随个性化中的直角／微圆角设置；选中项、文字和边框按当前主题保持清晰对比。工作区页签的未选中底色也与背景轻微区分，便于识别可切换的按钮。
+时间轴工具栏和页签栏下沿使用柔和分隔线；按钮、色块、输入框、场景列表和菜单外框统一使用分隔线风格的柔和描边，文本输入框使用单层柔和边框与居中的文字留白，并跟随直角／圆角设置；和谐色选择框使用紧凑宽度，容器高度跟随控件，完整显示底边；着色面板、颜色对话框及工作区颜色浮层的 HEX 输入使用独立主题输入组件，按字体和显示缩放预留完整高度，保留编辑、粘贴及提交行为，选中状态通过底色显示。菜单外框和下拉选项的选中底色跟随个性化中的直角／圆角设置；选中项、文字和边框按当前主题保持清晰对比。工作区页签的未选中底色也与背景轻微区分，便于识别可切换的按钮。
 
-在 `Settings → General → Personalization / 个性化` 中选择 **Square corners / 直角** 或 **Subtle rounded corners / 微圆角**。微圆角用于按钮、按钮式页签、数值输入外框和菜单高亮等独立交互表面，约 4 个逻辑像素并随 DPI 缩放，使用抗锯齿轮廓与连续边框。工作台板块、停靠容器、分隔线、原生文本/下拉输入和舞台内容区保持矩形，避免板块接缝出现缺口；网格、时间轴格子等内容绘制保持原样。主窗口与现代对话框请求 Windows 系统微圆角，实际外轮廓取决于系统支持和窗口状态。选择立即预览，点击 `Save` 保存并在下次启动恢复；`Cancel` 或关闭设置窗口恢复原来的角样式。默认直角；切换不裁剪控件区域，不改变控件尺寸、停靠布局、命中范围、抽屉动画裁剪或工程内容，高对比度模式保留系统可读性。
+在 `Settings → Appearance → Personalization / 个性化` 中选择 **Square corners / 直角** 或 **Rounded corners / 圆角**。圆角用于按钮、按钮式页签、数值输入外框和菜单高亮等独立交互表面，约 4 个逻辑像素并随 DPI 缩放，使用抗锯齿轮廓与连续边框。工作台板块、停靠容器、分隔线、原生文本/下拉输入和舞台内容区保持矩形，避免板块接缝出现缺口；网格、时间轴格子等内容绘制保持原样。主窗口与现代对话框请求 Windows 系统圆角，实际外轮廓取决于系统支持和窗口状态。选择立即预览，点击 `Save` 保存并在下次启动恢复；`Cancel` 或关闭设置窗口恢复原来的角样式。默认直角；切换不裁剪控件区域，不改变控件尺寸、停靠布局、命中范围、抽屉动画裁剪或工程内容，高对比度模式保留系统可读性。
 
 ### 操作偏好
 
-**工具栏位置 / Toolbar position**：在操作偏好中选择 **左侧 / Left**（默认）或 **顶部 / Top**，点击 `Apply / 应用` 即时应用并保存，下次启动仍保留。左侧沿用紧凑纵向工具栏；顶部仅使用元件页签右侧、吸附设置左侧的原有顶部空白，显示适度大小的图标及下方名称，不新增功能区高度、不压缩画布。工具按钮随可用宽度缩排，不显示底部横向滚动条；普通分屏仍保留图标及下方名称，不提前移到下一行。仅在顶部可用宽度极窄时回退到原有视图操作行中的紧凑方形图标，图标保持比例，不随按钮横向拉伸。顶部选择、套索、变换、形状、线条、笔刷、填色等折叠工具组左键点击默认展开带图标与名称的网格，同时启用当前工具；右键也能展开，悬停仅显示提示。点击网格中的工具后收起。左侧工具栏保留悬停展开行为，也可点击展开。取消子面板或设置窗口不改变已保存的位置。
+**工具栏位置 / Toolbar position**：在操作偏好中选择 **左侧 / Left**（默认）或 **顶部 / Top**，点击设置底部的“保存” 即时应用并保存，下次启动仍保留。左侧沿用紧凑纵向工具栏；顶部仅使用元件页签右侧、吸附设置左侧的原有顶部空白，显示适度大小的图标及下方名称，不新增功能区高度、不压缩画布。工具按钮随可用宽度缩排，不显示底部横向滚动条；普通分屏仍保留图标及下方名称，不提前移到下一行。仅在顶部可用宽度极窄时回退到原有视图操作行中的紧凑方形图标，图标保持比例，不随按钮横向拉伸。顶部选择、套索、变换、形状、线条、笔刷、填色等折叠工具组左键点击默认展开带图标与名称的网格，同时启用当前工具；右键也能展开，悬停仅显示提示。点击网格中的工具后收起。左侧工具栏保留悬停展开行为，也可点击展开。取消设置窗口会放弃未保存的位置调整。
 
 顶部工具栏不绘制容器外框，下方名称保持 8pt 字体；图标在原有图标槽内缩小显示，文字位置、按钮点击区域及整体布局保持不变。选中状态及键盘焦点提示保留，左侧工具栏、右侧分类栏和展开网格的图标不受影响。从顶部切回左侧时重置横排与换列状态、恢复舞台左侧位置，并置于画布前方；无需重启，窗口缩放后仍可反复切换。
 
-In **Settings → General → Operation preferences**, choose **Toolbar position → Left** (default) or **Top**, then **Apply**. Top uses only the existing header space between the symbol tabs and snapping controls, with smaller icons centered in their existing slots and unchanged 8pt labels underneath, without a container border; selection and keyboard focus cues remain visible. It adds no header height and takes no extra canvas space. Buttons adapt to the available width without a bottom horizontal scrollbar; ordinary split-screen layouts retain the icons and labels in the header rather than moving them to another row prematurely. Only extremely narrow header space uses compact square icons in the existing view-action row, preserving icon proportions without horizontal stretching. Left-click a grouped tool to open its labeled grid by default and activate its current tool; right-click also opens it, while hovering on top only shows a tooltip. The grid closes after selection. The left toolbar supports both hover and click to open. Switching from Top back to Left resets horizontal and wrapping state, restores its position on the left of the Stage, and brings it in front of the canvas without restarting. Repeated switching remains available after resizing. The position persists across restarts; canceling either dialog leaves the saved position unchanged.
+In **Settings → Editing → Operation preferences**, choose **Toolbar position → Left** (default) or **Top**, then **Save**. Top uses only the existing header space between the symbol tabs and snapping controls, with smaller icons centered in their existing slots and unchanged 8pt labels underneath, without a container border; selection and keyboard focus cues remain visible. It adds no header height and takes no extra canvas space. Buttons adapt to the available width without a bottom horizontal scrollbar; ordinary split-screen layouts retain the icons and labels in the header rather than moving them to another row prematurely. Only extremely narrow header space uses compact square icons in the existing view-action row, preserving icon proportions without horizontal stretching. Left-click a grouped tool to open its labeled grid by default and activate its current tool; right-click also opens it, while hovering on top only shows a tooltip. The grid closes after selection. The left toolbar supports both hover and click to open. Switching from Top back to Left resets horizontal and wrapping state, restores its position on the left of the Stage, and brings it in front of the canvas without restarting. Repeated switching remains available after resizing. The position persists across restarts; canceling Settings discards the draft position.
 
-点击 `Settings → General → Operation preferences... / 操作偏好...` 打开独立面板，调整与具体工具操作相关的开关。点击 `Apply / 应用` 即写入 `settings.json` 并生效，重新打开软件仍然保留；取消子面板不应用本次草稿，取消主设置窗口不撤销已 Apply 的值。
+在「设置 → 编辑 → 操作偏好」中直接调整工具偏好。点击“保存”写入本机设置并生效。
 
 - **Use Shift for proportional scaling / 使用 Shift 启用等比缩放**：默认**开启**。此偏好决定 `Shift` 临时切换缩放模式的方向。
 
@@ -2179,9 +2346,11 @@ Typing in a text or numeric editor during a spatial keyboard transform cancels t
 
 ### 工具快捷键方案
 
-点击 `Settings → General → Shortcut profiles... / 快捷键方案...` 打开独立面板，可选择方案、创建/重命名/删除自定义方案、分配或清除快捷键。点击 `Apply / 应用` 立即保存并启用方案；取消子面板放弃本次草稿。搜索框按命令名或快捷键筛选当前分类；内置方案只读，点击 `New / 新建` 建立可编辑副本。命令列表支持 `Enter` 打开绑定编辑，长行悬停显示完整内容；拖动滚动条或点击轨道可浏览。录入无效或保留按键时会清除待应用绑定并禁用 Apply，避免误用上一次合法按键。
+进入 `Settings → Shortcuts / 设置 → 快捷键`，可选择方案、创建/重命名/删除自定义方案、分配或清除快捷键。点击设置底部的“保存”启用方案。搜索框按命令名或快捷键筛选当前分类；内置方案只读，点击 `New / 新建` 建立可编辑副本。命令列表支持 `Enter` 打开绑定编辑，长行悬停显示完整内容；拖动滚动条或点击轨道可浏览。录入无效或保留按键时会清除待应用绑定并禁用绑定确认按钮，避免误用上一次合法按键。绑定提示显示在「分配」和「清除」按钮左侧，悬停可查看完整提示。
 
-Shortcut profiles save immediately with **Apply**. Search by command name or key within the selected category. Built-in profiles are read-only; **New** creates an editable copy. Enter edits the selected command, and invalid key capture clears the pending gesture instead of retaining an earlier valid gesture.
+「重置」将当前自定义方案的全部绑定恢复为它所基于的内置方案的默认值。点击「保存」应用，或点击「取消」放弃。
+
+Shortcut profiles are applied with **Save** in Settings. Search by command name or key within the selected category. Built-in profiles are read-only; **New** creates an editable copy. Enter edits the selected command, and invalid key capture clears the pending gesture instead of retaining an earlier valid gesture.
 
 传统 Flash 工具键：
 
@@ -2207,7 +2376,7 @@ Shortcut profiles save immediately with **Apply**. Search by command name or key
 
 内建方案仍保留原默认键；已有自定义方案加载时自动补齐新增命令的默认绑定，已明确清除的绑定不会恢复。改键或清除后，旧按键不再执行该命令；菜单中的快捷键提示随方案更新。同一组合键冲突时可确认替换原绑定，仍受当前工作区、焦点及正在进行的舞台操作限制。文本和数值编辑器保留自己的复制、粘贴、选择与撤销键。
 
-`Ctrl+1`–`Ctrl+9`、`Space`、`Escape`、`Tab` / `Shift+Tab` 和 `Alt+F4` 仍为工作区或交互保留键；`Enter` 仅可绑定播放 / 停止（在输入框或按钮上仍用于输入确认或按钮激活）。3D 相机、轴向变换等上下文交互键未纳入此次自定义；相机导航等已有上下文保留键不能分配给新增的工作台命令，工具键在 3D 中仍按原上下文优先处理。
+`Ctrl+1`–`Ctrl+9`、`Space`、`Escape`、`Tab` / `Shift+Tab` 和 `Alt+F4` 仍为工作区或交互保留键；`Enter` 仅可绑定播放 / 停止（在输入框或按钮上仍用于输入确认或按钮激活）。可以将 `F`、小键盘视图键或方向键绑定给命令。焦点和视图需要使用这些键执行固定交互时，优先执行该交互。例如 `F` 在 3D 视图中仍用于聚焦，方向键在舞台或时间轴中仍可用于相机移动、微移选区或跳转关键帧。
 
 ## 14. 常见问题
 
@@ -2355,6 +2524,10 @@ Geometry scrubbing previews changes immediately, commits one undo entry on compl
 
 工具页为所有工具提供统一图标标题和操作说明。有参数的工具复用真实设置：形状的保持宽高比，形状／直线／钢笔的共享吸附开关，直线／钢笔的角度步长，以及橡皮擦的描边／填充目标；这些入口与原工具栏双向同步，不创建第二份默认值，也不修改已有选区。多边形／星形的边数、铅笔平滑、笔刷和混色设置仍由原面板提供。吸附总开关关闭时，依赖选项禁用；角度吸附未启用时，角度步长禁用。选择、套索、自由变换、3D 变换、变形、填充、墨水瓶、吸管、渐变和吸附点没有独立且已实现的其他参数时，显示其实际用法及适用的“对象属性”／“外观”入口，不添加虚假的容差等控件。手形提供视图缩放按钮，不编辑文档。手动选工具不切页；选中对象时打开“属性 → 对象”，随后仍可手动切换页面，普通刷新不会抢回对象页。
 
+选用矩形、椭圆、三角形、多边形或星形后，可在“属性 → 工具”页直接查看新形状的填色和描边。点击色样打开色板，选择填充颜色、填充渐变或描边颜色。色板里的修改仅应用于接下来绘制的形状。线宽可在“外观”页调整。
+
+Before drawing a rectangle, ellipse, triangle, polygon, or star, open Properties → Tool to see its fill and stroke. Click a swatch to choose a fill color, fill gradient, or stroke color for new shapes. Set stroke width in Appearance.
+
 **Panel coverage:** object-specific settings appear first; the shared Position and Size section is last and collapsed by default. Click its header to expand or collapse it; selection changes and value refreshes preserve its expansion state. Position and size use document pixels (px), independent of stage zoom; rotation uses degrees (°). The Object page edits center position, size and rotation for vector shapes, text, bitmaps, imported SVGs and 2D instances. Multiple selections use proportional group scaling and relative rotation; partial geometry selections edit the whole object. Native text remains editable. Existing undo, held exposure and Auto Key rules apply, with one commit per completed numeric gesture. Paths and brush geometry use bounds and incremental rotation; line thickness remains in Appearance. Mixed geometry/instance selections must be edited separately. Locked layers, playback, active text editing and 3D views disable these 2D fields. Bitmap display mode is directly editable and shared by all placements of the same image asset; advanced import settings remain in the existing dialog. Every tool retains its context help and existing settings, without dummy controls. Object selection reveals Object; ordinary refreshes do not override manual page choices.
 
 右侧分类栏使用单色矢量图标：滑杆对应属性入口，属性下的标签对应对象、扳手对应工具、原来的列表图标对应文档；调色板对应外观、视频对应镜头、场景图标对应场景。分类栏保持 38 逻辑像素宽，不随语言加宽；三个子项使用统一次级底色、较小图标和紧凑尺寸，纵向时通过缩进与细引导线归属属性入口，并与下方常驻分类留出间隔；窄栏仍使用横向子导航，当前项使用主题高亮与侧边标记。完整名称通过悬停提示及无障碍名称提供。所有导入图标统一使用主题色，而非素材自带的固定颜色，尚未实现的物理入口不显示。图标已随应用内置，不需要安装图标字体。
@@ -2418,7 +2591,13 @@ The brush-tip panel uses the shared icon header and dividers. Preview, tip name,
 
 颜色与渐变预设弹窗按按钮右侧对齐向左展开，并限制在屏幕工作区内；下方空间不足时向上展开。内容高度覆盖全部固定行与内边距，标题复用模块标题样式并接入本地化，边框使用主题分界线色。
 
-设置窗口采用统一的内边距与分区间距：主题色和高亮色并排调节，语言和个性化选项与左侧名称对齐，简洁选中高亮使用主题开关。颜色数值的单位只显示一次；常规与 Codex / MCP 页面切换保持窗口尺寸稳定。
+「设置 → 外观」顶部提供 8 款深色和 7 款浅色主题。点击预设卡片可实时预览界面底色和高亮色。下方「自定义」包含两个独立的展开行，右侧色栏默认留空。点击「主题颜色」或「高亮颜色」行会展开色相、饱和度和明度控件，并点亮对应色栏。调整以当前配色为起点，点击「保存」保留配色，点击「取消」恢复打开设置前的配色。
+
+Settings → Appearance offers eight dark and seven light theme presets. Select a card to preview its interface and highlight colors. The Custom section has two independent rows with empty swatches on the right. Open Theme color or Highlight color to show its swatch and hue, saturation, and brightness controls. Adjustments start from the current colors. Save keeps the new colors, and Cancel restores the colors from before you opened Settings.
+
+「设置 → 外观 → 时间轴曝光区颜色」调整普通图层的曝光色带。默认选中「跟随主题高亮」，色带随当前主题的高亮颜色更新。「自定义」会显示右侧色块和色值，点击可挑选颜色。空白曝光的填色更接近轨道底色。「显示色带描边」默认开启，可独立于颜色模式切换，关闭后仍可通过关键帧标记辨认空白帧。时间轴实时预览，点击「保存」记住这些设置。
+
+Use Settings → Appearance → Timeline exposure color to tint exposure bands on ordinary tracks. Theme accent is selected by default and uses the current theme's highlight color. Custom shows a swatch with a hex value on the right. Click it to pick a color. Blank exposure fills sit closer to the track background. Show exposure band outline is on by default and works with all color modes. Keyframe markers identify blank frames with the outline off. The timeline previews changes, and Save remembers these settings.
 
 时间轴顶部的前、后、帧高和帧宽标签使用浅色次级文字，保证深色主题下的可读性。
 

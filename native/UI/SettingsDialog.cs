@@ -1,17 +1,16 @@
 ﻿namespace VectorAnimationEngine;
 
-internal sealed class SettingsDialog : ModernDialogForm
+internal sealed partial class SettingsDialog : ModernDialogForm
 {
     private readonly Button _englishLanguage = new SegmentedButton { Text = "English" };
     private readonly Button _chineseLanguage = new SegmentedButton { Text = "简体中文" };
-    private readonly Button _darkColorTheme = new SegmentedButton { Text = "Dark" };
-    private readonly Button _whiteColorTheme = new SegmentedButton { Text = "White" };
-    private readonly Button _charcoalColorTheme = new SegmentedButton { Text = "Charcoal" };
     private readonly ColorAdjustmentControl _themeColorAdjustment;
     private readonly ColorAdjustmentControl _highlightColorAdjustment;
     private readonly ColorTargetButton _workspaceColorButton = new("Workspace color")
     {
-        Dock = DockStyle.Fill, Margin = new Padding(0, 8, 0, 8),
+        Anchor = AnchorStyles.Left,
+        Size = new Size(144, Theme.ControlHeight),
+        Margin = Padding.Empty,
         AccessibleName = "Workspace color", AccessibleDescription = "Choose a solid workspace color"
     };
     private readonly WorkspaceColorFlyout _workspaceColorFlyout = new();
@@ -24,15 +23,15 @@ internal sealed class SettingsDialog : ModernDialogForm
         _workspaceColorButton.SwatchColor = color;
         _workspaceColorButton.Text = $"#{color.R:X2}{color.G:X2}{color.B:X2}";
     }
-    private string _selectedShortcutProfileId;
-    private ShortcutProfileRecord[] _customShortcutProfiles;
-    private bool _freeTransformShiftProportionalEnabled;
-    public SelectionArrowSettings SelectionSettings { get; private set; } = new();
-    internal void SetSelectionSettings(SelectionArrowSettings settings) => SelectionSettings = settings.Normalized();
-    public ToolbarPosition SelectedToolbarPosition { get; private set; }
-    private readonly ModernToggleSwitch _simpleSelectionHighlight = new() { Text = "Simple selection highlight", Dock = DockStyle.Fill, AutoSize = true, ForeColor = Theme.Text };
+    private readonly ShortcutProfileEditorPanel _shortcutProfiles;
+    private readonly OperationPreferencesPanel _operationPreferences;
+    private readonly SelectionPreferencesPanel _selectionPreferences = new();
+    public SelectionArrowSettings SelectionSettings => _selectionPreferences.SelectedSettings;
+    internal void SetSelectionSettings(SelectionArrowSettings settings) => _selectionPreferences.Bind(settings);
+    public ToolbarPosition SelectedToolbarPosition => _operationPreferences.SelectedToolbarPosition;
+    private readonly ModernToggleSwitch _ornateSelectionHighlight = new() { Text = "Ornate highlight", Dock = DockStyle.Fill, AutoSize = true, ForeColor = Theme.Text };
     private readonly Button _squareCorners = new SegmentedButton { Text = "Square corners" };
-    private readonly Button _subtleRoundedCorners = new SegmentedButton { Text = "Subtle rounded corners" };
+    private readonly Button _subtleRoundedCorners = new SegmentedButton { Text = "Rounded corners" };
     private WindowCornerStyle _selectedWindowCornerStyle;
     private readonly CodexIntegrationPanel _codexIntegration = new() { Dock = DockStyle.Fill, Visible = false };
     private UiLanguage _selectedLanguage;
@@ -53,12 +52,6 @@ internal sealed class SettingsDialog : ModernDialogForm
         ForeColor = Theme.Text
     };
     private ApplicationColorTheme _selectedColorTheme;
-    private int _selectedThemeHueDegrees;
-    private int _selectedThemeSaturationPercent;
-    private int _selectedThemeBrightnessPercent;
-    private int _selectedAccentHueDegrees;
-    private int _selectedAccentSaturationPercent;
-    private int _selectedAccentBrightnessPercent;
 
     public SettingsDialog()
         : this(
@@ -136,178 +129,58 @@ internal sealed class SettingsDialog : ModernDialogForm
         WindowCornerStyle windowCornerStyle = WindowCornerStyle.Square,
         bool experimental3DEnabled = false,
         ToolbarPosition toolbarPosition = ToolbarPosition.Left)
-        : base("Settings", new Size(820, 700))
+        : base("Settings", new Size(900, 700))
     {
-        var shortcuts = ShortcutProfiles.Normalize(activeShortcutProfileId, customShortcutProfiles);
-        _selectedShortcutProfileId = shortcuts.ActiveProfileId;
-        _customShortcutProfiles = shortcuts.CustomProfiles.Select(ShortcutProfiles.CloneProfile).ToArray();
-        _freeTransformShiftProportionalEnabled = freeTransformShiftProportionalEnabled;
-        _simpleSelectionHighlight.Checked = simpleSelectionHighlightEnabled;
+        _shortcutProfiles = new ShortcutProfileEditorPanel(activeShortcutProfileId, customShortcutProfiles)
+        {
+            Dock = DockStyle.Fill,
+            Margin = Padding.Empty
+        };
+        _operationPreferences = new OperationPreferencesPanel(freeTransformShiftProportionalEnabled, toolbarPosition);
+        ImageImportAutoPlaceLimit = ApplicationSettings.DefaultImageImportAutoPlaceLimit;
+        _ornateSelectionHighlight.Checked = !simpleSelectionHighlightEnabled;
         _experimental3D.Checked = experimental3DEnabled;
         _selectedWindowCornerStyle = Enum.IsDefined(windowCornerStyle) ? windowCornerStyle : WindowCornerStyle.Square;
-        _simpleSelectionHighlight.AccessibleName = "Simple selection highlight";
+        _ornateSelectionHighlight.AccessibleName = _ornateSelectionHighlight.Text;
         _selectedLanguage = selectedLanguage;
         _selectedColorTheme = Enum.IsDefined(selectedColorTheme)
             ? selectedColorTheme
             : ApplicationColorTheme.Dark;
-        _selectedThemeHueDegrees = ApplicationSettingsStore.NormalizeHueDegrees(selectedThemeHueDegrees);
-        _selectedThemeSaturationPercent = ApplicationSettingsStore.NormalizeSaturationPercent(selectedThemeSaturationPercent);
-        _selectedThemeBrightnessPercent = ApplicationSettingsStore.NormalizeBrightnessPercent(selectedThemeBrightnessPercent);
-        _selectedAccentHueDegrees = ApplicationSettingsStore.NormalizeHueDegrees(selectedAccentHueDegrees);
-        _selectedAccentSaturationPercent = ApplicationSettingsStore.NormalizeSaturationPercent(selectedAccentSaturationPercent);
-        _selectedAccentBrightnessPercent = ApplicationSettingsStore.NormalizeBrightnessPercent(selectedAccentBrightnessPercent);
         _themeColorAdjustment = new ColorAdjustmentControl(
             "Theme color",
             "Application theme color",
-            _selectedThemeHueDegrees,
-            _selectedThemeSaturationPercent,
-            _selectedThemeBrightnessPercent);
+            selectedThemeHueDegrees,
+            selectedThemeSaturationPercent,
+            selectedThemeBrightnessPercent);
         _highlightColorAdjustment = new ColorAdjustmentControl(
             "Highlight color",
             "Application highlight color",
-            _selectedAccentHueDegrees,
-            _selectedAccentSaturationPercent,
-            _selectedAccentBrightnessPercent);
-        _themeColorAdjustment.ValueChanged += (_, _) => ThemeColorAdjustmentChanged();
-        _highlightColorAdjustment.ValueChanged += (_, _) => HighlightColorAdjustmentChanged();
+            selectedAccentHueDegrees,
+            selectedAccentSaturationPercent,
+            selectedAccentBrightnessPercent);
+        _themeColorAdjustment.ValueChanged += (_, _) => PreviewColorChanges();
+        _highlightColorAdjustment.ValueChanged += (_, _) => PreviewColorChanges();
         AccessibleName = "Application settings";
-        SelectedToolbarPosition = toolbarPosition;
+        MinimumSize = new Size(700, 324);
         DialogContent.Padding = Padding.Empty;
 
-        var content = new TableLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            BackColor = Theme.Panel,
-            Padding = new Padding(24, 16, 24, 20),
-            ColumnCount = 1,
-            RowCount = 10
-        };
-        content.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        foreach (var height in new[] { 32, 46, 174, 48, 48, 36, 46, 40, 32, 46 })
-            content.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
-        var generalScroll = new ThemedScrollPanel { Dock = DockStyle.Fill, ContentPadding = Padding.Empty };
-        generalScroll.Content.Controls.Add(content);
-        var pages = new Panel { Dock = DockStyle.Fill };
-        pages.Controls.Add(generalScroll);
-        pages.Controls.Add(_codexIntegration);
-        var navigation = new TableLayoutPanel { Dock = DockStyle.Top, Height = 54, Padding = new Padding(24, 10, 24, 6), ColumnCount = 2, RowCount = 1 };
-        navigation.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        navigation.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        var general = new SegmentedButton { Text = "General", Dock = DockStyle.Fill };
-        var codex = new SegmentedButton { Text = "Codex / MCP", Dock = DockStyle.Fill };
-        ConfigureSelectionButton(general, "General");
-        ConfigureSelectionButton(codex, "Codex / MCP");
-        void SelectPage(bool integration)
-        {
-            generalScroll.Visible = !integration;
-            _codexIntegration.Visible = integration;
-            Theme.StyleSegmentedButton(general, active: !integration);
-            Theme.StyleSegmentedButton(codex, active: integration);
-        }
-        general.Click += (_, _) => SelectPage(false);
-        codex.Click += (_, _) => SelectPage(true);
-        navigation.Controls.Add(general, 0, 0);
-        navigation.Controls.Add(codex, 1, 0);
-        DialogContent.Controls.Add(pages);
-        DialogContent.Controls.Add(navigation);
-        SelectPage(false);
+        BuildPageLayout(
+            ("General", SvgIconKind.Settings, BuildGeneralPage()),
+            ("Appearance", SvgIconKind.InspectorColor, BuildAppearancePage()),
+            ("Editing", SvgIconKind.InspectorTools, BuildEditingPage()),
+            ("Shortcuts", SvgIconKind.Shortcuts, BuildShortcutsPage()),
+            ("Codex / MCP", SvgIconKind.Mcp, _codexIntegration));
 
-        content.Controls.Add(SectionHeading("Appearance"), 0, 0);
-        var colorThemeSelector = CreateColorThemeSelector();
-        ConfigureSelectionButton(_darkColorTheme, "Use the dark color theme");
-        ConfigureSelectionButton(_whiteColorTheme, "Use the white color theme");
-        ConfigureSelectionButton(_charcoalColorTheme, "Use the charcoal color theme");
-        _darkColorTheme.Margin = new Padding(0, 2, 2, 6);
-        _whiteColorTheme.Margin = new Padding(2, 2, 2, 6);
-        _charcoalColorTheme.Margin = new Padding(2, 2, 0, 6);
-        _darkColorTheme.Click += (_, _) => SelectColorTheme(ApplicationColorTheme.Dark);
-        _whiteColorTheme.Click += (_, _) => SelectColorTheme(ApplicationColorTheme.White);
-        _charcoalColorTheme.Click += (_, _) => SelectColorTheme(ApplicationColorTheme.Charcoal);
-        colorThemeSelector.Controls.Add(_darkColorTheme, 1, 0);
-        colorThemeSelector.Controls.Add(_whiteColorTheme, 2, 0);
-        colorThemeSelector.Controls.Add(_charcoalColorTheme, 3, 0);
-        content.Controls.Add(colorThemeSelector, 0, 1);
-        content.Controls.Add(CreateColorAdjustmentLayout(), 0, 2);
-        SetWorkspaceColor(Theme.Stage);
-        _workspaceColorButton.Click += (_, _) => _workspaceColorFlyout.ShowFor(_workspaceColorButton, SelectedWorkspaceColor);
-        _workspaceColorFlyout.ColorPreviewChanged += (_, _) =>
-        {
-            SetWorkspaceColor(_workspaceColorFlyout.Color);
-            WorkspaceColorPreviewChanged?.Invoke(this, EventArgs.Empty);
-        };
-        content.Controls.Add(CreateOptionRow("Workspace color", _workspaceColorButton), 0, 3);
-
-        var languageSelector = CreateSegmentedSelector();
-        ConfigureSelectionButton(_englishLanguage, "Use the English interface");
-        ConfigureSelectionButton(_chineseLanguage, "使用简体中文界面");
-        _englishLanguage.Margin = new Padding(0, 0, 2, 0);
-        _chineseLanguage.Margin = new Padding(2, 0, 0, 0);
-        _englishLanguage.Click += (_, _) => SelectLanguage(UiLanguage.English);
-        _chineseLanguage.Click += (_, _) => SelectLanguage(UiLanguage.SimplifiedChinese);
-        languageSelector.Controls.Add(_englishLanguage, 0, 0);
-        languageSelector.Controls.Add(_chineseLanguage, 1, 0);
-        content.Controls.Add(CreateOptionRow("Language", languageSelector), 0, 4);
-
-        content.Controls.Add(SectionHeading("More settings"), 0, 5);
-        var settingsPanels = CreateSegmentedSelector();
-        var operationPreferences = CreatePanelButton("Operation preferences", "Open operation preferences");
-        var shortcutProfiles = CreatePanelButton("Shortcut profiles", "Open shortcut profiles");
-        operationPreferences.Margin = new Padding(0, 0, 4, 0);
-        shortcutProfiles.Margin = new Padding(4, 0, 0, 0);
-        operationPreferences.Click += (_, _) => OpenOperationPreferences();
-        shortcutProfiles.Click += (_, _) => OpenShortcutProfiles();
-        settingsPanels.Controls.Add(operationPreferences, 0, 0);
-        settingsPanels.Controls.Add(shortcutProfiles, 1, 0);
-        content.Controls.Add(settingsPanels, 0, 6);
-        var renderingOptions = new Panel { Dock = DockStyle.Fill };
-        _simpleSelectionHighlight.Dock = DockStyle.Top;
-        renderingOptions.Controls.Add(_simpleSelectionHighlight);
-        renderingOptions.Controls.Add(_navigationPreview);
-        content.Controls.Add(renderingOptions, 0, 7);
-        content.RowStyles[7].Height = 80;
-
-        var experiments = new Panel { Dock = DockStyle.Fill };
-        experiments.Controls.Add(_experimental3D);
-        experiments.Controls.Add(_experimentalLighting);
-        content.Controls.Add(CreateOptionRow("Experimental features", experiments), 0, 8);
-        content.RowStyles[8].Height = 76;
-        var cornerSelector = CreateSegmentedSelector();
-        ConfigureSelectionButton(_squareCorners, "Use square interface corners");
-        ConfigureSelectionButton(_subtleRoundedCorners, "Use subtle rounded interface corners");
-        _squareCorners.Margin = new Padding(0, 0, 2, 0);
-        _subtleRoundedCorners.Margin = new Padding(2, 0, 0, 0);
-        _squareCorners.Click += (_, _) => SelectWindowCornerStyle(WindowCornerStyle.Square);
-        _subtleRoundedCorners.Click += (_, _) => SelectWindowCornerStyle(WindowCornerStyle.SubtleRounded);
-        cornerSelector.Controls.Add(_squareCorners, 0, 0);
-        cornerSelector.Controls.Add(_subtleRoundedCorners, 1, 0);
-        content.Controls.Add(CreateOptionRow("Personalization", cornerSelector), 0, 9);
-
-        var selectionPreferences = CreatePanelButton("Selection and editing", "Configure black and white selection arrows");
-        selectionPreferences.Click += (_, _) =>
-        {
-            using var dialog = new SelectionPreferencesDialog(SelectionSettings);
-            dialog.ApplyRequested = () => SelectionPreferencesSaveRequested?.Invoke(dialog) ?? true;
-            if (dialog.ShowDialog(this) == DialogResult.OK) SelectionSettings = dialog.SelectedSettings;
-        };
-        selectionPreferences.Margin = new Padding(4, 0, 4, 0);
-        settingsPanels.ColumnCount = 3;
-        settingsPanels.ColumnStyles.Clear();
-        for (var column = 0; column < 3; column++)
-            settingsPanels.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / 3));
-        settingsPanels.SetColumn(shortcutProfiles, 2);
-        settingsPanels.Controls.Add(selectionPreferences, 1, 0);
-        KeepSettingsEditorsVisible(content, generalScroll);
         var save = AddDialogAction("Save", DialogResult.OK, DialogActionStyle.Primary,
             () => SaveRequested?.Invoke(this) ?? true);
         var cancel = AddDialogAction("Cancel", DialogResult.Cancel);
         AcceptButton = save;
         CancelButton = cancel;
 
-        SelectColorTheme(_selectedColorTheme);
+        UpdateColorPreviews();
         SelectWindowCornerStyle(_selectedWindowCornerStyle);
         SelectLanguage(_selectedLanguage);
+        AutoScaleDimensions = new SizeF(96, 96);
         UiLocalization.Watch(this);
     }
 
@@ -326,132 +199,246 @@ internal sealed class SettingsDialog : ModernDialogForm
     {
     }
 
-    public string SelectedShortcutProfileId => _selectedShortcutProfileId;
+    public string SelectedShortcutProfileId => _shortcutProfiles.ActiveProfileId;
     protected override void Dispose(bool disposing)
     {
-        if (disposing) _workspaceColorFlyout.Dispose();
+        if (disposing)
+        {
+            _workspaceColorFlyout.Dispose();
+            _timelineExposureColorFlyout?.Dispose();
+        }
         base.Dispose(disposing);
     }
 
     internal void SetCodexSettings(ApplicationSettings settings, string status) => _codexIntegration.SetSettings(settings, status);
     internal ApplicationSettings ApplyCodexSettingsTo(ApplicationSettings settings) => _codexIntegration.ApplyTo(settings);
-    public ShortcutProfileRecord[] CustomShortcutProfiles => _customShortcutProfiles.Select(ShortcutProfiles.CloneProfile).ToArray();
+    public ShortcutProfileRecord[] CustomShortcutProfiles => _shortcutProfiles.CustomProfiles;
     public UiLanguage SelectedLanguage => _selectedLanguage;
     public ApplicationColorTheme SelectedColorTheme => _selectedColorTheme;
-    public int SelectedThemeHueDegrees => _selectedThemeHueDegrees;
-    public int SelectedThemeSaturationPercent => _selectedThemeSaturationPercent;
-    public int SelectedThemeBrightnessPercent => _selectedThemeBrightnessPercent;
-    public int SelectedAccentHueDegrees => _selectedAccentHueDegrees;
-    public int SelectedAccentSaturationPercent => _selectedAccentSaturationPercent;
-    public int SelectedAccentBrightnessPercent => _selectedAccentBrightnessPercent;
-    public bool SimpleSelectionHighlightEnabled => _simpleSelectionHighlight.Checked;
+    public int SelectedThemeHueDegrees => _themeColorAdjustment.Channels.Hue;
+    public int SelectedThemeSaturationPercent => _themeColorAdjustment.Channels.Saturation;
+    public int SelectedThemeBrightnessPercent => _themeColorAdjustment.Channels.Brightness;
+    public int SelectedAccentHueDegrees => _highlightColorAdjustment.Channels.Hue;
+    public int SelectedAccentSaturationPercent => _highlightColorAdjustment.Channels.Saturation;
+    public int SelectedAccentBrightnessPercent => _highlightColorAdjustment.Channels.Brightness;
+    public bool SimpleSelectionHighlightEnabled => !_ornateSelectionHighlight.Checked;
     public bool Experimental3DEnabled => _experimental3D.Checked;
     public WindowCornerStyle SelectedWindowCornerStyle => _selectedWindowCornerStyle;
-    public bool FreeTransformShiftProportionalEnabled => _freeTransformShiftProportionalEnabled;
-    public int ImageImportAutoPlaceLimit { get; set; } = ApplicationSettings.DefaultImageImportAutoPlaceLimit;
+    public bool FreeTransformShiftProportionalEnabled => _operationPreferences.FreeTransformShiftProportionalEnabled;
+    public int ImageImportAutoPlaceLimit
+    {
+        get => _operationPreferences.ImageImportAutoPlaceLimit;
+        set => _operationPreferences.ImageImportAutoPlaceLimit = value;
+    }
     internal event EventHandler? ThemePreviewChanged;
     internal event EventHandler? CornerPreviewChanged;
     internal Func<SettingsDialog, bool>? SaveRequested { get; set; }
-    internal Func<OperationPreferencesDialog, bool>? OperationPreferencesSaveRequested { get; set; }
-    internal Func<ShortcutProfilesDialog, bool>? ShortcutProfilesSaveRequested { get; set; }
-    internal Func<SelectionPreferencesDialog, bool>? SelectionPreferencesSaveRequested { get; set; }
     public ToolShortcutPreset SelectedPreset => ShortcutProfiles.LegacyPresetForProfile(
         SelectedShortcutProfileId,
         CustomShortcutProfiles);
 
-    private static Button CreatePanelButton(string text, string accessibleName)
+    private Control BuildGeneralPage()
     {
-        var button = new Button
+        var content = SettingsPageLayout.CreateContent(28, 40, 40, 36, 40, 36, 36);
+        SettingsPageLayout.AddHeading(content, 0, "Language");
+        var languageSelector = CreateSegmentedSelector();
+        ConfigureSelectionButton(_englishLanguage, "Use the English interface");
+        ConfigureSelectionButton(_chineseLanguage, "使用简体中文界面");
+        UiLocalization.SetDataText(_englishLanguage, _englishLanguage.Text);
+        UiLocalization.SetDataText(_chineseLanguage, _chineseLanguage.Text);
+        _englishLanguage.Margin = new Padding(0, 0, 2, 0);
+        _chineseLanguage.Margin = new Padding(2, 0, 0, 0);
+        _englishLanguage.Click += (_, _) => SelectLanguage(UiLanguage.English);
+        _chineseLanguage.Click += (_, _) => SelectLanguage(UiLanguage.SimplifiedChinese);
+        languageSelector.Controls.Add(_englishLanguage, 0, 0);
+        languageSelector.Controls.Add(_chineseLanguage, 1, 0);
+        content.Controls.Add(languageSelector, 0, 1);
+
+        SettingsPageLayout.AddHeading(content, 2, "Preview");
+        _navigationPreview.Dock = DockStyle.Fill;
+        content.Controls.Add(_navigationPreview, 0, 3);
+
+        SettingsPageLayout.AddHeading(content, 4, "Experimental features");
+        content.Controls.Add(_experimental3D, 0, 5);
+        _experimentalLighting.Dock = DockStyle.Fill;
+        content.Controls.Add(_experimentalLighting, 0, 6);
+        return CreateSettingsScroll("General", content);
+    }
+
+    private Control BuildAppearancePage()
+    {
+        var content = SettingsPageLayout.CreateContent(28, 168, 40, 0, 0, 0, 40, 40);
+        content.RowStyles[3] = new RowStyle(SizeType.AutoSize);
+        content.RowStyles[4] = new RowStyle(SizeType.AutoSize);
+        content.RowStyles[5] = new RowStyle(SizeType.AutoSize);
+        SettingsPageLayout.AddHeading(content, 0, "Theme presets");
+        content.Controls.Add(CreateThemePresetLayout(), 0, 1);
+        SettingsPageLayout.AddHeading(content, 2, "Custom");
+        content.Controls.Add(_themeColorAdjustment, 0, 3);
+        content.Controls.Add(_highlightColorAdjustment, 0, 4);
+
+        SetWorkspaceColor(Theme.Stage);
+        _workspaceColorButton.Click += (_, _) => _workspaceColorFlyout.ShowFor(_workspaceColorButton, SelectedWorkspaceColor);
+        _workspaceColorFlyout.ColorPreviewChanged += (_, _) =>
         {
-            Text = text,
-            Dock = DockStyle.Fill,
-            AccessibleName = accessibleName,
-            AutoEllipsis = true
+            SetWorkspaceColor(_workspaceColorFlyout.Color);
+            WorkspaceColorPreviewChanged?.Invoke(this, EventArgs.Empty);
         };
-        Theme.StyleStandardButton(button);
-        return button;
+        content.Controls.Add(CreateAppearanceColorControls(), 0, 5);
+
+        SettingsPageLayout.AddHeading(content, 6, "Personalization");
+        var cornerSelector = CreateSegmentedSelector();
+        ConfigureSelectionButton(_squareCorners, "Use square interface corners");
+        ConfigureSelectionButton(_subtleRoundedCorners, "Use subtle rounded interface corners");
+        _squareCorners.Margin = new Padding(0, 0, 2, 0);
+        _subtleRoundedCorners.Margin = new Padding(2, 0, 0, 0);
+        _squareCorners.Click += (_, _) => SelectWindowCornerStyle(WindowCornerStyle.Square);
+        _subtleRoundedCorners.Click += (_, _) => SelectWindowCornerStyle(WindowCornerStyle.SubtleRounded);
+        cornerSelector.Controls.Add(_squareCorners, 0, 0);
+        cornerSelector.Controls.Add(_subtleRoundedCorners, 1, 0);
+        content.Controls.Add(cornerSelector, 0, 7);
+        return CreateSettingsScroll("Appearance", content);
     }
 
-    private void OpenOperationPreferences()
+    private Control BuildEditingPage()
     {
-        using var dialog = new OperationPreferencesDialog(_freeTransformShiftProportionalEnabled, SelectedToolbarPosition,
-            ImageImportAutoPlaceLimit);
-        dialog.ApplyRequested = () => OperationPreferencesSaveRequested?.Invoke(dialog) ?? true;
-        if (dialog.ShowDialog(this) == DialogResult.OK)
-        {
-            _freeTransformShiftProportionalEnabled = dialog.FreeTransformShiftProportionalEnabled;
-            SelectedToolbarPosition = dialog.SelectedToolbarPosition;
-            ImageImportAutoPlaceLimit = dialog.ImageImportAutoPlaceLimit;
-        }
+        var content = SettingsPageLayout.CreateContent(28, 120, 40, 36, 348);
+        SettingsPageLayout.AddHeading(content, 0, "Operation preferences");
+        content.Controls.Add(_operationPreferences, 0, 1);
+
+        SettingsPageLayout.AddHeading(content, 2, "Selection and editing");
+        content.Controls.Add(_ornateSelectionHighlight, 0, 3);
+        content.Controls.Add(_selectionPreferences, 0, 4);
+
+        return CreateSettingsScroll("Editing", content);
     }
 
-    private void OpenShortcutProfiles()
+    private Control BuildShortcutsPage()
     {
-        using var dialog = new ShortcutProfilesDialog(_selectedShortcutProfileId, _customShortcutProfiles);
-        dialog.ApplyRequested = () => ShortcutProfilesSaveRequested?.Invoke(dialog) ?? true;
-        if (dialog.ShowDialog(this) != DialogResult.OK) return;
-        _selectedShortcutProfileId = dialog.SelectedShortcutProfileId;
-        _customShortcutProfiles = dialog.CustomShortcutProfiles;
+        var content = SettingsPageLayout.CreateContent(0);
+        content.AutoSize = false;
+        content.Dock = DockStyle.Fill;
+        content.MinimumSize = new Size(0, 332);
+        content.RowStyles[0] = new RowStyle(SizeType.Percent, 100);
+        content.Controls.Add(_shortcutProfiles, 0, 0);
+        return CreateSettingsScroll("Shortcuts", content);
     }
 
-    private TableLayoutPanel CreateColorAdjustmentLayout()
+    private static ThemedScrollPanel CreateSettingsScroll(string title, Control content)
+    {
+        var scroll = new ThemedScrollPanel { Dock = DockStyle.Fill, AccessibleName = title };
+        scroll.Content.Controls.Add(content);
+        KeepSettingsEditorsVisible(content, scroll);
+        return scroll;
+    }
+
+    private void BuildPageLayout(params (string Title, SvgIconKind Icon, Control Content)[] sections)
     {
         var layout = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
-            BackColor = Theme.Panel,
-            ColumnCount = 2,
-            RowCount = 1,
             Margin = Padding.Empty,
-            Padding = Padding.Empty
+            ColumnCount = 2,
+            RowCount = 1
         };
-        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 172));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        _themeColorAdjustment.Margin = new Padding(0, 4, 14, 10);
-        _highlightColorAdjustment.Margin = new Padding(14, 4, 0, 10);
-        layout.Controls.Add(_themeColorAdjustment, 0, 0);
-        layout.Controls.Add(_highlightColorAdjustment, 1, 0);
-        return layout;
+
+        var navigation = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = Theme.Top,
+            Padding = new Padding(12, 16, 13, 0),
+            Margin = Padding.Empty,
+            ColumnCount = 1,
+            RowCount = sections.Length + 1,
+            AccessibleRole = AccessibleRole.PageTabList
+        };
+        navigation.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        navigation.Paint += (_, e) =>
+        {
+            using var border = new Pen(Theme.Border);
+            e.Graphics.DrawLine(border, navigation.Width - 1, 0, navigation.Width - 1, navigation.Height);
+        };
+
+        var pageColumn = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = Theme.Panel,
+            Margin = Padding.Empty,
+            ColumnCount = 1,
+            RowCount = 2,
+            TabIndex = 1
+        };
+        pageColumn.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        pageColumn.RowStyles.Add(new RowStyle(SizeType.Absolute, Theme.ControlHeight + Theme.GapMd));
+        pageColumn.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        var pageTitle = new Label
+        {
+            Dock = DockStyle.Fill,
+            Margin = Padding.Empty,
+            Padding = new Padding(SettingsPageLayout.ContentInset, 0, SettingsPageLayout.ContentInset, 0),
+            UseMnemonic = false
+        };
+        InspectorModuleStyle.StylePageTitle(pageTitle);
+        pageTitle.ForeColor = Theme.Text;
+        pageTitle.Paint += (_, e) => InspectorModuleStyle.DrawDivider(pageTitle, e.Graphics, pageTitle.ClientSize.Height);
+        var pages = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty, TabIndex = 1 };
+        pageColumn.Controls.Add(pageTitle, 0, 0);
+        pageColumn.Controls.Add(pages, 0, 1);
+        var buttons = new SvgIconButton[sections.Length];
+        var currentIndex = 0;
+        for (var index = 0; index < sections.Length; index++)
+        {
+            var (title, icon, page) = sections[index];
+            LimitToggleHitAreas(page);
+            var button = CreatePageButton(title, icon);
+            var pageIndex = index;
+            button.Click += (_, _) => SelectPage(pageIndex);
+            buttons[index] = button;
+            navigation.RowStyles.Add(new RowStyle(SizeType.Absolute, Theme.ControlHeight + 8));
+            navigation.Controls.Add(button, 0, index);
+            pages.Controls.Add(page);
+        }
+        navigation.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        layout.Controls.Add(navigation, 0, 0);
+        layout.Controls.Add(pageColumn, 1, 0);
+        UiLocalization.SetDataText(pageTitle, () => UiLocalization.T(sections[currentIndex].Title));
+        DialogContent.Controls.Add(layout);
+        SelectPage(0);
+
+        void SelectPage(int selectedIndex)
+        {
+            if (currentIndex != selectedIndex && !CommitNumericDrafts(sections[currentIndex].Content)) return;
+            currentIndex = selectedIndex;
+            pageTitle.Text = UiLocalization.T(sections[selectedIndex].Title);
+            for (var index = 0; index < sections.Length; index++)
+            {
+                var selected = index == selectedIndex;
+                sections[index].Content.Visible = selected;
+                if (selected) Theme.StyleTabButton(buttons[index], active: true);
+                else Theme.StyleToolbarButton(buttons[index]);
+            }
+        }
     }
 
-    private static Label SectionHeading(string text) => new()
+    private static SvgIconButton CreatePageButton(string title, SvgIconKind icon) => new(icon)
     {
-        Text = text,
+        Text = title,
+        AccessibleName = title,
+        AccessibleRole = AccessibleRole.PageTab,
         Dock = DockStyle.Fill,
-        ForeColor = Theme.Text,
-        BackColor = Theme.Panel,
-        Font = Theme.UiFont(10.5f, FontStyle.Bold),
-        TextAlign = ContentAlignment.MiddleLeft
+        Margin = new Padding(0, 0, 0, 6)
     };
 
-    private static TableLayoutPanel CreateColorThemeSelector()
+    private static void LimitToggleHitAreas(Control parent)
     {
-        var selector = new TableLayoutPanel
+        foreach (Control child in parent.Controls)
         {
-            Dock = DockStyle.Fill,
-            BackColor = Theme.Panel,
-            ColumnCount = 4,
-            RowCount = 1,
-            Margin = Padding.Empty
-        };
-        selector.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 140));
-        selector.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / 3));
-        selector.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / 3));
-        selector.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / 3));
-        selector.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        selector.Controls.Add(new Label
-        {
-            Text = "Color theme",
-            Dock = DockStyle.Fill,
-            ForeColor = Theme.Muted,
-            BackColor = Theme.Panel,
-            Font = Theme.UiFont(),
-            TextAlign = ContentAlignment.MiddleLeft,
-            AutoEllipsis = true,
-            Margin = Padding.Empty
-        }, 0, 0);
-        return selector;
+            if (child is ModernToggleSwitch toggle) toggle.TrackOnlyMouse = true;
+            else LimitToggleHitAreas(child);
+        }
     }
 
     private static void KeepSettingsEditorsVisible(Control parent, ThemedScrollPanel scroll)
@@ -470,38 +457,18 @@ internal sealed class SettingsDialog : ModernDialogForm
         }
     }
 
-    private static TableLayoutPanel CreateOptionRow(string title, Control options)
-    {
-        var row = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1,
-            Margin = Padding.Empty, BackColor = Theme.Panel
-        };
-        row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 140));
-        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        row.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        row.Controls.Add(new Label
-        {
-            Text = title, Dock = DockStyle.Fill, Margin = Padding.Empty,
-            ForeColor = Theme.SecondaryText, Font = Theme.UiFont(),
-            TextAlign = ContentAlignment.MiddleLeft
-        }, 0, 0);
-        row.Controls.Add(options, 1, 0);
-        return row;
-    }
-
-    private static TableLayoutPanel CreateSegmentedSelector()
+    private static TableLayoutPanel CreateSegmentedSelector(int columns = 2)
     {
         var selector = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
             BackColor = Theme.Panel,
-            ColumnCount = 2,
+            ColumnCount = columns,
             RowCount = 1,
             Margin = new Padding(0, 2, 0, 6)
         };
-        selector.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        selector.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        for (var index = 0; index < columns; index++)
+            selector.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / columns));
         selector.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         return selector;
     }
@@ -539,50 +506,7 @@ internal sealed class SettingsDialog : ModernDialogForm
         }
     }
 
-    private void SelectColorTheme(ApplicationColorTheme colorTheme)
-    {
-        var changed = _selectedColorTheme != colorTheme;
-        _selectedColorTheme = colorTheme;
-        Theme.StyleSegmentedButton(_darkColorTheme, active: colorTheme == ApplicationColorTheme.Dark);
-        Theme.StyleSegmentedButton(_whiteColorTheme, active: colorTheme == ApplicationColorTheme.White);
-        Theme.StyleSegmentedButton(_charcoalColorTheme, active: colorTheme == ApplicationColorTheme.Charcoal);
-        UpdateColorPreviews();
-        if (changed) ThemePreviewChanged?.Invoke(this, EventArgs.Empty);
-    }
-
-    private void ThemeColorAdjustmentChanged()
-    {
-        _selectedThemeHueDegrees = _themeColorAdjustment.Hue;
-        _selectedThemeSaturationPercent = _themeColorAdjustment.Saturation;
-        _selectedThemeBrightnessPercent = _themeColorAdjustment.Brightness;
-        UpdateColorPreviews();
-        ThemePreviewChanged?.Invoke(this, EventArgs.Empty);
-    }
-
-    private void HighlightColorAdjustmentChanged()
-    {
-        _selectedAccentHueDegrees = _highlightColorAdjustment.Hue;
-        _selectedAccentSaturationPercent = _highlightColorAdjustment.Saturation;
-        _selectedAccentBrightnessPercent = _highlightColorAdjustment.Brightness;
-        UpdateColorPreviews();
-        ThemePreviewChanged?.Invoke(this, EventArgs.Empty);
-    }
-
-    private void UpdateColorPreviews()
-    {
-        var palette = Theme.PaletteForAdjustments(
-            _selectedColorTheme,
-            _selectedThemeHueDegrees,
-            _selectedThemeSaturationPercent,
-            _selectedThemeBrightnessPercent,
-            _selectedAccentHueDegrees,
-            _selectedAccentSaturationPercent,
-            _selectedAccentBrightnessPercent);
-        _themeColorAdjustment.PreviewColor = palette.PanelStrong;
-        _highlightColorAdjustment.PreviewColor = palette.Accent;
-    }
-
-    private sealed class ColorAdjustmentControl : UserControl
+    private sealed class ColorAdjustmentControl : TableLayoutPanel
     {
         private enum Channel
         {
@@ -597,7 +521,7 @@ internal sealed class SettingsDialog : ModernDialogForm
         private readonly ModernNumericUpDown _hueInput = new();
         private readonly ModernNumericUpDown _saturationInput = new();
         private readonly ModernNumericUpDown _brightnessInput = new();
-        private readonly HuePreviewSwatch _preview = new();
+        private readonly ColorAdjustmentHeader _header;
         private int _hue;
         private int _saturation;
         private int _brightness;
@@ -613,26 +537,41 @@ internal sealed class SettingsDialog : ModernDialogForm
             _hue = ApplicationSettingsStore.NormalizeHueDegrees(hue);
             _saturation = ApplicationSettingsStore.NormalizeSaturationPercent(saturation);
             _brightness = ApplicationSettingsStore.NormalizeBrightnessPercent(brightness);
-            Dock = DockStyle.Fill;
+            Dock = DockStyle.Top;
+            AutoSize = true;
+            AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            Margin = new Padding(0, 0, 0, Theme.GapXs);
             BackColor = Theme.Panel;
-            AccessibleName = title;
+            ColumnCount = 1;
+            RowCount = 2;
+            ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
+            RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
             var layout = new TableLayoutPanel
             {
-                Dock = DockStyle.Fill,
-                BackColor = Theme.Panel,
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                BackColor = Theme.PanelStrong,
                 ColumnCount = 1,
-                RowCount = 5,
+                RowCount = 3,
                 Margin = Padding.Empty,
-                Padding = Padding.Empty
+                Padding = new Padding(12, 4, 12, 4),
+                Visible = false
             };
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));
             for (var index = 0; index < 3; index++) layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
-            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            Controls.Add(layout);
+            _header = new ColorAdjustmentHeader(title);
+            _header.Click += (_, _) =>
+            {
+                if (_header.Expanded && !CommitNumericDrafts(layout)) return;
+                _header.SetExpanded(!_header.Expanded);
+                layout.Visible = _header.Expanded;
+            };
+            Controls.Add(_header, 0, 0);
+            Controls.Add(layout, 0, 1);
 
-            layout.Controls.Add(CreateHeader(title, accessiblePrefix), 0, 0);
             ConfigureSlider(
                 _hueSlider,
                 0,
@@ -680,9 +619,9 @@ internal sealed class SettingsDialog : ModernDialogForm
                 "%",
                 $"{accessiblePrefix} brightness in percent",
                 "Adjust brightness");
-            layout.Controls.Add(CreateChannelRow("H", "Hue", _hueSlider, _hueInput), 0, 1);
-            layout.Controls.Add(CreateChannelRow("S", "Saturation", _saturationSlider, _saturationInput), 0, 2);
-            layout.Controls.Add(CreateChannelRow("B", "Brightness", _brightnessSlider, _brightnessInput), 0, 3);
+            layout.Controls.Add(CreateChannelRow("H", "Hue", _hueSlider, _hueInput), 0, 0);
+            layout.Controls.Add(CreateChannelRow("S", "Saturation", _saturationSlider, _saturationInput), 0, 1);
+            layout.Controls.Add(CreateChannelRow("B", "Brightness", _brightnessSlider, _brightnessInput), 0, 2);
 
             _hueSlider.ValueChanged += (_, _) => SetChannel(Channel.Hue, _hueSlider.Value);
             _saturationSlider.ValueChanged += (_, _) => SetChannel(Channel.Saturation, _saturationSlider.Value);
@@ -693,45 +632,8 @@ internal sealed class SettingsDialog : ModernDialogForm
         }
 
         public event EventHandler? ValueChanged;
-        public int Hue => _hue;
-        public int Saturation => _saturation;
-        public int Brightness => _brightness;
-        public Color PreviewColor
-        {
-            get => _preview.SwatchColor;
-            set => _preview.SwatchColor = value;
-        }
-
-        private TableLayoutPanel CreateHeader(string title, string accessiblePrefix)
-        {
-            var header = new TableLayoutPanel
-            {
-                Dock = DockStyle.Fill,
-                BackColor = Theme.Panel,
-                ColumnCount = 2,
-                RowCount = 1,
-                Margin = Padding.Empty,
-                Padding = Padding.Empty
-            };
-            header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 34));
-            header.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            header.Controls.Add(new Label
-            {
-                Text = title,
-                Dock = DockStyle.Fill,
-                ForeColor = Theme.Text,
-                BackColor = Theme.Panel,
-                Font = Theme.UiFont(9.5f, FontStyle.Bold),
-                TextAlign = ContentAlignment.MiddleLeft,
-                AutoEllipsis = true,
-                Margin = Padding.Empty
-            }, 0, 0);
-            _preview.AccessibleName = $"{accessiblePrefix} preview";
-            _preview.Margin = new Padding(4, 3, 0, 3);
-            header.Controls.Add(_preview, 1, 0);
-            return header;
-        }
+        public ColorChannels Channels => new(_hue, _saturation, _brightness);
+        public Color PreviewColor { set => _header.PreviewColor = value; }
 
         private static TableLayoutPanel CreateChannelRow(
             string symbol,
@@ -742,7 +644,7 @@ internal sealed class SettingsDialog : ModernDialogForm
             var row = new TableLayoutPanel
             {
                 Dock = DockStyle.Fill,
-                BackColor = Theme.Panel,
+                BackColor = Theme.PanelStrong,
                 ColumnCount = 3,
                 RowCount = 1,
                 Margin = Padding.Empty,
@@ -758,7 +660,7 @@ internal sealed class SettingsDialog : ModernDialogForm
                 AccessibleName = channelName,
                 Dock = DockStyle.Fill,
                 ForeColor = Theme.Muted,
-                BackColor = Theme.Panel,
+                BackColor = Theme.PanelStrong,
                 Font = Theme.UiFont(8.5f, FontStyle.Bold),
                 TextAlign = ContentAlignment.MiddleLeft,
                 Margin = Padding.Empty
@@ -819,27 +721,22 @@ internal sealed class SettingsDialog : ModernDialogForm
                 Channel.Saturation => ApplicationSettingsStore.NormalizeSaturationPercent(value),
                 _ => ApplicationSettingsStore.NormalizeBrightnessPercent(value)
             };
-            var current = channel switch
+            var channels = channel switch
             {
-                Channel.Hue => _hue,
-                Channel.Saturation => _saturation,
-                _ => _brightness
+                Channel.Hue => Channels with { Hue = next },
+                Channel.Saturation => Channels with { Saturation = next },
+                _ => Channels with { Brightness = next }
             };
-            if (current == next) return;
+            if (channels == Channels) return;
+            SetChannels(channels);
+            ValueChanged?.Invoke(this, EventArgs.Empty);
+        }
 
-            switch (channel)
-            {
-                case Channel.Hue:
-                    _hue = next;
-                    break;
-                case Channel.Saturation:
-                    _saturation = next;
-                    break;
-                default:
-                    _brightness = next;
-                    break;
-            }
-
+        public void SetChannels(ColorChannels channels)
+        {
+            _hue = channels.Hue;
+            _saturation = channels.Saturation;
+            _brightness = channels.Brightness;
             _updating = true;
             try
             {
@@ -856,41 +753,6 @@ internal sealed class SettingsDialog : ModernDialogForm
             }
             _saturationSlider.RefreshGradient();
             _brightnessSlider.RefreshGradient();
-            ValueChanged?.Invoke(this, EventArgs.Empty);
-        }
-    }
-
-    private sealed class HuePreviewSwatch : Control
-    {
-        private Color _swatchColor = Theme.Accent;
-
-        public HuePreviewSwatch()
-        {
-            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
-            Dock = DockStyle.Fill;
-            AccessibleRole = AccessibleRole.Graphic;
-        }
-
-        public Color SwatchColor
-        {
-            get => _swatchColor;
-            set
-            {
-                if (_swatchColor == value) return;
-                _swatchColor = value;
-                Invalidate();
-            }
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            base.OnPaint(e);
-            var bounds = Rectangle.Inflate(ClientRectangle, -1, -1);
-            if (bounds.Width <= 0 || bounds.Height <= 0) return;
-            using var fill = new SolidBrush(_swatchColor);
-            using var border = new Pen(Theme.BorderHover);
-            e.Graphics.FillRectangle(fill, bounds);
-            e.Graphics.DrawRectangle(border, bounds.X, bounds.Y, bounds.Width - 1, bounds.Height - 1);
         }
     }
 }

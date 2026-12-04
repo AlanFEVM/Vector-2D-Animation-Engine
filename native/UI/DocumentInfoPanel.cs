@@ -65,6 +65,8 @@ internal sealed partial class DocumentInfoPanel : UserControl
         _name.Font = Theme.UiFont(15f);
         _name.Cursor = Cursors.Hand;
         _name.Click += (_, _) => BeginNameEdit();
+        _name.TextChanged += (_, _) => _toolTip.SetToolTip(_name, _name.Text);
+        _location.TextChanged += (_, _) => _toolTip.SetToolTip(_location, _location.Text);
         LayerPanel.MinimumSize = new Size(0, LayerPanel.PreferredPanelHeight);
         LayerPanel.ShowDivider = false;
         _hint.AutoEllipsis = false;
@@ -129,11 +131,10 @@ internal sealed partial class DocumentInfoPanel : UserControl
         _updating = true;
         try
         {
-            _name.Text = string.IsNullOrWhiteSpace(info.Name) ? UiLocalization.T("Untitled Project") : info.Name;
-            _location.Text = string.IsNullOrWhiteSpace(info.Location)
-                ? UiLocalization.T("No save location selected") : info.Location;
-            _toolTip.SetToolTip(_name, _name.Text);
-            _toolTip.SetToolTip(_location, _location.Text);
+            UiLocalization.SetDataText(_name, () => string.IsNullOrWhiteSpace(info.Name)
+                ? UiLocalization.T("Untitled Project") : info.Name);
+            UiLocalization.SetDataText(_location, () => string.IsNullOrWhiteSpace(info.Location)
+                ? UiLocalization.T("No save location selected") : info.Location);
             _saveState.Text = UiLocalization.T(string.IsNullOrWhiteSpace(info.Location)
                 ? "Unsaved" : info.IsDirty ? "Unsaved changes" : "Saved");
             _saveState.ForeColor = info.IsDirty || string.IsNullOrWhiteSpace(info.Location) ? Theme.Warning : Theme.PanelSecondaryText;

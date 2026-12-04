@@ -92,6 +92,11 @@ internal static partial class FlashDocumentImporter
             {
                 throw Failure(location, "Native editable placement conversion failed: " + exception.Message);
             }
+            // Converted artwork stays one imported component: every object of this symbol
+            // shares one component id, so the Stage selects and highlights the whole imported
+            // element with a single rectangular box instead of a contour per converted path.
+            // Text and bitmap leaves keep their existing whole-object presentation.
+            var component = ResolveComponentId(target);
             foreach (var index in Enumerable.Range(0, transformed.ObjectCount)
                 .OrderByDescending(index => transformed.ObjectLayer[index])
                 .ThenBy(index => transformed.ObjectOrder[index]).ThenBy(index => transformed.ObjectSubOrder[index]))
@@ -100,9 +105,23 @@ internal static partial class FlashDocumentImporter
                 // Source elements arrive front-to-back. Each native leaf's own
                 // painter order stays intact inside this stack position.
                 target.Scene.ObjectHidden[added] = !state.Visible;
+                if (target.Scene.ShapeKind[added] is ShapeKind.Path or ShapeKind.Freeform)
+                    target.Scene.ObjectImportedComponent[added] = component;
                 target.Scene.ObjectOrder[added] = -_elements;
                 target.Scene.ObjectSubOrder[added] = index;
             }
+        }
+
+        // Every object converted into one imported symbol shares a component id, so the Stage
+        // presents the symbol as one component instead of separate converted paths.
+        private readonly Dictionary<string, int> _componentIds = new(StringComparer.Ordinal);
+
+        private int ResolveComponentId(DrawingObjectDefinition target)
+        {
+            if (_componentIds.TryGetValue(target.Id, out var existing)) return existing;
+            var component = ++_importedComponents;
+            _componentIds[target.Id] = component;
+            return component;
         }
     }
 

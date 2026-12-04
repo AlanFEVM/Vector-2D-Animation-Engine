@@ -5,6 +5,8 @@ namespace VectorAnimationEngine;
 
 internal sealed class ModernToggleSwitch : CheckBox
 {
+    private const int WmNcHitTest = 0x0084;
+    private const int HtTransparent = -1;
     private const int LogicalTrackWidth = 32;
     private const int LogicalTrackHeight = 18;
     private const int LogicalThumbDiameter = 14;
@@ -44,6 +46,8 @@ internal sealed class ModernToggleSwitch : CheckBox
 
     protected override Size DefaultSize => new(88, LogicalControlHeight);
 
+    internal bool TrackOnlyMouse { get; set; }
+
     public override Size GetPreferredSize(Size proposedSize)
     {
         var trackWidth = ScaleLogical(LogicalTrackWidth);
@@ -67,13 +71,11 @@ internal sealed class ModernToggleSwitch : CheckBox
 
         var graphics = e.Graphics;
         graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        var trackWidth = ScaleLogical(LogicalTrackWidth);
-        var trackHeight = ScaleLogical(LogicalTrackHeight);
+        graphics.PixelOffsetMode = PixelOffsetMode.Half;
+        var trackBounds = TrackBounds();
+        var trackWidth = trackBounds.Width;
+        var trackHeight = trackBounds.Height;
         var thumbDiameter = Math.Min(trackHeight - 2, ScaleLogical(LogicalThumbDiameter));
-        var contentHeight = Math.Max(0, ClientSize.Height - Padding.Vertical);
-        var trackLeft = Padding.Left;
-        var trackTop = Padding.Top + Math.Max(0, (contentHeight - trackHeight) / 2);
-        var trackBounds = new RectangleF(trackLeft, trackTop, trackWidth, trackHeight);
 
         var colors = ResolveColors();
         var trackColor = Theme.Mix(colors.TrackOff, colors.TrackOn, _checkedProgress);
@@ -83,10 +85,11 @@ internal sealed class ModernToggleSwitch : CheckBox
         trackColor = Theme.Mix(trackColor, pressedColor, _pressProgress);
 
         using (var trackBrush = new SolidBrush(trackColor))
-        using (var trackBorder = new Pen(colors.Border))
+        using (var trackBorder = new SolidBrush(colors.Border))
         {
-            FillCapsule(graphics, trackBrush, trackBounds);
-            DrawCapsule(graphics, trackBorder, trackBounds);
+            FillCapsule(graphics, trackBorder, trackBounds);
+            var border = ScaleLogical(1);
+            FillCapsule(graphics, trackBrush, RectangleF.Inflate(trackBounds, -border, -border));
         }
 
         var inset = Math.Max(1f, (trackHeight - thumbDiameter) / 2f);
@@ -98,12 +101,8 @@ internal sealed class ModernToggleSwitch : CheckBox
             trackBounds.Top + inset + pressedInset,
             Math.Max(1f, thumbDiameter - pressedInset * 2f),
             Math.Max(1f, thumbDiameter - pressedInset * 2f));
-        using (var shadowBrush = new SolidBrush(colors.ThumbShadow))
         using (var thumbBrush = new SolidBrush(colors.Thumb))
         {
-            var shadowBounds = thumbBounds;
-            shadowBounds.Offset(0, Math.Max(1, ScaleLogical(1)));
-            graphics.FillEllipse(shadowBrush, shadowBounds);
             graphics.FillEllipse(thumbBrush, thumbBounds);
         }
 
@@ -142,6 +141,30 @@ internal sealed class ModernToggleSwitch : CheckBox
                     controlBackground);
             }
         }
+    }
+
+    protected override void WndProc(ref Message message)
+    {
+        if (TrackOnlyMouse && message.Msg == WmNcHitTest)
+        {
+            var coordinates = message.LParam.ToInt64();
+            var screenPoint = new Point(unchecked((short)coordinates), unchecked((short)(coordinates >> 16)));
+            if (!TrackBounds().Contains(PointToClient(screenPoint)))
+            {
+                message.Result = HtTransparent;
+                return;
+            }
+        }
+
+        base.WndProc(ref message);
+    }
+
+    private Rectangle TrackBounds()
+    {
+        var trackHeight = ScaleLogical(LogicalTrackHeight);
+        var contentHeight = Math.Max(0, ClientSize.Height - Padding.Vertical);
+        var top = Padding.Top + Math.Max(0, (contentHeight - trackHeight) / 2);
+        return new Rectangle(Padding.Left, top, ScaleLogical(LogicalTrackWidth), trackHeight);
     }
 
     protected override void OnCheckedChanged(EventArgs e)
@@ -369,7 +392,6 @@ internal sealed class ModernToggleSwitch : CheckBox
                     SystemColors.Highlight,
                     SystemColors.WindowText,
                     SystemColors.Window,
-                    Color.FromArgb(80, SystemColors.WindowText),
                     SystemColors.WindowText)
                 : new ToggleColors(
                     SystemColors.Control,
@@ -380,7 +402,6 @@ internal sealed class ModernToggleSwitch : CheckBox
                     SystemColors.Control,
                     SystemColors.GrayText,
                     SystemColors.ControlLight,
-                    Color.Transparent,
                     SystemColors.GrayText);
         }
 
@@ -394,7 +415,6 @@ internal sealed class ModernToggleSwitch : CheckBox
                 Theme.AccentPressedSurface,
                 Theme.Border,
                 Theme.Text,
-                Color.FromArgb(70, Color.Black),
                 ForeColor)
             : new ToggleColors(
                 Theme.DisabledSurface,
@@ -405,7 +425,6 @@ internal sealed class ModernToggleSwitch : CheckBox
                 Theme.DisabledSurface,
                 Theme.Border,
                 Theme.DisabledText,
-                Color.FromArgb(35, Color.Black),
                 Theme.DisabledText);
     }
 
@@ -429,12 +448,6 @@ internal sealed class ModernToggleSwitch : CheckBox
         graphics.FillPath(brush, path);
     }
 
-    private static void DrawCapsule(Graphics graphics, Pen pen, RectangleF bounds)
-    {
-        using var path = CapsulePath(RectangleF.Inflate(bounds, -0.5f, -0.5f));
-        graphics.DrawPath(pen, path);
-    }
-
     private static GraphicsPath CapsulePath(RectangleF bounds)
     {
         var path = new GraphicsPath();
@@ -455,6 +468,5 @@ internal sealed class ModernToggleSwitch : CheckBox
         Color TrackOnPressed,
         Color Border,
         Color Thumb,
-        Color ThumbShadow,
         Color Text);
 }

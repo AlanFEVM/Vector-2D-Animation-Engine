@@ -565,7 +565,7 @@ internal sealed class SceneCanvasDialog : ModernDialogForm
         _loadedImagePath = null;
         _imageError = UiLocalization.T("Loading background image...");
         var choice = _projectImage.SelectedItem as ImageChoice;
-        _source.Text = _pendingExternalPath ?? choice?.Asset?.Name ?? choice?.ToString() ?? "—";
+        UiLocalization.SetDataText(_source, _pendingExternalPath ?? choice?.Asset?.Name ?? choice?.ToString() ?? "—");
         _toolTip.SetToolTip(_source, _source.Text);
         _originalSize.Text = "—";
         UpdateDraft();

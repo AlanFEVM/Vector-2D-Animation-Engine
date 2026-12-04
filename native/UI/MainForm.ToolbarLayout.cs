@@ -27,7 +27,7 @@ internal sealed partial class MainForm
             .Select(control => body.PointToClient(control.PointToScreen(Point.Empty)).X)
             .DefaultIfEmpty(body.PointToClient(_drawSnappingStrip.PointToScreen(Point.Empty)).X)
             .Min();
-        var right = drawingRowVisible
+        var right = drawingRowVisible && !ReferenceEquals(_drawSnappingStrip.Parent, _stageMetrics)
             ? firstSnappingControlLeft - gap
             : stagePanel.Right - gap;
         var visibleTools = tools.Controls.Cast<Control>().Where(control => control.Visible).ToArray();
@@ -89,6 +89,20 @@ internal sealed partial class MainForm
             tools.ResumeLayout(true);
         }
         tools.BringToFront();
+        LayoutVisibleToolFlyouts();
+    }
+
+    /// <summary>
+    /// Re-evaluates the inline symbol row after the tab row changed its free area. Localized
+    /// captions and window resizes can move that boundary; identical bounds are ignored so the
+    /// header layout cannot ping-pong with the tab layout.
+    /// </summary>
+    private void RefreshInlineDrawingObjectRowIfNeeded()
+    {
+        if (IsDisposed || _updatingWorkspaceHeader) return;
+        var actions = _workspaceTabs.WorkbenchActionsBounds;
+        if (actions == _lastWorkbenchActionsBounds) return;
+        UpdateWorkspaceHeaderHeight();
     }
 
     private bool IsTopToolbarCategoryBoundary(Control control)
@@ -158,7 +172,14 @@ internal sealed partial class MainForm
                 control.Margin = new Padding(0, 0, 0, control == flyout.Controls[^1] ? 0 : Theme.GapXs);
             }
             flyout.ResumeLayout(true);
-            flyout.Location = host.PointToClient(button.PointToScreen(new Point(button.Width - 1, 0)));
+            var paletteBounds = host.RectangleToClient(_toolPalette.RectangleToScreen(_toolPalette.ClientRectangle));
+            var sideAnchor = host.PointToClient(button.PointToScreen(Point.Empty));
+            var left = paletteBounds.Right + 1;
+            if (left + flyout.Width > host.ClientSize.Width && paletteBounds.Left >= flyout.Width + 1)
+                left = paletteBounds.Left - flyout.Width - 1;
+            flyout.Location = new Point(
+                Math.Clamp(left, 0, Math.Max(0, host.ClientSize.Width - flyout.Width)),
+                Math.Clamp(sideAnchor.Y, 0, Math.Max(0, host.ClientSize.Height - flyout.Height)));
             return;
         }
         var items = flyout.Controls.Cast<Control>()
@@ -186,5 +207,23 @@ internal sealed partial class MainForm
         flyout.Location = new Point(
             Math.Clamp(anchor.X, 0, Math.Max(0, host.ClientSize.Width - flyout.Width)),
             Math.Clamp(anchor.Y, 0, Math.Max(0, host.ClientSize.Height - flyout.Height)));
+    }
+
+    private void LayoutVisibleToolFlyouts()
+    {
+        LayoutVisibleToolFlyout(_selectionToolGroup.Flyout, _selectionToolGroup.ParentButton);
+        LayoutVisibleToolFlyout(_lassoToolGroup.Flyout, _lassoToolGroup.ParentButton);
+        LayoutVisibleToolFlyout(_transformToolGroup.Flyout, _transformToolGroup.ParentButton);
+        LayoutVisibleToolFlyout(_paintToolGroup.Flyout, _paintToolGroup.ParentButton);
+        LayoutVisibleToolFlyout(_shapeToolFlyout, _shapeToolButton);
+        LayoutVisibleToolFlyout(_lineToolFlyout, _lineToolButton);
+        LayoutVisibleToolFlyout(_brushToolFlyout, _brushToolButton);
+    }
+
+    private void LayoutVisibleToolFlyout(FlowLayoutPanel? flyout, Control? button)
+    {
+        if (flyout is not { Visible: true } || button is null) return;
+        LayoutToolFlyout(flyout, button);
+        flyout.BringToFront();
     }
 }

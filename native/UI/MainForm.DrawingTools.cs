@@ -270,7 +270,7 @@ internal sealed partial class MainForm : Form
         }
         else
         {
-            _stage.SetDrawingPreview(start, end.Value, ShapeKind.Line, ActiveStrokeColor(), ActiveStrokeUnits());
+            _stage.SetDrawingPreview(start, end.Value, ActiveStrokeColor(), ActiveStrokeUnits());
         }
     }
 
@@ -670,7 +670,7 @@ internal sealed partial class MainForm : Form
             resolution = ApplyPenAngleSnap(start, resolution);
             end = resolution.Point;
             UpdatePenAnchorGuides(resolution);
-            _stage.SetDrawingPreview(start, end, ShapeKind.Line, previewMaterial.Color, previewMaterial.Stroke);
+            _stage.SetDrawingPreview(start, end, previewMaterial.Color, previewMaterial.Stroke);
             return;
         }
 
@@ -680,7 +680,7 @@ internal sealed partial class MainForm : Form
             return;
         }
 
-        _stage.SetDrawingPreview(start, end, ShapeKind.Line, previewMaterial.Color, previewMaterial.Stroke);
+        _stage.SetDrawingPreview(start, end, previewMaterial.Color, previewMaterial.Stroke);
     }
 
     private void FinishPenSegmentPointerDrag()
@@ -2613,11 +2613,53 @@ internal sealed partial class MainForm : Form
         return float.IsFinite(width) && float.IsFinite(height);
     }
 
+    private VectorScene? _shapeDrawingPreviewScene;
+
+    private int AddDrawnShape(VectorScene scene, PointF start, PointF end, ShapeKind shape)
+    {
+        end = VectorUnits.Quantize(SnapDrawingPoint(end));
+        (start, end) = ResolveShapeDragBounds(
+            start,
+            end,
+            _drawSettings.KeepAspectRatio || IsShiftPressed(),
+            IsControlPressed());
+        var center = new PointF((start.X + end.X) * 0.5f, (start.Y + end.Y) * 0.5f);
+        var width = Math.Max(VectorUnits.FromPixels(4), Math.Abs(end.X - start.X));
+        var height = Math.Max(VectorUnits.FromPixels(4), Math.Abs(end.Y - start.Y));
+        var toolPaint = _drawingToolPaint;
+        var index = scene.AddObject(
+            scene.ActiveLayer,
+            center,
+            new SizeF(width, height),
+            0,
+            ActiveStrokeUnits(),
+            toolPaint?.Fill ?? ActiveColor(),
+            toolPaint?.Stroke ?? ActiveStrokeColor(),
+            24,
+            shape,
+            ShapeVertexCountFor(shape));
+        var (fillKind, fillStops) = toolPaint is null
+            ? _materialEditor.GetGradientPaintForTarget(strokeTarget: false)
+            : (toolPaint.FillKind, toolPaint.FillStops);
+        if (index >= 0 && fillKind != GradientKind.Solid)
+        {
+            scene.SetGradientPaint(index, fillKind, fillStops);
+        }
+        return index;
+    }
+
+    private void ApplyDrawingToolGradient(VectorScene scene, int index)
+    {
+        if (index >= 0 && _materialEditor.GradientEnabled)
+        {
+            scene.SetGradientPaint(index, _materialEditor.GradientKind, _materialEditor.GradientStops);
+        }
+    }
+
     private void AddDrawnObject(PointF start, PointF end, ToolMode tool)
     {
         if (DrawingToolsBlocked()) return;
         var commit = BeginDrawingToolCommit();
-        var shape = ToolShapeKind(tool) ?? _drawSettings.ShapeKind;
         int newObject;
         if (tool == ToolMode.Line)
         {
@@ -2631,35 +2673,13 @@ internal sealed partial class MainForm : Form
                 ActiveStrokeColor(),
                 6);
             _scene.QuadraticLineEditing[newObject] = true;
+            ApplyDrawingToolGradient(_scene, newObject);
         }
         else
         {
-            end = VectorUnits.Quantize(SnapDrawingPoint(end));
-            (start, end) = ResolveShapeDragBounds(
-                start,
-                end,
-                _drawSettings.KeepAspectRatio || IsShiftPressed(),
-                IsControlPressed());
-            var center = new PointF((start.X + end.X) * 0.5f, (start.Y + end.Y) * 0.5f);
-            var width = Math.Max(VectorUnits.FromPixels(4), Math.Abs(end.X - start.X));
-            var height = Math.Max(VectorUnits.FromPixels(4), Math.Abs(end.Y - start.Y));
-            newObject = _scene.AddObject(
-                _scene.ActiveLayer,
-                center,
-                new SizeF(width, height),
-                0,
-                ActiveStrokeUnits(),
-                ActiveColor(),
-                ActiveStrokeColor(),
-                24,
-                shape,
-                ShapeVertexCountFor(shape));
+            newObject = AddDrawnShape(_scene, start, end, ToolShapeKind(tool) ?? _drawSettings.ShapeKind);
         }
 
-        if (newObject >= 0 && _materialEditor.GradientEnabled)
-        {
-            _scene.SetGradientPaint(newObject, _materialEditor.GradientKind, _materialEditor.GradientStops);
-        }
         if (CompleteObjectDrawingCommit(commit, newObject >= 0 ? [newObject] : [])) return;
         if (newObject < 0)
         {

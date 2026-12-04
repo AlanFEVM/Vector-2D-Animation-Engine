@@ -759,7 +759,7 @@ internal sealed partial class ShotDirectorPanel : UserControl
             _kindEditor.SelectedIndex = kind == SceneShotCameraKind.TwoD ? 1 : 0;
             var projection = shot?.Framing.Projection ?? CameraProjection.Perspective;
             _projectionEditor.SelectedIndex = projection == CameraProjection.Orthographic ? 1 : 0;
-            _inspectorTitle.Text = shot?.Name ?? UiLocalization.T("Camera");
+            UiLocalization.SetDataText(_inspectorTitle, () => shot?.Name ?? UiLocalization.T("Camera"));
         }
         finally
         {

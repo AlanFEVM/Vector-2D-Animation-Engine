@@ -4,13 +4,105 @@ internal sealed partial class MainForm
 {
     private SceneBlockChunkTimeline? _minecraftChunkEditor;
     private string? _minecraftOuterTrackId;
+    private bool _minecraftDepthEventsWired;
+    // Set once the chunk session changed blocks, hidden depths or locks, so leaving the chunk can
+    // ask for confirmation before the edits show up in the main scene.
+    private bool _minecraftChunkChanged;
+
+    /// <summary>
+    /// Chunk depth rows own one Z slice of one chunk, so their eye and lock act on the grid
+    /// instead of the shared 16-deep scene layer the outer timeline shows.
+    /// </summary>
+    private void WireMinecraftDepthEvents()
+    {
+        if (_minecraftDepthEventsWired) return;
+        _minecraftDepthEventsWired = true;
+        _timeline.ChunkDepthVisibilityRequested += ToggleMinecraftDepthVisibility;
+        _timeline.ChunkDepthLockRequested += ToggleMinecraftDepthLock;
+    }
+
+    private void ToggleMinecraftDepthVisibility(int depth, bool visible)
+    {
+        if (_minecraftChunkEditor is not { } editor || ActiveScene() is not { BlockGrid: { } grid } scene
+            || !ReferenceEquals(editor.Scene, scene) || !ReferenceEquals(editor.Grid, grid)) return;
+        var hidden = !visible;
+        if (grid.IsDepthHidden(editor.Chunk, depth) == hidden) return;
+        try
+        {
+            if (!MinecraftBlockEditing.SetDepthHidden(_project, scene, grid, editor.Chunk, depth, hidden)) return;
+        }
+        catch (InvalidOperationException error)
+        {
+            ReportMinecraftDepthEdit(error.Message);
+            return;
+        }
+        PushPanelHistory(new(_project, () => Restore(hidden), () => Restore(!hidden)));
+        RefreshMinecraftDepthState(scene);
+        ReportMinecraftDepthEdit(string.Format(
+            UiLocalization.T(hidden ? "Hidden depth {0} in this chunk." : "Showing depth {0} in this chunk."), depth));
+
+        void Restore(bool value)
+        {
+            MinecraftBlockEditing.SetDepthHidden(_project, scene, grid, editor.Chunk, depth, value);
+            RefreshMinecraftDepthState(scene);
+        }
+    }
+
+    private void ToggleMinecraftDepthLock(int depth)
+    {
+        if (_minecraftChunkEditor is not { } editor || ActiveScene() is not { BlockGrid: { } grid } scene
+            || !ReferenceEquals(editor.Scene, scene) || !ReferenceEquals(editor.Grid, grid)) return;
+        var locked = !grid.IsDepthLocked(editor.Chunk, depth);
+        if (!MinecraftBlockEditing.SetDepthLocked(grid, editor.Chunk, depth, locked)) return;
+        PushPanelHistory(new(_project, () => Set(!locked), () => Set(locked)));
+        RefreshMinecraftDepthState(scene);
+        ReportMinecraftDepthEdit(string.Format(
+            UiLocalization.T(locked ? "Locked depth {0} in this chunk." : "Unlocked depth {0} in this chunk."), depth));
+
+        void Set(bool value)
+        {
+            MinecraftBlockEditing.SetDepthLocked(grid, editor.Chunk, depth, value);
+            RefreshMinecraftDepthState(scene);
+        }
+    }
+
+    private void RefreshMinecraftDepthState(SceneDefinition scene)
+    {
+        _minecraftChunkChanged = true;
+        MarkProjectDirty();
+        if (ReferenceEquals(ActiveScene(), scene) && IsSceneCompositionContext()) RebuildSceneComposition();
+        RefreshNativeExtensionInspector();
+        RefreshStageLayerContentHighlight();
+        _timeline.Invalidate();
+        _stage.Invalidate();
+    }
+
+    /// <summary>
+    /// Leaving the chunk makes the edits visible in the main scene, so ask once before returning.
+    /// </summary>
+    private bool ConfirmMinecraftChunkExit()
+    {
+        if (!_minecraftChunkChanged) return true;
+        return ModernMessageDialog.Show(
+            this,
+            UiLocalization.T("You changed blocks or depth layers in this chunk. Apply them and return to the main scene?"),
+            UiLocalization.T("MC Chunk"),
+            MessageBoxButtons.YesNo,
+            MessageBoxIcon.Question,
+            MessageBoxDefaultButton.Button1) == DialogResult.Yes;
+    }
+
+    private void ReportMinecraftDepthEdit(string message)
+    {
+        if (_extensionInspectorPage is MinecraftSceneExtensionPanel panel) panel.ReportBlockEdit(message);
+    }
 
     partial void HandleNativeExtensionStageDoubleClick(MouseEventArgs e, ref bool handled)
     {
         if (e.Button != MouseButtons.Left || _minecraftChunkEditor is not null
             || _tool is not (ToolMode.Select or ToolMode.ObjectSelect)
-            || !TryHitMinecraftChunk(e.Location, out var scene, out var chunk)) return;
-        OpenNativeExtensionChunk(scene, chunk);
+            || !TryHitMinecraftChunk(e.Location, out var scene, out var chunk, out var depth)) return;
+        OpenMinecraftChunk(scene, chunk, depth);
         handled = true;
     }
 
@@ -18,7 +110,7 @@ internal sealed partial class MainForm
     {
         if (e.Button != MouseButtons.Left || _tool is not (ToolMode.Select or ToolMode.ObjectSelect or ToolMode.Transform or ToolMode.Distort)
             || IsSceneMaskEditing() || _playing) return false;
-        if (!TryHitMinecraftChunk(e.Location, out var scene, out var chunk))
+        if (!TryHitMinecraftChunk(e.Location, out var scene, out var chunk, out _))
         {
             _stage.SetBlockChunkOutline(null);
             return false;
@@ -29,10 +121,11 @@ internal sealed partial class MainForm
         return true;
     }
 
-    private bool TryHitMinecraftChunk(Point location, out SceneDefinition scene, out SceneBlockChunk chunk)
+    private bool TryHitMinecraftChunk(Point location, out SceneDefinition scene, out SceneBlockChunk chunk, out int? editDepth)
     {
         scene = null!;
         chunk = default;
+        editDepth = null;
         if (!IsScene2DFrontView() || IsShotDirectorContext() || IsSceneMaskEditing()
             || ActiveScene() is not { BlockGrid: { } grid } active
             || !TryGetMinecraftCell(location, grid, out var x, out var y, out var world)) return false;
@@ -48,12 +141,11 @@ internal sealed partial class MainForm
             var hit = _scene.HitTestElement(world, _frame, 0);
             if (hit.IsValid) objectIndex = hit.Key.ObjectIndex;
         }
-        var hitDepth = 0;
         if ((uint)objectIndex < _scene.ObjectCount)
         {
             if (!_scene.TryGetBitmapObjectData(objectIndex, out var bitmap) || bitmap.BlockGridKey is not { } key)
                 return false;
-            hitDepth = grid.Decode(key < 0 ? ~key : key).Depth;
+            editDepth = grid.Decode(key < 0 ? ~key : key).Depth;
         }
         if (objectIndex < 0 && !grid.Layers.Values.Any(id =>
         {
@@ -62,20 +154,35 @@ internal sealed partial class MainForm
                 && !active.DrawingScene.IsLayerEffectivelyLocked(layer);
         })) return false;
 
+        var slab = grid.SectionDepth > 0 ? SceneBlockChunk.Bucket(editDepth ?? 0) : 0;
         if (grid.SectionDepth > 0
             && active.Timeline.FindTrack(_timeline.ActiveTrackId ?? "")?.TargetId is { } layerId)
         {
-            for (var depth = 0; depth < grid.SectionDepth; depth += SceneBlockChunk.CellCount)
+            // The outer layer names a 16-deep slab, so the first depth that maps to it is the
+            // slab's front depth.
+            for (var depth = 0; depth < grid.SectionDepth; depth++)
             {
                 if (grid.Layers[depth] != layerId) continue;
                 var layer = Array.IndexOf(active.DrawingScene.LayerIds, layerId);
                 if (layer >= 0 && active.DrawingScene.IsLayerEffectivelyVisible(layer)
-                    && !active.DrawingScene.IsLayerEffectivelyLocked(layer)) hitDepth = depth;
+                    && !active.DrawingScene.IsLayerEffectivelyLocked(layer)) slab = SceneBlockChunk.Bucket(depth);
                 break;
             }
         }
         scene = active;
-        chunk = SceneBlockChunk.FromCell(x, y, grid.SectionDepth > 0 ? hitDepth : 0);
+        chunk = new(SceneBlockChunk.Bucket(x), SceneBlockChunk.Bucket(y), slab);
+        if (grid.SectionDepth > 0 && (editDepth is not { } hitDepth || SceneBlockChunk.Bucket(hitDepth) != slab))
+        {
+            editDepth = null;
+            foreach (var (cell, material) in grid.Column(x, y, visibleOnly: true, chunkDepth: slab))
+            {
+                var layer = Array.IndexOf(active.DrawingScene.LayerIds, grid.Layers[cell.Depth]);
+                if (layer < 0 || !active.DrawingScene.IsLayerEffectivelyVisible(layer)
+                    || _project.FindImageAsset(grid.Palette[material].AssetId) is null) continue;
+                editDepth = cell.Depth;
+                break;
+            }
+        }
         return true;
     }
 
@@ -83,10 +190,12 @@ internal sealed partial class MainForm
     {
         x = y = -1;
         world = default;
-        if (_stage.UsesReferenceProjection)
+        if (_stage.RendersReferenceProjection)
         {
-            if (!_stage.TryGetReferenceRay(location, out var ray) || Math.Abs(ray.Direction.Z) < 0.999f) return false;
-            var point = ray.Origin - ray.Direction * (ray.Origin.Z / ray.Direction.Z);
+            if (!_stage.TryGetReferenceRay(location, out var ray) || Math.Abs(ray.Direction.Z) < 0.000001f) return false;
+            var distance = -ray.Origin.Z / ray.Direction.Z;
+            if (distance <= 0) return false;
+            var point = ray.Origin + ray.Direction * distance;
             world = new(point.X, point.Y);
         }
         else world = _stage.ScreenToWorld(location);
@@ -95,7 +204,9 @@ internal sealed partial class MainForm
         return grid.Contains(x, y);
     }
 
-    partial void OpenNativeExtensionChunk(SceneDefinition scene, SceneBlockChunk chunk)
+    partial void OpenNativeExtensionChunk(SceneDefinition scene, SceneBlockChunk chunk) => OpenMinecraftChunk(scene, chunk);
+
+    private void OpenMinecraftChunk(SceneDefinition scene, SceneBlockChunk chunk, int? depth = null)
     {
         if (scene.BlockGrid is not { } grid || !chunk.ExistsIn(grid) || !_scenes.Contains(scene)
             || !CommitTextEdit()) return;
@@ -111,16 +222,32 @@ internal sealed partial class MainForm
         }
         if (!ReferenceEquals(ActiveScene(), scene) || !IsScene2DFrontView() || IsSceneMaskEditing()) return;
 
+        if (MinecraftBlockEditing.RefreshLighting(scene) > 0)
+        {
+            MarkProjectDirty();
+            RebuildSceneComposition();
+        }
         var editor = new SceneBlockChunkTimeline(scene, grid, chunk);
         if (editor.TimelineTargetIds.Count == 0) return;
         _minecraftOuterTrackId = _timeline.ActiveTrackId;
         _minecraftChunkEditor = editor;
+        _minecraftChunkChanged = false;
+        WireMinecraftDepthEvents();
         ClearSelection();
         ActivateTool(ToolMode.Select);
         _timeline.BindContext(editor);
-        var firstDepth = chunk.Z * SceneBlockChunk.CellCount;
-        if (editor.Timeline.FindTrackByTargetId(SceneBlockChunkTimeline.TargetId(firstDepth)) is { } first)
-            _timeline.ActiveTrackIndex = TrackIndex(editor.Timeline, first.Id);
+        if (depth is { } targetDepth && editor.TryGetDepth(SceneBlockChunkTimeline.TargetId(targetDepth), out _)
+            && !editor.IsDepthHidden(targetDepth))
+            _timeline.SelectSingleLayerTarget(SceneBlockChunkTimeline.TargetId(targetDepth), notifyActiveLayerChanged: false);
+        else
+        {
+            foreach (var target in editor.TimelineTargetIds)
+            {
+                if (!editor.TryGetDepth(target, out var candidate) || editor.IsDepthHidden(candidate)) continue;
+                _timeline.SelectSingleLayerTarget(target, notifyActiveLayerChanged: false);
+                break;
+            }
+        }
         SyncTimelineFrameRange();
         _timeline.CurrentFrame = _frame;
         _stage.SetBlockChunkOutline(chunk.Bounds(grid), editing: true);
@@ -128,6 +255,7 @@ internal sealed partial class MainForm
         UpdateSymbolEditingBreadcrumb();
         _drawingObjectTabs.ScrollControlIntoView(_symbolEditingReturnButton!);
         LayoutToolPalette();
+        RefreshToolButtons();
         OpenMinecraftSceneExtension();
         RefreshNativeExtensionInspector();
         RefreshStageLayerContentHighlight();
@@ -136,6 +264,15 @@ internal sealed partial class MainForm
 
     partial void CloseNativeExtensionChunk(bool restoreTimeline, ref bool handled)
     {
+        // A stroke that is still under the pointer belongs to this chunk, so finish it first.
+        CommitMinecraftBlockBrush();
+        // Returning to the main scene publishes the chunk edits, so confirm that step first.
+        if (restoreTimeline && _minecraftChunkEditor is not null && !ConfirmMinecraftChunkExit())
+        {
+            handled = true;
+            return;
+        }
+        _minecraftChunkChanged = false;
         _stage.SetBlockChunkFocus(null);
         _stage.SetBlockChunkOutline(null);
         if (_minecraftChunkEditor is not { } editor) return;
@@ -144,6 +281,9 @@ internal sealed partial class MainForm
         _minecraftOuterTrackId = null;
         UpdateSymbolEditingBreadcrumb();
         LayoutToolPalette();
+        // The block brush only exists inside a chunk, so the tool list must refresh on the way out.
+        EnsureToolValidForSceneContext();
+        RefreshToolButtons();
         handled = true;
         if (_extensionInspectorPage is MinecraftSceneExtensionPanel panel) panel.EndChunkEditing();
         if (!restoreTimeline || !ReferenceEquals(ActiveScene(), editor.Scene)

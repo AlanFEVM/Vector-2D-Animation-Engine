@@ -2551,6 +2551,14 @@ internal static partial class Benchmark
             throw new InvalidOperationException("Geometry-driven marquee selection missed a fully enclosed thin stroke segment.");
         }
 
+        strokeScene.SetLayerLocked(0, true);
+        var strokeBounds = new RectangleF(-5, -10, 210, 20);
+        if (strokeScene.QuerySelectableDrawingElementsInsideBounds(strokeBounds, 0).Length != 0
+            || strokeScene.QueryDrawingElementsInsideBounds(strokeBounds, 0).Length != strokeHits.Length)
+        {
+            throw new InvalidOperationException("Selectable marquee queries must skip locked geometry without changing general topology queries.");
+        }
+
         var curvedScene = new VectorScene();
         curvedScene.CreateEmpty();
         var curvedStroke = curvedScene.AddCurveSegment(
@@ -2577,10 +2585,16 @@ internal static partial class Benchmark
         scene.CreateEmpty();
         var source = AddTopologyLine(scene, 0, new PointF(-200, 0), new PointF(200, 0));
         var sourceOrder = scene.ObjectOrder[source];
-        var bounds = new RectangleF(-50, -20, 100, 40);
-        var materialized = scene.MaterializeMarqueeLineParts(bounds, 0);
+        var whole = scene.MaterializeMarqueeSelectionParts(new RectangleF(-220, -20, 440, 40), 0);
+        if (!whole.Success || whole.Changed || whole.BeforeChange is not null)
+        {
+            throw new InvalidOperationException("A marquee that leaves the line intact should not capture an undo snapshot.");
+        }
 
-        if (!materialized.Changed
+        var bounds = new RectangleF(-50, -20, 100, 40);
+        var materialized = scene.MaterializeMarqueeSelectionParts(bounds, 0);
+
+        if (!materialized.Success || !materialized.Changed || materialized.BeforeChange is null
             || materialized.SelectedObjects.Length != 1
             || !LineMatches(scene, materialized.SelectedObjects[0], new PointF(-50, 0), new PointF(50, 0)))
         {
@@ -2620,6 +2634,9 @@ internal static partial class Benchmark
         {
             throw new InvalidOperationException("Marquee line materialization did not preserve drawing order or keyframe ownership.");
         }
+
+        scene.RestoreSnapshot(materialized.BeforeChange);
+        AssertLineSet(scene, [(new PointF(-200, 0), new PointF(200, 0))], "restore marquee line materialization");
     }
 
     private static void RunMarqueeFillMaterializationRegression()

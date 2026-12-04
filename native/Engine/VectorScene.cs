@@ -19,7 +19,10 @@ internal sealed record MarqueeMaterializationResult(
     bool Success,
     bool Changed,
     int[] SelectedObjects,
-    int[] OldToNewObjectIndex);
+    int[] OldToNewObjectIndex)
+{
+    public VectorSceneSnapshot? BeforeChange { get; init; }
+}
 
 internal sealed partial class VectorScene : ITimelineContext
 {
@@ -168,6 +171,13 @@ internal sealed partial class VectorScene : ITimelineContext
     public int[] StrokeArgb { get; private set; } = [];
     public bool[] ObjectHidden { get; private set; } = [];
     public bool[] ObjectLocked { get; private set; } = [];
+    /// <summary>
+    /// Identifies the imported component an object's converted artwork came from: 0 means the
+    /// object was not produced by vector import, and every object of one imported element
+    /// shares the same nonzero id. The Stage treats such objects as one component, so selecting
+    /// any part selects the whole component and draws a single rectangular box.
+    /// </summary>
+    public int[] ObjectImportedComponent { get; private set; } = [];
     public bool[] FillAutoMergeProtected { get; private set; } = [];
     public bool[] FillBoundaryLinkDetached { get; private set; } = [];
     public bool[] QuadraticLineEditing { get; private set; } = [];

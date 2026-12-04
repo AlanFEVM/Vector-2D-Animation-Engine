@@ -21,6 +21,13 @@ internal sealed partial class MainForm
         _objectAppearancePanel.InteractionCanceled += (_, _) => CancelMaterialContinuousEdit();
         _objectAppearancePanel.MoreRequested += (_, _) =>
             RevealInspectorCategory(InspectorCategory.Color, "explicit object appearance navigation");
+        _materialEditor.PaintPreviewChanged += (_, _) => UpdateShapeToolPaintPreview();
+        _toolContextPanel.ShapeColorRequested += (strokeTarget, anchor) =>
+        {
+            if (_inspectorCategory != InspectorCategory.Tools || !IsShapeTool(_tool) || !CanActivateTool(_tool)
+                || _drawingToolPaint is not null) return;
+            _materialEditor.OpenSelectionPalette(anchor, strokeTarget, allowGradients: !strokeTarget);
+        };
         _toolContextPanel.OptionChanged += (kind, value) =>
         {
             if (!CanActivateTool(_tool)) return;
@@ -38,9 +45,12 @@ internal sealed partial class MainForm
             }
             _drawSettings.NotifyChanged();
         };
-        _toolContextPanel.RelatedPageRequested += (_, _) => RevealInspectorCategory(
-            ToolContextPanel.UsesObjectPage(_tool) ? InspectorCategory.None : InspectorCategory.Color,
-            "explicit tool panel navigation");
+        _toolContextPanel.RelatedPageRequested += (_, _) =>
+        {
+            if (IsShapeTool(_tool)) _inspectorToolContextActive = true;
+            RevealInspectorCategory(ToolContextPanel.UsesObjectPage(_tool) ? InspectorCategory.None : InspectorCategory.Color,
+                "explicit tool panel navigation");
+        };
         _toolContextPanel.ZoomRequested += ZoomActiveView;
         _toolContextPanel.SelectionArrowRequested += ActivateTool;
         _objectGeometryPanel.AppearanceRequested += (_, _) =>

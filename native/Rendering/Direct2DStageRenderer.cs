@@ -1,4 +1,4 @@
-﻿﻿using System.Buffers;
+using System.Buffers;
 using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.InteropServices;
@@ -66,6 +66,9 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
     private (int Start, int Count)? _underlayDrawingRange;
     private ID2D1Factory1? _factory;
     private ID2D1RenderTarget? _target;
+    // A trail overlay that already failed once stands down: repeating the failure would abort every
+    // stage frame and freeze the stage.
+    private bool _blockBrushPreviewFailed;
     private StageGpuDevice? _gpuDevice;
     internal string? GpuAdapterName => _gpuDevice?.AdapterName;
     internal bool ExplicitGpuDeviceActive => _gpuDevice is not null;
@@ -815,6 +818,8 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
                     {
                         stage.RecordEditableScenePass();
                         stats = DrawBlockTiles(stage, blockTiles, blockOrigin, blockScale);
+                        if (blockTiles.ReferenceOverlayLayers.Length > 0)
+                            stats = RenderStats.Combine(stats, DrawReference3DCurrentScene(stage, blockTiles.ReferenceOverlayLayers));
                     }
                     else stats = DrawReference3DScene(stage);
                     LastReference3DSceneMilliseconds +=
@@ -863,6 +868,8 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
                     }
                     DrawBlockChunkEditingMask(stage);
                     DrawBlockLayerHighlight(stage);
+                    DrawBlockBrushPreview(stage);
+                    DrawBlockBrushCursor(stage);
                     DrawReference3DSelection(stage);
                     DrawTransformOverlay(stage);
                     DrawDistortOverlay(stage);
@@ -969,6 +976,8 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
                 editableStats = blockTiles is not null
                     ? DrawBlockTiles(stage, blockTiles, blockOrigin, blockScale)
                     : DrawScene(stage, editableLimit, forceObjectRenderer: forceEditableObjectRenderer);
+                if (blockTiles is { OverlayLayerEnd: > 0 })
+                    editableStats = RenderStats.Combine(editableStats, DrawBlockTileOverlay(stage, blockTiles.OverlayLayerEnd));
                 if (layeredUnderlay) underlayStats = underlayStats with { DrawnObjects = _underlayDrawnObjects };
                 stats = RenderStats.Combine(RenderStats.Combine(onionSkinStats, underlayStats), editableStats);
                 if (blockTiles is not null || stage.PlaybackActive)
@@ -1024,6 +1033,8 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
             {
                 DrawBlockChunkEditingMask(stage);
                 DrawBlockLayerHighlight(stage);
+                DrawBlockBrushPreview(stage);
+                DrawBlockBrushCursor(stage);
                 if (!stage.MarqueeLodPreviewActive) DrawActiveMaskOutline(stage);
                 DrawLayerContentHighlight(stage);
                 var selectionStarted = Stopwatch.GetTimestamp();
@@ -3743,91 +3754,44 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
         var dy = end.Y - start.Y;
         if (Math.Abs(dx) + Math.Abs(dy) < 0.001f) return;
 
-        var fill = BrushFor(GdiColor.FromArgb(72, stage.DrawingPreviewColor).ToArgb());
         var stroke = BrushFor(GdiColor.FromArgb(230, stage.DrawingPreviewColor).ToArgb());
-        if (stage.DrawingPreviewShape == ShapeKind.Line)
+        var a = WorldToVector(stage, start);
+        var b = WorldToVector(stage, end);
+        if (stage.DrawingPreviewHasCurve)
         {
-            var a = WorldToVector(stage, start);
-            var b = WorldToVector(stage, end);
-            if (stage.DrawingPreviewHasCurve)
+            var segments = stage.DrawingPreviewCurveSegments.Count > 0
+                ? stage.DrawingPreviewCurveSegments
+                : [new CubicDrawingPreviewSegment(start, stage.DrawingPreviewControl, stage.DrawingPreviewControl2, end)];
+            foreach (var segment in segments)
             {
-                var segments = stage.DrawingPreviewCurveSegments.Count > 0
-                    ? stage.DrawingPreviewCurveSegments
-                    : [new CubicDrawingPreviewSegment(start, stage.DrawingPreviewControl, stage.DrawingPreviewControl2, end)];
-                foreach (var segment in segments)
-                {
-                    var segmentStart = WorldToVector(stage, segment.Start);
-                    var segmentControl1 = WorldToVector(stage, segment.Control1);
-                    var segmentControl2 = WorldToVector(stage, segment.Control2);
-                    var segmentEnd = WorldToVector(stage, segment.End);
-                    using var path = BuildBezierPath(segmentStart, segmentControl1, segmentControl2, segmentEnd);
-                    _target!.DrawGeometry(path, stroke, Math.Max(0.1f, stage.WorldLengthToScreen(stage.DrawingPreviewStroke)));
-                }
-                var control1 = WorldToVector(stage, stage.DrawingPreviewControl);
-                var control2 = WorldToVector(stage, stage.DrawingPreviewControl2);
-                if (segments.Count == 1)
-                {
-                    var guide = BrushFor(GdiColor.FromArgb(170, 255, 255, 255).ToArgb());
-                    _target!.DrawLine(a, control1, guide, 1);
-                    _target.DrawLine(b, control2, guide, 1);
-                }
-                DrawHandle(a, BrushFor(GdiColor.FromArgb(255, 255, 240, 168).ToArgb()), 7);
-                DrawHandle(b, BrushFor(GdiColor.FromArgb(255, 255, 240, 168).ToArgb()), 7);
-                if (segments.Count == 1)
-                {
-                    DrawHandle(control1, BrushFor(GdiColor.FromArgb(255, 112, 204, 255).ToArgb()), 9);
-                    DrawHandle(control2, BrushFor(GdiColor.FromArgb(255, 112, 204, 255).ToArgb()), 9);
-                }
-                return;
+                var segmentStart = WorldToVector(stage, segment.Start);
+                var segmentControl1 = WorldToVector(stage, segment.Control1);
+                var segmentControl2 = WorldToVector(stage, segment.Control2);
+                var segmentEnd = WorldToVector(stage, segment.End);
+                using var path = BuildBezierPath(segmentStart, segmentControl1, segmentControl2, segmentEnd);
+                _target!.DrawGeometry(path, stroke, Math.Max(0.1f, stage.WorldLengthToScreen(stage.DrawingPreviewStroke)));
             }
-
-            _target!.DrawLine(a, b, stroke, Math.Max(0.1f, stage.WorldLengthToScreen(stage.DrawingPreviewStroke)));
+            var control1 = WorldToVector(stage, stage.DrawingPreviewControl);
+            var control2 = WorldToVector(stage, stage.DrawingPreviewControl2);
+            if (segments.Count == 1)
+            {
+                var guide = BrushFor(GdiColor.FromArgb(170, 255, 255, 255).ToArgb());
+                _target!.DrawLine(a, control1, guide, 1);
+                _target.DrawLine(b, control2, guide, 1);
+            }
             DrawHandle(a, BrushFor(GdiColor.FromArgb(255, 255, 240, 168).ToArgb()), 7);
             DrawHandle(b, BrushFor(GdiColor.FromArgb(255, 255, 240, 168).ToArgb()), 7);
+            if (segments.Count == 1)
+            {
+                DrawHandle(control1, BrushFor(GdiColor.FromArgb(255, 112, 204, 255).ToArgb()), 9);
+                DrawHandle(control2, BrushFor(GdiColor.FromArgb(255, 112, 204, 255).ToArgb()), 9);
+            }
             return;
         }
 
-        var center = stage.WorldToScreen((start.X + end.X) * 0.5f, (start.Y + end.Y) * 0.5f);
-        var w = Math.Max(2, stage.WorldLengthToScreen(Math.Abs(dx)));
-        var h = Math.Max(2, stage.WorldLengthToScreen(Math.Abs(dy)));
-        var screenStroke = Math.Max(0.1f, stage.WorldLengthToScreen(stage.DrawingPreviewStroke));
-        var previewTransform = _target!.Transform;
-        _target.Transform = Matrix3x2.CreateRotation(stage.PlanarCanvasRotation, new Vector2(center.X, center.Y)) * previewTransform;
-        try
-        {
-        DrawLocalShape(
-            stage.DrawingPreviewShape,
-            stage.DrawingPreviewShapeVertexCount,
-            fill,
-            stroke,
-            0,
-            0,
-            center.X,
-            center.Y,
-            w,
-            h,
-            SceneRenderPass.Fill);
-        DrawLocalShape(
-            stage.DrawingPreviewShape,
-            stage.DrawingPreviewShapeVertexCount,
-            fill,
-            stroke,
-            Math.Max(float.Epsilon, stage.DrawingPreviewStroke),
-            screenStroke,
-            center.X,
-            center.Y,
-            w,
-            h,
-            SceneRenderPass.Stroke);
-        var rect = new Vortice.RawRectF(
-            center.X - w * 0.5f,
-            center.Y - h * 0.5f,
-            center.X + w * 0.5f,
-            center.Y + h * 0.5f);
-        var bounds = BrushFor(GdiColor.FromArgb(180, 255, 255, 255).ToArgb());
-        _target!.DrawRectangle(rect, bounds, 1, PreviewBoundsStrokeStyle());
-        }
-        finally { _target!.Transform = previewTransform; }
+        _target!.DrawLine(a, b, stroke, Math.Max(0.1f, stage.WorldLengthToScreen(stage.DrawingPreviewStroke)));
+        DrawHandle(a, BrushFor(GdiColor.FromArgb(255, 255, 240, 168).ToArgb()), 7);
+        DrawHandle(b, BrushFor(GdiColor.FromArgb(255, 255, 240, 168).ToArgb()), 7);
     }
 
     private void DrawPenDirectionHandles(StageControl stage)

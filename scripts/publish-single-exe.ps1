@@ -1,11 +1,12 @@
-[CmdletBinding()]
+﻿﻿[CmdletBinding()]
 param(
     [string]$Version,
     [string]$OutputDirectory,
     [string]$ResultPath,
     [string]$CancellationPath,
     [string]$ExpectedManifestSha256,
-    [string]$ExpectedPropsSha256
+    [string]$ExpectedPropsSha256,
+    [ValidateSet('Engine', 'MinecraftScene')][string]$Package = 'Engine'
 )
 
 $ErrorActionPreference = "Stop"
@@ -113,7 +114,8 @@ function Assert-FileVersion {
 function New-DeterministicZip {
     param(
         [Parameter(Mandatory = $true)][string]$SourceDirectory,
-        [Parameter(Mandatory = $true)][string]$ArchivePath
+        [Parameter(Mandatory = $true)][string]$ArchivePath,
+        [switch]$MinecraftScene
     )
 
     Add-Type -AssemblyName System.IO.Compression
@@ -126,6 +128,8 @@ function New-DeterministicZip {
             $fixedTimestamp = [DateTimeOffset]::new(2000, 1, 1, 0, 0, 0, [TimeSpan]::Zero)
             foreach ($file in @(Get-ChildItem -LiteralPath $sourceRoot -File -Recurse | Sort-Object FullName)) {
                 $entryName = $file.FullName.Substring($sourceRoot.Length + 1).Replace([char]92, [char]47)
+                if ($MinecraftScene -and $entryName -ne 'minecraft-scene.v2dextension' `
+                        -and ($entryName -notlike 'Textures/*' -or $file.Extension -notin @('.png', '.mcmeta'))) { continue }
                 $entry = $archive.CreateEntry($entryName, [IO.Compression.CompressionLevel]::Optimal)
                 $entry.LastWriteTime = $fixedTimestamp
                 $entryStream = $entry.Open()
@@ -166,7 +170,7 @@ if (-not $versionPropertiesMatch) {
 if (-not (Test-Path -LiteralPath $releaseNotesPath -PathType Leaf)) {
     throw "Release notes manifest is missing: $releaseNotesPath"
 }
-$releaseNotes = Get-Content -LiteralPath $releaseNotesPath -Raw | ConvertFrom-Json
+$releaseNotes = Get-Content -LiteralPath $releaseNotesPath -Raw -Encoding UTF8 | ConvertFrom-Json
 $matchingNotes = @($releaseNotes.releases | Where-Object { [string]$_.version -eq $Version })
 if ($matchingNotes.Count -ne 1) {
     throw "Release notes manifest must contain exactly one entry for version $Version."
@@ -185,12 +189,19 @@ $selectedNoteText = @(
 if (@($selectedNoteText | Where-Object { $placeholderTexts -contains $_ }).Count -gt 0) {
     throw "Release notes for version $Version still contain placeholder content."
 }
+$engineOutput = Get-NormalizedDirectoryPath (Join-Path $repoRoot 'artifacts\release')
+$extensionOutput = Get-NormalizedDirectoryPath (Join-Path $repoRoot 'artifacts\extensions')
+$defaultOutputDirectory = if ($Package -eq 'Engine') { $engineOutput } else { $extensionOutput }
+$reservedOutput = if ($Package -eq 'Engine') { $extensionOutput } else { $engineOutput }
 if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
-    $OutputDirectory = Get-NormalizedDirectoryPath (Join-Path $repoRoot "artifacts\release")
+    $OutputDirectory = $defaultOutputDirectory
 } else {
     $OutputDirectory = Get-NormalizedDirectoryPath $OutputDirectory
 }
-$defaultOutputDirectory = Get-NormalizedDirectoryPath (Join-Path $repoRoot "artifacts\release")
+if ($OutputDirectory.Equals($reservedOutput, [StringComparison]::OrdinalIgnoreCase) `
+        -or $OutputDirectory.StartsWith($reservedOutput + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+    throw "This output directory is reserved for the other package type: $reservedOutput"
+}
 $normalizedRepoRoot = Get-NormalizedDirectoryPath $repoRoot
 if ($OutputDirectory.Equals(
         $normalizedRepoRoot,
@@ -249,6 +260,40 @@ try {
     Assert-ReleaseSourcesUnchanged
     Assert-PublishNotCancelled
 
+    if ($Package -eq 'MinecraftScene') {
+        $extensionSource = Join-Path $repoRoot 'native\Extensions\MinecraftScene'
+        $descriptor = Get-Content -LiteralPath (Join-Path $extensionSource 'minecraft-scene.v2dextension') -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($descriptor.formatVersion -ne 1 -or $descriptor.id -ne 'minecraft-scene' -or $descriptor.workflow -ne 'minecraft-scene') {
+            throw 'Invalid Minecraft Scene extension descriptor.'
+        }
+        $zipName = "MinecraftScene-$Version.zip"
+        New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
+        $finalZip = Join-Path $OutputDirectory $zipName
+        $pendingZip = Join-Path $OutputDirectory (".$zipName." + [Guid]::NewGuid().ToString('N') + '.tmp')
+        try {
+            New-DeterministicZip -SourceDirectory $extensionSource -ArchivePath $pendingZip -MinecraftScene
+            $maximumZipBytes = 128L * 1024 * 1024
+            $zipSize = (Get-Item -LiteralPath $pendingZip).Length
+            if ($zipSize -ge $maximumZipBytes) { throw 'Extension ZIP exceeds the installer size limit.' }
+            $zipHash = (Get-FileHash -LiteralPath $pendingZip -Algorithm SHA256).Hash
+            Assert-ReleaseSourcesUnchanged
+            Assert-PublishNotCancelled
+            if ([IO.File]::Exists($finalZip)) { [IO.File]::Replace($pendingZip, $finalZip, [NullString]::Value) }
+            else { [IO.File]::Move($pendingZip, $finalZip) }
+            Write-JsonResult ([ordered]@{
+                schemaVersion = 1
+                version = $Version
+                path = $finalZip
+                sizeBytes = $zipSize
+                maximumBytes = $maximumZipBytes
+                sha256 = $zipHash
+            })
+        } finally {
+            if ([IO.File]::Exists($pendingZip)) { [IO.File]::Delete($pendingZip) }
+        }
+        return
+    }
+
     New-Item -ItemType Directory -Path $applicationDirectory -Force | Out-Null
     New-Item -ItemType Directory -Path $bootstrapDirectory -Force | Out-Null
     Push-Location $repoRoot
@@ -260,6 +305,7 @@ try {
         "-r", $rid,
         "--self-contained", "false",
         "-p:PublishReadyToRun=false",
+        "-p:BundleMinecraftSceneExtension=false",
         "-p:UseAppHost=false",
         "-p:Version=$Version",
         "-p:AssemblyVersion=$assemblyVersion",

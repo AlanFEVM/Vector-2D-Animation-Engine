@@ -1069,13 +1069,11 @@ internal sealed partial class VectorScene
                 identity);
         }
 
-        var snapshot = CreateSnapshot();
+        VectorSceneSnapshot? snapshot = null;
         var editFrame = EditFrame;
         try
         {
-            IReadOnlyList<int> activeCandidates = canMaterializeParts && includeFills
-                ? CollectActiveCandidates(frame)
-                : Array.Empty<int>();
+            IReadOnlyList<int>? activeCandidates = null;
             var remove = new bool[oldObjectCount];
             var additions = new List<MarqueeMaterializedAddition>();
             var mixingAdditions = new List<MarqueeMixingMaterializedAddition>();
@@ -1177,6 +1175,7 @@ internal sealed partial class VectorScene
 
                 if (includeFills && !IsFreehandShape(shape))
                 {
+                    activeCandidates ??= CollectActiveCandidates(frame);
                     AddFillMarqueeParts(source, bounds, activeCandidates, additions, remove, selectionPolygon);
                 }
             }
@@ -1190,6 +1189,7 @@ internal sealed partial class VectorScene
                     identity);
             }
 
+            snapshot = CreateSnapshot();
             var oldToNew = CompactObjectsForMaterialization(remove);
             var selectedObjects = selectedWholeObjects
                 .Select(index => oldToNew[index])
@@ -1227,11 +1227,11 @@ internal sealed partial class VectorScene
                 true,
                 true,
                 selectedObjects.ToArray(),
-                oldToNew);
+                oldToNew) { BeforeChange = snapshot };
         }
         catch
         {
-            RestoreSnapshot(snapshot);
+            if (snapshot is not null) RestoreSnapshot(snapshot);
             return new MarqueeMaterializationResult(
                 false,
                 false,
@@ -3371,7 +3371,14 @@ internal sealed partial class VectorScene
         outsideContours = Array.Empty<PointF[]>();
         try
         {
-            var source = ToClipperPaths(FillWorldContours(index));
+            var contours = FillWorldContours(index);
+            // 完全在框内的填充没有框外部分，可保留原对象。
+            if (selectionPolygon is null && contours.All(contour => contour.All(point =>
+                point.X >= bounds.Left && point.X <= bounds.Right
+                && point.Y >= bounds.Top && point.Y <= bounds.Bottom))) return false;
+
+            var source = ToClipperPaths(contours);
+            if (source.Count == 0) return false;
             var marquee = selectionPolygon is null
                 ? ToClipperPaths(new[]
                 {
@@ -3384,7 +3391,7 @@ internal sealed partial class VectorScene
                     }
                 })
                 : ToClipperPaths(new[] { selectionPolygon });
-            if (source.Count == 0 || marquee.Count != 1) return false;
+            if (marquee.Count != 1) return false;
 
             var intersection = new Clipper64();
             intersection.AddSubject(source);

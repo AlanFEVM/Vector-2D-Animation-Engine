@@ -4,6 +4,8 @@ internal sealed class DrawSnappingStrip : UserControl
 {
     public const int PreferredStripWidth = 372;
     public const int CompactStripWidth = 212;
+    /// <summary>Width used when the header folds every snapping control into one menu button.</summary>
+    public const int OverflowStripWidth = 40;
     private readonly DrawSettings _settings;
     private readonly ToolTip _toolTip = new();
     private readonly SvgToggleButton _snap = Toggle("Snap", SvgIconKind.Snap);
@@ -34,8 +36,36 @@ internal sealed class DrawSnappingStrip : UserControl
         UseSecondaryText = true,
         AccessibleName = "Angle snap degrees"
     };
+    private readonly ModernNumericUpDown _menuGridSize = new()
+    {
+        Minimum = 1,
+        Maximum = 10000,
+        DecimalPlaces = 0,
+        Increment = 8,
+        Width = 120,
+        Suffix = "vu",
+        UseSecondaryText = true,
+        AccessibleName = "Grid vu"
+    };
+    private readonly ModernNumericUpDown _menuAngleStep = new()
+    {
+        Minimum = 1,
+        Maximum = 90,
+        DecimalPlaces = 0,
+        Increment = 1,
+        Width = 120,
+        Suffix = "°",
+        UseSecondaryText = true,
+        AccessibleName = "Angle snap degrees"
+    };
     private bool _updating;
     private readonly AnimatedContextMenuStrip _snapOptions = new();
+    private readonly SvgIconButton _overflowButton = new(SvgIconKind.Snap)
+    {
+        AccessibleName = "Snap",
+        Visible = false
+    };
+    private bool _overflowMode;
     private UiLanguage? _helpLanguage;
 
     public DrawSnappingStrip(DrawSettings settings)
@@ -54,6 +84,7 @@ internal sealed class DrawSnappingStrip : UserControl
 
         BuildUi();
         BuildSnapOptions();
+        BuildOverflowButton();
         foreach (var control in new Control[] { _snap, _snapGrid, _snapObjects, _adhesion, _alignment, _angleSnap, _gridSize, _angleStep })
         {
             control.MouseEnter += (_, _) => RefreshHelp();
@@ -74,12 +105,62 @@ internal sealed class DrawSnappingStrip : UserControl
         base.Dispose(disposing);
     }
 
+    private void BuildOverflowButton()
+    {
+        Theme.StyleToolbarButton(_overflowButton);
+        _overflowButton.Size = new Size(ScaleLogical(28), ScaleLogical(28));
+        _overflowButton.TabIndex = 0;
+        _overflowButton.Click += (_, _) =>
+        {
+            RefreshHelp();
+            _snapOptions.Show(_overflowButton, new Point(0, _overflowButton.Height + 2));
+        };
+        _toolTip.SetToolTip(_overflowButton, UiLocalization.T("Snap"));
+        Controls.Add(_overflowButton);
+        PositionOverflowButton();
+        Resize += (_, _) =>
+        {
+            if (_overflowMode) PositionOverflowButton();
+        };
+    }
+
+    private void PositionOverflowButton()
+    {
+        _overflowButton.SetBounds(
+            Math.Max(1, (ClientSize.Width - _overflowButton.Width) / 2),
+            Math.Max(1, (ClientSize.Height - _overflowButton.Height) / 2),
+            _overflowButton.Width,
+            _overflowButton.Height);
+    }
+
     public void SetCompact(bool compact)
     {
         _gridSize.Visible = !compact;
         _angleStep.Visible = !compact;
         foreach (var separator in Controls[0].Controls.OfType<Panel>())
             separator.Visible = !compact;
+    }
+
+    /// <summary>
+    /// Folds the whole snapping bar into a single menu button when the header row has no room
+    /// for the toggles. Every toggle and numeric value stays available in the menu.
+    /// </summary>
+    public void SetOverflowMode(bool overflow)
+    {
+        if (_overflowMode == overflow)
+        {
+            if (overflow) PositionOverflowButton();
+            return;
+        }
+
+        _overflowMode = overflow;
+        Controls[0].Visible = !overflow;
+        _overflowButton.Visible = overflow;
+        if (overflow)
+        {
+            PositionOverflowButton();
+            _overflowButton.BringToFront();
+        }
     }
 
     private void BuildUi()
@@ -133,6 +214,10 @@ internal sealed class DrawSnappingStrip : UserControl
             _angleSnap.Checked = _settings.AngleSnapEnabled;
             _gridSize.Value = (decimal)_settings.GridSize;
             _angleStep.Value = (decimal)_settings.AngleSnapDegrees;
+            if (_menuGridSize.Value != (decimal)_settings.GridSize)
+                _menuGridSize.Value = (decimal)_settings.GridSize;
+            if (_menuAngleStep.Value != (decimal)_settings.AngleSnapDegrees)
+                _menuAngleStep.Value = (decimal)_settings.AngleSnapDegrees;
             RefreshHelp();
         }
         finally
@@ -204,9 +289,24 @@ internal sealed class DrawSnappingStrip : UserControl
         _snap.ContextMenuStrip = _snapOptions;
         _adhesion.ContextMenuStrip = _snapOptions;
         _alignment.ContextMenuStrip = _snapOptions;
+        // The overflow button hides the toggles, so the menu carries the full state as well.
+        AddOption("Snap", () => _settings.SnapEnabled, value => _settings.SnapEnabled = value);
+        AddOption("Grid snap", () => _settings.SnapToGrid, value => _settings.SnapToGrid = value);
+        AddOption("Object snap", () => _settings.SnapToObjects, value => _settings.SnapToObjects = value);
+        AddOption("Tight fit", () => _settings.AdhesionEnabled, value => _settings.AdhesionEnabled = value);
+        AddOption("Align", () => _settings.AlignmentEnabled, value => _settings.AlignmentEnabled = value);
+        AddOption("Angle snap", () => _settings.AngleSnapEnabled, value => _settings.AngleSnapEnabled = value);
+        _snapOptions.Items.Add(new ToolStripSeparator());
         AddOption("Snap to ruler guides", () => _settings.SnapToGuides, value => _settings.SnapToGuides = value);
         AddOption("Snap to canvas edges and center", () => _settings.SnapToCanvas, value => _settings.SnapToCanvas = value);
         AddOption("Equal spacing guides", () => _settings.SnapToGaps, value => _settings.SnapToGaps = value);
+        _snapOptions.Items.Add(new ToolStripSeparator());
+        // The inline header keeps the toggles visible but the vu/degree editors only fit in
+        // the full-width row. Mirror them here so the compact header loses no control.
+        _snapOptions.Items.Add(BuildNumericRow("Grid vu", _menuGridSize,
+            value => _settings.GridSize = value));
+        _snapOptions.Items.Add(BuildNumericRow("Angle snap degrees", _menuAngleStep,
+            value => _settings.AngleSnapDegrees = value));
         _snapOptions.Items.Add(new ToolStripSeparator());
         foreach (var pixels in new[] { 4, 8, 12, 16 })
         {
@@ -215,6 +315,7 @@ internal sealed class DrawSnappingStrip : UserControl
             _snapOptions.Opening += (_, _) => item.Checked = _settings.SnapTolerancePixels == pixels;
             _snapOptions.Items.Add(item);
         }
+        _snapOptions.Opening += (_, _) => SyncMenuNumbers();
         UiLocalization.Watch(_snapOptions);
 
         void AddOption(string label, Func<bool> read, Action<bool> write)
@@ -225,6 +326,68 @@ internal sealed class DrawSnappingStrip : UserControl
             _snapOptions.Items.Add(item);
         }
     }
+
+    private ToolStripControlHost BuildNumericRow(string label, ModernNumericUpDown numeric, Action<float> write)
+    {
+        Theme.StyleNumeric(numeric);
+        numeric.Height = ScaleLogical(28);
+        numeric.Width = ScaleLogical(112);
+        numeric.ValueChanged += (_, _) =>
+        {
+            if (_updating) return;
+            write((float)numeric.Value);
+            _settings.NotifyChanged();
+        };
+
+        var row = new FlowLayoutPanel
+        {
+            AutoSize = false,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            BackColor = Theme.Panel,
+            Margin = Padding.Empty,
+            Padding = new Padding(ScaleLogical(6), ScaleLogical(2), ScaleLogical(6), ScaleLogical(2))
+        };
+        var caption = new Label
+        {
+            Text = label,
+            AutoSize = true,
+            ForeColor = Theme.SecondaryText,
+            Font = Theme.UiFont(),
+            Margin = new Padding(0, 0, ScaleLogical(8), 0),
+            TextAlign = ContentAlignment.MiddleLeft
+        };
+        row.Controls.Add(caption);
+        row.Controls.Add(numeric);
+        UiLocalization.Watch(row);
+        return new ToolStripControlHost(row)
+        {
+            AutoSize = false,
+            Size = new Size(ScaleLogical(216), ScaleLogical(34)),
+            Margin = Padding.Empty
+        };
+    }
+
+    private void SyncMenuNumbers()
+    {
+        var previous = _updating;
+        _updating = true;
+        try
+        {
+            if (_menuGridSize.Value != (decimal)_settings.GridSize)
+                _menuGridSize.Value = (decimal)_settings.GridSize;
+            if (_menuAngleStep.Value != (decimal)_settings.AngleSnapDegrees)
+                _menuAngleStep.Value = (decimal)_settings.AngleSnapDegrees;
+        }
+        finally
+        {
+            _updating = previous;
+        }
+    }
+
+    private int ScaleLogical(int value) => value == 0
+        ? 0
+        : Math.Max(1, (int)Math.Round(value * DeviceDpi / 96f));
 
     private void SetToggleHelp(SvgToggleButton control, string purpose, bool requiresSnap)
     {

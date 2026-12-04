@@ -36,6 +36,7 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
         ClearLayerContentHighlightCommands();
         ClearReferenceNavigationCommands();
         ClearSelectionElementGeometry();
+        ClearObjectArrowMaskGeometry();
         ClearSoftwareFramePresentation();
         ClearRasterZoomPreview();
         ClearSymbolEditingReference();

@@ -24,6 +24,7 @@ internal static class UiLocalization
 
     private static readonly ConditionalWeakTable<Control, TextState> ControlStates = new();
     private static readonly ConditionalWeakTable<ToolStripItem, TextState> ItemStates = new();
+    private static readonly ConditionalWeakTable<object, Func<string>> DataTextTargets = new();
     private static readonly ConditionalWeakTable<ToolStrip, object> WatchedToolStrips = new();
     private static readonly List<WeakReference<Control>> ControlRoots = [];
     private static readonly List<WeakReference<ToolStrip>> ToolStripRoots = [];
@@ -142,6 +143,9 @@ internal static class UiLocalization
             ["White Arrow Tool"] = "白箭头工具",
             ["Selection and editing"] = "选择与编辑",
             ["Fill / stroke selection"] = "填色 / 描边选择",
+            ["Symbol selection outline"] = "元件选中轮廓",
+            ["Rectangular outline"] = "矩形轮廓",
+            ["Path outline"] = "路径描边",
             ["Group outline width (px)"] = "整体选框粗细 (px)",
             ["Show group corner marks"] = "显示整体选框四角标记",
             ["Show group selection label"] = "显示整体选框标签",
@@ -175,6 +179,9 @@ internal static class UiLocalization
             ["Paste up to {0} resource files at a time."] = "每次最多粘贴 {0} 个资源文件。",
             ["Clipboard resources exceed the supported size limit."] = "剪贴板资源超过支持的大小限制。",
             ["Experimental features"] = "实验功能",
+            ["Editing preferences"] = "编辑偏好",
+            ["Selection display"] = "选择显示",
+            ["MCP connection"] = "MCP 连接",
             ["Object selection"] = "对象选择",
             ["Hide Selected"] = "隐藏所选对象",
             ["Show All Objects"] = "显示全部对象",
@@ -189,7 +196,10 @@ internal static class UiLocalization
             ["Paste Appearance"] = "粘贴外观",
             ["Grow Selection"] = "扩展拓扑选择",
             ["Shrink Selection"] = "收缩拓扑选择",
+            ["Undo"] = "撤销",
             ["Redo"] = "重做",
+            ["Cut"] = "剪切",
+            ["Paste"] = "粘贴",
             ["Numeric Move"] = "数值移动",
             ["Numeric Rotate"] = "数值旋转",
             ["Numeric Scale"] = "数值缩放",
@@ -199,6 +209,23 @@ internal static class UiLocalization
             ["Invalid value"] = "数值无效",
             ["Snap object edges together while moving. Right-click Snap for options."] = "移动时使对象边缘紧贴。右键吸附按钮可设置吸附选项。",
             ["Snap to ruler guides"] = "吸附到标尺辅助线",
+            ["Rulers"] = "标尺",
+            ["Hide rulers"] = "隐藏标尺",
+            ["Pixels (px)"] = "像素（px）",
+            ["Horizontal ruler"] = "水平标尺",
+            ["Vertical ruler"] = "垂直标尺",
+            ["The image could not be imported."] = "无法导入图片。",
+            ["The image is missing."] = "找不到图片文件。",
+            ["The image metadata is invalid or the library is full."] = "图片元数据无效，或素材库已满。",
+            ["The placement metadata is invalid."] = "放置参数无效。",
+            ["The active layer rejected the object."] = "无法将对象放到当前图层。",
+            ["Recent {0} gradient"] = "最近使用的{0}渐变",
+            ["{0} Copy"] = "{0} 副本",
+            ["Track {0}"] = "轨道 {0}",
+            ["Version: {0}"] = "版本：{0}",
+            ["Assembly: {0}"] = "程序集：{0}",
+            ["Build ID (MVID): {0}"] = "构建 ID（MVID）：{0}",
+            ["Process: {0}; Runtime: {1}; OS: {2}"] = "进程：{0}；运行时：{1}；操作系统：{2}",
             ["Snap to canvas edges and center"] = "吸附到画布边缘与中心",
             ["Equal spacing guides"] = "等距参考线",
             ["Align and distribute"] = "对齐与分布",
@@ -353,9 +380,9 @@ internal static class UiLocalization
             ["General"] = "常规",
             ["Personalization"] = "个性化",
             ["Square corners"] = "直角",
-            ["Subtle rounded corners"] = "微圆角",
+            ["Rounded corners"] = "圆角",
             ["Use square interface corners"] = "使用直角界面",
-            ["Use subtle rounded interface corners"] = "使用微圆角界面",
+            ["Use subtle rounded interface corners"] = "在控件边缘保留轻微圆弧",
             ["Camera frame size in scene units; aspect ratio is preserved."] = "相机取景范围使用场景单位，并保持宽高比。",
             ["Start here: draw and edit a reusable symbol."] = "从这里开始：绘制并编辑可重复使用的元件。",
             ["Arrange symbols in a scene, then animate them with keyframes."] = "把元件放入场景，再用关键帧制作动画。",
@@ -469,6 +496,25 @@ internal static class UiLocalization
             ["Clear"] = "清除",
             ["Clear selected shortcut"] = "清除所选快捷键",
             ["Color theme"] = "色彩主题",
+            ["Theme presets"] = "主题预设",
+            ["Timeline exposure color"] = "时间轴曝光区颜色",
+            ["Show exposure band outline"] = "显示色带描边",
+            ["Theme accent"] = "跟随主题高亮",
+            ["Custom exposure color"] = "自定义曝光颜色",
+            ["Ice Blue"] = "冰蓝",
+            ["Graphite"] = "石墨",
+            ["Midnight Blue"] = "午夜蓝",
+            ["Night Violet"] = "暮紫",
+            ["Sea Mist"] = "海雾",
+            ["Meadow"] = "草地绿",
+            ["Pine Green"] = "松林绿",
+            ["Honey"] = "蜜黄",
+            ["Apricot"] = "杏橙",
+            ["Dark Copper"] = "深铜棕",
+            ["Rose"] = "玫瑰红",
+            ["Wine Red"] = "酒红",
+            ["Orchid Pink"] = "兰花粉",
+            ["Lavender"] = "薰衣草紫",
             ["Create shortcut profile"] = "新建快捷键方案",
             ["Create Shortcut Profile"] = "新建快捷键方案",
             ["Delete shortcut profile"] = "删除快捷键方案",
@@ -507,6 +553,8 @@ internal static class UiLocalization
             ["Released: {0}"] = "发布日期：{0}",
             ["Rename shortcut profile"] = "重命名快捷键方案",
             ["Rename Shortcut Profile"] = "重命名快捷键方案",
+            ["Reset shortcut profile"] = "重置快捷键方案",
+            ["Restore this custom profile's default shortcuts."] = "恢复此自定义方案的默认快捷键。",
             ["Selection group"] = "选择组",
             ["Shape group"] = "形状组",
             ["Shortcut Conflict"] = "快捷键冲突",
@@ -698,7 +746,7 @@ internal static class UiLocalization
             ["Auto Key"] = "自动关键帧",
             ["Automatically insert a keyframe before canvas edits"] = "画布编辑前自动插入关键帧",
             ["Appearance"] = "外观",
-            ["Simple selection highlight"] = "简洁选中高亮",
+            ["Ornate highlight"] = "华丽高亮",
             ["Application highlight hue in degrees"] = "软件高亮色调（度）",
             ["Application settings"] = "应用设置",
             ["Application theme hue in degrees"] = "软件主题色调（度）",
@@ -855,7 +903,10 @@ internal static class UiLocalization
             ["Choose a color harmony rule"] = "选择色彩和谐规则",
             ["Choose or create a folder for the project asset library."] = "请选择或新建一个用于工程资产库的文件夹。",
             ["Choose a solid workspace color"] = "选择纯色工作区颜色",
+            ["Clear Frames"] = "清除帧",
             ["Clear Keyframes"] = "清除关键帧",
+            ["Convert to Keyframes"] = "转换成关键帧",
+            ["Convert to Blank Keyframes"] = "转换成空白关键帧",
             ["Classic Tween"] = "传统补间动画",
             ["Classic Tween Curve"] = "传统补间曲线",
             ["Classic tween endpoints must use the same shape type."] = "传统补间动画的起止对象必须使用相同的形状类型。",
@@ -929,6 +980,20 @@ internal static class UiLocalization
             ["Erase Fills"] = "擦除填色",
             ["Erase Lines"] = "擦除线条",
             ["Eraser Tool"] = "橡皮擦工具",
+            ["Block Paint Tool"] = "方块放置工具",
+            ["Block Erase Tool"] = "方块擦除工具",
+            ["Section Drawing"] = "剖面绘制",
+            ["Search blocks"] = "搜索方块",
+            ["Block palette"] = "方块材质列表",
+            ["Click or drag across block cells to place the selected block. The active timeline depth decides which layer receives it."] =
+                "单击或拖过方块格可放置所选方块，放置位置由时间轴当前选中的深度图层决定。",
+            ["Click or drag across block cells to remove blocks. The active timeline depth decides which layer is cleared."] =
+                "单击或拖过方块格可擦除方块，擦除作用于时间轴当前选中的深度图层。",
+            ["Choose a block in the material list first."] = "请先在材质列表中选择一个方块。",
+            ["Double-click a chunk on the Stage to open it. The block paint and erase tools then appear in the left toolbar."] =
+                "双击舞台上的区块进入编辑，左侧工具栏就会显示方块放置和擦除工具。",
+            ["Placed {0} block(s) at depth {1}."] = "已在深度 {1} 放置 {0} 个方块。",
+            ["Erased {0} block(s) at depth {1}."] = "已擦除深度 {1} 的 {0} 个方块。",
             ["Eyedropper Tool"] = "吸管工具",
             ["Eyedropper"] = "吸管",
             ["File"] = "文件",
@@ -965,6 +1030,7 @@ internal static class UiLocalization
             ["Top"] = "顶部",
             ["Left: vertical toolbar. Top: horizontal toolbar with tool groups opening as a grid."] = "左侧：纵向工具栏。顶部：横向工具栏，折叠的工具组向下展开为网格。",
             ["Shortcut profiles"] = "快捷键方案",
+            ["Shortcuts"] = "快捷键",
             ["Open operation preferences"] = "打开操作偏好",
             ["Open shortcut profiles"] = "打开快捷键方案",
             ["Confirm changes here, then save in Settings."] = "在此确认更改后，请返回设置窗口保存。",
@@ -1092,7 +1158,7 @@ internal static class UiLocalization
             ["Use the stage gizmo and spatial transform controls to edit selected scene instances."] = "通过舞台操纵器和空间变换控件编辑选中的场景实例。",
             ["Drag the envelope handles to distort supported objects. This tool has no separate defaults."] = "拖动包络手柄变形受支持的对象，此工具没有独立的默认参数。",
             ["Drag to pan the view. Zoom changes the view only, not the document."] = "拖动以平移视图。缩放只影响观察视图，不改变文档。",
-            ["These options affect new shapes only. Fill, stroke and line width are in Appearance."] = "这些选项仅影响新建形状，填充、描边和线宽在“外观”页设置。",
+            ["These options affect new shapes only."] = "这些选项仅影响新建形状。",
             ["Drag to draw a line. Snapping uses the shared drawing settings; stroke is in Appearance."] = "拖动绘制直线，吸附沿用共享绘制设置，描边在“外观”页设置。",
             ["Place and drag path points on the stage. Snapping uses the shared drawing settings."] = "在舞台上放置、拖动路径节点，吸附沿用共享绘制设置。",
             ["Draw freehand paths. Smoothing is below; stroke and line width are in Appearance."] = "自由绘制路径。下方调整平滑度，描边和线宽在“外观”页设置。",
@@ -1522,9 +1588,23 @@ internal static class UiLocalization
             ["Timeline frame height"] = "时间轴帧格高度",
             ["Timeline frame height preset"] = "时间轴帧格高度预设",
             ["Open scope"] = "开放",
+            ["Free Canvas"] = "自由画布",
+            ["Symbol Canvas"] = "元件画布",
+            ["New Symbol…"] = "新建元件…",
+            ["New Blank Symbol"] = "新建空白元件",
+            ["Create an empty reusable symbol and open it for editing"] = "创建空白的可复用元件并进入编辑",
+            ["Convert selected artwork to a reusable symbol (F8)"] = "将选中图案转换为可复用元件（F8）",
+            ["Create Symbol from Selection"] = "从选区创建元件",
+            ["Draw freely; create reusable symbols from selected artwork"] = "自由绘制，可将选中图案创建为可复用元件",
+            ["Edit the last active symbol without changing the free canvas"] = "编辑上次使用的元件，不改变自由画布内容",
+            ["Copy selected artwork to a symbol; keep the free canvas unchanged"] = "将选中图案复制为元件，保留自由画布原内容",
+            ["Object Drawing: switch to Symbol Canvas"] = "对象绘制：切换到元件画布（不移动自由画布内容）",
             ["Open Canvas"] = "开放画布",
             ["Select drawing shapes from one unlocked drawing layer to add a symbol. Nested instances are not supported."] = "请在同一个未锁定的绘制图层中选中图案，再添加元件。暂不支持嵌套实例。",
             ["Current scope"] = "当前",
+            ["Switch to the open canvas"] = "切换到开放画布",
+            ["Return to the last edited symbol"] = "回到上次编辑的元件",
+            ["There are no symbols yet. Create one from the library or with the Add Symbol button."] = "目前还没有元件。请先在素材库中新建，或用顶部“新建元件…”中的“新建空白元件”创建。",
             ["Timeline"] = "时间轴",
             ["The project could not be opened."] = "无法打开工程。",
             ["The project could not be saved."] = "无法保存工程。",
@@ -1532,6 +1612,10 @@ internal static class UiLocalization
             ["Timeline (F2)"] = "时间轴 (F2)",
             ["Frame width"] = "帧宽",
             ["Frame height"] = "帧高",
+            ["Timeline frame height preset"] = "时间轴帧高档位",
+            ["Play animation"] = "播放动画",
+            ["Pause animation"] = "暂停动画",
+            ["Loop playback"] = "循环播放",
             ["Low"] = "低",
             ["Medium"] = "中",
             ["High"] = "高",
@@ -1585,6 +1669,7 @@ internal static class UiLocalization
             ["Width pt"] = "宽度 pt",
             ["World grid opacity"] = "世界网格透明度",
             ["Workspace color"] = "工作区颜色",
+            ["Symbol editing veil opacity"] = "元件编辑遮罩不透明度",
             ["Workspace color picker"] = "工作区调色器",
             ["Presets"] = "预设",
             ["Zoom in"] = "放大",
@@ -1885,8 +1970,13 @@ internal static class UiLocalization
             ["Uniform scale must be between 0.1 and 10000 percent."] = "等比缩放必须介于 0.1% 与 10000% 之间。",
             ["Width × height (px)"] = "宽 × 高（像素）",
             ["Extensions"] = "扩展",
-            ["Available Extensions..."] = "可用扩展...",
-            ["No extensions are available in this build."] = "当前版本暂无可用扩展。",
+            ["Import Extension..."] = "导入扩展...",
+            ["Drop an extension ZIP here"] = "将扩展 ZIP 拖到此处",
+            ["Installing extension..."] = "正在安装扩展...",
+            ["Extension installed. Restart the editor to use it."] = "扩展已安装，重启编辑器后即可使用。",
+            ["This build does not support extension packages."] = "当前版本不支持安装扩展包。",
+            ["Could not install the extension ZIP."] = "无法安装扩展 ZIP。",
+            ["Extension ZIP (*.zip)|*.zip"] = "扩展 ZIP (*.zip)|*.zip",
             ["Minecraft Scene..."] = "MC 场景生成...",
             ["Minecraft Scene"] = "MC 场景生成",
             ["MC Scene Layers"] = "MC 场景",
@@ -1894,9 +1984,21 @@ internal static class UiLocalization
             ["Too many MC chunks. Export a smaller section."] = "MC 区块数量过多，请缩小导出范围。",
             ["Too many projected MC block faces. Export a smaller section."] = "MC 区块的可绘制方块过多，请缩小导出范围。",
             ["MC Chunk"] = "MC 区块",
+            ["Hidden depth {0} in this chunk."] = "已隐藏此区块的深度 {0}。",
+            ["Showing depth {0} in this chunk."] = "已显示此区块的深度 {0}。",
+            ["Locked depth {0} in this chunk."] = "已锁定此区块的深度 {0}。",
+            ["Unlocked depth {0} in this chunk."] = "已解锁此区块的深度 {0}。",
+            ["Depth {0} is hidden in this chunk."] = "此区块的深度 {0} 已隐藏。",
+            ["Depth {0} is locked in this chunk."] = "此区块的深度 {0} 已锁定。",
+            ["You changed blocks or depth layers in this chunk. Apply them and return to the main scene?"] =
+                "你刚刚在这个区块里改动了方块或深度图层，应用这些改动并返回主场景？",
             ["Terrain with live lighting"] = "实时光照地形",
             ["Back to MC scene"] = "返回 MC 场景",
             ["Scene created: {0}"] = "已创建场景：{0}",
+            ["Show terrain range"] = "显示剖面范围",
+            ["Terrain range: {0} cells, horizon rows {1}-{2}."] = "剖面范围：{0} 格，地平线在第 {1}-{2} 行。",
+            ["This layer has no terrain range yet. Import the section JSON again."] = "这一层还没有剖面范围，请重新导入剖面 JSON。",
+            ["No terrain range was detected in this layer."] = "这一层没有检测到剖面范围。",
             ["Scene source"] = "场景来源",
             ["Section JSON"] = "剖面 JSON",
             ["Texture folder"] = "贴图目录",
@@ -1914,7 +2016,8 @@ internal static class UiLocalization
             ["Active layer"] = "当前图层",
             ["Block tool"] = "方块工具",
             ["Block material"] = "方块材质",
-            ["Stamp block"] = "铺设 / 覆盖",
+            ["Place block"] = "放置",
+            ["Remove block"] = "擦除方块",
             ["Light point"] = "打光点",
             ["Remove light point"] = "移除打光点",
             ["Light strength (0 removes)"] = "光强（0 清除）",
@@ -1943,7 +2046,34 @@ internal static class UiLocalization
             ["Checking scene..."] = "正在检查场景...",
             ["{0} visible / {1} source blocks   |   {2} depth layers\n{3} × {4} px"] = "可见方块 {0} / 源方块 {1}  |  深度图层 {2}\n{3} × {4} 像素",
             ["Missing textures ({0}):"] = "缺少贴图（{0} 种）：",
+            ["Missing textures will use the placeholder texture."] = "缺少的贴图将使用占位贴图生成。",
+            ["... and {0} more"] = "…其余 {0} 种",
+            ["Check the scene first."] = "请先检查场景。",
+            ["Scene check actions"] = "场景检查操作",
             ["Could not check the scene."] = "无法检查场景。",
+            ["Invalid block size."] = "方块尺寸无效。",
+            ["Invalid texture map."] = "贴图映射无效。",
+            ["Invalid section bounds."] = "剖面范围无效。",
+            ["Invalid section front."] = "剖面朝向无效。",
+            ["The generated canvas would exceed 32768 pixels."] = "生成的画布宽度或高度将超过 32768 像素。",
+            ["A block is outside the section or duplicated."] = "有方块超出剖面范围，或同一位置存在重复方块。",
+            ["Invalid block ID."] = "方块 ID 无效。",
+            ["Expected 1 to 20000 visible blocks across at most 128 depth layers."] = "可见方块数须为 1 到 20000，深度图层最多 128 层。",
+            ["This project does not have enough room for the textures."] = "工程的素材库容量不足，无法容纳这些贴图。",
+            ["Could not create the scene canvas."] = "无法创建场景画布。",
+            ["Could not add a scene layer."] = "无法添加场景图层。",
+            ["Could not resolve a scene layer."] = "找不到对应的场景图层。",
+            ["The texture map must use PNG file names, not paths."] = "贴图映射必须使用 PNG 文件名，不能包含路径。",
+            ["Coordinate outside the supported range."] = "坐标超出支持范围。",
+            ["The SVG file does not exist."] = "SVG 文件不存在。",
+            ["The imported SVG is not valid UTF-8."] = "导入的 SVG 文件不是有效的 UTF-8 文本。",
+            ["The imported SVG has no finite positive intrinsic size."] = "导入的 SVG 原始宽高必须是有限的正数。",
+            ["The imported document root is not an SVG element."] = "导入文件的根元素不是 SVG 元素。",
+            ["The image import settings are invalid."] = "图片导入设置无效。",
+            ["The image file no longer exists."] = "图片文件已不存在。",
+            ["The image file could not be decoded."] = "无法解码图片文件。",
+            ["Unsupported embedded bitmap sampling mode."] = "不支持该嵌入位图采样模式。",
+            ["Invalid sampled bitmap PNG."] = "采样位图的 PNG 数据无效。",
             ["Could not generate the Minecraft scene."] = "无法生成 MC 场景。",
             ["Help"] = "帮助",
             ["Align bottom center"] = "底部居中",
@@ -1975,7 +2105,34 @@ internal static class UiLocalization
 
     public static UiLanguage CurrentLanguage { get; private set; } = UiLanguage.English;
 
+    public static event Action? LanguageChanged;
+
     public static string T(string? text) => T(text, CurrentLanguage);
+
+    public static string TranslateKnownText(string text) =>
+        CurrentLanguage == UiLanguage.SimplifiedChinese && SimplifiedChinese.TryGetValue(text, out var translated)
+            ? translated : text;
+
+    public static void SetDataText(Control control, string text)
+    {
+        SetDataText(control, () => text);
+    }
+
+    public static void SetDataText(Control control, Func<string> text)
+    {
+        DataTextTargets.Remove(control);
+        DataTextTargets.Add(control, text);
+        if (control is Label label) label.UseMnemonic = false;
+        if (control is ButtonBase button) button.UseMnemonic = false;
+        control.Text = text();
+    }
+
+    public static void SetDataText(ToolStripItem item, string text)
+    {
+        DataTextTargets.Remove(item);
+        DataTextTargets.Add(item, () => text);
+        item.Text = text;
+    }
 
     public static string T(string? text, UiLanguage language)
     {
@@ -1990,6 +2147,7 @@ internal static class UiLocalization
         if (CurrentLanguage == language) return;
         CurrentLanguage = language;
         RefreshAll();
+        LanguageChanged?.Invoke();
     }
 
     public static void Watch(Control root)
@@ -2073,17 +2231,20 @@ internal static class UiLocalization
     private static void ApplyControl(Control control)
     {
         if (!ControlStates.TryGetValue(control, out var state)) return;
-        var skipText = control is TextBoxBase or ModernTextInput or DrawingScopeButton or ComboBox or ListBox or ListView or TreeView or NumericUpDown;
+        // DrawingObjectNameLabel shows a symbol name, which is user data, not a UI string.
+        var skipText = control is TextBoxBase or ModernTextInput or DrawingScopeButton or DrawingObjectNameLabel or ComboBox or ListBox or ListView or TreeView or NumericUpDown;
         var previousApplying = _applying;
         _applying = true;
         try
         {
-            if (!skipText) control.Text = T(state.SourceText);
+            var dataText = DataTextTargets.TryGetValue(control, out var dataCaption);
+            if (!skipText) control.Text = dataText ? dataCaption!() : T(state.SourceText);
             if (control is TextBox textBox && !string.IsNullOrEmpty(state.SourcePlaceholderText))
             {
                 textBox.PlaceholderText = T(state.SourcePlaceholderText);
             }
-            if (!string.IsNullOrEmpty(state.SourceAccessibleName)) control.AccessibleName = T(state.SourceAccessibleName);
+            if (!string.IsNullOrEmpty(state.SourceAccessibleName)) control.AccessibleName = dataText || control is DrawingScopeButton or DrawingObjectNameLabel
+                ? state.SourceAccessibleName : T(state.SourceAccessibleName);
             if (!string.IsNullOrEmpty(state.SourceAccessibleDescription)) control.AccessibleDescription = T(state.SourceAccessibleDescription);
         }
         finally
@@ -2143,8 +2304,10 @@ internal static class UiLocalization
         _applying = true;
         try
         {
-            item.Text = T(state.SourceText);
-            if (!string.IsNullOrEmpty(state.SourceAccessibleName)) item.AccessibleName = T(state.SourceAccessibleName);
+            var dataText = DataTextTargets.TryGetValue(item, out var dataCaption);
+            item.Text = dataText ? dataCaption!() : T(state.SourceText);
+            if (!string.IsNullOrEmpty(state.SourceAccessibleName)) item.AccessibleName = dataText
+                ? state.SourceAccessibleName : T(state.SourceAccessibleName);
             if (!string.IsNullOrEmpty(state.SourceAccessibleDescription)) item.AccessibleDescription = T(state.SourceAccessibleDescription);
             if (item is ToolStripDropDownItem dropDown)
             {

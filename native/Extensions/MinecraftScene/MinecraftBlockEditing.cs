@@ -9,18 +9,92 @@ internal static class MinecraftBlockEditing
             && BiomeTintArgb == other.BiomeTintArgb && BiomeTintGrassSide == other.BiomeTintGrassSide;
     }
 
+    /// <summary>
+    /// Hides or shows one depth slice of one chunk. Hidden slices keep their blocks in the grid but
+    /// stop projecting faces, so the blocks behind them become visible and nothing hidden is drawn.
+    /// </summary>
+    internal static bool SetDepthHidden(VectorProject project, SceneDefinition scene, SceneBlockGrid grid,
+        SceneBlockChunk chunk, int depth, bool hidden)
+    {
+        if (scene.BlockGrid is not { SectionDepth: > 0 } || !grid.Layers.ContainsKey(depth)
+            || !chunk.ExistsIn(grid) || grid.IsDepthHidden(chunk, depth) == hidden) return false;
+        return ApplyChange(project, scene, grid, DepthColumns(grid, chunk),
+            () => grid.SetDepthHidden(chunk, depth, hidden),
+            () => grid.SetDepthHidden(chunk, depth, !hidden));
+    }
+
+    /// <summary>
+    /// Hiding a depth turns solid blocks into air, so light can travel into the whole section and
+    /// the shading of neighbouring chunks changes with it.
+    /// </summary>
+    private static IEnumerable<(int X, int Y)> DepthColumns(SceneBlockGrid grid, SceneBlockChunk chunk)
+    {
+        if (grid.LightDepth > 0)
+        {
+            for (var y = 0; y < grid.Rows; y++)
+                for (var x = 0; x < grid.Columns; x++)
+                    yield return (x, y);
+            yield break;
+        }
+        var reach = SceneBlockLightVolume.Reach;
+        var top = Math.Min(grid.Rows - 1, (chunk.Y + 1) * SceneBlockChunk.CellCount - 1 + reach);
+        var right = Math.Min(grid.Columns - 1, (chunk.X + 1) * SceneBlockChunk.CellCount - 1 + reach);
+        for (var y = Math.Max(0, chunk.Y * SceneBlockChunk.CellCount - reach); y <= top; y++)
+            for (var x = Math.Max(0, chunk.X * SceneBlockChunk.CellCount - reach); x <= right; x++)
+                yield return (x, y);
+    }
+
+    internal static bool SetDepthLocked(SceneBlockGrid grid, SceneBlockChunk chunk, int depth, bool locked) =>
+        chunk.ExistsIn(grid) && grid.Layers.ContainsKey(depth) && grid.SetDepthLocked(chunk, depth, locked);
+
     internal static void Append(VectorScene drawing, SceneBlockGrid grid, SceneBlockGrid.Cell cell, int layer, uint shadowCorners, uint warmth) =>
         Add(drawing, grid, layer, grid.Encode(cell), BlockStamp(cell, grid.Palette[grid.Get(cell)], shadowCorners, warmth));
 
     private static Stamp BlockStamp(SceneBlockGrid.Cell cell, BlockGridMaterial material, uint shadows, uint warmth) =>
         new(cell, material.AssetId, shadows, warmth, material.BiomeTintArgb, material.BiomeTintGrassSide);
 
-    internal static bool Apply(VectorProject project, SceneDefinition scene, SceneBlockGrid.Cell cell, int material)
+    internal static int RefreshLighting(SceneDefinition scene)
+    {
+        if (scene.BlockGrid is not { LightDepth: > 0 } grid) return 0;
+        grid.EnsureTreeHorizons();
+        var drawing = scene.DrawingScene;
+        var volume = grid.Lighting(rebuild: true);
+        var edits = new List<(int Index, uint Shadows, uint Warmth)>();
+        for (var index = 0; index < drawing.ObjectCount; index++)
+        {
+            if (drawing.ObjectKeyframeFrame[index] != 0 || !drawing.TryGetBitmapObjectData(index, out var bitmap)
+                || bitmap.BlockGridKey is not { } key || key < 0
+                || key >= (long)grid.Columns * grid.Rows * grid.LightDepth
+                || bitmap.VisibleContours is not null || bitmap.IsBrokenApart) continue;
+            var cell = grid.Decode(key);
+            var material = grid.Get(cell);
+            if (material < 0 || grid.IsDepthHidden(cell)
+                || !grid.Layers.TryGetValue(cell.Depth, out var layerId)
+                || drawing.ObjectLayer[index] != Array.IndexOf(drawing.LayerIds, layerId)
+                || bitmap.ImageAssetId != grid.Palette[material].AssetId
+                || drawing.Angle[index] != 0
+                || bitmap.PlacedSize.Width != grid.CellSize || bitmap.PlacedSize.Height != grid.CellSize) continue;
+            var center = grid.Center(cell);
+            if (drawing.X[index] != VectorUnits.Quantize(center.X)
+                || drawing.Y[index] != VectorUnits.Quantize(center.Y)) continue;
+            var face = volume.Shade(cell, grid.IsCrossSectionCell(cell));
+            if (bitmap.ShadowCorners != face.Shadows || bitmap.WarmLightCorners != face.Warmth)
+                edits.Add((index, face.Shadows, face.Warmth));
+        }
+        if (edits.Count > 0) drawing.UpdateBlockLighting(edits);
+        grid.LightingProjectionCurrent = true;
+        return edits.Count;
+    }
+
+    internal static bool Apply(VectorProject project, SceneDefinition scene, SceneBlockGrid.Cell cell, int material, bool restoring = false)
     {
         if (scene.BlockGrid is not { } grid || !grid.Contains(cell.X, cell.Y) || !grid.Layers.ContainsKey(cell.Depth)
+            || !restoring && grid.IsDepthLocked(SceneBlockChunk.FromCell(cell.X, cell.Y, cell.Depth), cell.Depth)
             || material < -1 || material >= grid.Palette.Count) return false;
         var original = grid.Get(cell);
         if (original == material) return false;
+        if (!restoring && material >= 0 && project.FindImageAsset(grid.Palette[material].AssetId) is null)
+            throw MissingTexture();
         if (original < 0 && grid.Count >= 1_000_000) throw Error("The scene block limit has been reached.");
 
         var from = original < 0 ? null : grid.Palette[original];
@@ -30,13 +104,84 @@ internal static class MinecraftBlockEditing
         var emissionChanged = (from?.LightEmission ?? 0) != (to?.LightEmission ?? 0);
         var affected = grid.LightDepth == 0 ? SceneBlockLighting.AffectedColumns(grid, cell, opacityChanged)
             : AffectedColumns(grid, cell, transmissionChanged, emissionChanged);
-        return ApplyChange(project, scene, grid, affected, () => grid.Set(cell, material), () => grid.Set(cell, original));
+        var originalCutFace = grid.CutFaceOverride(cell);
+        return ApplyChange(project, scene, grid, affected, () => grid.Set(cell, material), () =>
+        {
+            grid.Set(cell, original);
+            grid.SetCutFaceOverride(cell, originalCutFace);
+        });
+    }
+
+    // One pointer step of the block brush touches several cells. Batching them keeps a stroke to a
+    // single lighting/projection pass and a single undo entry instead of one full scene walk per cell.
+    // ignoreDepthLock: the brush writes to the layer selected in the chunk timeline, so the per-depth
+    // lock (which protects a depth from the other edit paths) must not block the stroke.
+    internal static int ApplyCells(VectorProject project, SceneDefinition scene,
+        IReadOnlyList<(SceneBlockGrid.Cell Cell, int Material)> changes, bool restoring = false,
+        bool ignoreDepthLock = false) => ApplyCells(project, scene,
+            changes.Select(change => new CellEdit(change.Cell, change.Material)).ToArray(), restoring, ignoreDepthLock);
+
+    internal readonly record struct CellEdit(SceneBlockGrid.Cell Cell, int Material, bool? CutFace = null);
+
+    internal static int ApplyCells(VectorProject project, SceneDefinition scene,
+        IReadOnlyList<CellEdit> changes, bool restoring = false, bool ignoreDepthLock = false)
+    {
+        if (scene.BlockGrid is not { } grid || changes.Count == 0) return 0;
+        var accepted = new List<(CellEdit Before, CellEdit After)>(changes.Count);
+        var affected = new HashSet<(int X, int Y)>();
+        var added = 0;
+        foreach (var (cell, material, requestedCutFace) in changes)
+        {
+            if (!grid.Contains(cell.X, cell.Y) || !grid.Layers.ContainsKey(cell.Depth)
+                || !restoring && !ignoreDepthLock
+                && grid.IsDepthLocked(SceneBlockChunk.FromCell(cell.X, cell.Y, cell.Depth), cell.Depth)
+                || material < -1 || material >= grid.Palette.Count) continue;
+            var original = grid.Get(cell);
+            var originalCutFace = grid.CutFaceOverride(cell);
+            var cutFace = material < 0 || !grid.SupportsSectionDrawing(cell.Depth) ? null
+                : restoring ? requestedCutFace : requestedCutFace ?? originalCutFace;
+            if (original == material && originalCutFace == cutFace) continue;
+            if (!restoring && material >= 0 && project.FindImageAsset(grid.Palette[material].AssetId) is null)
+                throw MissingTexture();
+            if (original < 0) added++;
+            var from = original < 0 ? null : grid.Palette[original];
+            var to = material < 0 ? null : grid.Palette[material];
+            var opacityChanged = (from?.Occludes ?? false) != (to?.Occludes ?? false);
+            var transmissionChanged = opacityChanged || (from?.LightFilter ?? 0) != (to?.LightFilter ?? 0);
+            var emissionChanged = (from?.LightEmission ?? 0) != (to?.LightEmission ?? 0);
+            IEnumerable<(int X, int Y)> columns = grid.LightDepth == 0
+                ? SceneBlockLighting.AffectedColumns(grid, cell, opacityChanged)
+                : AffectedColumns(grid, cell, transmissionChanged, emissionChanged);
+            foreach (var column in columns) affected.Add(column);
+            accepted.Add((new(cell, original, originalCutFace), new(cell, material, cutFace)));
+        }
+        if (accepted.Count == 0) return 0;
+        if (added > 0 && grid.Count + added > 1_000_000) throw Error("The scene block limit has been reached.");
+        return ApplyChange(project, scene, grid, affected,
+            () =>
+            {
+                foreach (var (_, after) in accepted) Set(after);
+            },
+            () =>
+            {
+                foreach (var (before, _) in accepted) Set(before);
+            })
+            ? accepted.Count
+            : 0;
+
+        void Set(CellEdit edit)
+        {
+            if (grid.Get(edit.Cell) != edit.Material) grid.Set(edit.Cell, edit.Material);
+            grid.SetCutFaceOverride(edit.Cell, edit.CutFace);
+        }
     }
 
     internal static bool ApplyLight(VectorProject project, SceneDefinition scene, SceneBlockGrid.Cell cell, int level, bool restoring = false)
     {
         if (scene.BlockGrid is not { LightDepth: > 0 } grid || !grid.Contains(cell.X, cell.Y)
-            || !grid.Layers.ContainsKey(cell.Depth) || level is < 0 or > SceneBlockLightVolume.MaximumLevel) return false;
+            || !grid.Layers.ContainsKey(cell.Depth)
+            || !restoring && grid.IsDepthLocked(SceneBlockChunk.FromCell(cell.X, cell.Y, cell.Depth), cell.Depth)
+            || level is < 0 or > SceneBlockLightVolume.MaximumLevel) return false;
         var original = grid.GetLight(cell);
         if (original == level) return false;
         if (!restoring && level > 0 && grid.IsOpaque(cell)) throw Error("Place light points in air or on a non-solid block.");
@@ -56,22 +201,31 @@ internal static class MinecraftBlockEditing
             _ => 1
         } : 1;
         var radius = SceneBlockLightVolume.Reach + sampleReach;
-        for (var y = transmission ? 0 : Math.Max(0, cell.Y - radius);
-             y <= (transmission ? grid.Rows - 1 : Math.Min(grid.Rows - 1, cell.Y + radius)); y++)
-            for (var x = Math.Max(0, cell.X - radius); x <= Math.Min(grid.Columns - 1, cell.X + radius); x++)
+        var left = transmission ? 0 : Math.Max(0, cell.X - radius);
+        var right = transmission ? grid.Columns - 1 : Math.Min(grid.Columns - 1, cell.X + radius);
+        var top = Math.Max(0, cell.Y - radius);
+        var bottom = transmission ? grid.Rows - 1 : Math.Min(grid.Rows - 1, cell.Y + radius);
+        for (var y = top; y <= bottom; y++)
+            for (var x = left; x <= right; x++)
                 yield return (x, y);
     }
 
     private static bool ApplyChange(VectorProject project, SceneDefinition scene, SceneBlockGrid grid,
         IEnumerable<(int X, int Y)> affected, Action apply, Action revert)
     {
-        var volume = grid.LightDepth > 0 ? grid.Lighting() : null;
-        Func<SceneBlockGrid.Cell, bool> opaque = grid.IsOpaque;
-        var before = ProjectNeighbourhood();
+        if (!grid.LightingProjectionCurrent) RefreshLighting(scene);
+        var assetIds = project.ImageAssets.Select(asset => asset.Id).ToHashSet(StringComparer.Ordinal);
+        var before = ProjectNeighbourhood(shade: false);
+        var drawing = scene.DrawingScene;
+        for (var index = 0; index < drawing.ObjectCount; index++)
+            if (drawing.ObjectKeyframeFrame[index] == 0 && drawing.TryGetBitmapObjectData(index, out var bitmap)
+                && bitmap.BlockGridKey is { } key && before.TryGetValue(key, out var stamp))
+                before[key] = stamp with { ShadowCorners = bitmap.ShadowCorners, Warmth = bitmap.WarmLightCorners };
         try
         {
             apply();
-            ApplyProjection(project, scene, grid, before, ProjectNeighbourhood());
+            // The volume is read again after the change so re-lit faces pick up the new light.
+            ApplyProjection(project, scene, grid, before, ProjectNeighbourhood(shade: true));
         }
         catch
         {
@@ -80,17 +234,27 @@ internal static class MinecraftBlockEditing
         }
         return true;
 
-        Dictionary<long, Stamp> ProjectNeighbourhood()
+        Dictionary<long, Stamp> ProjectNeighbourhood(bool shade)
         {
+            var volume = shade && grid.LightDepth > 0 ? grid.Lighting() : null;
+            Func<SceneBlockGrid.Cell, bool> opaque = grid.IsLightOpaque;
             var result = new Dictionary<long, Stamp>();
             foreach (var (x, y) in affected)
                 foreach (var (candidate, candidateMaterial) in grid.Column(x, y, visibleOnly: true))
                 {
+                    var material = grid.Palette[candidateMaterial];
                     var key = grid.Encode(candidate);
-                    var face = volume?.Shade(candidate) ?? new SceneBlockLightVolume.Face(
-                        grid.ProceduralLighting ? SceneBlockLighting.Calculate(candidate, opaque) : 0, 0);
-                    result.Add(key, BlockStamp(candidate, grid.Palette[candidateMaterial], face.Shadows, face.Warmth));
-                    if (grid.Shadow(candidate, candidateMaterial) is { } shadow) result.Add(~key, new(candidate, shadow));
+                    // Removing an image from the Vault removes its placements but leaves its grid cells.
+                    // Include unassigned textures so the existing check still catches newly exposed faces.
+                    if (material.AssetId is null || assetIds.Contains(material.AssetId))
+                    {
+                        var face = volume?.Shade(candidate, grid.IsCrossSectionCell(candidate))
+                            ?? new SceneBlockLightVolume.Face(
+                                shade && grid.ProceduralLighting ? SceneBlockLighting.Calculate(candidate, opaque) : 0, 0);
+                        result.Add(key, BlockStamp(candidate, material, face.Shadows, face.Warmth));
+                    }
+                    if (grid.Shadow(candidate, candidateMaterial) is { } shadow && assetIds.Contains(shadow))
+                        result.Add(~key, new(candidate, shadow));
                 }
             return result;
         }
@@ -115,7 +279,7 @@ internal static class MinecraftBlockEditing
 
         foreach (var (_, stamp) in add)
             if (project.FindImageAsset(stamp.AssetId) is null)
-                throw Error("This edit would reveal a block or shadow with a missing texture.");
+                throw MissingTexture();
 
         if (remove.Count != 0 || add.Length != 0)
         {
@@ -151,13 +315,15 @@ internal static class MinecraftBlockEditing
                 foreach (var (key, _) in relit) indices.Remove(key);
                 var relitKeys = relit.Select(pair => pair.Key).ToHashSet();
                 add = add.Where(pair => !relitKeys.Contains(pair.Key)).ToArray();
-                if (indices.Count != 0) drawing.RemoveObjects(indices.Values);
+                // Append the new faces before dropping the stale ones, so anything that paints in
+                // between shows overlapping blocks instead of a hole towards the background.
                 if (add.Length != 0)
                 {
                     using var batch = drawing.BeginBulkObjectAppend(add.Length,
                         add.Select(pair => layers[pair.Value.Cell.Depth]).Distinct().ToArray());
                     foreach (var (key, stamp) in add) Add(drawing, grid, layers[stamp.Cell.Depth], key, stamp);
                 }
+                if (indices.Count != 0) drawing.RemoveObjects(indices.Values);
             }
             finally { drawing.EditFrame = editFrame; }
         }
@@ -181,5 +347,6 @@ internal static class MinecraftBlockEditing
     }
 
     private static InvalidOperationException EditConflict() => Error("These scene blocks were changed outside the block editor.");
+    private static InvalidOperationException MissingTexture() => Error("This edit would reveal a block or shadow with a missing texture.");
     private static InvalidOperationException Error(string text) => new(UiLocalization.T(text));
 }

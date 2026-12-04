@@ -308,8 +308,8 @@ internal sealed partial class TimelineStrip
         var right = layout.TrackLeft + lastColumnExclusive * _frameCellWidth;
         return Rectangle.FromLTRB(
             Math.Max(layout.TrackLeft, left),
-            layout.RulerBounds.Top + 1,
+            FrameRulerTop + 1,
             Math.Min(layout.TrackRight, right),
-            Math.Max(layout.RulerBounds.Top + 2, layout.RulerBounds.Bottom - 1));
+            Math.Max(FrameRulerTop + 2, layout.RulerBounds.Bottom - 1));
     }
 }

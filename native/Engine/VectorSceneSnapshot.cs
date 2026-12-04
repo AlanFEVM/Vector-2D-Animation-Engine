@@ -50,6 +50,7 @@ internal sealed class VectorSceneSnapshot
     public int[] StrokeArgb { get; init; } = [];
     public bool[] ObjectHidden { get; init; } = [];
     public bool[] ObjectLocked { get; init; } = [];
+    public int[] ObjectImportedComponent { get; init; } = [];
     public bool[] FillAutoMergeProtected { get; init; } = [];
     public bool[] FillBoundaryLinkDetached { get; init; } = [];
     public bool[] QuadraticLineEditing { get; init; } = [];
@@ -221,6 +222,7 @@ internal sealed class VectorSceneSnapshot
         bytes += ArrayBytes(Argb.Length, 4);
         bytes += ArrayBytes(StrokeArgb.Length, 4);
         bytes += ArrayBytes(ObjectHidden.Length + ObjectLocked.Length, 1);
+        bytes += ArrayBytes(ObjectImportedComponent.Length, 4);
         bytes += ArrayBytes(FillAutoMergeProtected.Length, 1);
         bytes += ArrayBytes(FillBoundaryLinkDetached.Length, 1);
         bytes += ArrayBytes(QuadraticLineEditing.Length, 1);

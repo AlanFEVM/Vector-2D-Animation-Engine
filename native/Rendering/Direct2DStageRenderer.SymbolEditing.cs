@@ -41,7 +41,7 @@ internal sealed partial class Direct2DStageRenderer
         {
             _target.Clear(new Color4(1, 1, 1, 1));
             _target.Transform = stage.SymbolReferenceToScreen();
-            _target.DrawBitmap(_symbolEditingReference!, 75f / 255f, BitmapInterpolationMode.Linear);
+            _target.DrawBitmap(_symbolEditingReference!, (255 - stage.SymbolEditingVeilAlpha) / 255f, BitmapInterpolationMode.Linear);
         }
         finally { _target.Transform = previous; }
     }

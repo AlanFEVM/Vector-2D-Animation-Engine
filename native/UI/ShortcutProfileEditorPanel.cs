@@ -2,6 +2,8 @@ namespace VectorAnimationEngine;
 
 internal sealed class ShortcutProfileEditorPanel : UserControl
 {
+    private const string BuiltInProfileHelp = "Built-in profiles are read-only. Choose New to create an editable copy.";
+    private readonly ToolTip _help = new();
     private readonly ComboBox _profileSelector = new();
     private readonly Button _newProfile = new() { Text = UiLocalization.T("New") };
     private readonly Button _renameProfile = new() { Text = UiLocalization.T("Rename") };
@@ -11,6 +13,7 @@ internal sealed class ShortcutProfileEditorPanel : UserControl
     private string _selectedCategoryId = "all";
     private readonly Button _assignShortcut = new() { Text = UiLocalization.T("Assign") };
     private readonly Button _clearShortcut = new() { Text = UiLocalization.T("Clear") };
+    private readonly Button _resetProfile = new() { Text = "Reset" };
     private readonly Label _feedback = new();
     private readonly ModernTextInput _search = new() { PlaceholderText = UiLocalization.T("Search commands or shortcuts") };
     private readonly List<ShortcutProfileRecord> _customProfiles;
@@ -32,6 +35,7 @@ internal sealed class ShortcutProfileEditorPanel : UserControl
             .ToList();
 
         BackColor = Theme.Panel;
+        Theme.StyleToolTip(_help);
         BuildUi();
         RefreshProfiles();
         UiLocalization.Watch(this);
@@ -49,15 +53,14 @@ internal sealed class ShortcutProfileEditorPanel : UserControl
             Dock = DockStyle.Fill,
             BackColor = Theme.Panel,
             ColumnCount = 1,
-            RowCount = 4,
+            RowCount = 3,
             Margin = Padding.Empty,
-            Padding = new Padding(16, 14, 16, 10)
+            Padding = Padding.Empty
         };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, Theme.ControlHeight + Theme.GapMd));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 26));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, Theme.ControlHeight));
         Controls.Add(layout);
 
         var profileRow = new TableLayoutPanel
@@ -66,7 +69,7 @@ internal sealed class ShortcutProfileEditorPanel : UserControl
             BackColor = Theme.Panel,
             ColumnCount = 5,
             RowCount = 1,
-            Margin = new Padding(0, 0, 0, 12)
+            Margin = new Padding(0, 0, 0, Theme.GapMd)
         };
         profileRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 56));
         profileRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -82,13 +85,13 @@ internal sealed class ShortcutProfileEditorPanel : UserControl
             ForeColor = Theme.Muted,
             Font = Theme.UiFont(),
             TextAlign = ContentAlignment.MiddleLeft,
-            Margin = new Padding(0, 0, 8, 0)
+            Margin = new Padding(0, 0, Theme.GapSm, 0)
         }, 0, 0);
 
         _profileSelector.Dock = DockStyle.Fill;
-        _profileSelector.Margin = new Padding(0, 5, 8, 5);
         _profileSelector.DropDownStyle = ComboBoxStyle.DropDownList;
-        Theme.StyleComboBox(_profileSelector);
+        SettingsPageLayout.StyleField(_profileSelector);
+        _profileSelector.Margin = new Padding(0, 0, Theme.GapSm, 0);
         _profileSelector.AccessibleName = "Shortcut profile";
         _profileSelector.SelectedIndexChanged += (_, _) => SelectProfileFromCombo();
         profileRow.Controls.Add(_profileSelector, 1, 0);
@@ -96,6 +99,7 @@ internal sealed class ShortcutProfileEditorPanel : UserControl
         ConfigureCommandButton(_newProfile, "Create shortcut profile");
         ConfigureCommandButton(_renameProfile, "Rename shortcut profile");
         ConfigureCommandButton(_deleteProfile, "Delete shortcut profile", CommandButtonRole.Danger);
+        _deleteProfile.Margin = Padding.Empty;
         _newProfile.Click += (_, _) => CreateProfile();
         _renameProfile.Click += (_, _) => RenameProfile();
         _deleteProfile.Click += (_, _) => DeleteProfile();
@@ -105,27 +109,33 @@ internal sealed class ShortcutProfileEditorPanel : UserControl
         layout.Controls.Add(profileRow, 0, 0);
 
         var commandBrowser = CreateCommandBrowser();
-        commandBrowser.Margin = new Padding(0, 0, 0, 12);
+        commandBrowser.Margin = new Padding(0, 0, 0, Theme.GapMd);
         layout.Controls.Add(commandBrowser, 0, 1);
 
         var actionRow = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
             BackColor = Theme.Panel,
-            ColumnCount = 3,
+            ColumnCount = 4,
             RowCount = 1,
             Margin = Padding.Empty
         };
+        actionRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 84));
         actionRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         actionRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 96));
         actionRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 84));
         actionRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        ConfigureCommandButton(_resetProfile, "Reset shortcut profile");
+        SettingsPageLayout.SetHelp(_help, _resetProfile, "Restore this custom profile's default shortcuts.");
+        _resetProfile.Click += (_, _) => ResetActiveProfile();
         ConfigureCommandButton(_assignShortcut, "Assign selected shortcut", CommandButtonRole.Primary);
         ConfigureCommandButton(_clearShortcut, "Clear selected shortcut");
+        _clearShortcut.Margin = Padding.Empty;
         _assignShortcut.Click += (_, _) => AssignSelectedShortcut();
         _clearShortcut.Click += (_, _) => ClearSelectedShortcut();
-        actionRow.Controls.Add(_assignShortcut, 1, 0);
-        actionRow.Controls.Add(_clearShortcut, 2, 0);
+        actionRow.Controls.Add(_resetProfile, 0, 0);
+        actionRow.Controls.Add(_assignShortcut, 2, 0);
+        actionRow.Controls.Add(_clearShortcut, 3, 0);
         layout.Controls.Add(actionRow, 0, 2);
 
         _feedback.Dock = DockStyle.Fill;
@@ -135,8 +145,8 @@ internal sealed class ShortcutProfileEditorPanel : UserControl
         _feedback.TextAlign = ContentAlignment.MiddleLeft;
         _feedback.AutoEllipsis = true;
         _feedback.AccessibleRole = AccessibleRole.StaticText;
-        _feedback.Margin = new Padding(2, 0, 0, 0);
-        layout.Controls.Add(_feedback, 0, 3);
+        _feedback.Margin = new Padding(Theme.GapXs, 0, Theme.GapMd, 0);
+        actionRow.Controls.Add(_feedback, 1, 0);
     }
 
     private Control CreateCommandBrowser()
@@ -149,20 +159,20 @@ internal sealed class ShortcutProfileEditorPanel : UserControl
             RowCount = 2,
             Margin = Padding.Empty
         };
-        browser.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 150));
+        browser.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 128));
         browser.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        browser.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
+        browser.RowStyles.Add(new RowStyle(SizeType.Absolute, Theme.ControlHeight + Theme.GapMd));
         browser.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        _search.Dock = DockStyle.Fill;
-        _search.Margin = new Padding(0, 0, 0, 8);
+        _search.Anchor = AnchorStyles.Top | AnchorStyles.Left;
         _search.AccessibleName = "Search commands or shortcuts";
-        Theme.StyleTextBox(_search);
+        SettingsPageLayout.StyleField(_search, 320);
+        _search.Margin = Padding.Empty;
         _search.TextChanged += (_, _) => RefreshCommandList();
         browser.Controls.Add(_search, 0, 0);
         browser.SetColumnSpan(_search, 2);
 
         _categoryList.Dock = DockStyle.Fill;
-        _categoryList.Margin = new Padding(0, 0, 14, 0);
+        _categoryList.Margin = new Padding(0, 0, Theme.GapMd, 0);
         _categoryList.AccessibleName = "Shortcut categories";
         var categories = new List<ThemedTableList.Row>();
         foreach (var (id, label) in new (string, string)[]
@@ -208,7 +218,7 @@ internal sealed class ShortcutProfileEditorPanel : UserControl
         _commandList.Margin = Padding.Empty;
         _commandList.AccessibleName = "Shortcut command map";
         _commandList.Headers = new[] { UiLocalization.T("Command"), UiLocalization.T("Shortcut") };
-        _commandList.LastColumnWidth = 190;
+        _commandList.LastColumnWidth = 152;
         _commandList.SelectionChanged += (_, _) => RefreshEditState();
         _commandList.RowActivate += (_, _) => AssignSelectedShortcut();
 
@@ -221,7 +231,7 @@ internal sealed class ShortcutProfileEditorPanel : UserControl
         CommandButtonRole role = CommandButtonRole.Standard)
     {
         button.Dock = DockStyle.Fill;
-        button.Margin = new Padding(4);
+        button.Margin = new Padding(0, 0, Theme.GapSm, 0);
         button.AccessibleName = accessibleName;
         switch (role)
         {
@@ -352,13 +362,12 @@ internal sealed class ShortcutProfileEditorPanel : UserControl
             var width = RowsAreaWidth;
             if (_columnCount <= 1) return new[] { width };
             var scale = DeviceDpi / 96f;
-            var lastWidth = Math.Min(
-                width / 2,
-                Math.Min(width * 2 / 5, Math.Max(1, (int)MathF.Round(_lastColumnWidth * scale))));
+            var lastWidth = Math.Min(width * 2 / 5, Math.Max(1, (int)MathF.Round(_lastColumnWidth * scale)));
             var result = new int[_columnCount];
-            var remaining = Math.Max(1, width - lastWidth);
-            for (var i = 0; i < _columnCount; i++) result[i] = remaining / _columnCount;
-            result[0] += remaining - result[0] * _columnCount;
+            var remaining = width - lastWidth;
+            var commandColumns = _columnCount - 1;
+            for (var i = 0; i < commandColumns; i++) result[i] = remaining / commandColumns;
+            result[0] += remaining % commandColumns;
             result[^1] = lastWidth;
             return result;
         }
@@ -563,21 +572,6 @@ internal sealed class ShortcutProfileEditorPanel : UserControl
             var boundaries = new int[widths.Length + 1];
             for (var i = 0; i < widths.Length; i++) boundaries[i + 1] = boundaries[i] + widths[i];
 
-            if (_headers is not null)
-            {
-                using (var fill = new SolidBrush(Theme.PanelStrong))
-                    graphics.FillRectangle(fill, 0, 0, Width, headerHeight);
-                for (var i = 0; i < widths.Length; i++)
-                {
-                    var cellBounds = new Rectangle(
-                        boundaries[i] + ColumnPadding, 0, Math.Max(1, widths[i] - ColumnPadding * 2), headerHeight);
-                    TextRenderer.DrawText(
-                        graphics, _headers[i], Font, cellBounds, Theme.Muted,
-                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter
-                        | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-                }
-            }
-
             var first = _scrollOffset / RowHeight;
             var last = Math.Min(
                 _rows.Count - 1,
@@ -618,6 +612,21 @@ internal sealed class ShortcutProfileEditorPanel : UserControl
                         new Rectangle(2, top + 1, Math.Max(1, rowsAreaWidth - 6), RowHeight - 3),
                         Theme.ReadableText(background, Theme.Accent),
                         background);
+                }
+            }
+
+            if (_headers is not null)
+            {
+                using (var fill = new SolidBrush(Theme.PanelStrong))
+                    graphics.FillRectangle(fill, 0, 0, Width, headerHeight);
+                for (var i = 0; i < widths.Length; i++)
+                {
+                    var cellBounds = new Rectangle(
+                        boundaries[i] + ColumnPadding, 0, Math.Max(1, widths[i] - ColumnPadding * 2), headerHeight);
+                    TextRenderer.DrawText(
+                        graphics, _headers[i], Font, cellBounds, Theme.Muted,
+                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter
+                        | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
                 }
             }
 
@@ -719,9 +728,12 @@ internal sealed class ShortcutProfileEditorPanel : UserControl
         _newProfile.Enabled = _customProfiles.Count < ShortcutProfiles.MaximumCustomProfiles;
         _renameProfile.Enabled = editable;
         _deleteProfile.Enabled = editable;
+        _resetProfile.Enabled = editable;
         _assignShortcut.Enabled = editable && SelectedCommandId() is not null;
         _clearShortcut.Enabled = _assignShortcut.Enabled;
-        if (!editable) SetFeedback("Built-in profiles are read-only. Choose New to create an editable copy.", warning: true);
+        var profileHelp = editable ? string.Empty : BuiltInProfileHelp;
+        SettingsPageLayout.SetHelp(_help, _profileSelector, profileHelp);
+        SettingsPageLayout.SetHelp(_help, _newProfile, profileHelp);
     }
 
     private void CreateProfile()
@@ -733,7 +745,8 @@ internal sealed class ShortcutProfileEditorPanel : UserControl
         }
 
         var source = ActiveProfile();
-        var initialName = $"{source.Name} Copy";
+        var sourceName = ShortcutProfiles.IsBuiltInProfileId(source.Id) ? UiLocalization.T(source.Name) : source.Name;
+        var initialName = string.Format(UiLocalization.T("{0} Copy"), sourceName);
         using var dialog = new ProfileNameDialog(
             "Create Shortcut Profile",
             initialName,
@@ -782,6 +795,17 @@ internal sealed class ShortcutProfileEditorPanel : UserControl
         _customProfiles.RemoveAll(candidate => string.Equals(candidate.Id, profile.Id, StringComparison.Ordinal));
         _activeProfileId = ShortcutProfiles.TraditionalFlashProfileId;
         RefreshProfiles();
+    }
+
+    private void ResetActiveProfile()
+    {
+        var profile = ActiveCustomProfile();
+        if (profile is null) return;
+        var preset = ShortcutProfiles.LegacyPresetForProfile(profile.Id, _customProfiles);
+        var defaults = ShortcutProfiles.GetBuiltInProfile(preset);
+        ReplaceCustomProfile(profile with { Bindings = defaults.Bindings });
+        RefreshCommandList();
+        SetFeedback("");
     }
 
     private void AssignSelectedShortcut()
@@ -901,14 +925,16 @@ internal sealed class ShortcutProfileEditorPanel : UserControl
 
     private void SetFeedback(string message, bool warning = false)
     {
-        if (message.Length == 0 && !ShortcutProfiles.IsCustomProfileId(_activeProfileId))
-        {
-            message = "Built-in profiles are read-only. Choose New to create an editable copy.";
-            warning = true;
-        }
         _feedback.Text = UiLocalization.T(message);
         _feedback.ForeColor = warning ? Theme.Warning : Theme.Danger;
         _feedback.AccessibleName = _feedback.Text;
+        _help.SetToolTip(_feedback, _feedback.Text);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _help.Dispose();
+        base.Dispose(disposing);
     }
 
     private sealed record ProfileItem(string Id, string DisplayName)

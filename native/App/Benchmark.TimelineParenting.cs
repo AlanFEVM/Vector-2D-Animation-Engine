@@ -119,8 +119,8 @@ internal static partial class Benchmark
         var timeline = (TimelineStrip)RequireField(typeof(MainForm), "_timeline").GetValue(form)!;
         timeline.BindSceneDefinition(scene);
         timeline.AutoKeyframeEnabled = false;
-        AssertTimeline(timeline.MotionParentingAvailable && timeline.MotionParentingVisible,
-            "Parent links were not visible in the real workbench by default.");
+        AssertTimeline(timeline.MotionParentingAvailable && !timeline.MotionParentingVisible,
+            "Parent links should be available but collapsed when the workbench opens.");
         RequireMethod(typeof(MainForm), "SetSceneInstanceSelection",
             [typeof(DrawingObjectInstanceDefinition), typeof(bool)]).Invoke(form, [parent, false]);
         RequireMethod(typeof(MainForm), "BeginSpatialTransformEdit", [typeof(bool)]).Invoke(form, [true]);

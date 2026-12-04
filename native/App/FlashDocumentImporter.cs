@@ -300,6 +300,7 @@ internal static partial class FlashDocumentImporter
 
         private int _elements;
         private int _stateKeys;
+        private int _importedComponents;
         private readonly Dictionary<string, BitmapFillSource> _bitmapFillSources = new(StringComparer.Ordinal);
         private long _bitmapFillBytes;
 

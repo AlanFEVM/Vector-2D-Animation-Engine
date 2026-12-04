@@ -7,6 +7,14 @@ internal sealed partial class MainForm
         DrawingObjectInstanceDefinition[] Instances,
         bool IncludesLightTrack);
 
+    private void ClearStageAndTimelineSelectionFromEmptyClick()
+    {
+        _timeline.ClearSelectionFromEmptyArea();
+        if (IsSceneCompositionContext() && !IsSceneDrawingContext()) ClearSelection();
+        else CancelStageSelection();
+        ClearSceneOpticsLightSelection();
+    }
+
     private void SynchronizeSelectionFromTimelineFrames()
     {
         if (_playing) return;
@@ -15,6 +23,7 @@ internal sealed partial class MainForm
         if (cells.Count == 0)
         {
             ClearSelection();
+            ClearSceneOpticsLightSelection();
             UpdateInspector();
             _stage.Invalidate();
             return;
@@ -173,7 +182,7 @@ internal sealed partial class MainForm
             if (track is null || cell.Frame < 0 || cell.Frame >= track.Duration) continue;
 
             var layer = scene.FindLayer(track.TargetId);
-            if (layer?.Kind != SceneLayerKind.Content || !layer.Visible) continue;
+            if (layer is not { Kind: SceneLayerKind.Content } || !scene.IsLayerVisible(layer)) continue;
 
             var exposure = track.EvaluateExposure(cell.Frame);
             if (!exposure.HasContent || exposure.SourceKeyframeFrame < 0) continue;

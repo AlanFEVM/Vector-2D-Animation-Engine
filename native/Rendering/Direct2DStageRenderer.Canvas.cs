@@ -121,23 +121,108 @@ internal sealed partial class Direct2DStageRenderer
 
     private void DrawBlockLayerHighlight(StageControl stage)
     {
-        var runs = stage.GetBlockLayerHighlightRuns();
-        if (_target is null || runs.Count == 0) return;
-        Span<PointF> corners = stackalloc PointF[4];
-        using var path = _factory!.CreatePathGeometry();
-        using (var sink = path.Open())
+        if (_target is null) return;
+        FillRuns(stage.GetBlockLayerHighlightRuns(), stage.BlockLayerHighlightColor.ToArgb());
+        FillRuns(stage.GetBlockLayerOccludedRuns(), stage.BlockLayerOccludedColor.ToArgb());
+
+        void FillRuns(IReadOnlyList<RectangleF> runs, int argb)
         {
-            sink.SetFillMode(FillMode.Winding);
-            foreach (var run in runs)
+            if (runs.Count == 0 || argb >>> 24 == 0) return;
+            Span<PointF> corners = stackalloc PointF[4];
+            using var path = _factory!.CreatePathGeometry();
+            var figures = 0;
+            using (var sink = path.Open())
             {
-                if (!stage.TryProjectBlockBounds(run, corners)) continue;
-                sink.BeginFigure(new(corners[0].X, corners[0].Y), FigureBegin.Filled);
-                for (var i = 1; i < corners.Length; i++) sink.AddLine(new(corners[i].X, corners[i].Y));
-                sink.EndFigure(FigureEnd.Closed);
+                sink.SetFillMode(FillMode.Winding);
+                foreach (var run in runs)
+                {
+                    if (!stage.TryProjectBlockBounds(run, corners)) continue;
+                    sink.BeginFigure(new(corners[0].X, corners[0].Y), FigureBegin.Filled);
+                    for (var i = 1; i < corners.Length; i++) sink.AddLine(new(corners[i].X, corners[i].Y));
+                    sink.EndFigure(FigureEnd.Closed);
+                    figures++;
+                }
+                sink.Close();
             }
-            sink.Close();
+            if (figures == 0) return;
+            _target.FillGeometry(path, BrushFor(argb));
         }
-        _target.FillGeometry(path, BrushFor(stage.BlockLayerHighlightColor.ToArgb()));
+    }
+
+    /// <summary>
+    /// Square with a cross over every cell the drag has crossed. The stroke writes nothing until
+    /// release, so this trail is what tells the user which cells the release will change.
+    /// </summary>
+    private void DrawBlockBrushPreview(StageControl stage)
+    {
+        Span<PointF> corners = stackalloc PointF[4];
+        if (_blockBrushPreviewFailed) return;
+        if (_target is null || !stage.TryGetBlockBrushPreview(out var cells, out var erase)) return;
+        var started = Environment.TickCount64;
+        try
+        {
+            var brush = BrushFor(GdiColor.FromArgb(205, erase ? Theme.Text : Theme.Accent).ToArgb());
+            var width = Math.Max(1f, stage.DeviceDpi / 96f);
+            // One geometry for squares and crosses, and its sink is closed before drawing: Direct2D
+            // rejects a geometry whose sink was never closed, and that rejection aborts the whole stage
+            // frame, which freezes the stage while the rest of the window keeps working.
+            using var trail = _factory!.CreatePathGeometry();
+            var figures = 0;
+            using (var sink = trail.Open())
+            {
+                sink.SetFillMode(FillMode.Winding);
+                foreach (var cell in cells)
+                {
+                    if (!stage.TryProjectBlockBounds(cell, corners)) continue;
+                    sink.BeginFigure(new(corners[0].X, corners[0].Y), FigureBegin.Hollow);
+                    for (var index = 1; index < corners.Length; index++)
+                        sink.AddLine(new(corners[index].X, corners[index].Y));
+                    sink.EndFigure(FigureEnd.Closed);
+                    sink.BeginFigure(new(corners[0].X, corners[0].Y), FigureBegin.Hollow);
+                    sink.AddLine(new(corners[2].X, corners[2].Y));
+                    sink.EndFigure(FigureEnd.Open);
+                    sink.BeginFigure(new(corners[1].X, corners[1].Y), FigureBegin.Hollow);
+                    sink.AddLine(new(corners[3].X, corners[3].Y));
+                    sink.EndFigure(FigureEnd.Open);
+                    figures++;
+                }
+                sink.Close();
+            }
+            if (figures == 0) return;
+            _target.DrawGeometry(trail, brush, width);
+        }
+        catch (Exception error)
+        {
+            // The trail is a convenience overlay, so it stands down instead of taking the stage frame
+            // down with it.
+            _blockBrushPreviewFailed = true;
+            StageControl.BrushTrace(
+                $"d2d preview failed: {error.GetType().Name}: {error.Message}");
+            return;
+        }
+        var elapsed = Environment.TickCount64 - started;
+        if (elapsed > 20) StageControl.BrushTrace($"d2d preview cells ms={elapsed}");
+    }
+
+    /// <summary>
+    /// Square with a cross over the cell the block brush would hit. The cross marks the exact cell a
+    /// press would paint or erase, so the tool shows its target before the stroke starts.
+    /// </summary>
+    private void DrawBlockBrushCursor(StageControl stage)
+    {
+        Span<PointF> corners = stackalloc PointF[4];
+        if (_target is null || !stage.TryGetBlockBrushCursor(out var bounds, out var erase)
+            || !stage.TryProjectBlockBounds(bounds, corners)) return;
+        var tint = GdiColor.FromArgb(235, erase ? Theme.Text : Theme.Accent).ToArgb();
+        var brush = BrushFor(tint);
+        var width = Math.Max(1f, stage.DeviceDpi / 96f);
+        for (var i = 0; i < corners.Length; i++)
+        {
+            var next = corners[(i + 1) % corners.Length];
+            _target.DrawLine(new Vector2(corners[i].X, corners[i].Y), new Vector2(next.X, next.Y), brush, width);
+        }
+        _target.DrawLine(new Vector2(corners[0].X, corners[0].Y), new Vector2(corners[2].X, corners[2].Y), brush, width);
+        _target.DrawLine(new Vector2(corners[1].X, corners[1].Y), new Vector2(corners[3].X, corners[3].Y), brush, width);
     }
 
     private void DrawBlockChunkEditingMask(StageControl stage)
@@ -158,7 +243,7 @@ internal sealed partial class Direct2DStageRenderer
             sink.EndFigure(FigureEnd.Closed);
             sink.Close();
         }
-        _target.FillGeometry(path, BrushFor(StageControl.BlockChunkEditingVeil.ToArgb()));
+        _target.FillGeometry(path, BrushFor(stage.BlockChunkEditingVeil.ToArgb()));
     }
 
     private static D2DRect CanvasRect(System.Drawing.RectangleF bounds) =>

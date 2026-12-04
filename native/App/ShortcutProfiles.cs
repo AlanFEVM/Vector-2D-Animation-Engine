@@ -673,11 +673,8 @@ internal static class ShortcutProfiles
 
     public static bool IsGestureAllowed(string commandId, Keys keyData)
     {
-        if (!TryGetCommand(commandId, out var command)) return false;
-        if (command.Kind == ShortcutCommandKind.Workbench && command.DefaultKey != keyData
-            && HasContextualFixedShortcutConflict(keyData)) return false;
-        return !IsReservedGesture(keyData)
-            || commandId == ShortcutCommandIds.Playback && keyData == Keys.Enter;
+        return TryGetCommand(commandId, out _)
+            && (!IsReservedGesture(keyData) || commandId == ShortcutCommandIds.Playback && keyData == Keys.Enter);
     }
 
     public static Keys ResolveWorkbenchKey(ShortcutProfileRecord profile, Keys keyData)

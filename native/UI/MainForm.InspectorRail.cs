@@ -207,6 +207,14 @@ internal sealed partial class MainForm
             };
         _toolContextPanel.SetContext(_tool, UiLocalization.T(toolName), ToolIconKind(_tool), CanActivateTool(_tool), _drawSettings,
             _applicationSettings.SelectionArrows.BehaviorFor(_tool));
+        ConfigureNativeExtensionToolPanel(_toolContextPanel);
+    }
+
+    private void UpdateShapeToolPaintPreview()
+    {
+        if (_inspectorCategory != InspectorCategory.Tools || !IsShapeTool(_tool) || _drawingToolPaint is not null) return;
+        var fill = _materialEditor.GetGradientPaintForTarget(strokeTarget: false);
+        _toolContextPanel.SetShapePaintPreview(_materialEditor.Fill, _materialEditor.Stroke, fill.Kind, fill.Stops);
     }
 
     private void LayoutInspectorCategoryRail()

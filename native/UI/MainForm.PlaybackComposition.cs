@@ -72,6 +72,12 @@ internal sealed partial class MainForm
             return;
         }
 
+        if (IsSceneDrawingContext() && _stage.CanPlayBlockSceneDirectly)
+        {
+            _playbackCompositionPreloadStatus = "direct_block_scene";
+            return;
+        }
+
         if (definition.Layers.Any(layer =>
                 layer.Kind == SceneLayerKind.Mask
                 || !string.IsNullOrWhiteSpace(layer.MaskLayerId))

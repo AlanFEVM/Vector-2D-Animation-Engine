@@ -784,6 +784,13 @@ internal sealed partial class MainForm : Form
                 && _scene.IsObjectSelectable(index, _frame))
             .Distinct()
             .ToArray();
+        // A lasso touch of imported component artwork selects the whole component, matching
+        // the single box the Stage draws for it.
+        objects = ExpandImportedComponents(objects)
+            .Where(index => (uint)index < _scene.ObjectCount
+                && _scene.IsObjectSelectable(index, _frame)
+                && !IsSceneBlockFace(index))
+            .ToArray();
         var hits = (_lassoAdditiveSelection
                 ? baseElements.Concat(elements)
                 : elements)

@@ -10,6 +10,7 @@ internal sealed record SelectionArrowSettings
 {
     public SelectionArrowBehavior BlackArrow { get; init; } = SelectionArrowBehavior.Object;
     public SelectionArrowBehavior WhiteArrow { get; init; } = SelectionArrowBehavior.Path;
+    public bool SymbolSelectionUsesPaths { get; init; }
     public bool DoubleClickEntersSymbols { get; init; } = true;
     public bool ShowCornerMarks { get; init; }
     public bool ShowSelectionLabel { get; init; }

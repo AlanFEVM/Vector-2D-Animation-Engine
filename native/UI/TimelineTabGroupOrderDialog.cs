@@ -378,8 +378,8 @@ internal sealed class TimelineTabGroupOrderDialog : ModernDialogForm
     {
         _selectedId = id;
         var selectedGroup = _groups.FirstOrDefault(item => item.Id == id);
-        _layerTitle.Text = selectedGroup is null ? UiLocalization.T("Layers")
-            : $"{GroupName(selectedGroup)}  /  {string.Format(UiLocalization.T("{0} layers"), _layerNames.GetValueOrDefault(selectedGroup.Id, []).Length)}";
+        UiLocalization.SetDataText(_layerTitle, () => selectedGroup is null ? UiLocalization.T("Layers")
+            : $"{GroupName(selectedGroup)}  /  {string.Format(UiLocalization.T("{0} layers"), _layerNames.GetValueOrDefault(selectedGroup.Id, []).Length)}");
         _layerTitle.AccessibleName = _layerTitle.Text;
         _toolTip.SetToolTip(_layerTitle, _layerTitle.Text);
         _layers.ItemHeight = (int)Math.Round(36 * DeviceDpi / 96f);

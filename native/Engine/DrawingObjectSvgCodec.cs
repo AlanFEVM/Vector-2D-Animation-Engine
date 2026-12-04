@@ -1106,6 +1106,7 @@ internal static class DrawingObjectSvgCodec
         ValidateArray(snapshot.StrokeArgb, count, nameof(snapshot.StrokeArgb));
         ValidateOptionalArray(snapshot.ObjectHidden, count, nameof(snapshot.ObjectHidden));
         ValidateOptionalArray(snapshot.ObjectLocked, count, nameof(snapshot.ObjectLocked));
+        ValidateOptionalArray(snapshot.ObjectImportedComponent, count, nameof(snapshot.ObjectImportedComponent));
         ValidateOptionalArray(snapshot.FillAutoMergeProtected, count, nameof(snapshot.FillAutoMergeProtected));
         ValidateOptionalArray(snapshot.QuadraticLineEditing, count, nameof(snapshot.QuadraticLineEditing));
         ValidateArray(snapshot.LinearGradientEnabled, count, nameof(snapshot.LinearGradientEnabled));

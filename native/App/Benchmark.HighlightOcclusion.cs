@@ -91,10 +91,18 @@ internal static partial class Benchmark
             cacheScene.AddBitmapObject(0, PointF.Empty, new BitmapObjectData
                 { ImageAssetId = "opaque", PlacedSize = new SizeF(3000, 2000) });
         cacheScene.RebuildGeometryIndex();
-        using var cachedStage = new StageControl(cacheScene) { Size = new Size(400, 280),
-            BitmapImageKeyResolver = _ => raster.Key, BitmapImageOpacityProvider = (_, _) => opaque };
+        var sourceLookups = 0;
+        var opacityLookups = 0;
+        using var cachedStage = new StageControl(cacheScene)
+        {
+            Size = new Size(400, 280),
+            BitmapImageKeyResolver = _ => { sourceLookups++; return raster.Key; },
+            BitmapImageOpacityProvider = (_, _) => { opacityLookups++; return opaque; }
+        };
         cachedStage.SetVisibleWorldWidth(8000);
         var cached = cachedStage.GetHighlightOcclusionContours(0);
+        AssertTimeline(cached.Length > 0 && sourceLookups == 1 && opacityLookups == 1,
+            $"Highlight coverage should resolve a shared bitmap once outside paint. Key lookups={sourceLookups}, opacity lookups={opacityLookups}.");
         var builds = cachedStage.HighlightCoverageBuilds;
         for (var step = 0; step < 8; step++)
         {

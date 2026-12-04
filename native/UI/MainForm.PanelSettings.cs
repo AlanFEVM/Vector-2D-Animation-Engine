@@ -13,6 +13,10 @@ internal sealed partial class MainForm
             Language = dialog.SelectedLanguage,
             ColorTheme = dialog.SelectedColorTheme,
             WorkspaceColorArgb = dialog.SelectedWorkspaceColor.ToArgb(),
+            SymbolEditingVeilOpacityPercent = dialog.SymbolEditingVeilOpacityPercent,
+            TimelineExposureColorMode = dialog.SelectedExposureColorMode,
+            TimelineExposureColorArgb = dialog.SelectedExposureColor.ToArgb(),
+            TimelineExposureOutlineVisible = dialog.ShowExposureOutline,
             ThemeHueDegrees = dialog.SelectedThemeHueDegrees,
             ThemeSaturationPercent = dialog.SelectedThemeSaturationPercent,
             ThemeBrightnessPercent = dialog.SelectedThemeBrightnessPercent,
@@ -48,11 +52,15 @@ internal sealed partial class MainForm
         _stage.ExperimentalSceneLightingEnabled = settings.ExperimentalSceneLightingEnabled;
         _stage.NavigationPreviewEnabled = settings.NavigationPreviewEnabled;
         _stage.SimpleSelectionHighlightEnabled = settings.SimpleSelectionHighlightEnabled;
+        _stage.SymbolEditingVeilOpacityPercent = settings.SymbolEditingVeilOpacityPercent;
         RefreshSceneOpticsInspector();
         HideToolFlyouts();
+        UpdateWorkspaceHeaderHeight();
         LayoutToolPalette();
         RefreshShortcutMenuDisplay();
         RefreshSelectionArrowPresentation();
+        if (previous.SelectionArrows.SymbolSelectionUsesPaths != settings.SelectionArrows.SymbolSelectionUsesPaths)
+            UpdateSceneInstanceSelectionOverlay();
         if (previous.Experimental3DEnabled != settings.Experimental3DEnabled) ApplyExperimental3DSettings();
         if (previous.CodexIntegrationEnabled != settings.CodexIntegrationEnabled
             || previous.CodexIntegrationAllowChanges != settings.CodexIntegrationAllowChanges
@@ -62,12 +70,16 @@ internal sealed partial class MainForm
         if (applyAppearance)
         {
             PreviewWorkspaceColor(Color.FromArgb(settings.WorkspaceColorArgb));
+            _timeline.SetExposureAppearance(settings.TimelineExposureColorMode,
+                Color.FromArgb(settings.TimelineExposureColorArgb), settings.TimelineExposureOutlineVisible);
             ApplyWindowCornerStyle(settings.WindowCornerStyle);
             ApplyThemePreview(settings.ColorTheme,
                 settings.ThemeHueDegrees, settings.ThemeSaturationPercent, settings.ThemeBrightnessPercent,
                 settings.AccentHueDegrees, settings.AccentSaturationPercent, settings.AccentBrightnessPercent,
                 owner as Control);
             UiLocalization.SetLanguage(settings.Language);
+            // The edited-target caption derives from the language, so refresh it here.
+            BuildDrawingObjectTabs();
             RefreshSceneOpticsText();
             UpdateSceneDimensionButton();
         }

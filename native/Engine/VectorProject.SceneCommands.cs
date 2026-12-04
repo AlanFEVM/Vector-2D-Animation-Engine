@@ -2,6 +2,23 @@ namespace VectorAnimationEngine;
 
 internal sealed partial class VectorProject
 {
+    internal bool TryAddSceneFolderLayer(string sceneId, string? layerId)
+    {
+        var scene = FindScene(sceneId);
+        if (scene is null || !scene.AddFolderLayer(layerId)) return false;
+        Changed?.Invoke(this, EventArgs.Empty);
+        return true;
+    }
+
+    internal bool TryMoveSceneFolderLayerBlock(string sceneId, string sourceId, string targetId, bool after, bool inside,
+        bool transferGroup = false)
+    {
+        var scene = FindScene(sceneId);
+        if (scene is null || !scene.MoveFolderLayerBlock(sourceId, targetId, after, inside, transferGroup)) return false;
+        Changed?.Invoke(this, EventArgs.Empty);
+        return true;
+    }
+
     public bool TryAddSceneLayer(
         string sceneId,
         string? name,

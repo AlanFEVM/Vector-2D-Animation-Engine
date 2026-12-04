@@ -8292,6 +8292,25 @@ internal static partial class Benchmark
             Scroll(120);
             stage.ZoomAt(anchor, 1.5f, interactivePreview: true);
             AssertTimeline(!stage.SmoothZoomActive, "Programmatic zoom left a smooth wheel session running.");
+
+            var tabs = (WorkspaceTabs)RequireField(typeof(MainForm), "_workspaceTabs").GetValue(form)!;
+            tabs.SelectedView = WorkspaceView.SceneEditor;
+            RequireMethod(typeof(MainForm), "AddSceneShot").Invoke(form, null);
+            Application.DoEvents();
+            var referenceBefore = stage.CaptureReferenceCameraFrameForPersistence();
+            var referenceTarget = Math.Clamp((float)((double)referenceBefore.ZoomScale
+                * (1f / StageControl.ReferenceWheelDollyBase)), 0.25f, 8f);
+            var framesBefore = presentedFrames;
+            Scroll(120);
+            AssertTimeline(stage.SmoothZoomActive && stage.ReferenceZoomScale > referenceBefore.ZoomScale
+                && stage.ReferenceZoomScale < referenceTarget,
+                "The director's 2D wheel skipped the intermediate zoom values.");
+            Settle();
+            var referenceAfter = stage.CaptureReferenceCameraFrameForPersistence();
+            AssertTimeline(!stage.SmoothZoomActive && referenceAfter.ZoomScale == referenceTarget
+                && ReferenceTargetDistance(referenceBefore, referenceAfter) < 0.01f
+                && presentedFrames - framesBefore >= 4,
+                "The director's wheel did not smoothly settle on the exact zoom at the same view center.");
             Console.WriteLine(FormattableString.Invariant(
                 $"smooth_wheel_zoom=frames={presentedFrames},step={StageControl.WheelZoomStepBase:0.###}"));
         }

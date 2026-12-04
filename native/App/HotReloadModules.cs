@@ -65,6 +65,7 @@ internal static class HotReloadModuleResolver
         nameof(WorkspaceColorPickerPanel),
         nameof(SceneCanvasDialog),
         "MinecraftSceneExtensionPanel",
+        nameof(MinecraftBlockPalette),
         nameof(CanvasWelcomePanel),
         nameof(LayerBlendModePanel),
         nameof(DocumentInfoPanel),
@@ -363,11 +364,11 @@ internal static class HotReloadModuleResolver
             or nameof(ReleaseNotesPanel)
             or nameof(AcknowledgementsDialog)
             or nameof(SettingsDialog)
-            or nameof(OperationPreferencesDialog)
-            or nameof(SelectionPreferencesDialog)
+            or nameof(OperationPreferencesPanel)
+            or nameof(SelectionPreferencesPanel)
             or nameof(SelectionArrowSettings)
             or nameof(SelectionArrowBehavior)
-            or nameof(ShortcutProfilesDialog)
+            or nameof(SettingsPageLayout)
             or nameof(CodexIntegrationPanel)
             or nameof(CodexBridgeServer)
             or nameof(CodexBridgeProtocol)

@@ -7,6 +7,8 @@ namespace VectorAnimationEngine;
 
 internal sealed partial class VectorScene
 {
+    internal static string DefaultLayerName(int number) => $"{UiLocalization.T("Layer")} {number}";
+
     public void CreateEmpty(int layers = 1, int frameCount = AnimationTimeline.DefaultDuration)
     {
         _layerSymbolFilters.Clear();
@@ -41,7 +43,7 @@ internal sealed partial class VectorScene
         LayerEnd = new int[LayerCount];
         for (var i = 0; i < LayerCount; i++)
         {
-            LayerNames[i] = $"Layer {i:0000}";
+            LayerNames[i] = DefaultLayerName(i + 1);
             LayerVisible[i] = true;
             LayerOpacity[i] = 1.0f;
             LayerColorArgb[i] = DefaultLayerColor(i).ToArgb();
@@ -72,6 +74,7 @@ internal sealed partial class VectorScene
         StrokeArgb = [];
         ObjectHidden = [];
         ObjectLocked = [];
+        ObjectImportedComponent = [];
         FillAutoMergeProtected = [];
         FillBoundaryLinkDetached = [];
         QuadraticLineEditing = [];
@@ -171,6 +174,7 @@ internal sealed partial class VectorScene
         StrokeArgb = GC.AllocateUninitializedArray<int>(ObjectCount);
         ObjectHidden = new bool[ObjectCount];
         ObjectLocked = new bool[ObjectCount];
+        ObjectImportedComponent = new int[ObjectCount];
         FillAutoMergeProtected = new bool[ObjectCount];
         FillBoundaryLinkDetached = new bool[ObjectCount];
         QuadraticLineEditing = new bool[ObjectCount];
@@ -1147,6 +1151,7 @@ internal sealed partial class VectorScene
         StrokeArgb[index] = strokeColorArgb;
         ObjectHidden[index] = false;
         ObjectLocked[index] = false;
+        ObjectImportedComponent[index] = 0;
         FillAutoMergeProtected[index] = IsCollisionTerrainLayer(targetLayer);
         LinearGradientEnabled[index] = false;
         GradientKinds[index] = GradientKind.Solid;
@@ -1220,6 +1225,7 @@ internal sealed partial class VectorScene
                 StrokeArgb[index] = item.StrokeArgb;
                 ObjectHidden[index] = false;
                 ObjectLocked[index] = false;
+                ObjectImportedComponent[index] = 0;
                 FillAutoMergeProtected[index] = IsCollisionTerrainLayer(layer);
                 var gradientKind = item.GradientKind == GradientKind.Solid && item.LinearGradientEnabled
                     ? GradientKind.Linear
@@ -1966,6 +1972,7 @@ internal sealed partial class VectorScene
         StrokeArgb[to] = source.StrokeArgb[from];
         ObjectHidden[to] = source.ObjectHidden[from];
         ObjectLocked[to] = source.ObjectLocked[from];
+        ObjectImportedComponent[to] = source.ObjectImportedComponent[from];
         FillAutoMergeProtected[to] = source.FillAutoMergeProtected[from];
         FillBoundaryLinkDetached[to] = source.FillBoundaryLinkDetached[from];
         QuadraticLineEditing[to] = source.QuadraticLineEditing[from];
@@ -2109,6 +2116,7 @@ internal sealed partial class VectorScene
         var strokeArgb = StrokeArgb;
         var objectHidden = ObjectHidden;
         var objectLocked = ObjectLocked;
+        var objectImportedComponent = ObjectImportedComponent;
         var fillAutoMergeProtected = FillAutoMergeProtected;
         var fillBoundaryLinkDetached = FillBoundaryLinkDetached;
         var quadraticLineEditing = QuadraticLineEditing;
@@ -2143,6 +2151,7 @@ internal sealed partial class VectorScene
         Array.Resize(ref strokeArgb, ObjectCount);
         Array.Resize(ref objectHidden, ObjectCount);
         Array.Resize(ref objectLocked, ObjectCount);
+        Array.Resize(ref objectImportedComponent, ObjectCount);
         Array.Resize(ref fillAutoMergeProtected, ObjectCount);
         Array.Resize(ref fillBoundaryLinkDetached, ObjectCount);
         Array.Resize(ref quadraticLineEditing, ObjectCount);
@@ -2177,6 +2186,7 @@ internal sealed partial class VectorScene
         StrokeArgb = strokeArgb;
         ObjectHidden = objectHidden;
         ObjectLocked = objectLocked;
+        ObjectImportedComponent = objectImportedComponent;
         FillAutoMergeProtected = fillAutoMergeProtected;
         FillBoundaryLinkDetached = fillBoundaryLinkDetached;
         QuadraticLineEditing = quadraticLineEditing;
@@ -2217,6 +2227,7 @@ internal sealed partial class VectorScene
         var strokeArgb = StrokeArgb;
         var objectHidden = ObjectHidden;
         var objectLocked = ObjectLocked;
+        var objectImportedComponent = ObjectImportedComponent;
         var fillAutoMergeProtected = FillAutoMergeProtected;
         var fillBoundaryLinkDetached = FillBoundaryLinkDetached;
         var quadraticLineEditing = QuadraticLineEditing;
@@ -2251,6 +2262,7 @@ internal sealed partial class VectorScene
         Array.Resize(ref strokeArgb, capacity);
         Array.Resize(ref objectHidden, capacity);
         Array.Resize(ref objectLocked, capacity);
+        Array.Resize(ref objectImportedComponent, capacity);
         Array.Resize(ref fillAutoMergeProtected, capacity);
         Array.Resize(ref fillBoundaryLinkDetached, capacity);
         Array.Resize(ref quadraticLineEditing, capacity);
@@ -2285,6 +2297,7 @@ internal sealed partial class VectorScene
         StrokeArgb = strokeArgb;
         ObjectHidden = objectHidden;
         ObjectLocked = objectLocked;
+        ObjectImportedComponent = objectImportedComponent;
         FillAutoMergeProtected = fillAutoMergeProtected;
         FillBoundaryLinkDetached = fillBoundaryLinkDetached;
         QuadraticLineEditing = quadraticLineEditing;

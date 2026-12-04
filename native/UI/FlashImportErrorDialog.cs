@@ -59,10 +59,12 @@ internal sealed class FlashImportErrorDialog : ModernDialogForm
         report.AppendLine($"{UiLocalization.T("Source file")}: {sourcePath}");
         if (!string.IsNullOrWhiteSpace(destinationPath)) report.AppendLine($"{UiLocalization.T("Destination folder")}: {destinationPath}");
         report.AppendLine($"UTC: {DateTime.UtcNow:O}");
-        report.AppendLine($"Version: {assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? assembly.GetName().Version?.ToString()}");
-        report.AppendLine($"Assembly: {assembly.Location}");
-        report.AppendLine($"Build ID (MVID): {assembly.ManifestModule.ModuleVersionId}");
-        report.AppendLine($"Process: {Environment.ProcessId}; Runtime: {Environment.Version}; OS: {Environment.OSVersion}");
+        var version = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? assembly.GetName().Version?.ToString();
+        report.AppendLine(string.Format(UiLocalization.T("Version: {0}"), version));
+        report.AppendLine(string.Format(UiLocalization.T("Assembly: {0}"), assembly.Location));
+        report.AppendLine(string.Format(UiLocalization.T("Build ID (MVID): {0}"), assembly.ManifestModule.ModuleVersionId));
+        report.AppendLine(string.Format(UiLocalization.T("Process: {0}; Runtime: {1}; OS: {2}"),
+            Environment.ProcessId, Environment.Version, Environment.OSVersion));
         if (!string.IsNullOrWhiteSpace(AppLog.LogPath)) report.AppendLine($"{UiLocalization.T("Log file")}: {AppLog.LogPath}");
         report.AppendLine();
         report.AppendLine(UiLocalization.T("Full exception and stack trace"));

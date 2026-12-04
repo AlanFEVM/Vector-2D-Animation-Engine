@@ -16,35 +16,28 @@ internal sealed class CodexIntegrationPanel : UserControl
     {
         AccessibleName = "Codex / MCP";
         BackColor = Theme.Panel;
-        var layout = new TableLayoutPanel
-        {
-            Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(18), ColumnCount = 1, RowCount = 12,
-            BackColor = Theme.Panel, Margin = Padding.Empty
-        };
-        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        foreach (var height in new[] { 40, 32, 32, 40, 40, 44, 40, 36, 28, 84 })
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 72));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 36));
+        var layout = SettingsPageLayout.CreateContent(28, 36, 32, 32, 40, 40, 44, 40, 36, 40, 84, 72, 36);
         var scroll = new ThemedScrollPanel { Dock = DockStyle.Fill };
         scroll.Content.Controls.Add(layout);
         Controls.Add(scroll);
-        layout.Controls.Add(TextLabel("Connect Codex or another MCP client to this running editor."), 0, 0);
-        layout.Controls.Add(_enabled, 0, 1);
-        layout.Controls.Add(_allowChanges, 0, 2);
-        layout.Controls.Add(Field("Local port", _port), 0, 3);
-        layout.Controls.Add(Field("Bearer token (optional)", _token), 0, 4);
-        layout.Controls.Add(TextLabel("Without write access, clients can only read state and settings. Save applies connection changes; Cancel discards them."), 0, 5);
-        layout.Controls.Add(Field("Server address", _endpoint), 0, 6);
+        SettingsPageLayout.AddHeading(layout, 0, "MCP connection");
+        layout.Controls.Add(TextLabel("Connect Codex or another MCP client to this running editor."), 0, 1);
+        layout.Controls.Add(_enabled, 0, 2);
+        layout.Controls.Add(_allowChanges, 0, 3);
+        layout.Controls.Add(Field("Local port", _port, SettingsPageLayout.NumericFieldWidth), 0, 4);
+        layout.Controls.Add(Field("Bearer token (optional)", _token), 0, 5);
+        layout.Controls.Add(TextLabel("Without write access, clients can only read state and settings. Save applies connection changes; Cancel discards them."), 0, 6);
+        layout.Controls.Add(Field("Server address", _endpoint), 0, 7);
         _status.Dock = DockStyle.Fill;
         _status.ForeColor = Theme.PanelSecondaryText;
         _status.AutoEllipsis = true;
         _status.TextAlign = ContentAlignment.MiddleLeft;
-        layout.Controls.Add(_status, 0, 7);
-        layout.Controls.Add(InspectorModuleStyle.CreateTitle("Codex configuration"), 0, 8);
+        layout.Controls.Add(_status, 0, 8);
+
+        SettingsPageLayout.AddHeading(layout, 9, "Codex configuration");
         _configuration.Dock = DockStyle.Fill;
-        layout.Controls.Add(_configuration, 0, 9);
-        layout.Controls.Add(TextLabel("Add this to Codex config.toml, or add a Streamable HTTP server using the address above. Keep the editor running. If a token is set, define VECTOR2D_MCP_TOKEN in the Codex process environment."), 0, 10);
+        layout.Controls.Add(_configuration, 0, 10);
+        layout.Controls.Add(TextLabel("Add this to Codex config.toml, or add a Streamable HTTP server using the address above. Keep the editor running. If a token is set, define VECTOR2D_MCP_TOKEN in the Codex process environment."), 0, 11);
         var copy = new Button { Text = "Copy configuration", Dock = DockStyle.Fill };
         Theme.StyleStandardButton(copy);
         copy.Click += (_, _) =>
@@ -52,7 +45,7 @@ internal sealed class CodexIntegrationPanel : UserControl
             try { Clipboard.SetText(_configuration.Text); }
             catch (System.Runtime.InteropServices.ExternalException) { _configuration.Focus(); _configuration.SelectAll(); }
         };
-        layout.Controls.Add(copy, 0, 11);
+        layout.Controls.Add(copy, 0, 12);
         Theme.StyleTextBox(_configuration);
         _enabled.AccessibleName = _enabled.Text;
         _allowChanges.AccessibleName = _allowChanges.Text;
@@ -105,18 +98,13 @@ internal sealed class CodexIntegrationPanel : UserControl
         Font = Theme.UiFont(8.5f), TextAlign = ContentAlignment.MiddleLeft
     };
 
-    private static Control Field(string label, Control control)
+    private static Control Field(string label, Control control, int width = 0)
     {
         var row = new TableLayoutPanel { Dock = DockStyle.Fill, BackColor = Theme.Panel, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty };
         row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 48));
         row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 52));
         row.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        row.Controls.Add(InspectorModuleStyle.CreateFieldLabel(label), 0, 0);
-        control.AccessibleName = label;
-        control.Dock = DockStyle.Fill;
-        if (control is TextBox textBox) textBox.AutoSize = false;
-        InspectorModuleStyle.StyleField(control);
-        row.Controls.Add(control, 1, 0);
+        SettingsPageLayout.AddField(row, 0, InspectorModuleStyle.CreateFieldLabel(label), control, width);
         return row;
     }
 }

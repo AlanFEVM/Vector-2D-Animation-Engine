@@ -246,6 +246,13 @@ internal sealed partial class ShotDirectorPanel
 
         public bool Expanded { get; private set; }
 
+        /// <summary>Opens or closes the section without relying on the control being selectable.</summary>
+        internal void SetExpanded(bool expanded)
+        {
+            if (Expanded == expanded) return;
+            OnClick(EventArgs.Empty);
+        }
+
         protected override void OnClick(EventArgs e)
         {
             Expanded = !Expanded;

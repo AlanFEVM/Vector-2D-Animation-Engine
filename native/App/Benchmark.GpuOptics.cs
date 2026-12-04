@@ -122,6 +122,7 @@ internal static partial class Benchmark
         {
             Environment.SetEnvironmentVariable("VECTOR_DISABLE_EXPLICIT_GPU", null);
             RunGpuPlaybackTargetLifetimeRegressionCore();
+            RunStageResizePresentationRegression();
         }
         finally
         {
@@ -182,6 +183,112 @@ internal static partial class Benchmark
         {
             if (!renderer.TryRender(stage, out _) || !renderer.ExplicitGpuDeviceActive)
                 throw new InvalidOperationException($"GPU playback target regression failed at {phase}; legacy fallback is not a pass.");
+        }
+    }
+
+    [DllImport("user32.dll", EntryPoint = "SetThreadDpiAwarenessContext")]
+    private static extern IntPtr SetResizeCaptureDpiContext(IntPtr context);
+
+    private static void RunStageResizePresentationRegression()
+    {
+        var previous = Environment.GetEnvironmentVariable("VECTOR_DISABLE_EXPLICIT_GPU");
+        var previousDpiContext = SetResizeCaptureDpiContext(new IntPtr(-4));
+        try
+        {
+            foreach (var backend in new[] { "gpu", "direct2d", "gdi" })
+            {
+                Environment.SetEnvironmentVariable("VECTOR_DISABLE_EXPLICIT_GPU", backend == "gpu" ? null : "1");
+                var scene = new VectorScene();
+                scene.CreateEmpty();
+                using var window = new Form
+                {
+                    StartPosition = FormStartPosition.Manual,
+                    Location = (Screen.PrimaryScreen?.WorkingArea.Location ?? Point.Empty) + new Size(32, 32),
+                    ClientSize = new Size(640, 600),
+                    FormBorderStyle = FormBorderStyle.None,
+                    ShowInTaskbar = false,
+                    TopMost = true
+                };
+                using var host = new Panel { Dock = DockStyle.Fill };
+                using var timeline = new TimelineStrip(scene) { Dock = DockStyle.Bottom, Height = 192 };
+                using var stage = new StageControl(scene)
+                {
+                    Dock = DockStyle.Fill,
+                    BackColor = Color.FromArgb(83, 79, 77),
+                    WorldGridOpacity = 0
+                };
+                var renderer = (Direct2DStageRenderer)RequireField(typeof(StageControl), "_direct2DRenderer").GetValue(stage)!;
+                if (backend == "gdi") RequireField(typeof(Direct2DStageRenderer), "_disabled").SetValue(renderer, true);
+                host.Controls.Add(stage);
+                window.Controls.Add(host);
+                window.Controls.Add(timeline);
+                window.Show();
+                Application.DoEvents();
+                window.Update();
+                FlushWorkspaceCapture();
+                Thread.Sleep(60);
+                Application.DoEvents();
+                foreach (var dimension in new[] { SceneDimension.TwoD, SceneDimension.ThreeD })
+                {
+                    stage.ConfigureReferenceView(null, dimension, ReferenceCameraMotion.Immediate);
+                    stage.Refresh();
+                    foreach (var dragging in new[] { false, true })
+                    {
+                        if (dragging) RequireMethod(typeof(TimelineStrip), "BeginHeightResize").Invoke(timeline, null);
+                        foreach (var height in new[] { 320, 128, 384, 160, 256, 192 })
+                        {
+                            var previousFrames = stage.RenderedFrameCount;
+                            if (dragging)
+                            {
+                                RequireField(typeof(TimelineStrip), "_pendingHeightResize").SetValue(timeline, height);
+                                RequireMethod(typeof(TimelineStrip), "ApplyPendingHeightResize").Invoke(timeline, null);
+                            }
+                            else timeline.Height = height;
+                            AssertTimeline(stage.RenderedFrameCount > previousFrames,
+                                $"Stage resize returned without presenting a frame: backend={backend}, view={dimension}, drag={dragging}, height={height}.");
+                            AssertTimeline(backend == "gpu" ? renderer.ExplicitGpuDeviceActive && stage.LastFrameUsedDirect2D
+                                : backend == "direct2d" ? !renderer.ExplicitGpuDeviceActive && stage.LastFrameUsedDirect2D
+                                : !stage.LastFrameUsedDirect2D,
+                                $"Stage resize silently changed its rendering backend: expected={backend}.");
+                            FlushWorkspaceCapture();
+                            using var capture = new Bitmap(stage.Width, stage.Height);
+                            using (var graphics = Graphics.FromImage(capture))
+                                graphics.CopyFromScreen(stage.PointToScreen(Point.Empty), Point.Empty, stage.ClientSize);
+                            foreach (var sample in new[]
+                            {
+                                new Point(stage.Width / 3, stage.Height - 16),
+                                new Point(stage.Width * 2 / 3, stage.Height - 16),
+                                new Point(stage.Width / 3, stage.Height / 3)
+                            })
+                            {
+                                var pixel = capture.GetPixel(sample.X, sample.Y);
+                                if (Math.Abs(pixel.R - stage.BackColor.R) > 2
+                                    || Math.Abs(pixel.G - stage.BackColor.G) > 2
+                                    || Math.Abs(pixel.B - stage.BackColor.B) > 2)
+                                {
+                                    var failurePath = Path.Combine(Path.GetTempPath(), "vector2d-stage-resize-failure.png");
+                                    using var windowCapture = new Bitmap(window.Width, window.Height);
+                                    using (var graphics = Graphics.FromImage(windowCapture))
+                                        graphics.CopyFromScreen(window.Location, Point.Empty, windowCapture.Size);
+                                    windowCapture.Save(failurePath);
+                                    Console.WriteLine($"stage_resize_failure_capture={failurePath},stage={stage.Bounds},host={host.Bounds},timeline={timeline.Bounds}");
+                                }
+                                AssertTimeline(Math.Abs(pixel.R - stage.BackColor.R) <= 2
+                                    && Math.Abs(pixel.G - stage.BackColor.G) <= 2
+                                    && Math.Abs(pixel.B - stage.BackColor.B) <= 2,
+                                    $"Stage resize presented stale/black pixels: backend={backend}, view={dimension}, drag={dragging}, height={height}, sample={sample}, pixel={pixel}.");
+                            }
+                        }
+                        Console.WriteLine($"stage_resize_immediate_present_{backend}_{dimension}_drag_{dragging}=ok,screen_pixels=ok,steps=6");
+                        if (dragging) RequireMethod(typeof(TimelineStrip), "EndMouseDrag").Invoke(timeline, [false]);
+                    }
+                }
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("VECTOR_DISABLE_EXPLICIT_GPU", previous);
+            if (previousDpiContext != IntPtr.Zero) SetResizeCaptureDpiContext(previousDpiContext);
         }
     }
 }

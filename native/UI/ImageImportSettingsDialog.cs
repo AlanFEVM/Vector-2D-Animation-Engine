@@ -173,7 +173,7 @@ internal sealed class ImageImportSettingsDialog : ModernDialogForm
         var layout = _settingsLayout;
         _scroll.Content.Controls.Add(layout);
         ConfigureLabel(_nameLabel, Theme.DisabledText);
-        _nameLabel.Text = _sourceName;
+        UiLocalization.SetDataText(_nameLabel, _sourceName);
         _nameLabel.AutoEllipsis = true;
         AddFullWidthRow(layout, _nameLabel, 24);
         ConfigureLabel(_sizeHeaderLabel, Theme.DisabledText);
@@ -496,7 +496,7 @@ internal sealed class ImageImportSettingsDialog : ModernDialogForm
         _sourcePixelHeight = Math.Max(1, file.PixelHeight);
         _naturalPixelsPerUnit = float.IsFinite(file.NaturalPixelsPerUnit) && file.NaturalPixelsPerUnit > 0 ? file.NaturalPixelsPerUnit : 96f;
         _editImage.Enabled = File.Exists(file.Path);
-        _nameLabel.Text = _batchFiles.Count > 1 ? $"{_batchIndex + 1} / {_batchFiles.Count}  ·  {file.Name}" : file.Name;
+        UiLocalization.SetDataText(_nameLabel, _batchFiles.Count > 1 ? $"{_batchIndex + 1} / {_batchFiles.Count}  ·  {file.Name}" : file.Name);
         _toolTip.SetToolTip(_nameLabel, file.Name);
         _sizeHeaderLabel.Text = $"{_sourcePixelWidth} × {_sourcePixelHeight} px";
         _prevButton.Enabled = _batchIndex > 0;

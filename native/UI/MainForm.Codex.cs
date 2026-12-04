@@ -64,9 +64,8 @@ internal sealed partial class MainForm
                 return GetCodexEditorState();
             case "timeline_set_frame":
                 var frame = arguments.GetProperty("frame").GetInt32();
-                var maximum = Math.Min(_playbackSettings.EndFrame, _timeline.Context.FrameCount - 1);
-                var minimum = Math.Min(_playbackSettings.StartFrame, maximum);
-                if (frame < minimum || frame > maximum) throw new ArgumentException($"Frame must be between {minimum} and {maximum} (zero-based).");
+                var maximum = Math.Max(0, _timeline.Context.FrameCount - 1);
+                if (frame < 0 || frame > maximum) throw new ArgumentException($"Frame must be between 0 and {maximum} (zero-based).");
                 StopPlayback();
                 SetFrame(frame);
                 return GetCodexEditorState();
@@ -87,6 +86,7 @@ internal sealed partial class MainForm
                     updated.ThemeBrightnessPercent, updated.AccentHueDegrees, updated.AccentSaturationPercent,
                     updated.AccentBrightnessPercent);
                 UiLocalization.SetLanguage(updated.Language);
+                BuildDrawingObjectTabs();
                 _timeline.FrameWidth = updated.TimelineFrameWidth;
                 _timeline.FrameHeightPreset = updated.TimelineFrameHeight;
                 _timeline.AutoKeyframeEnabled = updated.TimelineAutoKeyframeEnabled;

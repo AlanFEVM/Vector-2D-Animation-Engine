@@ -372,7 +372,7 @@ internal sealed partial class LibraryVaultPanel
 
     private sealed record AssetTagFilterItem(string Id, string Name)
     {
-        public override string ToString() => UiLocalization.T(Name);
+        public override string ToString() => string.IsNullOrEmpty(Id) ? UiLocalization.T(Name) : Name;
     }
 
     private sealed class AssetTagDialog : ModernDialogForm

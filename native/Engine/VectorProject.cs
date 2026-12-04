@@ -35,7 +35,7 @@ internal sealed partial class VectorProject
     private readonly IReadOnlyList<DrawingObjectDefinition> _drawingObjectView;
     private readonly IReadOnlyList<ProjectAssetFolder> _assetFolderView;
     private decimal _playbackFps = 30m;
-    private bool _loopPlayback = true;
+    private bool _loopPlayback;
     private int _playbackStartFrame;
     private int _playbackEndFrame = 239;
 

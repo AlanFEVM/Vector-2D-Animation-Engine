@@ -803,7 +803,7 @@ internal sealed partial class MainForm
             shot.Name,
             frame);
         var size = _shotPreviewOverlay.PreviewPixelSize;
-        var key = new ShotPreviewFrameKey(_stage.CreateShotPreviewSourceState(), settings,
+        var key = new ShotPreviewFrameKey(_stage.CreateShotPreviewSourceState(_stage.UsesPlanarShotCapture(settings)), settings,
             scene.ResolveShotParallaxAnchor(shot.Id), size, caption,
             frame / (double)_playbackSettings.Fps, shot.MicroMotion);
         if (_shotPreviewFrameKey == key && _shotPreviewOverlay.HasPreview) return;

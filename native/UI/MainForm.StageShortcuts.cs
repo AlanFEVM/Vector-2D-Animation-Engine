@@ -231,6 +231,26 @@ internal sealed partial class MainForm
         return false;
     }
 
+    private bool ContextOwnsShortcut(Keys keyData)
+    {
+        if (_materialEditSession is not null || ContainsFocusedEditor(this)) return false;
+        var arrow = IsReferenceCameraKeyboardShortcut(keyData);
+        if (_timeline.ContainsFocus && (arrow || keyData is (Keys.Control | Keys.A) or (Keys.Shift | Keys.F2)))
+            return true;
+        if (IsShotDirectorContext() || ContainsFocusedInteractiveControl(this) && !ContainsFocusedButton(this))
+            return false;
+        if (keyData == (Keys.Control | Keys.A)) return _motionTrackEnabled && _stage.MotionTrackVisible;
+        if (keyData == Keys.Home) return true;
+        if (arrow)
+        {
+            return IsScene3DView() ? _stage.ContainsFocus
+                : _selectedObjects.Count > 0 || _selectedElements.Count > 0 || _selectedSceneInstanceIds.Count > 0;
+        }
+        if (keyData == Keys.NumPad5) return IsSceneCompositionContext();
+        return IsScene3DView() && keyData is Keys.F or Keys.NumPad1 or Keys.NumPad3 or Keys.NumPad7
+            or (Keys.Control | Keys.NumPad1) or (Keys.Control | Keys.NumPad3) or (Keys.Control | Keys.NumPad7);
+    }
+
     private bool HandleAdditionalStageShortcut(Keys keyData)
     {
         if (keyData == Keys.H) return ChangeStageObjectVisibility();

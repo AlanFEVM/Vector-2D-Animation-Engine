@@ -43,6 +43,12 @@ internal enum ButtonVisualRole
     Standard,
     Toolbar,
     Segmented,
+
+    /// <summary>
+    /// Top-level workspace page tab. Inactive tabs stay flat on the header surface so only
+    /// the current page carries a filled surface; selection is not doubled with an underline.
+    /// </summary>
+    Tab,
     Primary,
     Danger
 }
@@ -139,29 +145,29 @@ internal static partial class Theme
         Color.FromArgb(232, 104, 104));
 
     private static readonly ThemePalette WhitePalette = new(
-        Color.FromArgb(242, 244, 245),
-        Color.FromArgb(255, 255, 255),
-        Color.FromArgb(248, 249, 250),
-        Color.FromArgb(232, 236, 238),
-        Color.FromArgb(222, 228, 231),
-        Color.FromArgb(255, 255, 255),
-        Color.FromArgb(246, 249, 249),
-        Color.FromArgb(238, 248, 246),
-        Color.FromArgb(237, 240, 242),
-        Color.FromArgb(122, 138, 147),
-        Color.FromArgb(116, 132, 140),
-        Color.FromArgb(31, 39, 43),
-        Color.FromArgb(91, 105, 112),
-        Color.FromArgb(90, 103, 110),
-        Color.FromArgb(18, 125, 106),
-        Color.FromArgb(211, 238, 232),
-        Color.FromArgb(190, 229, 221),
-        Color.FromArgb(169, 219, 209),
-        Color.FromArgb(229, 234, 236),
-        Color.FromArgb(255, 255, 255),
-        Color.FromArgb(7, 89, 75),
-        Color.FromArgb(155, 91, 0),
-        Color.FromArgb(190, 52, 62));
+        App: Color.FromArgb(241, 243, 244),
+        Top: Color.FromArgb(248, 249, 250),
+        Panel: Color.FromArgb(255, 255, 255),
+        PanelStrong: Color.FromArgb(232, 234, 237),
+        PanelHover: Color.FromArgb(224, 227, 231),
+        Field: Color.FromArgb(248, 249, 250),
+        FieldHover: Color.FromArgb(241, 243, 244),
+        FieldFocus: Color.FromArgb(232, 240, 254),
+        Stage: Color.FromArgb(184, 188, 194),
+        Border: Color.FromArgb(189, 193, 198),
+        BorderHover: Color.FromArgb(128, 134, 139),
+        Text: Color.FromArgb(60, 64, 67),
+        Muted: Color.FromArgb(70, 75, 80),
+        DisabledText: Color.FromArgb(90, 95, 101),
+        Accent: Color.FromArgb(26, 115, 232),
+        AccentSurface: Color.FromArgb(232, 240, 254),
+        AccentHoverSurface: Color.FromArgb(210, 227, 252),
+        AccentPressedSurface: Color.FromArgb(192, 214, 250),
+        DisabledSurface: Color.FromArgb(232, 234, 237),
+        AccentText: Color.FromArgb(255, 255, 255),
+        AccentLabel: Color.FromArgb(23, 78, 166),
+        Warning: Color.FromArgb(146, 86, 10),
+        Danger: Color.FromArgb(179, 47, 62));
 
     private static readonly ThemePalette CharcoalPalette = new(
         App: Color.FromArgb(24, 24, 24),
@@ -675,6 +681,11 @@ internal static partial class Theme
         ApplyButtonStyle(button, ButtonVisualRole.Segmented, active);
     }
 
+    public static void StyleTabButton(Button button, bool active = false)
+    {
+        ApplyButtonStyle(button, ButtonVisualRole.Tab, active);
+    }
+
     public static void StylePrimaryButton(Button button)
     {
         ApplyButtonStyle(button, ButtonVisualRole.Primary, active: false);
@@ -846,9 +857,13 @@ internal static partial class Theme
         state.Role = role;
         state.Active = active;
 
+        // Workspace tabs sit directly on the header surface: an inactive tab must stay
+        // indistinguishable from that surface so the pair does not read as two solid blocks.
+        var tabSurface = button.Parent?.BackColor ?? Top;
         var normalColor = role switch
         {
             ButtonVisualRole.Toolbar => button.Parent?.BackColor ?? Top,
+            ButtonVisualRole.Tab => active ? AccentSurface : tabSurface,
             ButtonVisualRole.Segmented => active ? AccentSurface : Mix(Panel, Text, 0.065f),
             ButtonVisualRole.Primary => Accent,
             ButtonVisualRole.Danger => DangerSurface,
@@ -857,6 +872,7 @@ internal static partial class Theme
         var hoverColor = role switch
         {
             ButtonVisualRole.Toolbar => active ? AccentHoverSurface : PanelStrong,
+            ButtonVisualRole.Tab => active ? AccentHoverSurface : Mix(tabSurface, Text, 0.08f),
             ButtonVisualRole.Segmented => active ? AccentHoverSurface : Mix(Panel, Text, 0.10f),
             ButtonVisualRole.Primary => Mix(Accent, IsLight ? Color.Black : Color.White, 0.09f),
             ButtonVisualRole.Danger => DangerHoverSurface,
@@ -865,6 +881,7 @@ internal static partial class Theme
         var pressedColor = role switch
         {
             ButtonVisualRole.Toolbar => active ? AccentPressedSurface : Panel,
+            ButtonVisualRole.Tab => active ? AccentPressedSurface : Mix(tabSurface, Text, 0.04f),
             ButtonVisualRole.Segmented => active ? AccentPressedSurface : Mix(Panel, Text, 0.045f),
             ButtonVisualRole.Primary => Mix(Accent, Color.Black, 0.18f),
             ButtonVisualRole.Danger => DangerPressedSurface,
@@ -874,10 +891,11 @@ internal static partial class Theme
         {
             ButtonVisualRole.Primary => AccentText,
             ButtonVisualRole.Danger => DangerText,
+            ButtonVisualRole.Tab => active ? AccentLabel : SecondaryText,
             _ => active ? AccentLabel : Text
         };
         var borderColor = ControlOutline;
-        var borderSize = role is ButtonVisualRole.Toolbar or ButtonVisualRole.Segmented ? 0 : 1;
+        var borderSize = role is ButtonVisualRole.Toolbar or ButtonVisualRole.Segmented or ButtonVisualRole.Tab ? 0 : 1;
 
         if (SystemInformation.HighContrast)
         {
@@ -887,7 +905,7 @@ internal static partial class Theme
             pressedColor = SystemColors.Highlight;
             foreColor = emphasized ? SystemColors.HighlightText : SystemColors.ControlText;
             borderColor = emphasized ? SystemColors.HighlightText : SystemColors.ControlText;
-            borderSize = role == ButtonVisualRole.Toolbar && !emphasized ? 0 : 1;
+            borderSize = (role is ButtonVisualRole.Toolbar or ButtonVisualRole.Tab) && !emphasized ? 0 : 1;
         }
         if (!button.Enabled)
         {
@@ -1119,13 +1137,15 @@ internal static partial class Theme
         doubleBuffered?.SetValue(tree, true);
     }
 
+    public const int ToolTipHoverDelay = 700;
+
     public static void StyleToolTip(ToolTip toolTip)
     {
         toolTip.BackColor = PanelStrong;
         toolTip.ForeColor = Text;
         toolTip.AutoPopDelay = 6000;
-        toolTip.InitialDelay = 420;
-        toolTip.ReshowDelay = 90;
+        toolTip.InitialDelay = ToolTipHoverDelay;
+        toolTip.ReshowDelay = ToolTipHoverDelay;
         toolTip.ShowAlways = true;
         toolTip.OwnerDraw = true;
         if (StyledToolTips.TryGetValue(toolTip, out _)) return;

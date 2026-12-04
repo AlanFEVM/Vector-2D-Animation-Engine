@@ -46,13 +46,18 @@ internal sealed class SceneBlockChunkTimeline : ITimelineContext
         Scene = scene;
         Grid = grid;
         Chunk = chunk;
-        var depths = grid.SectionDepth == 0 ? grid.Layers.Keys.OrderDescending().ToArray()
-            : Enumerable.Range(chunk.Z * SceneBlockChunk.CellCount, SceneBlockChunk.CellCount).Reverse().ToArray();
+        // Only the depths that exist inside this slab become rows; a section whose depth is not a
+        // multiple of 16 ends with a shorter chunk instead of dead tracks.
+        // Timeline rows put the frontmost depth first, matching the outer MC layers.
+        var depths = grid.SectionDepth == 0 ? grid.Layers.Keys.Order().ToArray()
+            : Enumerable.Range(chunk.Z * SceneBlockChunk.CellCount,
+                    Math.Max(0, Math.Min(SceneBlockChunk.CellCount, grid.SectionDepth - chunk.Z * SceneBlockChunk.CellCount)))
+                .ToArray();
         foreach (var depth in depths)
         {
             _depths.Add(TargetId(depth), depth);
         }
-        TimelineTargetIds = _depths.Keys.ToArray();
+        TimelineTargetIds = depths.Select(TargetId).ToArray();
     }
 
     internal SceneDefinition Scene { get; }
@@ -65,6 +70,8 @@ internal sealed class SceneBlockChunkTimeline : ITimelineContext
     public void SynchronizeTimelineTracks() => Timeline.SynchronizeTracks(TimelineTargetIds, defaultDuration: 1);
 
     internal bool TryGetDepth(string targetId, out int depth) => _depths.TryGetValue(targetId, out depth);
+    internal bool IsDepthHidden(int depth) => Grid.IsDepthHidden(Chunk, depth);
+    internal bool IsDepthLocked(int depth) => Grid.IsDepthLocked(Chunk, depth);
     internal string LayerName(string targetId) => TryGetDepth(targetId, out var depth)
         ? SceneBlockChunk.DepthLabel(depth) : "";
     internal static string TargetId(int depth) => $"mc-depth-{depth}";

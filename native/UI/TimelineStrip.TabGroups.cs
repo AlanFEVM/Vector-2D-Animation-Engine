@@ -46,7 +46,7 @@ internal sealed partial class TimelineStrip
 
     private string GetPresentedTrackName(int trackIndex)
     {
-        var name = UiLocalization.T(GetTrackName(trackIndex));
+        var name = GetTrackName(trackIndex);
         if (!IsCollapsedTabGroupRow(trackIndex)) return name;
         var groupId = _timeline.Tracks[trackIndex].TabGroupId;
         var group = TabGroupItems().FirstOrDefault(item => item.Id == groupId);
@@ -117,11 +117,12 @@ internal sealed partial class TimelineStrip
 
     private int ToolbarControlHeight => ScaleTimelineMetric(Theme.ControlHeightCompact);
 
-    private int ToolbarControlTop => (ToolbarHeaderHeight - ToolbarControlHeight) / 2;
+    private int ToolbarControlTop => ToolbarTop + (ToolbarHeaderHeight - ToolbarControlHeight) / 2;
 
     private int TabGroupRowHeight => ScaleTimelineMetric(TabGroupRowLogicalHeight);
-
-    private int HeaderHeight => ToolbarHeaderHeight + TabGroupRowHeight;
+    private int TabGroupTop => 0;
+    private int ToolbarTop => TabGroupTop + TabGroupRowHeight;
+    private int HeaderHeight => ToolbarTop + ToolbarHeaderHeight;
 
     public event EventHandler? TabGroupEditStarting;
     public event EventHandler? TabGroupEditCompleted;
@@ -185,7 +186,6 @@ internal sealed partial class TimelineStrip
                 AnimationTimeline.DefaultTabGroupId => UiLocalization.T("Layers"),
                 AnimationTimeline.TerrainTabGroupId => UiLocalization.T("Terrain"),
                 AnimationTimeline.ShotTabGroupId => UiLocalization.T("Shots"),
-                _ when group.Name == SceneBlockChunk.SceneLayerGroupName => UiLocalization.T(group.Name),
                 _ => group.Name
             };
             items.Add(new TabGroupItem(
@@ -200,7 +200,7 @@ internal sealed partial class TimelineStrip
     }
 
     private Rectangle TabGroupBarBounds() =>
-        new(0, ToolbarHeaderHeight, Math.Max(0, Width), TabGroupRowHeight);
+        new(0, TabGroupTop, Math.Max(0, Width), TabGroupRowHeight);
 
     private static bool UsesCompactTabGroupLabel(string id) =>
         !string.Equals(id, AnimationTimeline.AllTabGroupId, StringComparison.Ordinal);
@@ -211,7 +211,7 @@ internal sealed partial class TimelineStrip
         var settingsLeft = Math.Max(0, Width - ScaleTimelineMetric(34));
         var addBounds = new Rectangle(
             Math.Max(0, settingsLeft - ScaleTimelineMetric(30)),
-            ToolbarHeaderHeight + Math.Max(1, (TabGroupRowHeight - ScaleTimelineMetric(24)) / 2),
+            TabGroupTop + Math.Max(1, (TabGroupRowHeight - ScaleTimelineMetric(24)) / 2),
             ScaleTimelineMetric(26),
             ScaleTimelineMetric(24));
         var right = Math.Max(0, addBounds.Left - ScaleTimelineMetric(4));
@@ -272,7 +272,7 @@ internal sealed partial class TimelineStrip
                     visible.Add(new TabGroupTabLayout(
                         items[index].Id,
                         items[index].Name,
-                        new Rectangle(x, ToolbarHeaderHeight + ScaleTimelineMetric(UsesCompactTabGroupLabel(items[index].Id) ? 7 : 3),
+                        new Rectangle(x, TabGroupTop + ScaleTimelineMetric(UsesCompactTabGroupLabel(items[index].Id) ? 7 : 3),
                             width, Math.Max(1, TabGroupRowHeight - ScaleTimelineMetric(UsesCompactTabGroupLabel(items[index].Id) ? 7 : 3) - 1)),
                         items[index].BuiltIn));
                     x += width + ScaleTimelineMetric(4);
@@ -293,7 +293,7 @@ internal sealed partial class TimelineStrip
             ? Rectangle.Empty
             : new Rectangle(
                 Math.Max(left, addBounds.Left - overflowWidth - ScaleTimelineMetric(36)),
-                ToolbarHeaderHeight + Math.Max(1, (TabGroupRowHeight - ScaleTimelineMetric(24)) / 2),
+                TabGroupTop + Math.Max(1, (TabGroupRowHeight - ScaleTimelineMetric(24)) / 2),
                 overflowWidth,
                 ScaleTimelineMetric(24));
 
@@ -307,8 +307,8 @@ internal sealed partial class TimelineStrip
             var activeItem = items.FirstOrDefault(item => string.Equals(item.Id, activeId, StringComparison.Ordinal));
             if (!string.IsNullOrWhiteSpace(activeItem.Id))
             {
-                var top = ToolbarHeaderHeight + ScaleTimelineMetric(UsesCompactTabGroupLabel(activeItem.Id) ? 7 : 3);
-                var bounds = new Rectangle(last.Bounds.Left, top, last.Bounds.Width, ToolbarHeaderHeight + TabGroupRowHeight - 1 - top);
+                var top = TabGroupTop + ScaleTimelineMetric(UsesCompactTabGroupLabel(activeItem.Id) ? 7 : 3);
+                var bounds = new Rectangle(last.Bounds.Left, top, last.Bounds.Width, TabGroupTop + TabGroupRowHeight - 1 - top);
                 visible[^1] = new TabGroupTabLayout(activeItem.Id, activeItem.Name, bounds, activeItem.BuiltIn);
                 overflow.RemoveAll(item => string.Equals(item.Id, activeItem.Id, StringComparison.Ordinal));
                 overflow.Insert(0, new TabGroupItem(last.Id, last.Name, last.BuiltIn));
@@ -334,7 +334,7 @@ internal sealed partial class TimelineStrip
             SvgIcons.Draw(
                 graphics,
                 SvgIconKind.Camera,
-                new Rectangle(ScaleTimelineMetric(9), ToolbarHeaderHeight + ScaleTimelineMetric(8), ScaleTimelineMetric(14), ScaleTimelineMetric(14)),
+                new Rectangle(ScaleTimelineMetric(9), TabGroupTop + ScaleTimelineMetric(8), ScaleTimelineMetric(14), ScaleTimelineMetric(14)),
                 Theme.ReadableText(background, Theme.Accent));
             TextRenderer.DrawText(
                 graphics,
@@ -342,7 +342,7 @@ internal sealed partial class TimelineStrip
                 Font,
                 new Rectangle(
                     ScaleTimelineMetric(30),
-                    ToolbarHeaderHeight,
+                    bar.Top,
                     Math.Max(24, bar.Width - ScaleTimelineMetric(38)),
                     bar.Height),
                 Theme.ReadableText(background, Theme.Text),
@@ -493,7 +493,7 @@ internal sealed partial class TimelineStrip
         _tabGroupAddButton.Enabled = _timeline?.CanCreateTabGroup == true;
         _tabGroupOrderButton.Visible = showAdd;
         _tabGroupOrderButton.Bounds = new Rectangle(Math.Max(0, Width - ScaleTimelineMetric(34)),
-            ToolbarHeaderHeight + Math.Max(1, (TabGroupRowHeight - ScaleTimelineMetric(24)) / 2),
+            TabGroupTop + Math.Max(1, (TabGroupRowHeight - ScaleTimelineMetric(24)) / 2),
             ScaleTimelineMetric(26), ScaleTimelineMetric(24));
         _tabGroupOverflowButton.Visible = showOverflow;
         if (showAdd && _tabGroupAddButton.Bounds != snapshot.AddBounds) _tabGroupAddButton.Bounds = snapshot.AddBounds;
@@ -743,13 +743,14 @@ internal sealed partial class TimelineStrip
 
         var location = _tabGroupOverflowButton.Visible
             ? new Point(_tabGroupOverflowButton.Left, _tabGroupOverflowButton.Bottom)
-            : new Point(Math.Max(0, Width - ScaleTimelineMetric(48)), ToolbarHeaderHeight + TabGroupRowHeight);
+            : new Point(Math.Max(0, Width - ScaleTimelineMetric(48)), TabGroupBarBounds().Bottom);
         _tabGroupOverflowMenu.Show(this, location);
     }
 
     private void FitTabGroupMenuText(ToolStripMenuItem item)
     {
         var fullText = item.Text ?? string.Empty;
+        UiLocalization.SetDataText(item, fullText);
         item.ToolTipText = fullText;
         item.AccessibleName = fullText;
         var width = ScaleTimelineMetric(240);
@@ -759,7 +760,7 @@ internal sealed partial class TimelineStrip
         {
             var shortened = fullText[..starts[length]] + "...";
             if (TextRenderer.MeasureText(shortened, _tabGroupOverflowMenu.Font).Width > width) continue;
-            item.Text = shortened;
+            UiLocalization.SetDataText(item, shortened);
             return;
         }
     }

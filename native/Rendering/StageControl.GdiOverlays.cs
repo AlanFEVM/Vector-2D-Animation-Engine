@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Runtime.CompilerServices;
@@ -25,7 +25,7 @@ internal sealed partial class StageControl : Control
         }
         var oldMode = g.SmoothingMode;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        Scene.PrepareSelectionOutlineBatch(SelectedObjects, Frame);
+        PrepareSelectedOutlineOccluders();
 
         if (_selectedElements.Length > 0)
         {
@@ -55,6 +55,7 @@ internal sealed partial class StageControl : Control
                     if ((uint)hit.Key.ObjectIndex >= Scene.ObjectCount
                         || hit.Key == SelectedElement.Key
                         || SuppressFillEdgeBezierSelectionOutline(hit.Key.ObjectIndex)
+                        || Scene.GetImportedComponent(hit.Key.ObjectIndex) > 0
                         || !Scene.IsObjectActive(hit.Key.ObjectIndex, Frame))
                     {
                         continue;
@@ -65,9 +66,12 @@ internal sealed partial class StageControl : Control
                     if (drawnElements >= MaxSelectionOutlines) break;
                 }
 
+                DrawImportedComponentSelectionBoxes(g);
+
                 if (SelectedElement.IsValid
                     && (uint)SelectedElement.Key.ObjectIndex < Scene.ObjectCount
                     && !SuppressFillEdgeBezierSelectionOutline(SelectedElement.Key.ObjectIndex)
+                    && Scene.GetImportedComponent(SelectedElement.Key.ObjectIndex) == 0
                     && Scene.IsObjectActive(SelectedElement.Key.ObjectIndex, Frame))
                 {
                     DrawElementSelectionOutline(g, SelectedElement, primary: true);
@@ -108,6 +112,7 @@ internal sealed partial class StageControl : Control
         foreach (var index in SelectedObjects)
         {
             if (index == SelectedObject || index < 0 || index >= Scene.ObjectCount) continue;
+            if (Scene.GetImportedComponent(index) > 0) continue;
             if (SuppressFillEdgeBezierSelectionOutline(index)) continue;
             if (HasSelectedBoundaryElementFor(index)) continue;
             if (!Scene.IsObjectActive(index, Frame)) continue;
@@ -116,11 +121,14 @@ internal sealed partial class StageControl : Control
             if (drawn >= MaxSelectionOutlines) break;
         }
 
+        DrawImportedComponentSelectionBoxes(g);
+
         var primary = SelectedObject;
         if (primary >= 0
             && primary < Scene.ObjectCount
             && !SuppressFillEdgeBezierSelectionOutline(primary)
             && !HasSelectedBoundaryElementFor(primary)
+            && Scene.GetImportedComponent(primary) == 0
             && Scene.IsObjectActive(primary, Frame))
         {
             DrawSelectionOutline(g, primary, primary: true);
@@ -157,6 +165,13 @@ internal sealed partial class StageControl : Control
     private void DrawSelectionOutlineCore(Graphics g, int i, bool primary)
     {
         var shape = Scene.ShapeKind.Length > i ? Scene.ShapeKind[i] : ShapeKind.Rectangle;
+
+        if (Scene.GetImportedComponent(i) > 0)
+        {
+            // Imported component artwork is drawn once per component by the selection box
+            // pass, so an individual part never contributes a contour of its own.
+            return;
+        }
 
         if (Scene.TryGetBitmapObjectData(i, out var bitmap) && bitmap.IsBrokenApart)
         {
@@ -275,6 +290,39 @@ internal sealed partial class StageControl : Control
         shape is ShapeKind.Rectangle or ShapeKind.Ellipse or ShapeKind.Triangle
             or ShapeKind.Polygon or ShapeKind.Star;
 
+    private bool DrawSelectionBoundsBox(Graphics g, int objectIndex) =>
+        (uint)objectIndex < Scene.ObjectCount && DrawSelectionBoundsBox(g, Scene.GetObjectWorldBounds(objectIndex));
+
+    private bool DrawSelectionBoundsBox(Graphics g, RectangleF worldBounds)
+    {
+        var rect = WorldToScreenBounds(worldBounds);
+        if (rect.Width <= 0.001f || rect.Height <= 0.001f) return false;
+        if (!SimpleSelectionHighlightEnabled) g.DrawRectangle(_drawingObjectSelectionOuterGlowPen, rect.X, rect.Y, rect.Width, rect.Height);
+        if (!SimpleSelectionHighlightEnabled) g.DrawRectangle(_drawingObjectSelectionGlowPen, rect.X, rect.Y, rect.Width, rect.Height);
+        g.DrawRectangle(_drawingObjectSelectionPen, rect.X, rect.Y, rect.Width, rect.Height);
+        return true;
+    }
+
+    /// <summary>
+    /// Draws one rectangular box per selected imported component, so converted import
+    /// artwork is highlighted like a placed component instead of per converted path.
+    /// </summary>
+    private void DrawImportedComponentSelectionBoxes(Graphics g)
+    {
+        if (SelectionArrows.SymbolSelectionUsesPaths)
+        {
+            using var outline = new Pen(Theme.Accent, SelectionArrows.OutlineWidth * DeviceDpi / 96f);
+            foreach (var index in SelectedObjects)
+            {
+                if ((uint)index >= Scene.ObjectCount || Scene.GetImportedComponent(index) == 0
+                    || !Scene.IsObjectActive(index, Frame)) continue;
+                DrawComponentSelectionContours(g, GetObjectArrowSelectionContours(index), outline);
+            }
+            return;
+        }
+        foreach (var box in ImportedComponentSelectionBoxes()) DrawSelectionBoundsBox(g, box.Bounds);
+    }
+
     private bool TryDrawPrimitiveFillSelectionBounds(Graphics g, int objectIndex)
     {
         if ((uint)objectIndex >= Scene.ObjectCount || !IsPrimitiveFillShape(Scene.ShapeKind[objectIndex]))
@@ -282,12 +330,7 @@ internal sealed partial class StageControl : Control
             return false;
         }
 
-        var rect = WorldToScreenBounds(Scene.GetObjectWorldBounds(objectIndex));
-        if (rect.Width <= 0.001f || rect.Height <= 0.001f) return false;
-        if (!SimpleSelectionHighlightEnabled) g.DrawRectangle(_drawingObjectSelectionOuterGlowPen, rect.X, rect.Y, rect.Width, rect.Height);
-        if (!SimpleSelectionHighlightEnabled) g.DrawRectangle(_drawingObjectSelectionGlowPen, rect.X, rect.Y, rect.Width, rect.Height);
-        g.DrawRectangle(_drawingObjectSelectionPen, rect.X, rect.Y, rect.Width, rect.Height);
-        return true;
+        return DrawSelectionBoundsBox(g, objectIndex);
     }
 
     private void DrawElementSelectionOutline(Graphics g, DrawingElementHit hit, bool primary)
@@ -299,6 +342,9 @@ internal sealed partial class StageControl : Control
     {
         var objectIndex = hit.Key.ObjectIndex;
         var shape = Scene.ShapeKind[objectIndex];
+        // A part of imported component artwork highlights the component's shared box, which
+        // the selection box pass draws once for the whole component.
+        if (Scene.GetImportedComponent(objectIndex) > 0) return;
         if (hit.Key.Kind == DrawingElementKind.BoundaryStroke
             && DrawPresentedEditableBezierSelection(g, hit, primary))
         {
@@ -570,9 +616,7 @@ internal sealed partial class StageControl : Control
 
         var oldMode = g.SmoothingMode;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        var fillColor = Color.FromArgb(72, DrawingPreviewColor);
         var strokeColor = Color.FromArgb(230, DrawingPreviewColor);
-        using var fill = new SolidBrush(fillColor);
         using var stroke = new Pen(strokeColor, Math.Max(0.1f, WorldLengthToScreen(DrawingPreviewStroke)))
         {
             DashStyle = DashStyle.Solid,
@@ -580,72 +624,43 @@ internal sealed partial class StageControl : Control
             StartCap = LineCap.Round,
             EndCap = LineCap.Round
         };
-
-        if (DrawingPreviewShape == ShapeKind.Line)
+        var a = WorldToScreen(start);
+        var b = WorldToScreen(end);
+        if (DrawingPreviewHasCurve)
         {
-            var a = WorldToScreen(start);
-            var b = WorldToScreen(end);
-            if (DrawingPreviewHasCurve)
+            var segments = DrawingPreviewCurveSegments.Count > 0
+                ? DrawingPreviewCurveSegments
+                : [new CubicDrawingPreviewSegment(start, DrawingPreviewControl, DrawingPreviewControl2, end)];
+            foreach (var segment in segments)
             {
-                var segments = DrawingPreviewCurveSegments.Count > 0
-                    ? DrawingPreviewCurveSegments
-                    : [new CubicDrawingPreviewSegment(start, DrawingPreviewControl, DrawingPreviewControl2, end)];
-                foreach (var segment in segments)
-                {
-                    var segmentStart = WorldToScreen(segment.Start);
-                    var segmentControl1 = WorldToScreen(segment.Control1);
-                    var segmentControl2 = WorldToScreen(segment.Control2);
-                    var segmentEnd = WorldToScreen(segment.End);
-                    using var path = BuildCubicPath(segmentStart, segmentControl1, segmentControl2, segmentEnd);
-                    g.DrawPath(stroke, path);
-                }
-                var control1 = WorldToScreen(DrawingPreviewControl);
-                var control2 = WorldToScreen(DrawingPreviewControl2);
-                if (segments.Count == 1)
-                {
-                    g.DrawLine(_previewGuidePen, a, control1);
-                    g.DrawLine(_previewGuidePen, b, control2);
-                }
-                DrawHandle(g, a, _handleBrush, 7);
-                DrawHandle(g, b, _handleBrush, 7);
-                if (segments.Count == 1)
-                {
-                    DrawHandle(g, control1, _bezierHandleBrush, 9);
-                    DrawHandle(g, control2, _bezierHandleBrush, 9);
-                }
-                g.SmoothingMode = oldMode;
-                return;
+                var segmentStart = WorldToScreen(segment.Start);
+                var segmentControl1 = WorldToScreen(segment.Control1);
+                var segmentControl2 = WorldToScreen(segment.Control2);
+                var segmentEnd = WorldToScreen(segment.End);
+                using var path = BuildCubicPath(segmentStart, segmentControl1, segmentControl2, segmentEnd);
+                g.DrawPath(stroke, path);
             }
-
-            g.DrawLine(stroke, a, b);
+            var control1 = WorldToScreen(DrawingPreviewControl);
+            var control2 = WorldToScreen(DrawingPreviewControl2);
+            if (segments.Count == 1)
+            {
+                g.DrawLine(_previewGuidePen, a, control1);
+                g.DrawLine(_previewGuidePen, b, control2);
+            }
             DrawHandle(g, a, _handleBrush, 7);
             DrawHandle(g, b, _handleBrush, 7);
+            if (segments.Count == 1)
+            {
+                DrawHandle(g, control1, _bezierHandleBrush, 9);
+                DrawHandle(g, control2, _bezierHandleBrush, 9);
+            }
             g.SmoothingMode = oldMode;
             return;
         }
 
-        var center = WorldToScreen((start.X + end.X) * 0.5f, (start.Y + end.Y) * 0.5f);
-        var w = Math.Max(2, WorldLengthToScreen(Math.Abs(dx)));
-        var h = Math.Max(2, WorldLengthToScreen(Math.Abs(dy)));
-        var state = g.Save();
-        g.TranslateTransform(center.X, center.Y);
-        g.RotateTransform(PlanarCanvasRotation * 180f / MathF.PI);
-        DrawPreviewLocalShape(g, DrawingPreviewShape, DrawingPreviewShapeVertexCount, fill, stroke, w, h);
-
-        using var boundsPen = new Pen(Color.FromArgb(180, 255, 255, 255), 1) { DashStyle = DashStyle.Dash };
-        var previewVertices = DrawingPreviewShape switch
-        {
-            ShapeKind.Triangle => RegularPolygonPoints(3, w, h, -MathF.PI / 2),
-            ShapeKind.Polygon => RegularPolygonPoints(PolygonVertexCount(DrawingPreviewShapeVertexCount), w, h, -MathF.PI / 2),
-            ShapeKind.Star => StarPoints(StarVertexCount(DrawingPreviewShapeVertexCount), w, h, -MathF.PI / 2),
-            _ => Array.Empty<PointF>()
-        };
-        var previewBounds = previewVertices.Length == 0
-            ? new RectangleF(-w * 0.5f, -h * 0.5f, w, h)
-            : RectangleF.FromLTRB(previewVertices.Min(point => point.X), previewVertices.Min(point => point.Y),
-                previewVertices.Max(point => point.X), previewVertices.Max(point => point.Y));
-        g.DrawRectangle(boundsPen, previewBounds.X, previewBounds.Y, previewBounds.Width, previewBounds.Height);
-        g.Restore(state);
+        g.DrawLine(stroke, a, b);
+        DrawHandle(g, a, _handleBrush, 7);
+        DrawHandle(g, b, _handleBrush, 7);
         g.SmoothingMode = oldMode;
     }
 
@@ -1097,14 +1112,79 @@ internal sealed partial class StageControl : Control
 
     private void DrawBlockLayerHighlight(Graphics g)
     {
-        var runs = GetBlockLayerHighlightRuns();
-        if (runs.Count == 0) return;
-        using var path = new GraphicsPath(FillMode.Winding);
+        FillRuns(GetBlockLayerHighlightRuns(), BlockLayerHighlightColor);
+        FillRuns(GetBlockLayerOccludedRuns(), BlockLayerOccludedColor);
+
+        void FillRuns(IReadOnlyList<RectangleF> runs, Color tint)
+        {
+            if (runs.Count == 0 || tint.A == 0) return;
+            using var path = new GraphicsPath(FillMode.Winding);
+            var corners = new PointF[4];
+            foreach (var run in runs)
+                if (TryProjectBlockBounds(run, corners)) path.AddPolygon(corners);
+            if (path.PointCount == 0) return;
+            using var brush = new SolidBrush(tint);
+            g.FillPath(brush, path);
+        }
+    }
+
+    /// <summary>
+    /// Square with a cross over every cell the drag has crossed; the release is what writes them.
+    /// </summary>
+    private void DrawBlockBrushPreview(Graphics g)
+    {
+        if (_blockBrushPreviewGdiFailed) return;
+        if (!TryGetBlockBrushPreview(out var cells, out var erase)) return;
+        var started = Environment.TickCount64;
         var corners = new PointF[4];
-        foreach (var run in runs)
-            if (TryProjectBlockBounds(run, corners)) path.AddPolygon(corners);
-        using var tint = new SolidBrush(BlockLayerHighlightColor);
-        g.FillPath(tint, path);
+        try
+        {
+            using var squares = new GraphicsPath(FillMode.Winding);
+            using var crosses = new GraphicsPath();
+            var figures = 0;
+            foreach (var cell in cells)
+            {
+                if (!TryProjectBlockBounds(cell, corners)) continue;
+                squares.AddPolygon(corners);
+                // Each cross stroke needs its own figure; without StartFigure the path joins every cross
+                // into one long polyline that runs across the whole trail.
+                crosses.StartFigure();
+                crosses.AddLine(corners[0], corners[2]);
+                crosses.StartFigure();
+                crosses.AddLine(corners[1], corners[3]);
+                figures++;
+            }
+            if (figures == 0) return;
+            using var pen = new Pen(Color.FromArgb(205, erase ? Theme.Text : Theme.Accent), Math.Max(1f, DeviceDpi / 96f));
+            g.DrawPath(pen, squares);
+            g.DrawPath(pen, crosses);
+        }
+        catch (Exception error)
+        {
+            // The trail is a convenience overlay, so it stands down instead of taking the stage frame
+            // down with it.
+            _blockBrushPreviewGdiFailed = true;
+            BrushTrace($"gdi preview failed: {error.GetType().Name}: {error.Message}");
+            return;
+        }
+        var elapsed = Environment.TickCount64 - started;
+        if (elapsed > 20) BrushTrace($"gdi preview ms={elapsed}");
+    }
+
+    /// <summary>Square with a cross over the cell the block brush would hit, in both render backends.</summary>
+    private void DrawBlockBrushCursor(Graphics g)
+    {
+        Span<PointF> corners = stackalloc PointF[4];
+        if (!TryGetBlockBrushCursor(out var bounds, out var erase) || !TryProjectBlockBounds(bounds, corners)) return;
+        var tint = Color.FromArgb(235, erase ? Theme.Text : Theme.Accent);
+        using var pen = new Pen(tint, Math.Max(1f, DeviceDpi / 96f));
+        for (var i = 0; i < corners.Length; i++)
+        {
+            var next = corners[(i + 1) % corners.Length];
+            g.DrawLine(pen, corners[i], next);
+        }
+        g.DrawLine(pen, corners[0], corners[2]);
+        g.DrawLine(pen, corners[1], corners[3]);
     }
 
     private void DrawBlockChunkEditingMask(Graphics g)
@@ -1138,37 +1218,6 @@ internal sealed partial class StageControl : Control
         if (rect.Width < 2 || rect.Height < 2) return;
         g.FillRectangle(_marqueeBrush, rect);
         g.DrawRectangle(_marqueePen, rect);
-    }
-
-    private void DrawPreviewLocalShape(Graphics g, ShapeKind shape, int shapeVertexCount, Brush fill, Pen stroke, float w, float h)
-    {
-        var rect = new RectangleF(-w * 0.5f, -h * 0.5f, w, h);
-        switch (shape)
-        {
-            case ShapeKind.Ellipse:
-                g.FillEllipse(fill, rect);
-                g.DrawEllipse(stroke, rect);
-                break;
-            case ShapeKind.Triangle:
-                DrawPreviewPolygon(g, fill, stroke, RegularPolygonPoints(3, w, h, -MathF.PI / 2));
-                break;
-            case ShapeKind.Polygon:
-                DrawPreviewPolygon(g, fill, stroke, RegularPolygonPoints(PolygonVertexCount(shapeVertexCount), w, h, -MathF.PI / 2));
-                break;
-            case ShapeKind.Star:
-                DrawPreviewPolygon(g, fill, stroke, StarPoints(StarVertexCount(shapeVertexCount), w, h, -MathF.PI / 2));
-                break;
-            default:
-                g.FillRectangle(fill, rect);
-                g.DrawRectangle(stroke, rect.X, rect.Y, rect.Width, rect.Height);
-                break;
-        }
-    }
-
-    private static void DrawPreviewPolygon(Graphics g, Brush fill, Pen stroke, PointF[] points)
-    {
-        g.FillPolygon(fill, points);
-        g.DrawPolygon(stroke, points);
     }
 
     private void DrawBezierLine(Graphics g, int i, Brush brush, float screenStroke)
@@ -1485,36 +1534,17 @@ internal sealed partial class StageControl : Control
         if (!TransformBoundsVisible) return;
         var geometry = GetTransformOverlayScreenGeometry();
         var corners = new[] { geometry.TopLeft, geometry.TopRight, geometry.BottomRight, geometry.BottomLeft };
-        using var boundsPen = new Pen(Color.FromArgb(255, 62, 157, 224), 1);
-        using var keylinePen = new Pen(Color.FromArgb(255, 250, 253, 255), 2.5f);
-        using var rotationPen = new Pen(Color.FromArgb(115, 62, 157, 224), 1);
+        using var boundsPen = new Pen(Color.FromArgb(255, 62, 157, 224), TransformOutlineWidth);
+        using var keylinePen = new Pen(Color.FromArgb(255, 250, 253, 255), TransformKeylineWidth);
         using var surface = new SolidBrush(Color.FromArgb(255, 250, 253, 255));
         g.DrawPolygon(keylinePen, corners);
         g.DrawPolygon(boundsPen, corners);
-        foreach (var (_, point, corner) in geometry.RotationHandles)
-        {
-            g.DrawLine(rotationPen, corner, point);
-            g.FillEllipse(surface, point.X - 3, point.Y - 3, 6, 6);
-            g.DrawEllipse(boundsPen, point.X - 3, point.Y - 3, 6, 6);
-        }
-        foreach (var (_, point, edge) in geometry.SkewHandles)
-        {
-            g.DrawLine(rotationPen, edge, point);
-            var diamond = new[]
-            {
-                new PointF(point.X, point.Y - 4),
-                new PointF(point.X + 4, point.Y),
-                new PointF(point.X, point.Y + 4),
-                new PointF(point.X - 4, point.Y)
-            };
-            g.FillPolygon(surface, diamond);
-            g.DrawPolygon(boundsPen, diamond);
-        }
 
+        const float halfHandle = TransformResizeHandleSize * 0.5f;
         foreach (var (_, point, _) in geometry.ResizeHandles)
         {
-            g.FillRectangle(surface, point.X - 3.5f, point.Y - 3.5f, 7, 7);
-            g.DrawRectangle(boundsPen, point.X - 3.5f, point.Y - 3.5f, 7, 7);
+            g.FillRectangle(surface, point.X - halfHandle, point.Y - halfHandle, TransformResizeHandleSize, TransformResizeHandleSize);
+            g.DrawRectangle(boundsPen, point.X - halfHandle, point.Y - halfHandle, TransformResizeHandleSize, TransformResizeHandleSize);
         }
 
         if (IsTransformFocusVisible(geometry))
@@ -1578,9 +1608,21 @@ internal sealed partial class StageControl : Control
         }
     }
 
+    private void DrawComponentSelectionContours(Graphics graphics, PointF[][] contours, Pen outline)
+    {
+        foreach (var contour in contours)
+            if (contour.Length >= 2) graphics.DrawLines(outline, contour.Select(WorldToScreen).ToArray());
+    }
+
     private void DrawDrawingObjectSelectionOverlay(Graphics g)
     {
         if (!DrawingObjectSelectionVisible) return;
+        if (DrawingObjectSelectionContours.Length > 0)
+        {
+            using var outline = new Pen(Theme.Accent, SelectionArrows.OutlineWidth * DeviceDpi / 96f);
+            DrawComponentSelectionContours(g, DrawingObjectSelectionContours, outline);
+            return;
+        }
         var rect = WorldToScreenBounds(_drawingObjectSelectionBounds);
         if (rect.Width <= 0 || rect.Height <= 0) return;
         if (!SimpleSelectionHighlightEnabled) g.DrawRectangle(_drawingObjectSelectionOuterGlowPen, rect.X, rect.Y, rect.Width, rect.Height);

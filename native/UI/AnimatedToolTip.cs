@@ -5,6 +5,8 @@ namespace VectorAnimationEngine;
 internal sealed class AnimatedToolTip : Control
 {
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 16 };
+    private readonly System.Windows.Forms.Timer _hoverTimer = new() { Interval = Theme.ToolTipHoverDelay };
+    private (Control Anchor, string Message)? _pendingHover;
     private float _progress;
     private bool _targetVisible;
     private Point _targetLocation;
@@ -20,14 +22,47 @@ internal sealed class AnimatedToolTip : Control
         Enabled = false;
         Font = Theme.UiFont(9.5f, FontStyle.Bold);
         _timer.Tick += (_, _) => TickAnimation();
+        _hoverTimer.Tick += (_, _) => ShowPendingHover();
     }
 
     public void ShowFor(Control anchor, string message)
     {
+        HideTip();
+        if (MouseButtons != MouseButtons.None) return;
+
+        _pendingHover = (anchor, message);
+        anchor.MouseDown += CancelHoverOnMouseDown;
+        _hoverTimer.Start();
+    }
+
+    private void ShowPendingHover()
+    {
+        var pending = _pendingHover;
+        CancelPendingHover();
+        if (pending is not { } hover) return;
+
+        var (anchor, message) = hover;
+        if (anchor.IsDisposed || !anchor.IsHandleCreated || !anchor.Visible || !anchor.Enabled
+            || MouseButtons != MouseButtons.None || anchor.FindForm() is not { } form
+            || Form.ActiveForm != form || !anchor.RectangleToScreen(anchor.ClientRectangle).Contains(MousePosition)) return;
+
+        ShowAnchoredTip(anchor, form, message);
+    }
+
+    private void CancelHoverOnMouseDown(object? sender, MouseEventArgs e) => CancelPendingHover();
+
+    private void CancelPendingHover()
+    {
+        _hoverTimer.Stop();
+        if (_pendingHover is { } hover) hover.Anchor.MouseDown -= CancelHoverOnMouseDown;
+        _pendingHover = null;
+    }
+
+    private void ShowAnchoredTip(Control anchor, Form form, string message)
+    {
         _frameLabel = false;
         _compact = false;
         Font = Theme.UiFont(9.5f, FontStyle.Bold);
-        if (anchor.FindForm() is not { } form) return;
         if (Parent != form) Parent = form;
 
         _message = UiLocalization.T(message);
@@ -55,13 +90,15 @@ internal sealed class AnimatedToolTip : Control
 
     public void HideTip()
     {
+        CancelPendingHover();
         _targetVisible = false;
-        if (!_timer.Enabled) _timer.Start();
+        if (_progress > 0f && !_timer.Enabled) _timer.Start();
     }
 
     /// <summary>Shows a multiline canvas hint near the pointer without restarting its animation.</summary>
     public void ShowAt(Control anchor, Point point, string message)
     {
+        CancelPendingHover();
         _frameLabel = false;
         _compact = false;
         Font = Theme.UiFont(9.5f, FontStyle.Bold);
@@ -93,6 +130,7 @@ internal sealed class AnimatedToolTip : Control
 
     public void ShowCompactAt(Control anchor, Point point, string message)
     {
+        CancelPendingHover();
         if (anchor.FindForm() is not { } form) return;
         if (Parent != form) Parent = form;
         _frameLabel = false;
@@ -185,7 +223,12 @@ internal sealed class AnimatedToolTip : Control
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) _timer.Dispose();
+        if (disposing)
+        {
+            CancelPendingHover();
+            _hoverTimer.Dispose();
+            _timer.Dispose();
+        }
         base.Dispose(disposing);
     }
 

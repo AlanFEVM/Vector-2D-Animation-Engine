@@ -108,23 +108,6 @@ internal static partial class Benchmark
             DeleteTemporaryDirectory(temporaryRoot);
         }
 
-        var coralTint = TimelineStrip.LayerItemBackgroundColor(Color.Coral, active: false, selected: false, alternate: false);
-        var tealTint = TimelineStrip.LayerItemBackgroundColor(Color.Teal, active: false, selected: false, alternate: false);
-        var activeTint = TimelineStrip.LayerItemBackgroundColor(Color.Coral, active: true, selected: false, alternate: false);
-        var selectedTint = TimelineStrip.LayerItemBackgroundColor(Color.Coral, active: false, selected: true, alternate: false);
-        var alternateTint = TimelineStrip.LayerItemBackgroundColor(Color.Coral, active: false, selected: false, alternate: true);
-        AssertTimeline(
-            coralTint.A == 255
-            && tealTint.A == 255
-            && activeTint.A == 255
-            && selectedTint.A == 255
-            && alternateTint.A == 255
-            && coralTint.ToArgb() != tealTint.ToArgb()
-            && activeTint.ToArgb() != coralTint.ToArgb()
-            && selectedTint.ToArgb() != coralTint.ToArgb()
-            && alternateTint.ToArgb() != coralTint.ToArgb(),
-            "Timeline layer-item colors did not produce opaque, state-aware full-row tints.");
-
         var rowTint = Theme.Mix(Theme.Panel, Color.Coral, 0.28f);
         var hoverMidpoint = Theme.AdvanceRowMotion(0f, 1f, 55d, 110d);
         var hoverComplete = Theme.AdvanceRowMotion(0f, 1f, 110d, 110d);

@@ -14,20 +14,24 @@ internal sealed class SceneBlockLightVolume
     private readonly int _width, _height, _depth, _slice;
     private readonly SceneBlockLightQuality _quality;
     private readonly bool _nightVision;
+    private readonly int[]? _horizon;
     private readonly byte[] _materials, _sky, _block;
-    private float _cutLight = -1f;
+    private byte[]? _skyVisibility;
     private readonly List<int>[] _levels = Enumerable.Range(0, 16).Select(_ => new List<int>()).ToArray();
 
     private readonly record struct Box(int Left, int Top, int Near, int Right, int Bottom, int Far);
     internal readonly record struct Face(uint Shadows, uint Warmth);
 
     internal SceneBlockLightVolume(int width, int height, int depth,
-        SceneBlockLightQuality quality = SceneBlockLightQuality.Low, bool nightVision = false)
+        SceneBlockLightQuality quality = SceneBlockLightQuality.Low, bool nightVision = false, int[]? horizon = null)
     {
         if (!CanFit(width, height, depth)) throw new InvalidDataException("Invalid block light volume.");
+        if (horizon is not null && (horizon.Length != width || horizon.Any(row => row < -1 || row > height)))
+            throw new InvalidDataException("Invalid block light horizon.");
         (_width, _height, _depth, _slice) = (width, height, depth, width * height);
         _quality = quality;
         _nightVision = nightVision;
+        _horizon = horizon is null ? null : (int[])horizon.Clone();
         _materials = new byte[_slice * depth];
         _sky = new byte[_materials.Length];
         _block = new byte[_materials.Length];
@@ -51,6 +55,7 @@ internal sealed class SceneBlockLightVolume
 
     internal void Build(CancellationToken token = default)
     {
+        _skyVisibility = null;
         var box = new Box(0, 0, 0, _width - 1, _height - 1, _depth - 1);
         Solve(box, sunlight: true, token);
         Solve(box, sunlight: false, token);
@@ -58,7 +63,6 @@ internal sealed class SceneBlockLightVolume
 
     internal void Relight(SceneBlockGrid.Cell cell, bool opaque, int filter, int emission, int point)
     {
-        _cutLight = -1f;
         var index = Index(cell);
         var old = _materials[index];
         Set(cell, opaque, filter, emission, point);
@@ -70,7 +74,11 @@ internal sealed class SceneBlockLightVolume
         var right = Math.Min(_width - 1, cell.X + Reach);
         var near = Math.Max(0, cell.Depth - Reach);
         var far = Math.Min(_depth - 1, cell.Depth + Reach);
-        if ((old & 240) != (next & 240)) Solve(new(left, 0, near, right, _height - 1, far), sunlight: true);
+        if ((old & 240) != (next & 240))
+        {
+            _skyVisibility = null;
+            Solve(new(left, 0, near, right, _height - 1, far), sunlight: true);
+        }
         Solve(new(left, Math.Max(0, cell.Y - Reach), near, right, Math.Min(_height - 1, cell.Y + Reach), far), sunlight: false);
     }
 
@@ -138,32 +146,26 @@ internal sealed class SceneBlockLightVolume
         }
     }
 
-    internal Face Shade(SceneBlockGrid.Cell cell)
+    internal Face Shade(SceneBlockGrid.Cell cell, bool? crossSection = null)
     {
         uint shadows = 0, warmth = 0;
         var opaque = Opaque(cell);
-        // A cell is a covered glass face only when the cell directly in front of it is
-        // solid (no air gap). Hiding that cover reveals this cell, so give it the global
-        // glass-face brightness instead of its own local sample. Cells separated from the
-        // glass by air, and the frontmost depth layer, keep their own lighting.
         var buried = opaque && cell.Depth > 0 && CoveredInFront(cell);
-        var cutFace = opaque && (cell.Depth == 0 || buried);
+        var cutFace = opaque && (buried || (crossSection ?? cell.Depth == 0));
         var detailed = _quality == SceneBlockLightQuality.HighDetailed;
-        var plane = opaque && cell.Depth > 0 ? cell.Depth - 1 : cell.Depth;
+        var plane = opaque && (cell.Depth > 0 || !cutFace) ? cell.Depth - 1 : cell.Depth;
         var p = new SceneBlockGrid.Cell(cell.X, cell.Y, plane);
+        var cutHorizon = CutHorizon(cell.X, plane);
         var ownEmission = Emission(_materials[Index(cell)]);
-        var centerSky = Sky(p);
+        var centerSky = FaceSky(p);
         var centerBlock = Math.Max(Block(p), ownEmission);
-        // Approximate the missing sample in front of the section using exposed edges.
-        // Buried cells reuse the frontmost plane so hiding their covering layer reveals
-        // a lit cross-section instead of the dark sample taken inside the solid body.
         if (cutFace)
         {
-            var face = new SceneBlockGrid.Cell(p.X, p.Y, 0);
-            centerSky = Math.Max(Sky(face with { Y = face.Y - 1 }),
-                Math.Max(Sky(face with { X = face.X - 1 }), Sky(face with { X = face.X + 1 })));
-            centerBlock = Math.Max(centerBlock, Math.Max(Block(face with { Y = face.Y - 1 }),
-                Math.Max(Block(face with { X = face.X - 1 }), Block(face with { X = face.X + 1 }))));
+            var above = p with { Y = p.Y - 1 };
+            var left = p with { X = p.X - 1 };
+            var right = p with { X = p.X + 1 };
+            centerSky = Math.Max(CutSky(above, cutHorizon), Math.Max(CutSky(left, cutHorizon), CutSky(right, cutHorizon)));
+            centerBlock = Math.Max(centerBlock, Math.Max(Block(above), Math.Max(Block(left), Block(right))));
         }
 
         for (var corner = 0; corner < 4; corner++)
@@ -185,14 +187,9 @@ internal sealed class SceneBlockLightVolume
             sky /= weight;
             block = Math.Max(ownEmission, block / weight);
             if (cutFace && (_quality == SceneBlockLightQuality.High || detailed))
-                sky = SampleCutVertex(cell.X + (corner & 1), cell.Y + (corner >> 1));
+                sky = SampleCutVertex(cell.X + (corner & 1), cell.Y + (corner >> 1), plane);
             var level = Math.Max(sky, block);
             var light = LightFor(level, cutFace);
-            // A buried cell only becomes visible once its cover layer is hidden. Give it the
-            // global glass-face brightness instead of its own local sample, so the revealed
-            // layer is flat. Cells already exposed in a deep layer keep their own lighting.
-            if (buried)
-                light = Math.Max(ComputeCutLight(), LightFor(block, true));
             var ao = !opaque || cutFace ? 0 : coveredSide && coveredVertical ? .25f
                 : (coveredSide ? .09f : 0) + (coveredVertical ? .09f : 0) + (coveredDiagonal ? .06f : 0);
             if (detailed && opaque && !cutFace)
@@ -205,13 +202,112 @@ internal sealed class SceneBlockLightVolume
             void Sample(SceneBlockGrid.Cell sample, bool covered)
             {
                 if (covered || (uint)sample.X >= _width || sample.Y >= _height) return;
-                sky += Sky(sample);
+                sky += cutFace ? CutSky(sample, cutHorizon) : FaceSky(sample);
                 block += Block(sample);
                 weight++;
             }
         }
         return new(shadows, warmth);
     }
+
+    private float FaceSky(SceneBlockGrid.Cell cell)
+    {
+        if (cell.Depth < 0) return MaximumLevel;
+        var sky = Sky(cell);
+        if (sky == 0 || !Contains(cell)) return sky;
+        _skyVisibility ??= BuildSkyVisibility();
+        return sky * _skyVisibility[Index(cell)] / 255f;
+    }
+
+    private byte[] BuildSkyVisibility()
+    {
+        var visibility = new byte[_materials.Length];
+        var footprint = _width * _depth;
+        var density = new float[footprint];
+        var enclosure = new float[footprint];
+        var indirectCells = new List<int>?[MaximumLevel];
+        for (var row = 0; row < _height; row++)
+        {
+            Array.Clear(density);
+            for (var depth = 0; depth < _depth; depth++)
+            {
+                var column = 0;
+                while (column < _width)
+                {
+                    if (Opaque(new SceneBlockGrid.Cell(column, row, depth))) { column++; continue; }
+                    var start = column;
+                    while (column < _width && !Opaque(new SceneBlockGrid.Cell(column, row, depth))) column++;
+                    if (start == 0 || column == _width) continue;
+                    var inverseWidth = 1f / (column - start);
+                    for (var sample = start; sample < column; sample++)
+                        density[depth * _width + sample] = inverseWidth;
+                }
+            }
+            for (var column = 0; column < _width; column++)
+            {
+                var depth = 0;
+                while (depth < _depth)
+                {
+                    if (Opaque(new SceneBlockGrid.Cell(column, row, depth))) { depth++; continue; }
+                    var start = depth;
+                    while (depth < _depth && !Opaque(new SceneBlockGrid.Cell(column, row, depth))) depth++;
+                    if (start == 0 || depth == _depth) continue;
+                    var inverseWidth = 1f / (depth - start);
+                    for (var sample = start; sample < depth; sample++)
+                    {
+                        var offset = sample * _width + column;
+                        density[offset] = Math.Max(density[offset], inverseWidth);
+                    }
+                }
+            }
+            for (var depth = 0; depth < _depth; depth++)
+                for (var column = 0; column < _width; column++)
+                {
+                    var cell = new SceneBlockGrid.Cell(column, row, depth);
+                    var offset = depth * _width + column;
+                    enclosure[offset] = Opaque(cell) ? 0 : enclosure[offset] + density[offset];
+                    var ratio = 2f * enclosure[offset];
+                    var index = Index(cell);
+                    visibility[index] = (byte)MathF.Round(255f / MathF.Sqrt(1f + ratio * ratio));
+                    var sky = _sky[index];
+                    if (sky > 0 && sky < MaximumLevel)
+                        (indirectCells[sky] ??= []).Add(index);
+                }
+        }
+
+        // 间接天光沿亮度递减的进光路径继承遮蔽，避免洞道转弯时因换列突然变亮。
+        for (var level = MaximumLevel - 1; level > 0; level--)
+        {
+            if (indirectCells[level] is not { } cells) continue;
+            foreach (var index in cells)
+            {
+                var x = index % _width;
+                var y = index / _width % _height;
+                var z = index / _slice;
+                var sourceLevel = level + Math.Max(1, Filter(_materials[index]));
+                byte sourceVisibility = y == 0 && sourceLevel == MaximumLevel ? byte.MaxValue : (byte)0;
+                if (x > 0) SampleSource(index - 1);
+                if (x + 1 < _width) SampleSource(index + 1);
+                if (y > 0) SampleSource(index - _width);
+                if (y + 1 < _height) SampleSource(index + _width);
+                if (z > 0) SampleSource(index - _slice);
+                if (z + 1 < _depth) SampleSource(index + _slice);
+                visibility[index] = Math.Min(visibility[index], sourceVisibility);
+
+                void SampleSource(int source)
+                {
+                    if (_sky[source] == sourceLevel)
+                        sourceVisibility = Math.Max(sourceVisibility, visibility[source]);
+                }
+            }
+        }
+        return visibility;
+    }
+
+    private int CutHorizon(int column, int plane) => plane == 0 && _horizon is not null
+        && (uint)column < _width && _horizon[column] >= 0 ? _horizon[column] : _height;
+
+    private int CutSky(SceneBlockGrid.Cell cell, int horizon) => cell.Y < horizon ? Sky(cell) : 0;
 
     // True only when the cell directly in front of this one is solid. Any air gap between
     // this cell and the glass face means it is not treated as a covered glass face.
@@ -224,39 +320,16 @@ internal sealed class SceneBlockLightVolume
         {
             SceneBlockLightQuality.Medium => cutFace ? .32f : .24f,
             SceneBlockLightQuality.High => cutFace ? .55f : .29f,
-            SceneBlockLightQuality.HighDetailed => cutFace ? .55f : .46f,
+            SceneBlockLightQuality.HighDetailed => cutFace ? .55f : .34f,
             _ => .14f
         };
         var response = level / (60f - 3f * level);
         if (_quality is SceneBlockLightQuality.High or SceneBlockLightQuality.HighDetailed)
             response = .55f * response + .45f * level / MaximumLevel;
-        if (_nightVision) floor = Math.Max(floor, .55f);
+        if (_nightVision) floor = Math.Max(floor, cutFace ? .55f : .42f);
         return !_nightVision && _quality == SceneBlockLightQuality.Low
             ? .14f + .86f * level / (60f - 3f * level)
             : floor + (1f - floor) * response;
-    }
-
-    // One global cut brightness for every glass face, averaged over the lower half of the
-    // visible cross-section itself (opaque glass-face cells only, never the sky or air
-    // above the terrain). Buried cells reuse it so a revealed layer is flat instead of
-    // ramping from bright at the surface to black below.
-    private float ComputeCutLight()
-    {
-        if (_cutLight >= 0f) return _cutLight;
-        var sum = 0f;
-        var count = 0;
-        var lower = _height / 2;
-        for (var y = lower; y < _height; y++)
-            for (var x = 0; x < _width; x++)
-            {
-                if (!Opaque(new SceneBlockGrid.Cell(x, y, 0))) continue;
-                var sky = Math.Max(Sky(new SceneBlockGrid.Cell(x, y - 1, 0)),
-                    Math.Max(Sky(new SceneBlockGrid.Cell(x - 1, y, 0)), Sky(new SceneBlockGrid.Cell(x + 1, y, 0))));
-                sum += LightFor(sky, true);
-                count++;
-            }
-        _cutLight = count == 0 ? LightFor(0f, true) : sum / count;
-        return _cutLight;
     }
 
     private float DetailedOcclusion(SceneBlockGrid.Cell front, int dx, int dy, bool side, bool vertical, bool diagonal)
@@ -281,8 +354,9 @@ internal sealed class SceneBlockLightVolume
 
     // Adjacent cut tiles share the same sky sample at each vertex. This is display
     // fill for exposed cross-sections, never a light source in the playable volume.
-    private float SampleCutVertex(int vertexX, int vertexY)
+    private float SampleCutVertex(int vertexX, int vertexY, int plane)
     {
+        var horizon = Math.Min(CutHorizon(vertexX - 1, plane), CutHorizon(vertexX, plane));
         var sum = 0;
         var weight = 0;
         for (var dy = -HighFaceSampleReach; dy < HighFaceSampleReach; dy++)
@@ -292,7 +366,7 @@ internal sealed class SceneBlockLightVolume
                 var y = vertexY + dy;
                 if ((uint)x >= _width || y >= _height) continue;
                 var w = (dx is -1 or 0 ? 2 : 1) * (dy is -1 or 0 ? 2 : 1);
-                sum += w * Sky(new(x, y, 0));
+                sum += w * CutSky(new(x, y, plane), horizon);
                 weight += w;
             }
         return (float)sum / weight;

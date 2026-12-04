@@ -17,11 +17,16 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
     private readonly ComboBox _lightQuality = new() { DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "Lighting quality" };
     private readonly ModernToggleSwitch _editable = new() { AutoSize = false, Checked = true, AccessibleName = "Grid layers" };
     private readonly ComboBox _blockTool = new() { DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "Block tool" };
-    private readonly ComboBox _material = new() { DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "Block material" };
-    private readonly ModernNumericUpDown _lightLevel = new()
+    private readonly MinecraftBlockPalette _palette = new();
+    private readonly Label _paletteCaption = new()
     {
-        Minimum = 0, Maximum = SceneBlockLightVolume.MaximumLevel, Value = SceneBlockLightVolume.MaximumLevel,
-        MouseWheelChangesValue = false, Enabled = false, AccessibleName = "Light strength (0 removes)"
+        AutoEllipsis = true, UseMnemonic = false, ForeColor = Theme.Muted, Margin = Padding.Empty
+    };
+    // Shown until a chunk is open: the brush tools live on the Stage only inside a chunk, so the
+    // panel has to say where they are instead of showing an empty, disabled palette.
+    private readonly Label _blockHint = new()
+    {
+        AutoEllipsis = false, UseMnemonic = false, ForeColor = Theme.Muted, Margin = Padding.Empty
     };
     private readonly Label _editTarget = new() { AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft, ForeColor = Theme.PanelValueText, UseMnemonic = false };
     private readonly Label _editStatus = new() { ForeColor = Theme.PanelValueText, UseMnemonic = false };
@@ -35,11 +40,18 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
     private readonly Button _inspect;
     private readonly Button _generate;
     private readonly Button _backFromChunk;
+    // Absolutely positioned like every other full-width row: a Dock style here would fight
+    // LayoutInspector and make the button jump between passes.
+    private readonly Button _horizon = new() { Dock = DockStyle.None, TextAlign = ContentAlignment.MiddleCenter };
     private readonly Section[] _sections;
     private readonly ToolTip _tooltips = new();
+    private readonly Dictionary<Control, string> _tooltipKeys = new();
     private readonly CancellationTokenSource _lifetime = new();
     private bool _busy;
     private bool _layingOut;
+    private bool _syncingTool;
+    private bool _blockSectionExpanded = true;
+    private const int MissingLinesShown = 8;
 
     private sealed record Section(Label Heading, ShotDirectorPanel.CameraSectionToggle Toggle,
         (Label Caption, Control Editor)[] Fields, Control[] FullWidthRows);
@@ -47,11 +59,16 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
     private MinecraftSectionImport.Plan? PreparedPlan { get; set; }
     internal event Action<MinecraftSectionImport.Plan>? GenerateRequested;
     internal event Action? ExitChunkRequested;
-    internal enum BlockTool { Locate, Erase, Paint, LightPoint }
+    // Locate is what the black and white arrows do inside a chunk; the panel list and the toolbar
+    // icons switch the workspace to the block brush for the other two, and even those fall back to
+    // Locate as soon as an arrow is active again.
+    internal enum BlockTool { Locate, Erase, Paint }
     private bool Editing => _grid is not null && _activeChunk.HasValue;
     internal BlockTool Tool => (BlockTool)Math.Max(0, _blockTool.SelectedIndex);
-    internal int Material => _material.SelectedItem is MaterialChoice choice ? choice.Index : -1;
-    internal int? CommitLightLevel() => _lightLevel.TryCommitInput() ? (int)_lightLevel.Value : null;
+    internal int Material => _palette.SelectedIndex;
+    internal Func<string, BitmapImageRaster?>? RasterResolver { get; set; }
+    internal event Action? ToolChanged;
+    internal event Action<int>? MaterialChanged;
     private SceneBlockLightQuality LightQuality => _lightQuality.SelectedIndex switch
     {
         1 => SceneBlockLightQuality.Medium,
@@ -69,30 +86,53 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
         BackColor = Theme.Panel;
         AccessibleName = "Minecraft Scene";
         SetStyle(ControlStyles.ResizeRedraw, true);
+        _scroll.ShowScrollBar = false;
         InspectorModuleStyle.StylePageTitle(_title);
         Theme.StyleToolTip(_tooltips);
         InspectorModuleStyle.StyleField(_size);
         InspectorModuleStyle.StyleField(_blockTool);
-        InspectorModuleStyle.StyleField(_material);
-        InspectorModuleStyle.StyleField(_lightLevel);
+        _paletteCaption.Font = Theme.UiFont();
+        _paletteCaption.Text = "Block material";
+        _blockHint.Font = Theme.UiFont();
+        // Set the text before subscribing: TextChanged relayouts, and the sections do not exist yet.
+        _blockHint.Text = "Double-click a chunk on the Stage to open it. The block paint and erase tools then appear in the left toolbar.";
+        _blockHint.TextChanged += (_, _) => LayoutInspector();
         InspectorModuleStyle.StyleField(_lightQuality);
-        _lightQuality.Items.AddRange([UiLocalization.T("Low"), UiLocalization.T("Medium"), UiLocalization.T("High")]);
+        _lightQuality.Items.AddRange(["Low", "Medium", "High"]);
         _lightQuality.SelectedIndex = 2;
-        _blockTool.Items.AddRange([UiLocalization.T("Locate"), UiLocalization.T("Erase"), UiLocalization.T("Stamp block")]);
+        _blockTool.Items.AddRange(["Locate", "Remove block", "Place block"]);
         _blockTool.SelectedIndex = 0;
-        _blockTool.Enabled = _material.Enabled = false;
-        _blockTool.SelectedIndexChanged += (_, _) => UpdateBlockControls();
+        _blockTool.Enabled = _palette.Enabled = false;
+        _blockTool.SelectedIndexChanged += (_, _) =>
+        {
+            UpdateBlockControls();
+            if (!_syncingTool) ToolChanged?.Invoke();
+        };
+        _palette.BlockChosen += index => MaterialChanged?.Invoke(index);
         _textures.Text = MinecraftSectionImport.DefaultTextureDirectory(AppContext.BaseDirectory);
         _status.Text = "Not checked";
         _inspect = CreateAction("Check Scene");
         _generate = CreateAction("Generate Scene", primary: true);
         _backFromChunk = CreateAction("Back to MC scene");
         _backFromChunk.Click += (_, _) => ExitChunkRequested?.Invoke();
+        var actions = new TableLayoutPanel
+        {
+            ColumnCount = 2, RowCount = 1, Padding = Padding.Empty, Margin = Padding.Empty,
+            AccessibleName = "Scene check actions"
+        };
+        actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        _inspect.Dock = _generate.Dock = DockStyle.Fill;
+        _inspect.Margin = new Padding(0, 0, 4, 0);
+        _generate.Margin = new Padding(4, 0, 0, 0);
+        actions.Controls.Add(_inspect, 0, 0);
+        actions.Controls.Add(_generate, 1, 0);
         _sections =
         [
             CreateSection("Block editing", [Field("Active layer", _editTarget),
-                Field("Block tool", _blockTool), Field("Block material", _material),
-                Field("Light strength (0 removes)", _lightLevel)], [_editStatus, _backFromChunk]),
+                Field("Block tool", _blockTool)],
+                [_blockHint, _editStatus, _paletteCaption, _palette, _backFromChunk],
+                expanded: false),
             CreateSection("Scene source",
             [
                 Field("Section JSON", PathPicker(_source, () => PickFile(_source, "Section JSON"))),
@@ -101,8 +141,9 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
             ]),
             CreateSection("Scene layout", [Field("Block size", _size), Field("Grid layers", _editable),
                 Field("Block lighting", _lighting), Field("Night vision", _nightVision), Field("Lighting quality", _lightQuality)]),
-            CreateSection("Scene check", [], [_status, _inspect, _generate])
+            CreateSection("Scene check", [], [_status, actions, _horizon])
         ];
+        _blockSectionExpanded = _sections[0].Toggle.Expanded;
         Controls.AddRange([_title, _scroll]);
         _scroll.Content.SizeChanged += (_, _) => LayoutInspector();
         _scroll.Content.Paint += (_, e) =>
@@ -116,7 +157,7 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
         _inspect.Click += async (_, _) => await InspectAsync();
         _generate.Click += (_, _) =>
         {
-            if (_size.TryCommitInput() && !_busy && PreparedPlan is { MissingCount: 0 } plan)
+            if (_size.TryCommitInput() && !_busy && PreparedPlan is { } plan)
                 GenerateRequested?.Invoke(plan);
         };
         foreach (var path in new[] { _source, _textures, _mapping }) path.TextChanged += (_, _) => ResetPlan();
@@ -130,21 +171,49 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
         _lightQuality.SelectedIndexChanged += (_, _) => ResetPlan();
         _nightVision.CheckedChanged += (_, _) => ResetPlan();
         _editable.CheckedChanged += (_, _) => ResetPlan();
+        _horizon.Text = "Show terrain range";
+        _horizon.AccessibleName = "Show terrain range";
+        Theme.StyleStandardButton(_horizon);
+        _horizon.Click += (_, _) => ReportHorizon();
         UpdateButtons();
         UiLocalization.Watch(this);
+        UiLocalization.LanguageChanged += RefreshLocalizedToolTips;
+    }
+
+    private void SetLocalizedToolTip(Control control, string key)
+    {
+        _tooltipKeys[control] = key;
+        _tooltips.SetToolTip(control, UiLocalization.T(key));
+    }
+
+    private void RefreshLocalizedToolTips()
+    {
+        foreach (var (control, key) in _tooltipKeys)
+            _tooltips.SetToolTip(control, UiLocalization.T(key));
     }
 
     private static Button CreateAction(string title, bool primary = false)
     {
-        var button = new Button { Text = title, AutoEllipsis = true, Margin = Padding.Empty };
+        var button = new Button { Text = title, AutoEllipsis = true, Margin = Padding.Empty, AccessibleName = title };
         Theme.StyleStandardButton(button, primary);
         return button;
     }
 
-    internal void ShowGenerated(string name) => _status.Text = string.Format(UiLocalization.T("Scene created: {0}"), name);
+    internal void ShowGenerated(string name)
+    {
+        // The plan is consumed: keep the button disabled so a second click cannot add another
+        // identical scene and a duplicate set of textures.
+        PreparedPlan = null;
+        SetStatus("Scene created: {0}", name);
+        UpdateButtons();
+    }
 
     internal void ShowGenerationError(string detail) =>
-        _status.Text = UiLocalization.T("Could not generate the Minecraft scene.") + "\n" + detail;
+        UiLocalization.SetDataText(_status, () => UiLocalization.T("Could not generate the Minecraft scene.")
+            + "\n" + UiLocalization.TranslateKnownText(detail));
+
+    private void SetStatus(string text, params object[] args) =>
+        UiLocalization.SetDataText(_status, () => string.Format(UiLocalization.T(text), args));
 
     internal void BindBlockEditor(SceneBlockGrid? grid, string? layerName)
     {
@@ -153,25 +222,11 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
             _grid = grid;
             EndChunkEditing();
             _blockTool.SelectedIndex = 0;
-            if (grid is { LightDepth: > 0 } && _blockTool.Items.Count == 3)
-                _blockTool.Items.Add(UiLocalization.T("Light point"));
-            else if (grid is not { LightDepth: > 0 } && _blockTool.Items.Count > 3)
-                _blockTool.Items.RemoveAt(3);
-            _material.BeginUpdate();
-            try
-            {
-                _material.Items.Clear();
-                if (grid is not null)
-                    _material.Items.AddRange(grid.Palette.Select((material, index) => (material, index))
-                        .Where(item => item.material.AssetId is not null).OrderBy(item => item.material.Name, StringComparer.Ordinal)
-                        .Select(item => new MaterialChoice(item.index, item.material.Name)).ToArray());
-                if (_material.Items.Count != 0) _material.SelectedIndex = 0;
-            }
-            finally { _material.EndUpdate(); }
+            _palette.Bind(grid, RasterResolver);
             _editStatus.Text = "";
             UpdateBlockControls();
         }
-        _editTarget.Text = layerName ?? "-";
+        UiLocalization.SetDataText(_editTarget, layerName ?? "-");
     }
 
     internal void BeginChunkEditing(SceneBlockChunk chunk)
@@ -179,9 +234,14 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
         if (_activeChunk == chunk) return;
         _activeChunk = chunk;
         UpdateBlockControls();
-        _sections[0].Heading.Text = _grid is { SectionDepth: > 0 }
+        if (!_sections[0].Toggle.Expanded)
+        {
+            _blockSectionExpanded = false;
+            _sections[0].Toggle.SetExpanded(true);
+        }
+        UiLocalization.SetDataText(_sections[0].Heading, () => _grid is { SectionDepth: > 0 }
             ? $"{UiLocalization.T("MC Chunk")} ({chunk.X}, {chunk.Y}, {chunk.Z})"
-            : $"{UiLocalization.T("MC Chunk")} ({chunk.X}, {chunk.Y})";
+            : $"{UiLocalization.T("MC Chunk")} ({chunk.X}, {chunk.Y})");
         LayoutInspector();
     }
 
@@ -190,27 +250,69 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
         if (_activeChunk is null) return;
         _activeChunk = null;
         UpdateBlockControls();
-        _sections[0].Heading.Text = UiLocalization.T("Block editing");
+        UiLocalization.SetDataText(_sections[0].Heading, () => UiLocalization.T("Block editing"));
+        if (!_blockSectionExpanded) _sections[0].Toggle.SetExpanded(false);
+        _blockSectionExpanded = _sections[0].Toggle.Expanded;
         LayoutInspector();
     }
 
     internal void ReportBlockEdit(string message) => _editStatus.Text = message;
 
-    internal void SelectMaterial(int material)
+    /// <summary>
+    /// Summarizes the terrain body the export detected: rows at or below the horizon use the
+    /// cross-section fill, rows above it are air or blocks added on the surface.
+    /// </summary>
+    private void ReportHorizon()
     {
-        for (var i = 0; i < _material.Items.Count; i++)
-            if (_material.Items[i] is MaterialChoice choice && choice.Index == material)
+        if (_grid is not { HasHorizon: true } grid)
+        {
+            SetStatus("This layer has no terrain range yet. Import the section JSON again.");
+            return;
+        }
+        var terrain = 0;
+        var top = int.MaxValue;
+        var bottom = -1;
+        for (var y = 0; y < grid.Rows; y++)
+            for (var x = 0; x < grid.Columns; x++)
             {
-                _material.SelectedIndex = i;
-                return;
+                var row = grid.Horizon(x, y);
+                if (row < 0 || y < row) continue;
+                terrain++;
+                top = Math.Min(top, row);
+                bottom = Math.Max(bottom, row);
             }
+        if (terrain == 0)
+        {
+            SetStatus("No terrain range was detected in this layer.");
+            return;
+        }
+        SetStatus("Terrain range: {0} cells, horizon rows {1}-{2}.", terrain, top + 1, bottom + 1);
+    }
+
+    internal void SelectMaterial(int material) => _palette.Select(material);
+
+    internal void SelectTool(BlockTool tool)
+    {
+        _syncingTool = true;
+        try
+        {
+            var index = (int)tool;
+            if (index >= 0 && index < _blockTool.Items.Count) _blockTool.SelectedIndex = index;
+        }
+        finally
+        {
+            _syncingTool = false;
+        }
+        UpdateBlockControls();
     }
 
     private void UpdateBlockControls()
     {
         _blockTool.Enabled = Editing;
-        _material.Enabled = Editing && Tool == BlockTool.Paint && _material.Items.Count != 0;
-        _lightLevel.Enabled = Editing && Tool == BlockTool.LightPoint;
+        _palette.Enabled = Editing;
+        // Row visibility is owned by LayoutInspector so the palette, its caption and the hint never
+        // fight over Visible; only the enablement and the relayout belong here.
+        LayoutInspector();
     }
 
     protected override void OnLayout(LayoutEventArgs e)
@@ -229,18 +331,25 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
 
     private void LayoutInspector()
     {
-        if (_layingOut || IsDisposed) return;
+        if (_layingOut || IsDisposed || _sections is null) return;
         _layingOut = true;
         _scroll.SuspendContentLayout();
+        var changed = false;
         try
         {
             var inset = ScaleMetric(16);
             var headerHeight = ScaleMetric(InspectorModuleStyle.PageHeaderHeight);
             var titleLeft = inset + ScaleMetric(24);
-            _title.SetBounds(titleLeft, inset, Math.Max(1, ClientSize.Width - titleLeft - inset), ScaleMetric(28));
-            _scroll.SetBounds(0, headerHeight, ClientSize.Width, Math.Max(0, ClientSize.Height - headerHeight));
+            changed |= SetBoundsIfChanged(_title, titleLeft, inset,
+                ClientSize.Width - titleLeft - inset, ScaleMetric(28));
+            changed |= SetBoundsIfChanged(_scroll, 0, headerHeight,
+                ClientSize.Width, ClientSize.Height - headerHeight);
 
-            var width = Math.Max(1, _scroll.Content.ClientSize.Width - 2 * inset);
+            // Take the column width from the panel itself. The scroll host hides its rail, so the
+            // content is exactly as wide as the panel; reading the content control here would make
+            // this pass depend on the previous one, and a label sitting on a wrap boundary would
+            // change height on every refresh - the hover "jump" symptom.
+            var width = Math.Max(1, ClientSize.Width - 2 * inset);
             var headingHeight = ScaleMetric(28);
             var fieldHeight = ScaleMetric(Theme.ControlHeight);
             var rowStep = ScaleMetric(Theme.InspectorRowHeightComfortable);
@@ -251,35 +360,48 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
 
             foreach (var section in _sections)
             {
-                section.Heading.SetBounds(inset, top, Math.Max(1, width - headingHeight - gap), headingHeight);
-                section.Toggle.SetBounds(inset + Math.Max(0, width - headingHeight), top, headingHeight, headingHeight);
+                changed |= SetBoundsIfChanged(section.Heading, inset, top, width - headingHeight - gap, headingHeight);
+                changed |= SetBoundsIfChanged(section.Toggle, inset + Math.Max(0, width - headingHeight), top,
+                    headingHeight, headingHeight);
                 top += ScaleMetric(36);
                 var expanded = section.Toggle.Expanded;
                 foreach (var (caption, editor) in section.Fields)
                 {
-                    caption.Visible = editor.Visible = expanded;
+                    changed |= SetVisibleIfChanged(caption, expanded);
+                    changed |= SetVisibleIfChanged(editor, expanded);
                     if (!expanded) continue;
                     var labelHeight = Math.Min(fieldHeight, caption.Font.Height + ScaleMetric(4));
-                    caption.SetBounds(inset, top + (fieldHeight - labelHeight) / 2, Math.Max(1, captionColumn - gap), labelHeight);
-                    editor.SetBounds(inset + captionColumn, top, width - captionColumn, fieldHeight);
+                    changed |= SetBoundsIfChanged(caption, inset, top + (fieldHeight - labelHeight) / 2,
+                        captionColumn - gap, labelHeight);
+                    changed |= SetBoundsIfChanged(editor, inset + captionColumn, top, width - captionColumn, fieldHeight);
                     top += rowStep;
                 }
                 foreach (var row in section.FullWidthRows)
                 {
-                    if (ReferenceEquals(row, _backFromChunk) && _activeChunk is null)
+                    var visible = expanded;
+                    if (ReferenceEquals(row, _backFromChunk) && _activeChunk is null) visible = false;
+                    if (ReferenceEquals(row, _blockHint) && Editing) visible = false;
+                    if (ReferenceEquals(row, _palette) || ReferenceEquals(row, _paletteCaption)
+                        || ReferenceEquals(row, _editStatus)) visible &= Editing;
+                    if (!visible)
                     {
-                        row.Visible = false;
+                        changed |= SetVisibleIfChanged(row, false);
                         continue;
                     }
-                    row.Visible = expanded;
-                    if (!expanded) continue;
                     var status = row as Label;
                     var rowHeight = status is not null
                         ? (status.Text.Length == 0 ? 0 : TextRenderer.MeasureText(status.Text, status.Font, new Size(width, int.MaxValue),
                             TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height)
+                        : row is MinecraftBlockPalette palette ? palette.PreferredHeight
                         : fieldHeight;
-                    row.SetBounds(inset, top, width, rowHeight);
-                    top += status is not null ? rowHeight + gap : rowStep;
+                    if (rowHeight <= 0)
+                    {
+                        changed |= SetVisibleIfChanged(row, false);
+                        continue;
+                    }
+                    changed |= SetVisibleIfChanged(row, true);
+                    changed |= SetBoundsIfChanged(row, inset, top, width, rowHeight);
+                    top += status is not null ? rowHeight + gap : rowHeight + ScaleMetric(4);
                 }
                 top += gap;
             }
@@ -289,10 +411,26 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
             _scroll.ResumeContentLayout(performLayout: true);
             _layingOut = false;
         }
-        _scroll.Content.Invalidate();
+        if (changed) _scroll.Content.Invalidate();
     }
 
-    private Section CreateSection(string title, (Label Caption, Control Editor)[] fields, Control[]? fullWidthRows = null)
+    private static bool SetBoundsIfChanged(Control control, int x, int y, int width, int height)
+    {
+        var bounds = new Rectangle(x, y, Math.Max(1, width), Math.Max(1, height));
+        if (control.Bounds == bounds) return false;
+        control.SetBounds(bounds.X, bounds.Y, bounds.Width, bounds.Height);
+        return true;
+    }
+
+    private static bool SetVisibleIfChanged(Control control, bool visible)
+    {
+        if (control.Visible == visible) return false;
+        control.Visible = visible;
+        return true;
+    }
+
+    private Section CreateSection(string title, (Label Caption, Control Editor)[] fields, Control[]? fullWidthRows = null,
+        bool expanded = true)
     {
         var heading = InspectorModuleStyle.CreateTextLabel();
         heading.Text = title;
@@ -300,7 +438,7 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
         heading.ForeColor = Theme.Text;
         heading.Margin = Padding.Empty;
         heading.Cursor = Cursors.Hand;
-        var toggle = new ShotDirectorPanel.CameraSectionToggle(title) { Margin = Padding.Empty };
+        var toggle = new ShotDirectorPanel.CameraSectionToggle(title, expanded) { Margin = Padding.Empty };
         Theme.StyleButton(toggle);
         heading.Click += (_, _) =>
         {
@@ -320,7 +458,7 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
         var caption = InspectorModuleStyle.CreateFieldLabel(title);
         caption.Dock = DockStyle.None;
         caption.Margin = editor.Margin = Padding.Empty;
-        _tooltips.SetToolTip(caption, UiLocalization.T(editor.AccessibleName ?? title));
+        SetLocalizedToolTip(caption, editor.AccessibleName ?? title);
         return (caption, editor);
     }
 
@@ -348,7 +486,7 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
             var button = new SvgIconButton(icon) { AccessibleName = name, Dock = DockStyle.Fill, Margin = new Padding(4, 0, 0, 0) };
             Theme.StyleToolbarButton(button);
             button.Click += (_, _) => click();
-            _tooltips.SetToolTip(button, UiLocalization.T(name));
+            SetLocalizedToolTip(button, name);
             picker.Controls.Add(button, column, 0);
         }
     }
@@ -372,14 +510,15 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
     private void ResetPlan()
     {
         PreparedPlan = null;
-        _status.Text = UiLocalization.T("Not checked");
+        SetStatus("Not checked");
         UpdateButtons();
     }
 
     private void UpdateButtons()
     {
         _inspect.Enabled = !_busy && _source.Text.Length > 0 && _textures.Text.Length > 0;
-        _generate.Enabled = !_busy && PreparedPlan is { MissingCount: 0 };
+        _generate.Enabled = !_busy && PreparedPlan is not null;
+        SetLocalizedToolTip(_generate, _generate.Enabled ? "Generate Scene" : "Check the scene first.");
     }
 
     private async Task InspectAsync()
@@ -390,7 +529,7 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
         var token = _lifetime.Token;
         _busy = true;
         PreparedPlan = null;
-        _status.Text = UiLocalization.T("Checking scene...");
+        SetStatus("Checking scene...");
         UpdateButtons();
         try
         {
@@ -400,15 +539,26 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
                 || size != (int)_size.Value || lighting != _lighting.Checked || editable != _editable.Checked
                 || quality != LightQuality || nightVision != _nightVision.Checked) return;
             PreparedPlan = plan;
-            var summary = string.Format(UiLocalization.T("{0} visible / {1} source blocks   |   {2} depth layers\n{3} × {4} px"),
-                plan.Tiles.Length, plan.SourceCount, plan.SectionDepth > 0 ? SceneBlockChunk.CountFor(plan.SectionDepth)
-                    : plan.Tiles.Select(tile => tile.Depth).Distinct().Count(), plan.Width, plan.Height);
-            if (plan.ProceduralLighting) summary += "\n" + string.Format(UiLocalization.T("Shaded blocks: {0}"),
-                plan.Tiles.Count(tile => tile.ShadowCorners != 0));
-            if (plan.MissingHiddenCount > 0) summary += "\n" + string.Format(UiLocalization.T("Missing hidden block textures: {0}"), plan.MissingHiddenCount);
-            _status.Text = plan.MissingCount == 0 ? summary : summary + "\n\n" +
-                string.Format(UiLocalization.T("Missing textures ({0}):"), plan.MissingCount) + "\n" + string.Join("\n", plan.Missing)
-                + (plan.MissingCount > plan.Missing.Length ? "\n..." : "");
+            object[] dimensions = [plan.Tiles.Length, plan.SourceCount, plan.SectionDepth > 0
+                ? SceneBlockChunk.CountFor(plan.SectionDepth) : plan.Tiles.Select(tile => tile.Depth).Distinct().Count(),
+                plan.Width, plan.Height];
+            int? shaded = plan.ProceduralLighting ? plan.Tiles.Count(tile => tile.ShadowCorners != 0) : null;
+            var hidden = plan.MissingHiddenCount;
+            var missing = plan.MissingCount;
+            var shown = plan.Missing.Take(MissingLinesShown).ToArray();
+            UiLocalization.SetDataText(_status, () =>
+            {
+                var summary = string.Format(UiLocalization.T("{0} visible / {1} source blocks   |   {2} depth layers\n{3} × {4} px"), dimensions);
+                if (shaded is { } count) summary += "\n" + string.Format(UiLocalization.T("Shaded blocks: {0}"), count);
+                if (hidden > 0) summary += "\n" + string.Format(UiLocalization.T("Missing hidden block textures: {0}"), hidden);
+                if (missing == 0) return summary;
+                var remaining = missing - shown.Length;
+                return summary + "\n\n"
+                    + string.Format(UiLocalization.T("Missing textures ({0}):"), missing) + "\n"
+                    + string.Join("\n", shown)
+                    + (remaining > 0 ? "\n" + string.Format(UiLocalization.T("... and {0} more"), remaining) : "")
+                    + "\n" + UiLocalization.T("Missing textures will use the placeholder texture.");
+            });
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException
@@ -416,7 +566,8 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
             or System.Runtime.InteropServices.ExternalException)
         {
             if (!IsDisposed && !token.IsCancellationRequested)
-                _status.Text = UiLocalization.T("Could not check the scene.") + "\n" + e.Message;
+                UiLocalization.SetDataText(_status, () => UiLocalization.T("Could not check the scene.")
+                    + "\n" + UiLocalization.TranslateKnownText(e.Message));
         }
         finally
         {
@@ -429,6 +580,7 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
     {
         if (disposing && !IsDisposed)
         {
+            UiLocalization.LanguageChanged -= RefreshLocalizedToolTips;
             _lifetime.Cancel();
             _lifetime.Dispose();
             _tooltips.Dispose();

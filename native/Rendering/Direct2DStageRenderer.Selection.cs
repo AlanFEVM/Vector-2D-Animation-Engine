@@ -45,7 +45,7 @@ internal sealed partial class Direct2DStageRenderer
         _simpleSelectionHighlightEnabled = stage.SimpleSelectionHighlightEnabled;
         _selectionHighlightPulse = stage.SelectionHighlightPulse;
         PrepareSelectionElementGeometry(stage);
-        stage.Scene.PrepareSelectionOutlineBatch(stage.SelectedObjects, stage.Frame);
+        stage.PrepareSelectedOutlineOccluders();
         _mergedSelectionObjects.Clear();
         if (stage.SelectedElements.Count >= MergedSelectionOutlineThreshold)
         {
@@ -96,6 +96,7 @@ internal sealed partial class Direct2DStageRenderer
                     if ((uint)hit.Key.ObjectIndex >= stage.Scene.ObjectCount
                         || hit.Key == stage.SelectedElement.Key
                         || stage.SuppressFillEdgeBezierSelectionOutline(hit.Key.ObjectIndex)
+                        || stage.Scene.GetImportedComponent(hit.Key.ObjectIndex) > 0
                         || !stage.Scene.IsObjectActive(hit.Key.ObjectIndex, stage.Frame))
                     {
                         continue;
@@ -127,11 +128,13 @@ internal sealed partial class Direct2DStageRenderer
                 }
 
                 if (_mergedSelectionActive) DrawMergedSelectionGeometry(stage);
+                DrawImportedComponentSelectionBoxes(stage);
 
                 var primaryElement = stage.SelectedElement;
                 if (primaryElement.IsValid
                     && (uint)primaryElement.Key.ObjectIndex < stage.Scene.ObjectCount
                     && !stage.SuppressFillEdgeBezierSelectionOutline(primaryElement.Key.ObjectIndex)
+                    && stage.Scene.GetImportedComponent(primaryElement.Key.ObjectIndex) == 0
                     && stage.Scene.IsObjectActive(primaryElement.Key.ObjectIndex, stage.Frame))
                 {
                     DrawElementSelectionOutline(stage, primaryElement, primary: true);
@@ -171,6 +174,7 @@ internal sealed partial class Direct2DStageRenderer
         foreach (var index in stage.SelectedObjects)
         {
             if (index == stage.SelectedObject || index < 0 || index >= stage.Scene.ObjectCount) continue;
+            if (stage.Scene.GetImportedComponent(index) > 0) continue;
             if (stage.SuppressFillEdgeBezierSelectionOutline(index)) continue;
             if (HasSelectedBoundaryElementFor(stage, index)) continue;
             if (!stage.Scene.IsObjectActive(index, stage.Frame)) continue;
@@ -198,12 +202,14 @@ internal sealed partial class Direct2DStageRenderer
         }
 
         if (_mergedSelectionActive) DrawMergedSelectionGeometry(stage);
+        DrawImportedComponentSelectionBoxes(stage);
 
         var primary = stage.SelectedObject;
         if (primary >= 0
             && primary < stage.Scene.ObjectCount
             && !stage.SuppressFillEdgeBezierSelectionOutline(primary)
             && !HasSelectedBoundaryElementFor(stage, primary)
+            && stage.Scene.GetImportedComponent(primary) == 0
             && stage.Scene.IsObjectActive(primary, stage.Frame))
         {
             DrawSelectionOutline(stage, primary, primary: true);
@@ -231,6 +237,9 @@ internal sealed partial class Direct2DStageRenderer
     private void DrawSelectionOutlineCore(StageControl stage, int i, bool primary)
     {
         var shape = stage.Scene.ShapeKind.Length > i ? stage.Scene.ShapeKind[i] : ShapeKind.Rectangle;
+        // Imported component artwork is drawn once per component by the selection box pass,
+        // so an individual part never contributes a contour of its own.
+        if (stage.Scene.GetImportedComponent(i) > 0) return;
         if (stage.Scene.TryGetBitmapObjectData(i, out var bitmap) && bitmap.IsBrokenApart)
         {
             foreach (var contour in stage.Scene.GetDistortedObjectBoundaryContours(i))
@@ -344,6 +353,9 @@ internal sealed partial class Direct2DStageRenderer
     {
         var objectIndex = hit.Key.ObjectIndex;
         var shape = stage.Scene.ShapeKind[objectIndex];
+        // A part of imported component artwork highlights the component's shared box, which
+        // the selection box pass draws once for the whole component.
+        if (stage.Scene.GetImportedComponent(objectIndex) > 0) return;
         if (TryDrawCachedElementSelection(stage, hit, primary)) return;
         if (hit.Key.Kind == DrawingElementKind.BoundaryStroke
             && DrawPresentedEditableBezierSelection(stage, hit, primary))
@@ -643,51 +655,24 @@ internal sealed partial class Direct2DStageRenderer
         var bottomLeft = ToVector(geometry.BottomLeft);
         var accent = BrushFor(GdiColor.FromArgb(255, 62, 157, 224).ToArgb());
         var surface = BrushFor(GdiColor.FromArgb(255, 250, 253, 255).ToArgb());
-        var guide = BrushFor(GdiColor.FromArgb(115, 62, 157, 224).ToArgb());
-        // A pale keyline keeps the compact blue frame readable over dark artwork.
-        _target!.DrawLine(topLeft, topRight, surface, 2.5f);
-        _target.DrawLine(topRight, bottomRight, surface, 2.5f);
-        _target.DrawLine(bottomRight, bottomLeft, surface, 2.5f);
-        _target.DrawLine(bottomLeft, topLeft, surface, 2.5f);
-        _target!.DrawLine(topLeft, topRight, accent, 1);
-        _target.DrawLine(topRight, bottomRight, accent, 1);
-        _target.DrawLine(bottomRight, bottomLeft, accent, 1);
-        _target.DrawLine(bottomLeft, topLeft, accent, 1);
-        foreach (var (_, point, anchor) in geometry.RotationHandles)
-        {
-            var handle = ToVector(point);
-            var corner = ToVector(anchor);
-            _target.DrawLine(corner, handle, guide, 1);
-            _target.FillEllipse(new Ellipse(handle, 3, 3), surface);
-            _target.DrawEllipse(new Ellipse(handle, 3, 3), accent, 1);
-        }
+        const float keylineWidth = StageControl.TransformKeylineWidth;
+        const float outlineWidth = StageControl.TransformOutlineWidth;
+        _target!.DrawLine(topLeft, topRight, surface, keylineWidth);
+        _target.DrawLine(topRight, bottomRight, surface, keylineWidth);
+        _target.DrawLine(bottomRight, bottomLeft, surface, keylineWidth);
+        _target.DrawLine(bottomLeft, topLeft, surface, keylineWidth);
+        _target.DrawLine(topLeft, topRight, accent, outlineWidth);
+        _target.DrawLine(topRight, bottomRight, accent, outlineWidth);
+        _target.DrawLine(bottomRight, bottomLeft, accent, outlineWidth);
+        _target.DrawLine(bottomLeft, topLeft, accent, outlineWidth);
 
-        foreach (var (_, point, anchor) in geometry.SkewHandles)
-        {
-            var handle = ToVector(point);
-            var edge = ToVector(anchor);
-            _target.DrawLine(edge, handle, guide, 1);
-            using var diamond = _factory!.CreatePathGeometry();
-            using (var sink = diamond.Open())
-            {
-                sink.BeginFigure(new Vector2(handle.X, handle.Y - 4), FigureBegin.Filled);
-                sink.AddLine(new Vector2(handle.X + 4, handle.Y));
-                sink.AddLine(new Vector2(handle.X, handle.Y + 4));
-                sink.AddLine(new Vector2(handle.X - 4, handle.Y));
-                sink.EndFigure(FigureEnd.Closed);
-                sink.Close();
-            }
-
-            _target.FillGeometry(diamond, surface);
-            _target.DrawGeometry(diamond, accent, 1);
-        }
-
-        // Paint resize grips last so connector ends never cross their white centers.
+        const float handleSize = StageControl.TransformResizeHandleSize;
+        const float halfHandle = handleSize * 0.5f;
         foreach (var (_, point, _) in geometry.ResizeHandles)
         {
-            var rect = Rect(point.X - 3.5f, point.Y - 3.5f, 7, 7);
+            var rect = Rect(point.X - halfHandle, point.Y - halfHandle, handleSize, handleSize);
             _target.FillRectangle(in rect, surface);
-            _target.DrawRectangle(in rect, accent, 1);
+            _target.DrawRectangle(in rect, accent, outlineWidth);
         }
 
         if (stage.IsTransformFocusVisible(geometry))
@@ -773,10 +758,34 @@ internal sealed partial class Direct2DStageRenderer
         shape is ShapeKind.Rectangle or ShapeKind.Ellipse or ShapeKind.Triangle
             or ShapeKind.Polygon or ShapeKind.Star;
 
-    private bool DrawSelectionBoundsRect(StageControl stage, int objectIndex)
+    /// <summary>
+    /// Draws one rectangular box per selected imported component, so converted import
+    /// artwork is highlighted like a placed component instead of per converted path.
+    /// </summary>
+    private void DrawImportedComponentSelectionBoxes(StageControl stage)
     {
-        if ((uint)objectIndex >= stage.Scene.ObjectCount) return false;
-        var bounds = stage.Scene.GetObjectWorldBounds(objectIndex);
+        if (stage.SelectionArrows.SymbolSelectionUsesPaths)
+        {
+            var brush = BrushFor(Theme.Accent.ToArgb());
+            foreach (var index in stage.SelectedObjects)
+            {
+                if ((uint)index >= stage.Scene.ObjectCount || stage.Scene.GetImportedComponent(index) == 0
+                    || !stage.Scene.IsObjectActive(index, stage.Frame)) continue;
+                DrawComponentSelectionContours(stage, stage.GetObjectArrowSelectionContours(index), brush,
+                    stage.SelectionArrows.OutlineWidth * stage.DeviceDpi / 96f);
+            }
+            return;
+        }
+        foreach (var box in stage.ImportedComponentSelectionBoxes())
+            DrawSelectionBoundsRect(stage, box.Bounds);
+    }
+
+    private bool DrawSelectionBoundsRect(StageControl stage, int objectIndex) =>
+        (uint)objectIndex < stage.Scene.ObjectCount
+        && DrawSelectionBoundsRect(stage, stage.Scene.GetObjectWorldBounds(objectIndex));
+
+    private bool DrawSelectionBoundsRect(StageControl stage, RectangleF bounds)
+    {
         var corners = new[] { WorldToVector(stage, new GdiPointF(bounds.Left, bounds.Top)),
             WorldToVector(stage, new GdiPointF(bounds.Right, bounds.Top)),
             WorldToVector(stage, new GdiPointF(bounds.Right, bounds.Bottom)),
@@ -799,9 +808,25 @@ internal sealed partial class Direct2DStageRenderer
         && IsPrimitiveFillShape(stage.Scene.ShapeKind[objectIndex])
         && DrawSelectionBoundsRect(stage, objectIndex);
 
+    private void DrawComponentSelectionContours(StageControl stage, PointF[][] contours, ID2D1Brush brush, float width)
+    {
+        foreach (var contour in contours)
+        {
+            if (contour.Length < 2) continue;
+            using var path = BuildSelectionPolylinePath(contour.Select(point => WorldToVector(stage, point)).ToArray());
+            _target!.DrawGeometry(path, brush, width);
+        }
+    }
+
     private void DrawDrawingObjectSelectionOverlay(StageControl stage)
     {
         if (!stage.DrawingObjectSelectionVisible) return;
+        if (stage.DrawingObjectSelectionContours.Length > 0)
+        {
+            DrawComponentSelectionContours(stage, stage.DrawingObjectSelectionContours, BrushFor(Theme.Accent.ToArgb()),
+                stage.SelectionArrows.OutlineWidth * stage.DeviceDpi / 96f);
+            return;
+        }
         var bounds = stage.DrawingObjectSelectionBounds;
         var corners = new[] { WorldToVector(stage, new GdiPointF(bounds.Left, bounds.Top)),
             WorldToVector(stage, new GdiPointF(bounds.Right, bounds.Top)),

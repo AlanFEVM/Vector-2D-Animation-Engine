@@ -10,10 +10,10 @@ internal sealed class TimelineParentRequestedEventArgs(string trackId, string pa
 
 internal sealed partial class TimelineStrip
 {
-    private const int MotionParentToolbarWidth = AddLayerButtonWidth;
+    private readonly SvgToggleButton _motionParentToggle = CreateTimelineToggle(
+        SvgIconKind.LinearLayerParenting, "Layer parenting (2D edit following)");
     private bool _motionParentingAvailable;
     private bool _motionParentingVisible;
-    private bool _motionParentToggleHovered;
     private string? _motionParentDragTrackId;
     private Point _motionParentPointer;
     private string? _motionParentHoverTrackId;
@@ -24,30 +24,54 @@ internal sealed partial class TimelineStrip
     public bool MotionParentingAvailable
     {
         get => _motionParentingAvailable;
-        set { if (_motionParentingAvailable == value) return; _motionParentingAvailable = value; CancelMotionParentingDrag(); Invalidate(); }
+        set
+        {
+            if (_motionParentingAvailable == value) return;
+            _motionParentingAvailable = value;
+            RefreshMotionParentingLayout();
+        }
     }
 
     public bool MotionParentingVisible
     {
         get => _motionParentingVisible;
-        set { if (_motionParentingVisible == value) return; _motionParentingVisible = value; CancelMotionParentingDrag(); Invalidate(); }
+        set
+        {
+            if (_motionParentingVisible == value) return;
+            _motionParentingVisible = value;
+            _motionParentToggle.Checked = value;
+            RefreshMotionParentingLayout();
+        }
     }
 
-    private int MotionParentingColumnWidth => MotionParentingAvailable && MotionParentingVisible ? ScaleTimelineMetric(112) : 0;
+    private int MotionParentingColumnWidth => !_shotFilterActive && MotionParentingAvailable && MotionParentingVisible ? ScaleTimelineMetric(112) : 0;
     private static string ParentingText(string english, string chinese) => UiLocalization.CurrentLanguage == UiLanguage.SimplifiedChinese ? chinese : UiLocalization.T(english);
     private static string ParentingTitle => ParentingText("Layer parenting (2D edit following)", "图层父子关系（二维编辑跟随）");
     private static string ParentingUsageHint => ParentingText(
         "Drag from child to parent. Arrows point from child to parent. Each child has at most one parent; rebinding replaces it. Follows 2D pointer transforms only; parent animation is not inherited during playback.",
         "从子层拖向父层，箭头由子层指向父层；每个子层最多只有一个父级，重新绑定会替换原父级。仅跟随二维拖动与自由变换；播放时不继承父层动画。");
-    private Rectangle MotionParentToggleBounds(TimelineLayout layout)
+
+    private void RefreshMotionParentingLayout()
     {
-        if (!MotionParentingAvailable) return Rectangle.Empty;
-        var addLayer = AddLayerButtonBounds(layout);
-        return new Rectangle(addLayer.Right + ScaleTimelineMetric(2), addLayer.Top,
-            addLayer.Width, addLayer.Height);
+        CancelMotionParentingDrag();
+        LayoutMotionParentToggle(CreateLayout());
+        EnsureCurrentFrameVisibleCore();
+        Invalidate();
     }
+
+    private void LayoutMotionParentToggle(TimelineLayout layout)
+    {
+        SetControlVisible(_motionParentToggle, MotionParentingAvailable && !_shotFilterActive);
+        if (!MotionParentingAvailable || _shotFilterActive) return;
+        var side = ScaleTimelineMetric(24);
+        var left = LayerGutterRight(layout) - side - ScaleTimelineMetric(3);
+        SetControlBounds(_motionParentToggle, new Rectangle(left, HeaderHeight + (RulerHeight - side) / 2, side, side));
+        _motionParentToggle.AccessibleName = ParentingTitle;
+        _layerControlToolTip.SetToolTip(_motionParentToggle, ParentingTitle + "\n" + ParentingUsageHint);
+    }
+
     private Rectangle MotionParentColumnBounds(TimelineLayout layout) => new(layout.TrackLeft - MotionParentingColumnWidth, HeaderHeight,
-        Math.Max(0, MotionParentingColumnWidth - VerticalScrollWidth), Math.Max(0, layout.RowBottom - HeaderHeight));
+        Math.Max(0, MotionParentingColumnWidth), Math.Max(0, layout.RowBottom - HeaderHeight));
 
     private void DrawParentingTimelineContent(Graphics graphics, TimelineLayout layout, Rectangle clip)
     {
@@ -75,18 +99,8 @@ internal sealed partial class TimelineStrip
 
     private void DrawMotionParenting(Graphics graphics, TimelineLayout layout)
     {
-        if (!MotionParentingAvailable) return;
-        var toggle = MotionParentToggleBounds(layout);
-        using var panel = new SolidBrush(Theme.Top);
-        var hovered = _motionParentToggleHovered;
-        var surface = DrawToolbarCapsule(graphics, toggle, Enabled && MotionParentingVisible, hovered);
-        var iconSize = Math.Min(ScaleTimelineMetric(20), Math.Min(toggle.Width, toggle.Height));
-        var iconBounds = new Rectangle(toggle.Left + (toggle.Width - iconSize) / 2,
-            toggle.Top + (toggle.Height - iconSize) / 2, iconSize, iconSize);
-        _headerIconCache.Draw(graphics, SvgIconKind.LinearLayerParenting, iconBounds,
-            SystemInformation.HighContrast ? MotionParentingVisible ? SystemColors.HighlightText : SystemColors.ControlText
-                : Theme.ReadableText(surface, Enabled && (MotionParentingVisible || hovered) ? Theme.Text : Theme.Muted));
         if (MotionParentingColumnWidth == 0) return;
+        using var panel = new SolidBrush(Theme.Panel);
         var bounds = MotionParentColumnBounds(layout);
         var state = graphics.Save();
         graphics.SetClip(bounds, CombineMode.Intersect);
@@ -99,8 +113,9 @@ internal sealed partial class TimelineStrip
         graphics.DrawLine(border, bounds.Left, layout.RowTop - 1, bounds.Right, layout.RowTop - 1);
         using var headerFont = Theme.UiFont(8);
         TextRenderer.DrawText(graphics, ParentingText("Parent links", "父子关系"), headerFont,
-            new Rectangle(bounds.Left + ScaleTimelineMetric(8), HeaderHeight, Math.Max(0, bounds.Width - ScaleTimelineMetric(16)), RulerHeight),
-            Theme.ReadableText(Theme.Top, Theme.Muted), TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter
+            new Rectangle(bounds.Left + ScaleTimelineMetric(8), HeaderHeight,
+                Math.Max(0, bounds.Width - ScaleTimelineMetric(16)), RulerHeight),
+            Theme.ReadableText(Theme.Panel, Theme.Muted), TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter
                 | TextFormatFlags.SingleLine | TextFormatFlags.PreserveGraphicsClipping | TextFormatFlags.NoPadding);
         graphics.SetClip(new Rectangle(bounds.Left, layout.RowTop, bounds.Width,
             Math.Max(0, layout.RowBottom - layout.RowTop)), CombineMode.Intersect);
@@ -115,7 +130,7 @@ internal sealed partial class TimelineStrip
             var node = MotionParentNode(index, layout);
             if (node.Y < layout.RowTop || node.Y >= layout.RowBottom) continue;
             var rowTop = node.Y - _rowHeight / 2f;
-            if (index == GetActiveTrackIndex() || index == active)
+            if (!UsesAllTabGroupCollapse && (index == GetActiveTrackIndex() || index == active))
             {
                 using var selected = new SolidBrush(Color.FromArgb(40, Theme.Accent));
                 graphics.FillRectangle(selected, bounds.Left + 1, rowTop, Math.Max(0, bounds.Width - 2), _rowHeight);
@@ -243,15 +258,6 @@ internal sealed partial class TimelineStrip
     private bool HandleMotionParentingMouseDown(MouseEventArgs args)
     {
         var layout = CreateLayout();
-        if (MotionParentToggleBounds(layout).Contains(args.Location))
-        {
-            if (args.Button == MouseButtons.Left && Enabled)
-            {
-                Focus();
-                MotionParentingVisible = !MotionParentingVisible;
-            }
-            return true;
-        }
         if (MotionParentingColumnWidth == 0 || !MotionParentColumnBounds(layout).Contains(args.Location)) return false;
         SetLayerControlToolTip("");
         if (!Enabled || !TryGetTrackIndex(args.Location, layout, out var track)) return true;
@@ -276,8 +282,7 @@ internal sealed partial class TimelineStrip
 
     private void ClearMotionParentHover()
     {
-        if (!_motionParentToggleHovered && _motionParentHoverTrackId is null) return;
-        _motionParentToggleHovered = false;
+        if (_motionParentHoverTrackId is null) return;
         _motionParentHoverTrackId = null;
         Invalidate();
     }
@@ -285,17 +290,6 @@ internal sealed partial class TimelineStrip
     private bool HandleMotionParentingMouseMove(Point point)
     {
         var layout = CreateLayout();
-        var toggleHovered = MotionParentToggleBounds(layout).Contains(point);
-        if (_motionParentToggleHovered != toggleHovered)
-        {
-            _motionParentToggleHovered = toggleHovered;
-            Invalidate(MotionParentToggleBounds(layout));
-        }
-        if (toggleHovered && _hoveredHeaderCommand != HeaderCommand.None)
-        {
-            _hoveredHeaderCommand = HeaderCommand.None;
-            Invalidate(new Rectangle(0, 0, Width, ToolbarHeaderHeight));
-        }
         if (_motionParentDragTrackId is not null)
         {
             SetLayerControlToolTip("");
@@ -310,12 +304,12 @@ internal sealed partial class TimelineStrip
             Invalidate();
             return true;
         }
-        if (toggleHovered || MotionParentingColumnWidth > 0 && MotionParentColumnBounds(layout).Contains(point))
+        if (MotionParentingColumnWidth > 0 && MotionParentColumnBounds(layout).Contains(point))
         {
             Cursor = Enabled ? Cursors.Hand : Cursors.Default;
-            _motionParentHoverTrackId = !toggleHovered && TryGetTrackIndex(point, layout, out var track)
+            _motionParentHoverTrackId = TryGetTrackIndex(point, layout, out var track)
                 ? _timeline.Tracks[track].Id : null;
-            SetLayerControlToolTip(toggleHovered ? ParentingTitle + "\n" + ParentingUsageHint : "");
+            SetLayerControlToolTip("");
             Invalidate();
             return true;
         }

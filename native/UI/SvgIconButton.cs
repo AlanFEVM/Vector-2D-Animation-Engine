@@ -106,7 +106,7 @@ internal class SvgIconButton : Button
                 : Theme.ReadableText(actualBackground, Theme.DisabledText);
         if (!IsDisclosureHeader && toolbar && Theme.IsLight && !active && Enabled && !SystemInformation.HighContrast)
         {
-            foreground = Theme.Mix(foreground, actualBackground, 0.34f);
+            foreground = Theme.ReadableUiColor(actualBackground, Theme.Muted);
         }
         var borderColor = SystemInformation.HighContrast
             ? active ? SystemColors.HighlightText : SystemColors.ControlText

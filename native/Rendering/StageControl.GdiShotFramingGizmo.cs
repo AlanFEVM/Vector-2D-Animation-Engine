@@ -6,16 +6,17 @@ namespace VectorAnimationEngine;
 internal readonly record struct ShotPreviewSourceState(
     Reference3DBaseFrameRenderState Content, StageControl.ShotProjectionView View,
     int BackgroundArgb, float GridOpacity, WorldGridType GridType, bool Playback,
-    SceneCanvasPresentation? Canvas, ulong ParallaxLayers);
+    SceneCanvasPresentation? Canvas, ulong ParallaxLayers, bool UsesPlanarCamera);
 
 // GDI overlay of the shot framing gizmo plus the offscreen capture used for shot previews.
 internal sealed partial class StageControl
 {
     private Bitmap? _shotPreviewSourceBitmap;
     private ShotPreviewSourceState? _shotPreviewSourceState;
+    private long _planarShotContentRevision;
     internal long ShotPreviewSourceBuildCount { get; private set; }
 
-    internal ShotPreviewSourceState CreateShotPreviewSourceState()
+    internal ShotPreviewSourceState CreateShotPreviewSourceState(bool usesPlanarCamera = false)
     {
         EnsureShotProjectionView();
         var parallaxLayers = 14695981039346656037UL;
@@ -26,8 +27,19 @@ internal sealed partial class StageControl
                 AddReference3DHashInt(ref parallaxLayers, BitConverter.SingleToInt32Bits(layer.ParallaxDepth));
                 AddReference3DHashInt(ref parallaxLayers, layer.ParallaxEnabled ? 1 : 0);
             }
-        return new(CreateReference3DBaseFrameRenderState(), _shotProjectionView,
-            BackColor.ToArgb(), WorldGridOpacity, WorldGridType, PlaybackActive, CanvasPresentation, parallaxLayers);
+        var content = CreateReference3DBaseFrameRenderState();
+        var view = _shotProjectionView;
+        if (usesPlanarCamera)
+        {
+            // The planar capture sets its own projection from the shot's world frame.
+            content = content with { PresentationRevision = _planarShotContentRevision, RenderPlanEpoch = 0 };
+            view = new ShotProjectionView(view.Scene, view.StageWidth, view.StageHeight, view.Size, view.Dpi,
+                view.Reference, CameraX: 0, CameraY: 0, Zoom: 0, Yaw: 0, Pitch: 0, Distance: 0,
+                ReferenceZoom: 0, TargetX: 0, TargetY: 0, TargetZ: 0, Blend: 0);
+        }
+        return new(content, view,
+            BackColor.ToArgb(), WorldGridOpacity, WorldGridType, PlaybackActive, CanvasPresentation, parallaxLayers,
+            usesPlanarCamera);
     }
 
     internal void ReleaseShotPreviewResources()
@@ -515,11 +527,27 @@ internal sealed partial class StageControl
         SceneShotSettings? parallaxAnchor = null, double? timeSeconds = null,
         SceneShotMicroMotionSettings? microMotion = null)
     {
+        var nestedCapture = _shotPreviewCaptureInProgress;
+        _shotPreviewCaptureInProgress = true;
+        try
+        {
+            return TryCaptureShotPreviewCore(settings, targetSize, out bitmap, parallaxAnchor, timeSeconds, microMotion);
+        }
+        finally
+        {
+            _shotPreviewCaptureInProgress = nestedCapture;
+            if (!CacheBitmapLookups) ClearBitmapLookups();
+        }
+    }
+
+    private bool TryCaptureShotPreviewCore(SceneShotSettings settings, Size targetSize, out Bitmap? bitmap,
+        SceneShotSettings? parallaxAnchor, double? timeSeconds, SceneShotMicroMotionSettings? microMotion)
+    {
         bitmap = null;
         if (Scene is null) return false;
         settings = microMotion.GetValueOrDefault().ApplyTo(settings, timeSeconds ?? _shotPreviewTimeSeconds,
             CanvasWorldWidth, CanvasWorldHeight);
-        if (settings.PinsPlanarRotation && CanRenderPlanarShotPreview)
+        if (UsesPlanarShotCapture(settings))
             return TryCapturePlanarShotPreview(settings, targetSize, out bitmap, parallaxAnchor);
         var surfaceWidth = ClientSize.Width;
         var surfaceHeight = ClientSize.Height;

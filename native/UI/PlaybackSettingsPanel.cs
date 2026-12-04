@@ -18,7 +18,6 @@ internal sealed class PlaybackSettingsPanel : Panel
     private readonly ModernToggleSwitch _loop = new()
     {
         Text = "Loop",
-        Checked = true,
         AutoSize = false,
         Width = 88,
         Height = 28,

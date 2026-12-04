@@ -10,12 +10,24 @@ internal sealed class ToolContextPanel : UserControl
     private readonly Label _title = new();
     private readonly Label _description = new() { AutoEllipsis = true, UseMnemonic = false };
     private readonly Label _unavailable = new() { AutoEllipsis = true, UseMnemonic = false };
+    private readonly ColorTargetButton _shapeFill = new("Fill");
+    private readonly ColorTargetButton _shapeStroke = new("Stroke") { OutlineSwatch = true };
     private readonly Dictionary<ToolOptionKind, (Label Caption, Control Editor)> _options = [];
     private readonly Button _related = new();
     private readonly Button _zoomIn = new() { Text = "+", AccessibleName = "Zoom In" };
     private readonly Button _zoomOut = new() { Text = "−", AccessibleName = "Zoom Out" };
     private readonly Button _blackArrow = new SegmentedButton { Text = "Black Arrow", AccessibleName = "Black Arrow" };
     private readonly Button _whiteArrow = new SegmentedButton { Text = "White Arrow", AccessibleName = "White Arrow" };
+    private readonly FlowLayoutPanel _extensionTools = new()
+    {
+        FlowDirection = FlowDirection.LeftToRight, WrapContents = false, AutoSize = false,
+        Margin = Padding.Empty, Padding = Padding.Empty, BackColor = Theme.Panel, AccessibleName = "Extension tools"
+    };
+    private Control? _extensionContent;
+    private ToolMode[] _extensionToolModes = [];
+    private ToolMode _extensionActive;
+    private int _extensionContentHeight;
+    private bool _extensionVisible;
     private readonly ToolTip _toolTip = new();
     private ToolMode _tool;
     private SvgIconKind _icon;
@@ -38,7 +50,11 @@ internal sealed class ToolContextPanel : UserControl
         _description.ForeColor = _unavailable.ForeColor = Theme.PanelSecondaryText;
         _unavailable.Text = "This tool is not available in the current editing context.";
         Controls.AddRange([_title, _description, _unavailable, _related, _zoomIn, _zoomOut]);
+        Controls.AddRange([_shapeFill, _shapeStroke]);
+        _shapeFill.Click += (_, _) => ShapeColorRequested?.Invoke(false, _shapeFill);
+        _shapeStroke.Click += (_, _) => ShapeColorRequested?.Invoke(true, _shapeStroke);
         Controls.AddRange([_blackArrow, _whiteArrow]);
+        Controls.Add(_extensionTools);
         _blackArrow.Click += (_, _) => SelectionArrowRequested?.Invoke(ToolMode.ObjectSelect);
         _whiteArrow.Click += (_, _) => SelectionArrowRequested?.Invoke(ToolMode.Select);
         foreach (var (kind, caption) in new[]
@@ -95,15 +111,60 @@ internal sealed class ToolContextPanel : UserControl
     }
 
     public event Action<ToolOptionKind, decimal>? OptionChanged;
+    public event Action<bool, Control>? ShapeColorRequested;
     public event EventHandler? RelatedPageRequested;
     public event Action<float>? ZoomRequested;
     public event Action<ToolMode>? SelectionArrowRequested;
+    internal event Action<ToolMode>? ExtensionToolRequested;
+
+    // Extension-owned tools plug into this page instead of adding a second tool state: the panel
+    // only shows the switcher and whatever option content the extension hands over.
+    internal void SetExtensionTools(bool visible, IReadOnlyList<(ToolMode Tool, string Name)> tools, ToolMode active,
+        Control? content, int contentHeightLogical)
+    {
+        _extensionVisible = visible && tools.Count != 0;
+        _extensionActive = active;
+        _extensionContentHeight = contentHeightLogical;
+        if (!_extensionToolModes.SequenceEqual(tools.Select(item => item.Tool)))
+        {
+            _extensionToolModes = tools.Select(item => item.Tool).ToArray();
+            _extensionTools.Controls.Clear();
+            foreach (var (tool, name) in tools)
+            {
+                var button = new SvgIconButton(MainForm.ToolIconKindFor(tool))
+                {
+                    Width = ScaleMetric(32), Height = ScaleMetric(32), Margin = new Padding(0, 0, ScaleMetric(4), 0),
+                    Tag = tool, AccessibleName = UiLocalization.T(name)
+                };
+                Theme.StyleButton(button);
+                _toolTip.SetToolTip(button, UiLocalization.T(name));
+                button.Click += (_, _) => ExtensionToolRequested?.Invoke(tool);
+                _extensionTools.Controls.Add(button);
+            }
+        }
+        if (!ReferenceEquals(_extensionContent, content))
+        {
+            if (_extensionContent is not null && Controls.Contains(_extensionContent)) Controls.Remove(_extensionContent);
+            _extensionContent = content;
+            if (content is not null) Controls.Add(content);
+        }
+        if (_extensionContent is not null) _extensionContent.Enabled = _available;
+        PerformLayout();
+        Invalidate();
+    }
 
     internal static bool UsesDrawingOptions(ToolMode tool) => tool is ToolMode.Rectangle or ToolMode.Ellipse
         or ToolMode.Triangle or ToolMode.Polygon or ToolMode.Star or ToolMode.Line or ToolMode.Pen or ToolMode.SimplePen;
 
     internal static bool UsesObjectPage(ToolMode tool) => tool is ToolMode.ObjectSelect or ToolMode.Select or ToolMode.PolygonLasso
         or ToolMode.FreehandLasso or ToolMode.Transform or ToolMode.Transform3D or ToolMode.Distort;
+
+    public void SetShapePaintPreview(Color fill, Color stroke, GradientKind fillKind, IReadOnlyList<GradientStop> fillStops)
+    {
+        _shapeFill.SwatchColor = fill;
+        _shapeFill.SetGradientPreview(fillKind, fillStops);
+        _shapeStroke.SwatchColor = stroke;
+    }
 
     public void SetContext(ToolMode tool, string title, SvgIconKind icon, bool available, DrawSettings settings,
         SelectionArrowBehavior? arrowBehavior = null)
@@ -125,6 +186,8 @@ internal sealed class ToolContextPanel : UserControl
         _description.AccessibleDescription = description;
         _related.Text = UiLocalization.T(UsesObjectPage(tool) ? "Object Properties" : "Appearance");
         _related.AccessibleName = _related.Text;
+        _shapeFill.AccessibleName = UiLocalization.T("Edit fill color");
+        _shapeStroke.AccessibleName = UiLocalization.T("Edit stroke color");
         _updating = true;
         try
         {
@@ -165,7 +228,7 @@ internal sealed class ToolContextPanel : UserControl
 
     private bool Shows(ToolOptionKind kind) => kind switch
     {
-        ToolOptionKind.KeepRatio => _tool is ToolMode.Rectangle or ToolMode.Ellipse or ToolMode.Triangle or ToolMode.Polygon or ToolMode.Star,
+        ToolOptionKind.KeepRatio => MainForm.IsShapeTool(_tool),
         ToolOptionKind.EraseStroke or ToolOptionKind.EraseFill => _tool == ToolMode.Eraser,
         ToolOptionKind.Angle or ToolOptionKind.AngleStep => _tool is ToolMode.Line or ToolMode.Pen or ToolMode.SimplePen,
         _ => UsesDrawingOptions(_tool)
@@ -179,8 +242,9 @@ internal sealed class ToolContextPanel : UserControl
         var width = Math.Max(1, Width - inset * 2);
         var split = (int)Math.Floor(width * 0.48f);
         _title.SetBounds(inset + ScaleMetric(24), ScaleMetric(16), Math.Max(1, width - ScaleMetric(24)), ScaleMetric(28));
-        _description.SetBounds(inset, ScaleMetric(66), width, ScaleMetric(64));
-        var top = 142;
+        var shape = MainForm.IsShapeTool(_tool);
+        _description.SetBounds(inset, ScaleMetric(66), width, ScaleMetric(shape ? 36 : 64));
+        var top = shape ? 110 : 142;
         _blackArrow.Visible = _whiteArrow.Visible = MainForm.IsSelectionArrow(_tool);
         _blackArrow.Enabled = _whiteArrow.Enabled = _available;
         if (MainForm.IsSelectionArrow(_tool))
@@ -193,6 +257,19 @@ internal sealed class ToolContextPanel : UserControl
         _unavailable.SetBounds(inset, ScaleMetric(top), width, ScaleMetric(52));
         if (!_available) top += 60;
         var tabIndex = 0;
+        _shapeFill.Visible = _shapeStroke.Visible = shape;
+        _shapeFill.Enabled = _shapeStroke.Enabled = _available;
+        if (shape)
+        {
+            var gap = ScaleMetric(8);
+            var fillWidth = Math.Max(1, (width - gap) / 2);
+            var rowHeight = ScaleMetric(Theme.ControlHeight);
+            _shapeFill.SetBounds(inset, ScaleMetric(top), fillWidth, rowHeight);
+            _shapeStroke.SetBounds(inset + fillWidth + gap, ScaleMetric(top), Math.Max(1, width - fillWidth - gap), rowHeight);
+            _shapeFill.TabIndex = tabIndex++;
+            _shapeStroke.TabIndex = tabIndex++;
+            top += Theme.ControlHeight + 8;
+        }
         if (MainForm.IsSelectionArrow(_tool))
         {
             _blackArrow.TabIndex = tabIndex++;
@@ -208,7 +285,27 @@ internal sealed class ToolContextPanel : UserControl
             row.Editor.SetBounds(inset + split, ScaleMetric(top), Math.Max(1, width - split), ScaleMetric(32));
             top += 40;
         }
-        _related.Visible = _tool is not (ToolMode.Hand or ToolMode.SnapPoint or ToolMode.Eraser);
+        _extensionTools.Visible = _extensionVisible;
+        if (_extensionContent is not null) _extensionContent.Visible = _extensionVisible;
+        if (_extensionVisible)
+        {
+            foreach (Control control in _extensionTools.Controls)
+            {
+                if (control.Tag is not ToolMode tool) continue;
+                if (tool == _extensionActive) Theme.StyleActiveButton((Button)control);
+                else Theme.StyleButton((Button)control);
+                control.Invalidate();
+            }
+            _extensionTools.SetBounds(inset, ScaleMetric(top), width, ScaleMetric(32));
+            top += 40;
+            if (_extensionContent is not null)
+            {
+                _extensionContent.SetBounds(inset, ScaleMetric(top), width, ScaleMetric(_extensionContentHeight));
+                top += _extensionContentHeight + 8;
+            }
+        }
+        _related.Visible = _tool is not (ToolMode.Hand or ToolMode.SnapPoint or ToolMode.Eraser
+            or ToolMode.BlockPaint or ToolMode.BlockErase);
         _related.Enabled = _available;
         _related.TabIndex = tabIndex++;
         _related.SetBounds(inset, ScaleMetric(top), width, ScaleMetric(32));
@@ -253,7 +350,7 @@ internal sealed class ToolContextPanel : UserControl
         ToolMode.Transform3D => "Use the stage gizmo and spatial transform controls to edit selected scene instances.",
         ToolMode.Distort => "Drag the envelope handles to distort supported objects. This tool has no separate defaults.",
         ToolMode.Hand => "Drag to pan the view. Zoom changes the view only, not the document.",
-        ToolMode.Rectangle or ToolMode.Ellipse or ToolMode.Triangle or ToolMode.Polygon or ToolMode.Star => "These options affect new shapes only. Fill, stroke and line width are in Appearance.",
+        ToolMode.Rectangle or ToolMode.Ellipse or ToolMode.Triangle or ToolMode.Polygon or ToolMode.Star => "These options affect new shapes only.",
         ToolMode.Line => "Drag to draw a line. Snapping uses the shared drawing settings; stroke is in Appearance.",
         ToolMode.Pen or ToolMode.SimplePen => "Place and drag path points on the stage. Snapping uses the shared drawing settings.",
         ToolMode.Pencil => "Draw freehand paths. Smoothing is below; stroke and line width are in Appearance.",
@@ -265,6 +362,8 @@ internal sealed class ToolContextPanel : UserControl
         ToolMode.Gradient => "Edit gradient handles on the stage. Gradient type, colors and stops are in Appearance.",
         ToolMode.SnapPoint => "Click to add an attachment point, drag to move it, or right-click to remove it in editable drawing content.",
         ToolMode.Eraser => "Choose stroke or fill targets here. Eraser size and tip settings are below.",
+        ToolMode.BlockPaint => "Click or drag across block cells to place the selected block. The active timeline depth decides which layer receives it.",
+        ToolMode.BlockErase => "Click or drag across block cells to remove blocks. The active timeline depth decides which layer is cleared.",
         _ => throw new ArgumentOutOfRangeException(nameof(tool))
     };
 }

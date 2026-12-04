@@ -75,15 +75,16 @@ internal sealed partial class StageControl
     {
         var menu = new AnimatedContextMenuStrip();
         _rulerMenu = menu;
-        var hidden = new ToolStripMenuItem("隐藏标尺 / Hide rulers");
+        var hidden = new ToolStripMenuItem("Hide rulers");
         menu.Items.Add(hidden);
         hidden.Click += (_, _) => SetRulerUnit(null);
         foreach (var unit in new[] { "px", "mm", "cm", "in" })
         {
-            var item = new ToolStripMenuItem(unit == "px" ? "像素 / Pixels (px)" : unit + " (96 px/in)") { Tag = unit };
+            var item = new ToolStripMenuItem(unit == "px" ? "Pixels (px)" : unit + " (96 px/in)") { Tag = unit };
             item.Click += (_, _) => SetRulerUnit(unit);
             menu.Items.Add(item);
         }
+        UiLocalization.Watch(menu);
         menu.Opening += (_, _) =>
         {
             hidden.Checked = !_rulersVisible;
@@ -95,7 +96,7 @@ internal sealed partial class StageControl
         _rulerMenuButton = new Button
         {
             Text = "↔", FlatStyle = FlatStyle.Flat, TabStop = true,
-            AccessibleName = "标尺 / Rulers", BackColor = Color.FromArgb(38, 46, 50), ForeColor = Color.White
+            AccessibleName = "Rulers", BackColor = Color.FromArgb(38, 46, 50), ForeColor = Color.White
         };
         _rulerMenuButton.Click += (_, _) => menu.Show(_rulerMenuButton, new Point(0, _rulerMenuButton.Height));
         _rulerMenuButton.Visible = false;
@@ -160,7 +161,7 @@ internal sealed partial class StageControl
             _horizontal = horizontal;
             DoubleBuffered = true;
             TabStop = false;
-            AccessibleName = horizontal ? "水平标尺 / Horizontal ruler" : "垂直标尺 / Vertical ruler";
+            AccessibleName = horizontal ? "Horizontal ruler" : "Vertical ruler";
         }
 
         protected override void OnMouseDown(MouseEventArgs e)

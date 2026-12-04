@@ -224,6 +224,20 @@ internal sealed class MaterialEditorPanel : UserControl
         EnsureGradientPaletteStateLoaded();
         BuildUi();
         ApplyMaterial(_fill, _stroke, 1f, 1f, raiseEvent: false);
+        RefreshLocalizedToolTips();
+        UiLocalization.LanguageChanged += RefreshLocalizedToolTips;
+    }
+
+    private void RefreshLocalizedToolTips()
+    {
+        _toolTip.SetToolTip(_fillTarget, UiLocalization.T("Edit fill color"));
+        _toolTip.SetToolTip(_strokeTarget, UiLocalization.T("Edit stroke color"));
+        _toolTip.SetToolTip(_harmonyRule, UiLocalization.T("Choose a color harmony rule"));
+        _toolTip.SetToolTip(_copyHex, UiLocalization.T("Copy HEX color"));
+        _toolTip.SetToolTip(_currentColor, UiLocalization.T("Colors"));
+        _toolTip.SetToolTip(_paletteButton, UiLocalization.T("Open color and gradient palettes"));
+        _toolTip.SetToolTip(_gradientStopTarget, UiLocalization.T("Edit the selected gradient stop color"));
+        SetHexInvalid(_hexInvalid);
     }
 
     public event EventHandler<MaterialChangedEventArgs>? MaterialChanged;
@@ -240,6 +254,7 @@ internal sealed class MaterialEditorPanel : UserControl
     /// re-applying its preferred target on every inspector refresh.
     /// </summary>
     internal event EventHandler? EditingTargetChanged;
+    internal event EventHandler? PaintPreviewChanged;
 
     public Color Fill
     {
@@ -347,10 +362,10 @@ internal sealed class MaterialEditorPanel : UserControl
         SetGradientPreviewTarget(state.EditingStroke);
     }
 
-    internal void OpenSelectionPalette(Control anchor, bool strokeTarget)
+    internal void OpenSelectionPalette(Control anchor, bool strokeTarget, bool allowGradients = true)
     {
         SelectTarget(fill: !strokeTarget);
-        TogglePalettePopup(anchor);
+        TogglePalettePopup(anchor, allowGradients);
     }
 
     internal void SetSelectionStrokeWidth(float width)
@@ -457,6 +472,7 @@ internal sealed class MaterialEditorPanel : UserControl
     {
         if (disposing)
         {
+            UiLocalization.LanguageChanged -= RefreshLocalizedToolTips;
             _paletteDropDown.Dispose();
             _toolTip.Dispose();
         }
@@ -999,7 +1015,8 @@ internal sealed class MaterialEditorPanel : UserControl
             _selectedSavedGradientPreset = null;
             ApplyGradientPreset(e.Preset);
         };
-        _recentGradientGrid.HoveredPresetChanged += (_, e) => _toolTip.SetToolTip(_recentGradientGrid, $"Recent {e.Preset.Kind} gradient");
+        _recentGradientGrid.HoveredPresetChanged += (_, e) => _toolTip.SetToolTip(_recentGradientGrid,
+            string.Format(UiLocalization.T("Recent {0} gradient"), GradientKindLabel(e.Preset.Kind, compact: false)));
         _recentGradientGrid.HoverCleared += (_, _) => _toolTip.SetToolTip(_recentGradientGrid, string.Empty);
         recent.Controls.Add(_recentGradientGrid, 1, 0);
         palette.Controls.Add(recent, 0, 3);
@@ -1062,7 +1079,11 @@ internal sealed class MaterialEditorPanel : UserControl
             RefreshGradientPresetActions();
             ApplyGradientPreset(e.Preset);
         };
-        _gradientPresetGrid.HoveredPresetChanged += (_, e) => _toolTip.SetToolTip(_gradientPresetGrid, $"{e.Preset.Name} ({e.Preset.Kind})");
+        _gradientPresetGrid.HoveredPresetChanged += (_, e) =>
+        {
+            var name = e.Preset.IsUserSaved ? e.Preset.Name : UiLocalization.T(e.Preset.Name);
+            _toolTip.SetToolTip(_gradientPresetGrid, $"{name} ({GradientKindLabel(e.Preset.Kind, compact: false)})");
+        };
         _gradientPresetGrid.HoverCleared += (_, _) => _toolTip.SetToolTip(_gradientPresetGrid, string.Empty);
         palette.Controls.Add(_gradientPresetGrid, 0, 7);
 
@@ -1113,13 +1134,14 @@ internal sealed class MaterialEditorPanel : UserControl
         TogglePalettePopup(_paletteButton);
     }
 
-    private void TogglePalettePopup(Control anchor)
+    private void TogglePalettePopup(Control anchor, bool allowGradients = true)
     {
-        DropDownToggle.Toggle(_paletteDropDown, () => ShowPalettePopup(anchor));
+        DropDownToggle.Toggle(_paletteDropDown, () => ShowPalettePopup(anchor, allowGradients));
     }
 
-    private void ShowPalettePopup(Control source)
+    private void ShowPalettePopup(Control source, bool allowGradients)
     {
+        _gradientPresetGrid.Enabled = _recentGradientGrid.Enabled = allowGradients;
         RefreshRuntimePalettes();
         _gradientPresetGrid.SetSelection(_gradientKind, _gradientStops);
         var anchor = source.RectangleToScreen(source.ClientRectangle);
@@ -1201,8 +1223,9 @@ internal sealed class MaterialEditorPanel : UserControl
 
     private void RefreshGradientPresetActions()
     {
-        _saveGradientPreset.Enabled = _gradientKind != GradientKind.Solid;
-        _removeGradientPreset.Enabled = _selectedSavedGradientPreset is not null && SavedGradientPresets.Contains(_selectedSavedGradientPreset);
+        _saveGradientPreset.Enabled = _gradientPresetGrid.Enabled && _gradientKind != GradientKind.Solid;
+        _removeGradientPreset.Enabled = _gradientPresetGrid.Enabled
+            && _selectedSavedGradientPreset is not null && SavedGradientPresets.Contains(_selectedSavedGradientPreset);
     }
 
     private void BuildMaterialSettings(TableLayoutPanel content)
@@ -2323,7 +2346,7 @@ internal sealed class MaterialEditorPanel : UserControl
         _hexText.ForeColor = invalid
             ? Theme.ReadableText(background, Theme.DangerText)
             : Theme.ReadableText(background, Theme.Text);
-        _toolTip.SetToolTip(_hexText, invalid ? "Use #RRGGBB or #RRGGBBAA" : "Hex color (#RRGGBB or #RRGGBBAA)");
+        _toolTip.SetToolTip(_hexText, UiLocalization.T(invalid ? "Use #RRGGBB or #RRGGBBAA" : "Hex color (#RRGGBB or #RRGGBBAA)"));
     }
 
     private void SelectPaletteColor(Color color)
@@ -2408,6 +2431,7 @@ internal sealed class MaterialEditorPanel : UserControl
         _strokeTarget.DetailText = GradientTargetDetail(strokeGradient);
         _toolTip.SetToolTip(_fillTarget, $"{UiLocalization.T("Edit fill color")}\n{ToHex(_fill)}");
         _toolTip.SetToolTip(_strokeTarget, $"{UiLocalization.T("Edit stroke color")}\n{ToHex(_stroke)}");
+        PaintPreviewChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private void UpdateStrokeSettingsVisibility()

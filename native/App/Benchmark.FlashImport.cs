@@ -621,6 +621,13 @@ internal static partial class Benchmark
             AssertTimeline(kinds.Length > 0 && !kinds.Contains(ShapeKind.ImportedSvg)
                 && kinds.Any(kind => kind is ShapeKind.Path or ShapeKind.Freeform),
                 "Automatic Flash import left a vector leaf as an SVG object instead of editable native geometry.");
+            // Converted leaf artwork must stay presented as its source component, so the
+            // Stage draws one component box instead of a contour around the converted paths.
+            AssertTimeline(project.DrawingObjects.All(item => Enumerable.Range(0, item.Scene.ObjectCount).All(index =>
+                    item.Scene.ShapeKind[index] is ShapeKind.Path or ShapeKind.Freeform
+                        ? item.Scene.ObjectImportedComponent[index] > 0
+                        : item.Scene.ObjectImportedComponent[index] == 0)),
+                "Converted Flash artwork did not retain its imported-component selection marker.");
         }
         AssertTimeline(scene.InstancesInLayer(layer.Id).Count == 2
             && scene.InstancesInLayer(layer.Id).All(instance => instance.DrawingObjectId == leaf.Id)

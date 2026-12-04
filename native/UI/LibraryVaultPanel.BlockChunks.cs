@@ -26,7 +26,11 @@ internal sealed partial class LibraryVaultPanel
                 };
                 foreach (var chunk in slice)
                 {
-                    var label = $"{kind} ({chunk.X}, {chunk.Y})";
+                    // A chunk belongs to one 16-deep slab, so the label names the
+                    // slab too and identical (x, y) entries stay distinguishable.
+                    var label = grid.SectionDepth > 0
+                        ? $"{kind} ({chunk.X}, {chunk.Y}) \u00b7 Z {chunk.Z * SceneBlockChunk.CellCount}\u2013{(chunk.Z + 1) * SceneBlockChunk.CellCount - 1}"
+                        : $"{kind} ({chunk.X}, {chunk.Y})";
                     if (!wholeSlice && !label.Contains(AssetSearchText, StringComparison.CurrentCultureIgnoreCase)) continue;
                     folder.Nodes.Add(new TreeNode(label)
                     {

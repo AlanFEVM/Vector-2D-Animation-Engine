@@ -16,7 +16,8 @@ internal sealed partial class MainForm : Form
         SceneLightDefinition[]? SceneLightSnapshot,
         SceneLayerSnapshot? SceneLayerSnapshot,
         TimelineSelectionSnapshot TimelineSelection,
-        SceneShotSnapshot[]? ShotSnapshot = null);
+        SceneShotSnapshot[]? ShotSnapshot = null,
+        bool HasPendingChanges = false);
 
     private VectorScene?[] _sceneMaskTimelineClipboardSources = [];
     private readonly Dictionary<object, long> _undoSequenceByEntry = new(ReferenceEqualityComparer.Instance);
@@ -460,6 +461,7 @@ internal sealed partial class MainForm : Form
         }
         if (cells.Length == 0) return false;
         if (!AllowsTimelineCellsInCurrentWorkspace(cells)) return false;
+        if (edit == TimelineEditKind.ClearFrames && !CanClearTimelineFrames(context, timeline, cells)) return false;
 
         var preservedInstanceSelectionIds = edit == TimelineEditKind.InsertKeyframe
             ? _selectedSceneInstanceIds.ToArray()
@@ -567,6 +569,15 @@ internal sealed partial class MainForm : Form
                     continue;
                 }
 
+                if (edit == TimelineEditKind.ClearFrames)
+                {
+                    foreach (var range in ranges.Reverse())
+                    {
+                        changed |= ClearTimelineFrameRange(context, timeline, track, drawingScene, layer, range.Frame, range.Count);
+                    }
+                    continue;
+                }
+
                 if (edit == TimelineEditKind.InsertBlankKeyframe)
                 {
                     foreach (var plan in ResolveTimelineBlankKeyframeRangePlans(group.Select(cell => cell.Frame)))
@@ -595,9 +606,28 @@ internal sealed partial class MainForm : Form
                     continue;
                 }
 
-                foreach (var frame in group.Select(cell => cell.Frame).Distinct().OrderBy(frame => frame))
+                foreach (var frame in group.Select(cell => cell.Frame).OrderBy(frame => frame))
                 {
-                    changed |= ApplyTimelineCellEdit(edit, context, timeline, track, drawingScene, layer, frame);
+                    var exposure = track.EvaluateExposure(frame);
+                    var cellEdit = edit;
+                    switch (edit)
+                    {
+                        case TimelineEditKind.ConvertToKeyframe:
+                            if (frame < 0 || frame >= track.Duration
+                                || (exposure.IsKeyframe && !IsTimelineTweenInterior(track, frame))) continue;
+                            cellEdit = exposure.HasContent || IsTimelineTweenInterior(track, frame)
+                                ? TimelineEditKind.InsertKeyframe
+                                : TimelineEditKind.InsertBlankKeyframe;
+                            break;
+                        case TimelineEditKind.ConvertToBlankKeyframe:
+                            if (exposure is { IsKeyframe: true, HasContent: false } || frame < 0 || frame >= track.Duration) continue;
+                            cellEdit = TimelineEditKind.InsertBlankKeyframe;
+                            break;
+                        case TimelineEditKind.ClearKeyframe:
+                            if (!exposure.IsKeyframe || IsTimelineTweenInterior(track, frame)) continue;
+                            break;
+                    }
+                    changed |= ApplyTimelineCellEdit(cellEdit, context, timeline, track, drawingScene, layer, frame);
                 }
             }
         }
@@ -713,7 +743,9 @@ internal sealed partial class MainForm : Form
             TimelineEditKind.RemoveFrame => TimelineCommand.DeleteFrames,
             TimelineEditKind.InsertKeyframe => TimelineCommand.InsertKeyframes,
             TimelineEditKind.InsertBlankKeyframe => TimelineCommand.InsertBlankKeyframes,
-            TimelineEditKind.ClearKeyframe => TimelineCommand.ClearKeyframes,
+            TimelineEditKind.ConvertToKeyframe => TimelineCommand.InsertKeyframes,
+            TimelineEditKind.ConvertToBlankKeyframe => TimelineCommand.InsertBlankKeyframes,
+            TimelineEditKind.ClearFrames or TimelineEditKind.ClearKeyframe => TimelineCommand.ClearKeyframes,
             _ => (TimelineCommand?)null
         };
         if (command is { } value) _timeline.PlayCommandFeedback(value, cells);
@@ -1046,6 +1078,99 @@ internal sealed partial class MainForm : Form
         return changed;
     }
 
+    internal static bool CanClearTimelineFrames(
+        ITimelineContext context,
+        AnimationTimeline timeline,
+        IReadOnlyList<TimelineFrameCell> cells)
+    {
+        var hasContent = false;
+        foreach (var group in cells.GroupBy(cell => cell.TrackId, StringComparer.Ordinal))
+        {
+            if (timeline.FindTrack(group.Key) is not { } track) return false;
+            var ranges = TimelineFrameRanges(group.Where(cell => cell.Frame < track.Duration).Select(cell => cell.Frame));
+            if (ranges.Count == 0) continue;
+            var mask = context is SceneDefinition scene && IsSceneMaskTrack(scene, track)
+                ? scene.FindMaskScene(track.TargetId)
+                : null;
+            if (context is SceneDefinition maskOwner && IsSceneMaskTrack(maskOwner, track)
+                && (mask is null || mask.LayerCount == 0)) return false;
+
+            foreach (var (start, count) in ranges)
+            {
+                var end = start + count;
+                if (HasTweenCrossingClearBoundary(track, start, end)) return false;
+                if (mask is not null && mask.Timeline.Tracks.Any(inner =>
+                    inner.Duration < end || HasTweenCrossingClearBoundary(inner, start, end))) return false;
+                hasContent |= TrackHasContentInRange(track, start, end)
+                    || mask is not null && mask.Timeline.Tracks.Any(inner => TrackHasContentInRange(inner, start, end));
+            }
+        }
+        return hasContent;
+    }
+
+    internal static bool IsTimelineTweenInterior(AnimationTimelineTrack track, int frame)
+    {
+        var tween = track.EvaluateTween(frame) ?? track.EvaluateInterruptedTween(frame);
+        return tween is { } span && span.StartFrame < frame && frame < span.EndFrame;
+    }
+
+    private static bool HasTweenCrossingClearBoundary(AnimationTimelineTrack track, int start, int end)
+    {
+        return track.Tweens.Concat(track.InterruptedTweens).Any(tween =>
+            tween.StartFrame < end && tween.EndFrame >= start
+            && (tween.StartFrame < start || tween.EndFrame >= end));
+    }
+
+    private static bool TrackHasContentInRange(AnimationTimelineTrack track, int start, int end)
+    {
+        return track.EvaluateExposure(start).HasContent || track.Keyframes.Any(key =>
+            key.Frame > start && key.Frame < end && key.Kind == TimelineKeyframeKind.Populated);
+    }
+
+    private bool ClearTimelineFrameRange(
+        ITimelineContext context,
+        AnimationTimeline timeline,
+        AnimationTimelineTrack track,
+        VectorScene? drawingScene,
+        int layer,
+        int start,
+        int count)
+    {
+        if (start >= track.Duration) return false;
+        var end = start + Math.Min(count, track.Duration - start);
+        var maskTracks = context is SceneDefinition scene && IsSceneMaskTrack(scene, track)
+            ? scene.FindMaskScene(track.TargetId)?.Timeline.Tracks
+            : null;
+        if (!TrackHasContentInRange(track, start, end)
+            && !(maskTracks?.Any(inner => TrackHasContentInRange(inner, start, end)) ?? false)) return false;
+
+        var innerKeys = track.Keyframes.Concat(maskTracks?.SelectMany(inner => inner.Keyframes) ?? [])
+            .Where(key => key.Frame > start && key.Frame < end)
+            .Select(key => key.Frame).Distinct().ToArray();
+        // 先固化右边界的原曝光，再移除选区内可能被右边界继承的关键帧。
+        var changed = false;
+        if (end < track.Duration)
+        {
+            var exposure = track.EvaluateExposure(end);
+            var restoreMask = maskTracks?.Any(inner => end < inner.Duration && !inner.EvaluateExposure(end).IsKeyframe) == true;
+            if (!exposure.IsKeyframe || restoreMask)
+            {
+                var restoreEdit = maskTracks is not null || exposure.HasContent
+                    ? TimelineEditKind.InsertKeyframe
+                    : TimelineEditKind.InsertBlankKeyframe;
+                changed |= ApplyTimelineCellEdit(restoreEdit, context, timeline, track, drawingScene, layer, end);
+            }
+        }
+
+        foreach (var frame in innerKeys)
+        {
+            changed |= ApplyTimelineCellEdit(TimelineEditKind.ClearKeyframe, context, timeline, track, drawingScene, layer, frame);
+        }
+
+        changed |= ApplyTimelineCellEdit(TimelineEditKind.InsertBlankKeyframe, context, timeline, track, drawingScene, layer, start);
+        return changed;
+    }
+
     private static IReadOnlyList<(int Frame, int Count)> TimelineFrameRanges(IEnumerable<int> frames)
     {
         var ordered = frames.Where(frame => frame >= 0).Distinct().OrderBy(frame => frame).ToArray();
@@ -1154,6 +1279,15 @@ internal sealed partial class MainForm : Form
                 break;
             case TimelineCommand.InsertBlankKeyframes:
                 ExecuteTimelineEdit(TimelineEditKind.InsertBlankKeyframe, cells);
+                break;
+            case TimelineCommand.ConvertToKeyframes:
+                ExecuteTimelineEdit(TimelineEditKind.ConvertToKeyframe, cells);
+                break;
+            case TimelineCommand.ConvertToBlankKeyframes:
+                ExecuteTimelineEdit(TimelineEditKind.ConvertToBlankKeyframe, cells);
+                break;
+            case TimelineCommand.ClearFrames:
+                ExecuteTimelineEdit(TimelineEditKind.ClearFrames, cells);
                 break;
             case TimelineCommand.ClearKeyframes:
                 ExecuteTimelineEdit(TimelineEditKind.ClearKeyframe, cells);
@@ -1691,6 +1825,26 @@ internal sealed partial class MainForm : Form
             .Select(group => group.First())
             .ToArray();
         if (pairs.Length == 0) return false;
+        var keyframePairs = new List<TimelineFrameTransformCell>();
+        foreach (var destinationTrackPairs in pairs.GroupBy(pair => pair.Destination.TrackId))
+        {
+            TimelineFrameTransformCell? previous = null;
+            var previousSourceKeyframe = -1;
+            foreach (var pair in destinationTrackPairs.OrderBy(pair => pair.Destination.Frame))
+            {
+                var sourceKeyframe = timeline.FindTrack(pair.Source.TrackId)!
+                    .EvaluateExposure(pair.Source.Frame).SourceKeyframeFrame;
+                if (previous is not { } previousPair
+                    || previousPair.Destination.Frame + 1 != pair.Destination.Frame
+                    || previousPair.Source.TrackId != pair.Source.TrackId
+                    || previousSourceKeyframe != sourceKeyframe)
+                {
+                    keyframePairs.Add(pair);
+                }
+                previous = pair;
+                previousSourceKeyframe = sourceKeyframe;
+            }
+        }
         if (IsShotDirectorContext()
             && (!AllowsTimelineCellsInCurrentWorkspace(pairs.Select(pair => pair.Source).ToArray())
                 || !AllowsTimelineCellsInCurrentWorkspace(pairs.Select(pair => pair.Destination).ToArray())))
@@ -1698,7 +1852,7 @@ internal sealed partial class MainForm : Form
             return false;
         }
 
-        var sourceCells = pairs
+        var sourceCells = keyframePairs
             .Select(pair => pair.Source)
             .Distinct()
             .OrderBy(cell => TrackIndex(timeline, cell.TrackId))
@@ -1726,7 +1880,7 @@ internal sealed partial class MainForm : Form
                 SceneDefinition sceneContext => sceneContext.DrawingScene,
                 _ => null
             };
-            foreach (var pair in pairs)
+            foreach (var pair in keyframePairs)
             {
                 if (!sourceIndexes.TryGetValue(pair.Source, out var sourceIndex)
                     || !CanTransformTimelineCell(
@@ -1752,11 +1906,11 @@ internal sealed partial class MainForm : Form
             var anchorFrame = destinationCells.Min(cell => cell.Frame);
             if (anchorTrack < 0) return false;
 
-            var transformedClipboard = new TimelineClipboardCell[pairs.Length];
-            var transformedMaskSources = new VectorScene?[pairs.Length];
-            for (var index = 0; index < pairs.Length; index++)
+            var transformedClipboard = new TimelineClipboardCell[keyframePairs.Count];
+            var transformedMaskSources = new VectorScene?[keyframePairs.Count];
+            for (var index = 0; index < keyframePairs.Count; index++)
             {
-                var pair = pairs[index];
+                var pair = keyframePairs[index];
                 var sourceIndex = sourceIndexes[pair.Source];
                 var source = clipboard.Cells[sourceIndex];
                 transformedClipboard[index] = source with
@@ -1789,9 +1943,11 @@ internal sealed partial class MainForm : Form
             };
             _sceneMaskTimelineClipboardSources = transformedMaskSources;
 
+            var destinationKeyframes = keyframePairs.Select(pair => pair.Destination).ToHashSet();
             bool pasted;
             using (timeline.BeginBatchUpdate())
             {
+                var changed = false;
                 foreach (var sourceCell in sourceCells)
                 {
                     var sourceTrack = timeline.FindTrack(sourceCell.TrackId);
@@ -1799,12 +1955,10 @@ internal sealed partial class MainForm : Form
                     var sourceLayer = drawingScene is null
                         ? -1
                         : Array.IndexOf(drawingScene.LayerIds, sourceTrack.TargetId);
-                    var sourceEdit = request.Mode == TimelineFrameTransformMode.Move
-                        && sourceTrack.EvaluateExposure(sourceCell.Frame).IsKeyframe
-                        ? TimelineEditKind.ClearKeyframe
-                        : TimelineEditKind.InsertBlankKeyframe;
-                    ApplyTimelineCellEdit(
-                        sourceEdit,
+                    changed |= ApplyTimelineCellEdit(
+                        sourceTrack.EvaluateExposure(sourceCell.Frame).IsKeyframe
+                            ? TimelineEditKind.ClearKeyframe
+                            : TimelineEditKind.InsertBlankKeyframe,
                         context,
                         timeline,
                         sourceTrack,
@@ -1813,7 +1967,30 @@ internal sealed partial class MainForm : Form
                         sourceCell.Frame);
                 }
 
-                pasted = PasteTimelineFrames(destinationCells, TimelineCommand.PasteFrames, undoState);
+                foreach (var destinationCell in destinationCells)
+                {
+                    var destinationTrack = timeline.FindTrack(destinationCell.TrackId)!;
+                    if (destinationCell.Frame >= destinationTrack.Duration)
+                        changed |= timeline.SetTrackDuration(destinationTrack.Id, destinationCell.Frame + 1);
+                    if (destinationKeyframes.Contains(destinationCell)
+                        || !destinationTrack.EvaluateExposure(destinationCell.Frame).IsKeyframe)
+                    {
+                        continue;
+                    }
+                    var destinationLayer = drawingScene is null
+                        ? -1
+                        : Array.IndexOf(drawingScene.LayerIds, destinationTrack.TargetId);
+                    changed |= ApplyTimelineCellEdit(
+                        TimelineEditKind.ClearKeyframe,
+                        context,
+                        timeline,
+                        destinationTrack,
+                        drawingScene,
+                        destinationLayer,
+                        destinationCell.Frame);
+                }
+
+                pasted = PasteTimelineFrames(destinationCells, TimelineCommand.PasteFrames, undoState with { HasPendingChanges = changed });
             }
 
             if (!pasted)
@@ -2109,7 +2286,7 @@ internal sealed partial class MainForm : Form
         var timelineSelection = undoState?.TimelineSelection ?? _timeline.CaptureSelectionSnapshot();
         var sceneLayerSnapshot = undoState?.SceneLayerSnapshot ?? sceneDefinition?.CreateLayerSnapshot();
         var shotSnapshot = undoState?.ShotSnapshot ?? sceneDefinition?.CreateShotSnapshot();
-        var changed = false;
+        var changed = undoState?.HasPendingChanges == true;
         var pastedCells = new List<TimelineFrameCell>();
 
         using (timeline.BeginBatchUpdate())
@@ -2447,6 +2624,19 @@ internal sealed partial class MainForm : Form
         if (sceneSourceLayer is null || sceneTargetLayer is null) return;
         var timelineSnapshot = sceneDefinition.Timeline.CreateSnapshot();
         var layerSnapshot = sceneDefinition.CreateLayerSnapshot();
+        if (sceneSourceLayer.Kind == SceneLayerKind.Folder || sceneTargetLayer.Kind == SceneLayerKind.Folder
+            || sceneSourceLayer.ParentLayerId.Length > 0 || sceneTargetLayer.ParentLayerId.Length > 0)
+        {
+            if (!_project.TryMoveSceneFolderLayerBlock(sceneDefinition.Id, sceneSourceLayer.Id, sceneTargetLayer.Id,
+                    after: placement == TimelineLayerDropPlacement.After,
+                    inside: placement == TimelineLayerDropPlacement.Inside,
+                    transferGroup: transferGroup)) return;
+            PushSceneTimelineUndo(sceneDefinition, timelineSnapshot, layerSnapshot);
+            _timeline.RefreshTimeline();
+            RebuildSceneComposition();
+            UpdateInspector();
+            return;
+        }
         var changedScene = moveOutOfMask
             && _project.TryMoveSceneLayerOutOfMask(sceneDefinition.Id, sceneSourceLayer.Id);
         var sourceIndex = sceneDefinition.Layers
@@ -3523,7 +3713,12 @@ internal sealed partial class MainForm : Form
         }
         var targetSceneLayerIndex = sceneDefinition.Layers.ToList()
             .FindIndex(layer => layer.Id == targetSceneLayerId);
-        if (targetSceneLayerIndex >= 0)
+        if (targetSceneLayer?.Kind == SceneLayerKind.Folder)
+        {
+            _project.TryMoveSceneFolderLayerBlock(sceneDefinition.Id, addedSceneLayer.Id, targetSceneLayer.Id,
+                after: false, inside: true);
+        }
+        else if (targetSceneLayerIndex >= 0)
         {
             _project.TryMoveSceneLayer(sceneDefinition.Id, addedSceneLayer.Id, targetSceneLayerIndex);
         }
@@ -3548,6 +3743,22 @@ internal sealed partial class MainForm : Form
     {
         if (IsShotDirectorContext()) return;
         var context = _timeline.Context;
+        if (context is SceneDefinition scene)
+        {
+            var layerId = _timeline.ActiveTrackId is { } trackId ? scene.Timeline.FindTrack(trackId)?.TargetId : null;
+            var timelineBefore = scene.Timeline.CreateSnapshot();
+            var layersBefore = scene.CreateLayerSnapshot();
+            var selectionBefore = _timeline.CaptureSelectionSnapshot();
+            if (!_project.TryAddSceneFolderLayer(scene.Id, layerId)) return;
+            PushSceneTimelineUndo(scene, timelineBefore, layersBefore, playheadFrame: _frame,
+                timelineSelection: selectionBefore);
+            _timeline.RefreshTimeline();
+            _timeline.SelectModelActiveTrack(clearFrameSelection: true);
+            RebuildSceneComposition();
+            UpdateInspector();
+            _stage.Invalidate();
+            return;
+        }
         var drawingScene = context switch
         {
             VectorScene vectorScene => vectorScene,
@@ -3638,6 +3849,9 @@ internal sealed partial class MainForm : Form
         RemoveFrame,
         InsertKeyframe,
         InsertBlankKeyframe,
+        ConvertToKeyframe,
+        ConvertToBlankKeyframe,
+        ClearFrames,
         ClearKeyframe
     }
 
@@ -3818,16 +4032,7 @@ internal sealed partial class MainForm : Form
 
     private void SyncTimelineFrameRange()
     {
-        _syncingFrame = true;
-        try
-        {
-            _timeline.StartFrame = _playbackSettings.StartFrame;
-            _timeline.EndFrame = _playbackSettings.EndFrame;
-        }
-        finally
-        {
-            _syncingFrame = false;
-        }
+        _timeline.SetLoopRange(_playbackSettings.StartFrame, _playbackSettings.EndFrame);
     }
 
     private void ApplyProjectPlaybackSettingsToCurrentContext()
@@ -3884,7 +4089,7 @@ internal sealed partial class MainForm : Form
         }
 
         SyncTimelineFrameRange();
-        var clampedFrame = Math.Clamp(_frame, startFrame, endFrame);
+        var clampedFrame = Math.Clamp(_frame, 0, lastFrame);
         if (!refreshClampedFrame || clampedFrame == _frame) return false;
         return SetFrame(clampedFrame);
     }

@@ -2155,7 +2155,7 @@ internal sealed partial class LibraryVaultPanel : UserControl
             _stage.BindScene(drawingObject.Scene);
             _contentScene = drawingObject.Scene;
             _contentUnderlay = _underlayScene;
-            _title.Text = drawingObject.Name;
+            UiLocalization.SetDataText(_title, drawingObject.Name);
             _kind.Text = $"{UiLocalization.T("Kind:")} {UiLocalization.T(drawingObject.Kind.ToString())}";
             _detail.Text = string.IsNullOrWhiteSpace(drawingObject.Detail)
                 ? $"{UiLocalization.T("Created")} {drawingObject.CreatedAt:g}"
@@ -2183,7 +2183,7 @@ internal sealed partial class LibraryVaultPanel : UserControl
                 ? UiLocalization.T("Image unavailable")
                 : UiLocalization.T("No visual preview");
             _emptyState.Visible = raster is null;
-            _title.Text = asset.Name;
+            UiLocalization.SetDataText(_title, asset.Name);
             _kind.Text =
                 $"{UiLocalization.T("Image")}  |  {UiLocalization.T(asset.ImportSettings.FilterMode.ToString())}";
             _metadata.Text =
@@ -2298,8 +2298,8 @@ internal sealed partial class LibraryVaultPanel : UserControl
                 ? UiLocalization.T("Symbol unavailable")
                 : UiLocalization.T("No visual preview");
             _emptyState.Visible = true;
-            _title.Text = item.Name;
-            _kind.Text = item.Kind;
+            UiLocalization.SetDataText(_title, item.Name);
+            _kind.Text = UiLocalization.TranslateKnownText(item.Kind);
             _metadata.Text = $"{UiLocalization.T("Stored")} {item.CreatedAt:g}";
             _detail.Text = SingleLine(item.Detail.Length > 0 ? item.Detail : item.Payload);
         }
@@ -2320,7 +2320,7 @@ internal sealed partial class LibraryVaultPanel : UserControl
             _contentFrame = 0;
             _emptyState.Text = "No preview";
             _emptyState.Visible = true;
-            _title.Text = "";
+            UiLocalization.SetDataText(_title, "");
             _kind.Text = "";
             _metadata.Text = "";
             _detail.Text = "";

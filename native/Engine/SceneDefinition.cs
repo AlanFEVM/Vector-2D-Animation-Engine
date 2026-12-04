@@ -8,6 +8,7 @@ internal sealed class SceneLayerDefinition
     public string Id { get; init; } = Guid.NewGuid().ToString("N");
     public string Name { get; set; } = "Layer";
     public SceneLayerKind Kind { get; internal set; }
+    public string ParentLayerId { get; internal set; } = "";
     public string MaskLayerId { get; internal set; } = "";
     public bool Visible { get; set; } = true;
     public LayerBlendMode BlendMode { get; set; } = LayerBlendMode.Normal;
@@ -36,6 +37,7 @@ internal sealed record SceneLayerSnapshotItem(
     LayerBlendMode BlendMode = LayerBlendMode.Normal)
 {
     public SceneLayerKind Kind { get; init; }
+    public string ParentLayerId { get; init; } = "";
     public string MaskLayerId { get; init; } = "";
     public VectorSceneSnapshot? MaskScene { get; init; }
     public float ParallaxDepth { get; init; }
@@ -95,7 +97,7 @@ internal sealed partial class SceneDefinition : ITimelineContext, ICompositionDe
         _timeline.AssignTabGroupToLayerBlock = AssignTabGroupToLayerBlock;
         _timeline.EnableShotTabGroup();
         _timeline.IsShotTarget = targetId => FindShot(targetId) is not null;
-        var firstLayer = new SceneLayerDefinition { Name = "Layer 0001" };
+        var firstLayer = new SceneLayerDefinition { Name = VectorScene.DefaultLayerName(1) };
         _layers.Add(firstLayer);
         DrawingScene.SynchronizeSceneLayers(_layers, firstLayer.Id);
         DrawingScene.ConfigureExternalLayerKeyframeContent((layerId, _) => InstancesInLayer(layerId).Count > 0);
@@ -755,7 +757,7 @@ internal sealed partial class SceneDefinition : ITimelineContext, ICompositionDe
     {
         var layer = FindLayer(maskLayerId);
         return layer?.Kind == SceneLayerKind.Mask
-            && layer.Visible
+            && IsLayerVisible(layer.Id)
             && _timeline.EvaluateTargetExposure(layer.Id, frame).HasContent
             && MaskSceneHasContent(layer.Id, frame);
     }
@@ -816,13 +818,16 @@ internal sealed partial class SceneDefinition : ITimelineContext, ICompositionDe
     {
         foreach (var layer in _layers)
         {
-            if (layer.Kind == SceneLayerKind.Content && layer.Visible) return true;
+            if (layer.Kind == SceneLayerKind.Content && IsLayerVisible(layer)) return true;
         }
 
         return false;
     }
 
-    public bool IsLayerVisible(string layerId) => FindLayer(layerId)?.Visible == true;
+    public bool IsLayerVisible(string layerId) => FindLayer(layerId) is { } layer && IsLayerVisible(layer);
+
+    internal bool IsLayerVisible(SceneLayerDefinition layer) => layer.Visible
+        && (layer.ParentLayerId.Length == 0 || ParentLayers(layer).All(parent => parent.Visible));
 
     public void ToggleLayer(string layerId)
     {
@@ -832,7 +837,10 @@ internal sealed partial class SceneDefinition : ITimelineContext, ICompositionDe
 
     public void SoloLayer(string layerId)
     {
-        foreach (var layer in _layers) layer.Visible = string.Equals(layer.Id, layerId, StringComparison.Ordinal);
+        var active = FindLayer(layerId);
+        if (active is null) return;
+        var visible = LayerBlock(active).Concat(ParentLayers(active)).ToHashSet();
+        foreach (var layer in _layers) layer.Visible = visible.Contains(layer);
     }
 
     public void ShowAllLayers()
@@ -901,6 +909,7 @@ internal sealed partial class SceneDefinition : ITimelineContext, ICompositionDe
                 layer.BlendMode)
             {
                 Kind = layer.Kind,
+                ParentLayerId = layer.ParentLayerId,
                 MaskLayerId = layer.MaskLayerId,
                 MaskScene = layer.MaskScene?.CreateSnapshot(),
                 ParallaxDepth = layer.ParallaxDepth,
@@ -930,6 +939,7 @@ internal sealed partial class SceneDefinition : ITimelineContext, ICompositionDe
                 ColorArgb = layer.ColorArgb,
                 Outline = layer.Outline,
                 Kind = Enum.IsDefined(layer.Kind) ? layer.Kind : SceneLayerKind.Content,
+                ParentLayerId = layer.ParentLayerId ?? "",
                 MaskLayerId = layer.MaskLayerId ?? "",
                 MaskScene = RestoreMaskScene(layer.Kind, layer.MaskScene),
                 ParallaxDepth = float.IsFinite(layer.ParallaxDepth)
@@ -957,7 +967,7 @@ internal sealed partial class SceneDefinition : ITimelineContext, ICompositionDe
         NormalizeLayers();
         var layer = new SceneLayerDefinition
         {
-            Name = string.IsNullOrWhiteSpace(name) ? $"Layer {_layers.Count + 1:0000}" : name.Trim(),
+            Name = string.IsNullOrWhiteSpace(name) ? VectorScene.DefaultLayerName(_layers.Count + 1) : name.Trim(),
             ColorArgb = DefaultLayerColor(_layers.Count).ToArgb()
         };
         _layers.Add(layer);
@@ -994,6 +1004,7 @@ internal sealed partial class SceneDefinition : ITimelineContext, ICompositionDe
         {
             Name = string.IsNullOrWhiteSpace(name) ? $"Mask {_layers.Count + 1:0000}" : name.Trim(),
             Kind = SceneLayerKind.Mask,
+            ParentLayerId = contentLayer.ParentLayerId,
             ColorArgb = DefaultLayerColor(contentIndex).ToArgb(),
             ParallaxDepth = contentLayer.ParallaxDepth,
             ParallaxEnabled = contentLayer.ParallaxEnabled,
@@ -1017,7 +1028,8 @@ internal sealed partial class SceneDefinition : ITimelineContext, ICompositionDe
         NormalizeLayers();
         var contentLayer = FindLayer(contentLayerId);
         var maskLayer = FindLayer(maskLayerId);
-        if (contentLayer?.Kind != SceneLayerKind.Content || maskLayer?.Kind != SceneLayerKind.Mask) return false;
+        if (contentLayer?.Kind != SceneLayerKind.Content || maskLayer?.Kind != SceneLayerKind.Mask
+            || contentLayer.ParentLayerId != maskLayer.ParentLayerId) return false;
 
         var changed = false;
         foreach (var layer in _layers)
@@ -1083,6 +1095,12 @@ internal sealed partial class SceneDefinition : ITimelineContext, ICompositionDe
         if (sourceIndex < 0 || sourceIndex == destinationIndex) return false;
 
         var layer = _layers[sourceIndex];
+        var target = _layers[destinationIndex];
+        if (layer.Kind == SceneLayerKind.Folder || target.Kind == SceneLayerKind.Folder
+            || layer.ParentLayerId.Length > 0 || target.ParentLayerId.Length > 0)
+        {
+            return MoveFolderLayerBlock(layerId, target.Id, after: sourceIndex < destinationIndex, inside: false);
+        }
         _layers.RemoveAt(sourceIndex);
         _layers.Insert(destinationIndex, layer);
         SynchronizeTimelineTracks();
@@ -1627,6 +1645,13 @@ internal sealed partial class SceneDefinition : ITimelineContext, ICompositionDe
         {
             _instanceIndex.Invalidate();
         }
+        foreach (var layer in _layers)
+        {
+            while (removedIds.Contains(layer.ParentLayerId))
+            {
+                layer.ParentLayerId = FindLayer(layer.ParentLayerId)?.ParentLayerId ?? "";
+            }
+        }
         _layers.RemoveAll(layer => removedIds.Contains(layer.Id));
         PruneShotLayerReferences(removedIds);
         foreach (var contentLayer in _layers.Where(layer => layer.Kind == SceneLayerKind.Content))
@@ -1748,9 +1773,12 @@ internal sealed partial class SceneDefinition : ITimelineContext, ICompositionDe
             _layers.Add(layer);
             validLayers.Add(layer.Id, layer);
         }
+        var precedingFolders = new HashSet<string>(StringComparer.Ordinal);
         foreach (var layer in _layers)
         {
             if (!Enum.IsDefined(layer.Kind)) layer.Kind = SceneLayerKind.Content;
+            if (!precedingFolders.Contains(layer.ParentLayerId)) layer.ParentLayerId = "";
+            if (layer.Kind == SceneLayerKind.Folder) precedingFolders.Add(layer.Id);
             if (layer.Kind == SceneLayerKind.Mask)
             {
                 layer.MaskLayerId = "";
@@ -1759,7 +1787,7 @@ internal sealed partial class SceneDefinition : ITimelineContext, ICompositionDe
             else
             {
                 layer.MaskScene = null;
-                layer.MaskLayerId ??= "";
+                layer.MaskLayerId = layer.Kind == SceneLayerKind.Content ? layer.MaskLayerId ?? "" : "";
             }
         }
 
@@ -1779,6 +1807,7 @@ internal sealed partial class SceneDefinition : ITimelineContext, ICompositionDe
         {
             if (string.IsNullOrWhiteSpace(layer.MaskLayerId)
                 || !maskIds.Contains(layer.MaskLayerId)
+                || validLayers[layer.MaskLayerId].ParentLayerId != layer.ParentLayerId
                 || !claimedMasks.Add(layer.MaskLayerId))
             {
                 layer.MaskLayerId = "";

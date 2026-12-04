@@ -39,7 +39,9 @@ internal sealed partial class Direct2DStageRenderer
         _selectionObservedGeometry = stage.Scene.GeometryRevision;
         if (_target is not ID2D1DeviceContext context
             || stage.SelectionFeedbackSuppressed
-            || stage.SelectedObjects.Count < 64 && !bitmapMove
+            // 组件外框直接投影，避免视图变化时重录整张选择命令列表。
+            || stage.UsesObjectSelectionOverlay && stage.UsesOnlyImportedComponentBoxes && !bitmapMove
+            || stage.SelectedObjects.Count < 64 && !bitmapMove && !HasComplexSelection(stage)
             || stage.UsesReferenceProjection
             || stage.MarqueeVisible
             || stage.HasDistortPreview)
@@ -141,6 +143,18 @@ internal sealed partial class Direct2DStageRenderer
         }
         finally { context.Transform = transform; }
         return true;
+    }
+
+    private static bool HasComplexSelection(StageControl stage)
+    {
+        long atoms = 0;
+        foreach (var objectIndex in stage.SelectedObjects)
+        {
+            if ((uint)objectIndex >= stage.Scene.ObjectCount) continue;
+            atoms += stage.Scene.AtomCount[objectIndex];
+            if (atoms >= 1024) return true;
+        }
+        return false;
     }
 
     private void ClearSelectionCommands()

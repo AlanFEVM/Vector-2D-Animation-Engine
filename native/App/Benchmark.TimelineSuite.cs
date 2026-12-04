@@ -68,41 +68,13 @@ internal static partial class Benchmark
                 "Timeline wheel input did not route vertical scrolling by default and horizontal scrolling through Shift.");
         }
 
-        var groupedLayerPreview = TimelineStrip.ResolveLayerDragPreviewOrder(
-            ["source", "source-child", "middle", "target", "target-child", "tail"],
-            new HashSet<string>(["source", "source-child"], StringComparer.Ordinal),
-            new HashSet<string>(["target", "target-child"], StringComparer.Ordinal),
-            "target",
-            TimelineLayerDropPlacement.After);
-        var maskedLayerPreview = TimelineStrip.ResolveLayerDragPreviewOrder(
-            ["top", "mask", "content", "tail"],
-            new HashSet<string>(["tail"], StringComparer.Ordinal),
-            new HashSet<string>(["mask", "content"], StringComparer.Ordinal),
-            "content",
-            TimelineLayerDropPlacement.Before);
-        var invalidNestedPreview = TimelineStrip.ResolveLayerDragPreviewOrder(
-            ["source", "source-child", "tail"],
-            new HashSet<string>(["source", "source-child"], StringComparer.Ordinal),
-            new HashSet<string>(["source-child"], StringComparer.Ordinal),
-            "source-child",
-            TimelineLayerDropPlacement.After);
-        var moveOutOfMaskPreview = TimelineStrip.ResolveLayerDragPreviewOrder(
-            ["mask", "content", "target"],
-            new HashSet<string>(["content"], StringComparer.Ordinal),
-            new HashSet<string>(["target"], StringComparer.Ordinal),
-            "target",
-            TimelineLayerDropPlacement.After);
-        if (!groupedLayerPreview.SequenceEqual(["middle", "target", "target-child", "source", "source-child", "tail"])
-            || !maskedLayerPreview.SequenceEqual(["top", "tail", "mask", "content"])
-            || !invalidNestedPreview.SequenceEqual(["source", "source-child", "tail"])
-            || !moveOutOfMaskPreview.SequenceEqual(["mask", "target", "content"])
-            || !TimelineStrip.ShouldMoveLayerOutOfMaskOnDrag(true, TimelineLayerDropPlacement.Before)
+        if (!TimelineStrip.ShouldMoveLayerOutOfMaskOnDrag(true, TimelineLayerDropPlacement.Before)
             || !TimelineStrip.ShouldMoveLayerOutOfMaskOnDrag(true, TimelineLayerDropPlacement.Inside)
             || TimelineStrip.ShouldMoveLayerOutOfMaskOnDrag(true, TimelineLayerDropPlacement.Mask)
             || TimelineStrip.ShouldMoveLayerOutOfMaskOnDrag(false, TimelineLayerDropPlacement.After))
         {
             throw new InvalidOperationException(
-                "Timeline layer drag previews did not preserve groups or detach masked content at ordinary drop targets.");
+                "Timeline layer drag did not preserve mask membership at mask targets and detach content at ordinary drop targets.");
         }
 
         var maskDragScene = new VectorScene();
@@ -906,49 +878,261 @@ internal static partial class Benchmark
     private static void RunTimelineNativeResizeRegression()
     {
         var scene = new VectorScene();
-        scene.CreateEmpty(16, 120);
+        scene.CreateEmpty(128, 120);
+        var resizeTrack = scene.Timeline.Tracks[0];
+        scene.Timeline.InsertKeyframe(resizeTrack.Id, 0);
+        scene.Timeline.InsertKeyframe(resizeTrack.Id, 8);
+        AssertTimeline(scene.Timeline.TryCreateTween(resizeTrack.Id, 0, 8, TimelineTweenKind.Classic, out _),
+            "Timeline resize regression could not create its selected tween.");
         using var form = new Form
         {
             ShowInTaskbar = false,
             StartPosition = FormStartPosition.Manual,
-            Location = new Point(-32000, -32000),
+            Location = (Screen.PrimaryScreen?.WorkingArea.Location ?? Point.Empty) + new Size(24, 24),
             ClientSize = new Size(960, 720)
         };
         using var strip = new TimelineStrip(scene) { Dock = DockStyle.Bottom, Height = 192 };
         using var status = new Panel { Dock = DockStyle.Bottom, Height = 28 };
+        using var stageHost = new Panel { Dock = DockStyle.Fill };
+        using var stageSurface = new Panel { Dock = DockStyle.Fill, BackColor = Color.CornflowerBlue };
+        var stagePaints = 0;
+        var timelinePaints = 0;
+        var timelinePaintsAtStageResize = 0;
+        var stagePaintsAtTimelinePaint = 0;
+        stageSurface.Paint += (_, _) => stagePaints++;
+        stageSurface.Resize += (_, _) =>
+        {
+            timelinePaintsAtStageResize = timelinePaints;
+            stageSurface.Invalidate();
+        };
+        strip.Paint += (_, _) =>
+        {
+            stagePaintsAtTimelinePaint = stagePaints;
+            timelinePaints++;
+        };
+        stageHost.Controls.Add(stageSurface);
+        form.Controls.Add(stageHost);
         form.Controls.Add(strip);
         form.Controls.Add(status);
         form.Show();
         Application.DoEvents();
+        strip.RefreshTimelineForHeightResize();
+        form.Update();
+        strip.SelectSingleFrame(resizeTrack.Id, 4);
+        AssertTimeline(strip.SelectedTween is not null, "Timeline resize regression did not select its tween.");
+        RequireMethod(typeof(TimelineStrip), "SetFirstVisibleTrack").Invoke(strip, [20, false]);
+        var selectedCells = strip.SelectedFrameCells.ToArray();
+        var selectedTween = strip.SelectedTween;
+        var trackPositionsField = RequireField(typeof(TimelineStrip), "_visibleTrackPositionsCache");
+        var trackPositions = trackPositionsField.GetValue(strip);
+        var knownStructureField = RequireField(typeof(TimelineStrip), "_knownTrackStructureIds");
+        var knownStructure = knownStructureField.GetValue(strip);
+        var headerKeyField = RequireField(typeof(TimelineStrip), "_headerLayoutKey");
+        var headerKey = headerKeyField.GetValue(strip);
+        var tweenNotifications = 0;
+        var selectionNotifications = 0;
+        var timelineNotifications = 0;
+        strip.SelectedTweenChanged += (_, _) => tweenNotifications++;
+        strip.FrameSelectionChanged += (_, _) => selectionNotifications++;
+        scene.Timeline.Changed += (_, _) => timelineNotifications++;
         var bottom = strip.Bottom;
         using var observer = new TimelineResizeMessageObserver(strip);
-        RequireField(typeof(TimelineStrip), "_draggingHeightResize").SetValue(strip, true);
+        RequireMethod(typeof(TimelineStrip), "BeginHeightResize").Invoke(strip, null);
         var pendingHeight = RequireField(typeof(TimelineStrip), "_pendingHeightResize");
         var applyPendingHeight = RequireMethod(typeof(TimelineStrip), "ApplyPendingHeightResize");
         foreach (var height in new[] { 224, 360, 460, 300, 192 })
         {
+            var previousStagePaints = stagePaints;
+            var previousTimelinePaints = timelinePaints;
+            var previousHeight = strip.Height;
             pendingHeight.SetValue(strip, height);
             applyPendingHeight.Invoke(strip, null);
+            AssertTimeline(stagePaints > previousStagePaints && timelinePaints > previousTimelinePaints
+                && stageHost.Bottom == strip.Top,
+                $"Timeline resize left its nested stage surface or timeline waiting for a later paint message: height={height}, "
+                + $"stagePaints={stagePaints - previousStagePaints}, timelinePaints={timelinePaints - previousTimelinePaints}, "
+                + $"stageBottom={stageHost.Bottom}, timelineTop={strip.Top}.");
+            AssertTimeline(height < previousHeight
+                ? stagePaintsAtTimelinePaint > previousStagePaints
+                : timelinePaintsAtStageResize > previousTimelinePaints,
+                "Timeline height resize exposed its parent before the growing pane was painted.");
             AssertTimeline(strip.Height == height,
                 "Timeline height drag did not apply the pending size.");
             AssertTimeline(strip.Bottom == bottom && strip.Bottom <= status.Top,
                 "Native timeline resize moved its bottom edge into the status bar.");
+            AssertTimeline((int)RequireField(typeof(TimelineStrip), "_firstVisibleTrack").GetValue(strip)! == 20,
+                "Timeline height resize snapped the scrolled viewport back to the active track.");
         }
         RequireField(typeof(TimelineStrip), "_heightResizeStartHeight").SetValue(strip, strip.Height);
         pendingHeight.SetValue(strip, 460);
         applyPendingHeight.Invoke(strip, null);
         var escape = new KeyEventArgs(Keys.Escape);
+        var stagePaintsBeforeCancel = stagePaints;
         RequireMethod(typeof(TimelineStrip), "OnKeyDown").Invoke(strip, [escape]);
         AssertTimeline(strip.Height == 192 && strip.Bottom == bottom && escape.Handled
             && !(bool)RequireField(typeof(TimelineStrip), "_draggingHeightResize").GetValue(strip)!,
             "Canceling timeline height drag did not restore its anchored bounds.");
+        AssertTimeline(stagePaints > stagePaintsBeforeCancel && stageHost.Bottom == strip.Top,
+            "Canceling timeline height drag did not repaint the newly exposed stage band.");
         AssertTimeline(observer.ResizeFlags.Count >= 5 && observer.ResizeFlags.All(flags => (flags & 0x0100) != 0),
             "Native timeline resize copied stale bottom-scrollbar pixels before repainting: "
             + string.Join(",", observer.ResizeFlags.Select(flags => flags.ToString("X4"))));
         AssertTimeline(observer.NativeBounds.Count >= 5 && observer.NativeBounds.All(bounds => bounds.Bottom == bottom),
             "Timeline native resizing exposed its parent background before docking completed: expected bottom="
             + bottom + ", bounds=" + string.Join(";", observer.NativeBounds));
-        Console.WriteLine("timeline_native_resize_no_stale_pixel_copy=ok,bottom_anchor=ok,cancel=ok");
+        var resizeTimer = (System.Windows.Forms.Timer)RequireField(typeof(TimelineStrip), "_heightResizeTimer").GetValue(strip)!;
+        RequireMethod(typeof(TimelineStrip), "BeginHeightResize").Invoke(strip, null);
+        pendingHeight.SetValue(strip, 224);
+        resizeTimer.Start();
+        RequireField(typeof(TimelineStrip), "_lastHeightResizeTimestamp").SetValue(strip, 0L);
+        RequireMethod(typeof(TimelineStrip), "TickHeightResize").Invoke(strip, null);
+        AssertTimeline(strip.Height == 224 && pendingHeight.GetValue(strip) is null,
+            "Timeline resize scheduling delayed a ready pending height.");
+        RequireMethod(typeof(TimelineStrip), "TickHeightResize").Invoke(strip, null);
+        AssertTimeline(!resizeTimer.Enabled, "Idle timeline resize kept its wakeup timer running.");
+        RequireMethod(typeof(TimelineStrip), "EndMouseDrag").Invoke(strip, [false]);
+        AssertTimeline(strip.Height == 224 && pendingHeight.GetValue(strip) is null && !resizeTimer.Enabled
+            && strip.Cursor == Cursors.Default,
+            "Completing timeline height resize did not flush its last size and stop the timer.");
+        RequireMethod(typeof(TimelineStrip), "BeginHeightResize").Invoke(strip, null);
+        pendingHeight.SetValue(strip, 300);
+        resizeTimer.Start();
+        strip.Capture = false;
+        AssertTimeline(strip.Height == 300 && pendingHeight.GetValue(strip) is null && !resizeTimer.Enabled
+            && !(bool)RequireField(typeof(TimelineStrip), "_draggingHeightResize").GetValue(strip)!,
+            "Losing capture during timeline height resize left a pending size or active timer.");
+        AssertTimeline(ReferenceEquals(trackPositions, trackPositionsField.GetValue(strip))
+            && ReferenceEquals(knownStructure, knownStructureField.GetValue(strip))
+            && Equals(headerKey, headerKeyField.GetValue(strip)),
+            "Timeline height resize rebuilt track structure or the fixed-width header layout.");
+        AssertTimeline(tweenNotifications == 0 && selectionNotifications == 0 && timelineNotifications == 0
+            && strip.SelectedFrameCells.SequenceEqual(selectedCells) && strip.SelectedTween == selectedTween,
+            "Timeline height resize refreshed model data or notified selection/tween inspectors.");
+        Console.WriteLine("timeline_native_resize_no_stale_pixel_copy=ok,bottom_anchor=ok,cancel=ok,layout_only=ok,completion=ok,stage_repaint=ok");
+        RunTimelineHeightResizeToolPaletteRegression();
+    }
+
+    private static void RunTimelineHeightResizeToolPaletteRegression()
+    {
+        using var form = new MainForm { ShowInTaskbar = false };
+        var settingsField = RequireField(typeof(MainForm), "_applicationSettings");
+        var settings = (ApplicationSettings)settingsField.GetValue(form)!;
+        settingsField.SetValue(form, settings with { ToolbarPosition = ToolbarPosition.Left });
+        form.WindowState = FormWindowState.Normal;
+        form.ClientSize = new Size(1280, 1000);
+        form.Show();
+        Application.DoEvents();
+        var strip = (TimelineStrip)RequireField(typeof(MainForm), "_timeline").GetValue(form)!;
+        var tools = (FlowLayoutPanel)RequireField(typeof(MainForm), "_toolPalette").GetValue(form)!;
+        var layout = RequireMethod(typeof(MainForm), "LayoutToolPalette");
+        var group = RequireField(typeof(MainForm), "_selectionToolGroup").GetValue(form)!;
+        var flyout = (FlowLayoutPanel)group.GetType().GetProperty("Flyout")!.GetValue(group)!;
+        var showFlyout = RequireMethod(typeof(MainForm), "ShowToolPairFlyout");
+        var hideFlyouts = RequireMethod(typeof(MainForm), "HideToolFlyouts");
+        foreach (var timelineHeight in new[] { 192, 550, 650, 750, 800, 850, 192 })
+        {
+            strip.Height = timelineHeight;
+            layout.Invoke(form, null);
+            AssertToolPaletteButtonsVisible();
+            showFlyout.Invoke(form, [group]);
+            AssertToolFlyoutOutsidePalette();
+            layout.Invoke(form, null);
+            AssertToolPaletteButtonsVisible();
+            AssertToolFlyoutOutsidePalette();
+            if (timelineHeight >= 550)
+                AssertTimeline(tools.WrapContents, "The flyout regression did not exercise a wrapped tool palette.");
+            hideFlyouts.Invoke(form, null);
+        }
+        AssertVacatedToolPaletteRepaint();
+        showFlyout.Invoke(form, [group]);
+        var buttons = tools.Controls.OfType<SvgIconButton>().ToArray();
+        AssertTimeline(buttons.Length > 0, "Timeline resize tool-palette regression has no tool buttons.");
+        var invalidations = 0;
+        foreach (var button in buttons) button.Invalidated += (_, _) => invalidations++;
+        RequireMethod(typeof(TimelineStrip), "BeginHeightResize").Invoke(strip, null);
+        AssertTimeline(strip.HeightResizeActive, "Timeline resize did not expose its active layout gesture.");
+        layout.Invoke(form, null);
+        AssertTimeline(!flyout.Visible, "Timeline height dragging retained a stale tool flyout.");
+        AssertTimeline(invalidations == 0,
+            "A height-only timeline gesture restyled or invalidated unchanged tool buttons.");
+        RequireMethod(typeof(TimelineStrip), "EndMouseDrag").Invoke(strip, [false]);
+        AssertTimeline(!strip.HeightResizeActive, "Timeline resize retained its layout gesture after release.");
+        showFlyout.Invoke(form, [group]);
+        AssertToolFlyoutOutsidePalette();
+        hideFlyouts.Invoke(form, null);
+        settingsField.SetValue(form, settings with { ToolbarPosition = ToolbarPosition.Top });
+        layout.Invoke(form, null);
+        showFlyout.Invoke(form, [group]);
+        AssertToolFlyoutOutsidePalette();
+        Console.WriteLine("timeline_height_resize_tool_palette_redundant_invalidations=0");
+        Console.WriteLine("timeline_height_resize_tool_flyout_wrapping_and_stacking=true");
+        Console.WriteLine("timeline_height_resize_tool_palette_all_buttons_visible=true");
+        Console.WriteLine("timeline_height_resize_tool_palette_vacated_pixels_repainted=true");
+
+        void AssertVacatedToolPaletteRepaint()
+        {
+            var stage = (StageControl)RequireField(typeof(MainForm), "_stage").GetValue(form)!;
+            tools.AutoSize = false;
+            tools.WrapContents = true;
+            tools.Size = new Size(tools.Padding.Horizontal + 5 * Theme.IconButtonSize,
+                tools.Padding.Vertical + 3 * (Theme.IconButtonSize + 4));
+            tools.Refresh();
+            stage.Update();
+            var stagePaints = 0;
+            var palettePaints = 0;
+            EventHandler stagePaint = (_, _) => stagePaints++;
+            PaintEventHandler palettePaint = (_, _) => palettePaints++;
+            stage.FrameRendered += stagePaint;
+            tools.Paint += palettePaint;
+            try
+            {
+                var heightLayout = RequireMethod(typeof(MainForm), "LayoutToolPaletteHeight");
+                heightLayout.Invoke(form, [tools.Parent]);
+                AssertTimeline(stagePaints > 0 && palettePaints > 0,
+                    "Tool palette reflow left its vacated Stage pixels or relocated tool icons waiting for a later paint.");
+                AssertToolPaletteButtonsVisible();
+                var paintsAfterReflow = stagePaints + palettePaints;
+                heightLayout.Invoke(form, [tools.Parent]);
+                AssertTimeline(stagePaints + palettePaints == paintsAfterReflow,
+                    "An unchanged tool-palette height layout forced another synchronous repaint.");
+            }
+            finally
+            {
+                stage.FrameRendered -= stagePaint;
+                tools.Paint -= palettePaint;
+            }
+        }
+
+        void AssertToolPaletteButtonsVisible()
+        {
+            foreach (Control control in tools.Controls)
+            {
+                if (!control.Visible) continue;
+                AssertTimeline(tools.ClientRectangle.Contains(control.Bounds),
+                    $"Tool palette clipped {control.AccessibleName}: button={control.Bounds}, client={tools.ClientRectangle}.");
+            }
+            AssertTimeline(tools.Parent!.ClientRectangle.Contains(tools.Bounds),
+                "The wrapped tool palette extended outside its Stage host.");
+        }
+
+        void AssertToolFlyoutOutsidePalette()
+        {
+            AssertTimeline(flyout.Visible, "The tool flyout was not visible during layout verification.");
+            var paletteBounds = tools.RectangleToScreen(tools.ClientRectangle);
+            var flyoutBounds = flyout.RectangleToScreen(flyout.ClientRectangle);
+            AssertTimeline(!paletteBounds.IntersectsWith(flyoutBounds),
+                "A tool flyout overlapped the wrapped tool palette.");
+            var host = flyout.Parent!;
+            AssertTimeline(host.ClientRectangle.Contains(flyout.Bounds),
+                "A tool flyout extended outside its workspace host.");
+            var paletteLayer = (Control)tools;
+            while (paletteLayer.Parent is not null && !ReferenceEquals(paletteLayer.Parent, host))
+                paletteLayer = paletteLayer.Parent;
+            AssertTimeline(ReferenceEquals(paletteLayer.Parent, host)
+                ? host.Controls.GetChildIndex(flyout) < host.Controls.GetChildIndex(paletteLayer)
+                : host.Controls.GetChildIndex(flyout) == 0,
+                "A tool palette layout placed the visible flyout behind the workspace.");
+        }
     }
 
     private static void RunDenseTimelinePlaybackUiRegression()
@@ -1519,6 +1703,56 @@ internal static partial class Benchmark
             && cleared.EndFrame == 8,
             "Clearing a keyframe did not restore the preceding held exposure.");
         AssertTimeline(!timeline.ClearKeyframe(track.Id, 6), "Clearing a missing keyframe reported a change.");
+
+        var extendedScene = new VectorScene();
+        extendedScene.CreateEmpty(2, 8);
+        var extendedTracks = extendedScene.Timeline.Tracks;
+        extendedScene.Timeline.InsertKeyframe(extendedTracks[0].Id, 0);
+        using var extendedStrip = new TimelineStrip(extendedScene) { Size = new Size(760, 240), EndFrame = 3 };
+        extendedStrip.SelectSingleFrame(extendedTracks[0].Id, 40);
+        foreach (var extendedTrack in extendedTracks)
+        {
+            var keyframes = extendedTrack.Keyframes.ToArray();
+            var layer = Array.IndexOf(extendedScene.LayerIds, extendedTrack.TargetId);
+            AssertTimeline(extendedScene.InsertTimelineFrame(layer, 40)
+                && extendedTrack.Duration == 41
+                && extendedTrack.Keyframes.SequenceEqual(keyframes)
+                && extendedTrack.EvaluateExposure(40).SourceKeyframeFrame == 0,
+                "A distant ordinary-frame insertion did not extend the existing exposure without adding a keyframe.");
+        }
+        AssertTimeline(extendedStrip.EndFrame == 3
+            && extendedStrip.SelectedFrameCells.SequenceEqual([new TimelineFrameCell(extendedTracks[0].Id, 40)]),
+            "A distant ordinary-frame insertion changed the custom playback range or lost its target selection.");
+        var layout = RequireMethod(typeof(TimelineStrip), "CreateLayout").Invoke(extendedStrip, null)!;
+        var maximumFirstFrame = (int)RequireMethod(typeof(TimelineStrip), "MaximumFirstVisibleFrame")
+            .Invoke(extendedStrip, [layout])!;
+        AssertTimeline(maximumFirstFrame >= 40,
+            "The timeline could not scroll to an extended exposure beyond the playback end.");
+        var trackLeft = (int)layout.GetType().GetProperty("TrackLeft")!.GetValue(layout)!;
+        var rowTop = (int)layout.GetType().GetProperty("RowTop")!.GetValue(layout)!;
+        var cellWidth = (int)RequireField(typeof(TimelineStrip), "_frameCellWidth").GetValue(extendedStrip)!;
+        var rowHeight = (int)RequireField(typeof(TimelineStrip), "_rowHeight").GetValue(extendedStrip)!;
+        var sampleX = trackLeft + 10 * cellWidth + cellWidth / 2;
+        var bandTop = Math.Max((int)RequireMethod(typeof(TimelineStrip), "ScaleTimelineMetric")
+            .Invoke(extendedStrip, [3])!, rowHeight / 4);
+        using var shortenedPlayback = new Bitmap(extendedStrip.Width, extendedStrip.Height);
+        using (var graphics = Graphics.FromImage(shortenedPlayback))
+        using (var paint = new PaintEventArgs(graphics, extendedStrip.ClientRectangle))
+            RequireMethod(typeof(TimelineStrip), "OnPaint").Invoke(extendedStrip, [paint]);
+        extendedStrip.EndFrame = 40;
+        using var fullPlayback = new Bitmap(extendedStrip.Width, extendedStrip.Height);
+        using (var graphics = Graphics.FromImage(fullPlayback))
+        using (var paint = new PaintEventArgs(graphics, extendedStrip.ClientRectangle))
+            RequireMethod(typeof(TimelineStrip), "OnPaint").Invoke(extendedStrip, [paint]);
+        for (var row = 0; row < extendedTracks.Count; row++)
+        {
+            var sampleY = rowTop + row * rowHeight + bandTop;
+            AssertTimeline(shortenedPlayback.GetPixel(sampleX, sampleY).ToArgb()
+                == fullPlayback.GetPixel(sampleX, sampleY).ToArgb()
+                && shortenedPlayback.GetPixel(sampleX, sampleY).ToArgb()
+                    != shortenedPlayback.GetPixel(sampleX, sampleY - 2).ToArgb(),
+                "A custom playback end hid the populated or blank exposure extended by a distant ordinary-frame insertion.");
+        }
     }
 
     private static void RunTimelineShortcutAdvanceRegression()
@@ -2926,13 +3160,13 @@ internal static partial class Benchmark
         AssertTimeline(timelineStrip.FrameWidth == 32, "Timeline frame width did not clamp to its readable maximum.");
         timelineStrip.FrameWidth = 14;
         timelineStrip.FrameHeightPreset = TimelineFrameHeightPreset.Low;
-        AssertTimeline(timelineStrip.FrameHeight == 16, "Low timeline frame height did not use the compact Adobe-style row metric.");
+        AssertTimeline(timelineStrip.FrameHeight == 22, "Low timeline frame height did not use the compact row metric.");
         timelineStrip.FrameHeightPreset = TimelineFrameHeightPreset.High;
-        AssertTimeline(timelineStrip.FrameHeight == 28, "High timeline frame height did not use the expanded Adobe-style row metric.");
+        AssertTimeline(timelineStrip.FrameHeight == 34, "High timeline frame height did not use the expanded row metric.");
         timelineStrip.FrameHeightPreset = TimelineFrameHeightPreset.Medium;
         AssertTimeline(
-            timelineStrip.FrameHeight == 21
-            && TimelineStrip.RowHeightFor(TimelineFrameHeightPreset.Medium) == 21,
+            timelineStrip.FrameHeight == 28
+            && TimelineStrip.RowHeightFor(TimelineFrameHeightPreset.Medium) == 28,
             "Medium timeline frame height did not retain the default row metric.");
 
         var frameContextMenu = RequireField(typeof(TimelineStrip), "_frameContextMenu").GetValue(timelineStrip)
@@ -3084,6 +3318,9 @@ internal static partial class Benchmark
         using var resizeTimelineStrip = new TimelineStrip(resizeScene) { Size = new Size(760, 192) };
         resizeScene.Timeline.Clear();
         resizeTimelineStrip.RefreshTimelineForHeightResize();
+        AssertTimeline(resizeScene.Timeline.Tracks.Count == 0,
+            "A timeline height-only refresh unexpectedly synchronized model tracks.");
+        resizeTimelineStrip.RefreshTimeline();
         var latestResizeTrack = resizeScene.Timeline.FindTrackByTargetId(resizeScene.LayerIds[^1]);
         if (latestResizeTrack is not null) resizeTimelineStrip.SelectSingleFrame(latestResizeTrack.Id, 6);
         AssertTimeline(
@@ -3091,7 +3328,7 @@ internal static partial class Benchmark
             && latestResizeTrack is not null
             && resizeTimelineStrip.ActiveTrackId == latestResizeTrack.Id
             && resizeTimelineStrip.SelectedFrameCells.SequenceEqual([new TimelineFrameCell(latestResizeTrack.Id, 6)]),
-            "Refreshing during a timeline height resize did not restore the latest layer tracks and selection state.");
+            "Explicitly refreshing the timeline did not restore the latest layer tracks and selection state.");
     }
 
     private static void RunTimelineFrameTransformMappingRegression()
@@ -3312,6 +3549,55 @@ internal static partial class Benchmark
             && restoredDestination
             && timelineStrip.SelectedFrameCells.SequenceEqual([sourceCell]),
             "Undoing a timeline frame transform did not restore the source Cel, remove the destination, and recover selection.");
+
+        var heldSourceCells = Enumerable.Range(0, 4)
+            .Select(frame => new TimelineFrameCell(track.Id, frame))
+            .ToArray();
+        var heldDestinationCells = heldSourceCells
+            .Select(cell => new TimelineFrameCell(cell.TrackId, cell.Frame + 2))
+            .ToArray();
+        timelineStrip.SelectFrameCells(heldSourceCells, heldSourceCells[0]);
+        var heldExposureMoved = transform.Invoke(
+            form,
+            [new TimelineFrameTransformRequestedEventArgs(
+                TimelineFrameTransformMode.Move,
+                heldSourceCells.Select((cell, index) => new TimelineFrameTransformCell(cell, heldDestinationCells[index])).ToArray())]) is true;
+        var heldTrack = scene.Timeline.FindTrack(track.Id)!;
+        AssertTimeline(
+            heldExposureMoved
+            && heldTrack.Keyframes.Select(key => (key.Frame, key.Kind)).SequenceEqual(new[]
+            {
+                (0, TimelineKeyframeKind.Blank),
+                (2, TimelineKeyframeKind.Populated)
+            })
+            && Enumerable.Range(3, 4).All(frame =>
+                heldTrack.EvaluateExposure(frame) is { HasContent: true, IsKeyframe: false, SourceKeyframeFrame: 2 }
+                && Enumerable.Range(0, scene.ObjectCount).Count(index => scene.IsObjectActive(index, frame)) == 1)
+            && timelineStrip.SelectedFrameCells.ToHashSet().SetEquals(heldDestinationCells),
+            "Moving a selected held exposure converted every frame to a keyframe instead of preserving the Cel exposure.");
+
+        var scalePairs = TimelineStrip.ResolveFrameTransformCells(
+            heldSourceCells,
+            [track.Id],
+            new TimelineFrameSelectionBounds(0, 3, 0, 0),
+            new TimelineFrameSelectionBounds(0, 9, 0, 0),
+            TimelineFrameTransformMode.ScaleRight);
+        timelineStrip.SelectFrameCells(heldSourceCells, heldSourceCells[0]);
+        var heldExposureScaled = transform.Invoke(
+            form,
+            [new TimelineFrameTransformRequestedEventArgs(TimelineFrameTransformMode.ScaleRight, scalePairs)]) is true;
+        var scaledTrack = scene.Timeline.FindTrack(track.Id)!;
+        AssertTimeline(
+            heldExposureScaled
+            && scaledTrack.Duration == 10
+            && scaledTrack.Keyframes.Select(key => (key.Frame, key.Kind)).SequenceEqual(new[]
+            {
+                (0, TimelineKeyframeKind.Blank),
+                (5, TimelineKeyframeKind.Populated)
+            })
+            && scaledTrack.EvaluateExposure(9) is { HasContent: true, SourceKeyframeFrame: 5 }
+            && timelineStrip.SelectedFrameCells.ToHashSet().SetEquals(scalePairs.Select(pair => pair.Destination)),
+            "Scaling a selected exposure did not preserve its keyframe boundaries and extend the held tail to the destination.");
 
         foreach (var frameOffset in new[] { 5, 1 })
         {
@@ -6712,6 +6998,19 @@ internal static partial class Benchmark
         using var resized = Capture(settings);
         AssertTimeline(stage.ShotPreviewSourceBuildCount == builds + 2,
             "Resizing the Stage reused a shot preview source of the old size.");
+
+        var planar = settings with { Kind = SceneShotCameraKind.TwoD };
+        AssertTimeline(stage.UsesPlanarShotCapture(planar), "The preview fixture did not use planar shot capture.");
+        var planarSource = stage.CreateShotPreviewSourceState(usesPlanarCamera: true);
+        var spatialSource = stage.CreateShotPreviewSourceState();
+        stage.Pan(20, -10);
+        stage.ZoomAt(new Point(100, 80), 1.1f);
+        AssertTimeline(stage.CreateShotPreviewSourceState(usesPlanarCamera: true) == planarSource
+            && stage.CreateShotPreviewSourceState() != spatialSource,
+            "Editor navigation changed the planar shot preview key or reused the old spatial crop.");
+        stage.Invalidate();
+        AssertTimeline(stage.CreateShotPreviewSourceState(usesPlanarCamera: true) != planarSource,
+            "A content invalidation after navigation reused the old planar shot preview key.");
         Console.WriteLine("shot_preview_source_cache_regression=ok");
     }
 

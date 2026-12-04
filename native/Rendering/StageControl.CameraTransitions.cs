@@ -377,6 +377,7 @@ internal sealed partial class StageControl
 
     private ReferenceCameraTransitionSeed PrepareReferenceCameraTransition()
     {
+        CancelSmoothZoom();
         AdvanceReferenceCameraTransitionToNow(invalidate: false);
         var sourceRendersReference = RendersReferenceProjection;
         var presented = CapturePresentedReferenceCameraFrame(sourceRendersReference);

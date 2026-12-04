@@ -15,7 +15,7 @@ internal sealed class TweenCurveEditorPanel : Panel
     private readonly TweenCurveEditor _editor = new();
     private readonly SvgIconButton _addAnchor = new(SvgIconKind.Add);
     private readonly SvgIconButton _removeAnchor = new(SvgIconKind.Remove);
-    private readonly ToolTip _toolTip = new() { InitialDelay = 350, ReshowDelay = 80, AutoPopDelay = 5000 };
+    private readonly ToolTip _toolTip = new() { InitialDelay = Theme.ToolTipHoverDelay, ReshowDelay = Theme.ToolTipHoverDelay, AutoPopDelay = 5000 };
     private TimelineTweenSelection? _selection;
 
     public TweenCurveEditorPanel()

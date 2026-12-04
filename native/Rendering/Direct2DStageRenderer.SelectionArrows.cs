@@ -5,6 +5,16 @@ namespace VectorAnimationEngine;
 
 internal sealed partial class Direct2DStageRenderer
 {
+    private ID2D1PathGeometry? _objectArrowMaskGeometry;
+    private PointF[][]? _objectArrowMaskContours;
+
+    private void ClearObjectArrowMaskGeometry()
+    {
+        _objectArrowMaskGeometry?.Dispose();
+        _objectArrowMaskGeometry = null;
+        _objectArrowMaskContours = null;
+    }
+
     private void DrawObjectArrowSelection(StageControl stage)
     {
         if (stage.SelectionFeedbackSuppressed) return;
@@ -13,7 +23,7 @@ internal sealed partial class Direct2DStageRenderer
             if (stage.DrawingObjectSelectionVisible) DrawObjectArrowAdornments(stage);
             return;
         }
-        stage.Scene.PrepareSelectionOutlineBatch(stage.SelectedObjects, stage.Frame);
+        stage.PrepareSelectedOutlineOccluders();
         var outline = BrushFor(Theme.Accent.ToArgb());
         var width = stage.SelectionArrows.OutlineWidth * stage.DeviceDpi / 96f;
         using var stipple = _target!.CreateBitmapBrush(BitmapObjectBitmap(StageControl.ObjectSelectionPattern));
@@ -28,20 +38,34 @@ internal sealed partial class Direct2DStageRenderer
                 stage.WorldLengthToScreen(1) * offset.X, stage.WorldLengthToScreen(1) * offset.Y);
             var mask = stage.GetObjectArrowStippleMask();
             stipple.Transform = Matrix3x2.CreateTranslation(WorldToVector(stage, mask.PatternOrigin));
-            using var path = _factory!.CreatePathGeometry();
-            using (var sink = path.Open())
+            if (_objectArrowMaskGeometry is null || !ReferenceEquals(_objectArrowMaskContours, mask.Contours))
             {
-                sink.SetFillMode(FillMode.Alternate);
-                foreach (var contour in mask.Contours)
+                ClearObjectArrowMaskGeometry();
+                var path = _factory!.CreatePathGeometry();
+                try
                 {
-                    if (contour.Length < 3) continue;
-                    sink.BeginFigure(WorldToVector(stage, contour[0]), FigureBegin.Filled);
-                    foreach (var point in contour.Skip(1)) sink.AddLine(WorldToVector(stage, point));
-                    sink.EndFigure(FigureEnd.Closed);
+                    using var sink = path.Open();
+                    sink.SetFillMode(FillMode.Alternate);
+                    foreach (var contour in mask.Contours)
+                    {
+                        if (contour.Length < 3) continue;
+                        sink.BeginFigure(ToVector(contour[0]), FigureBegin.Filled);
+                        foreach (var point in contour.Skip(1)) sink.AddLine(ToVector(point));
+                        sink.EndFigure(FigureEnd.Closed);
+                    }
+                    sink.Close();
+                    _objectArrowMaskGeometry = path;
+                    _objectArrowMaskContours = mask.Contours;
                 }
-                sink.Close();
+                catch { path.Dispose(); throw; }
             }
-            _target.FillGeometry(path, stipple);
+            var worldTransform = WorldToScreenTransform(stage);
+            if (Matrix3x2.Invert(worldTransform, out var inverseWorldTransform))
+            {
+                stipple.Transform *= inverseWorldTransform;
+                _target.Transform = worldTransform * _target.Transform;
+                _target.FillGeometry(_objectArrowMaskGeometry, stipple);
+            }
         }
         finally { _target.Transform = transform; }
         foreach (var objectIndex in stage.SelectedObjects)
@@ -64,6 +88,8 @@ internal sealed partial class Direct2DStageRenderer
 
     private void DrawObjectArrowAdornments(StageControl stage)
     {
+        if (!stage.DrawingObjectSelectionVisible && !stage.SelectionArrows.ShowCornerMarks
+            && !stage.SelectionArrows.ShowSelectionLabel) return;
         if (!stage.TryGetObjectArrowSelectionBounds(out var bounds)) return;
         var topLeft = WorldToVector(stage, bounds.Location);
         var bottomRight = WorldToVector(stage, new PointF(bounds.Right, bounds.Bottom));
@@ -72,7 +98,12 @@ internal sealed partial class Direct2DStageRenderer
         var outline = BrushFor(Theme.Accent.ToArgb());
         var width = stage.SelectionArrows.OutlineWidth * stage.DeviceDpi / 96f;
         if (stage.DrawingObjectSelectionVisible)
-            _target!.DrawRectangle(Rect(screen.X, screen.Y, screen.Width, screen.Height), outline, width);
+        {
+            if (stage.DrawingObjectSelectionContours.Length > 0)
+                DrawComponentSelectionContours(stage, stage.DrawingObjectSelectionContours, outline, width);
+            else
+                _target!.DrawRectangle(Rect(screen.X, screen.Y, screen.Width, screen.Height), outline, width);
+        }
         if (stage.SelectionArrows.ShowCornerMarks)
         {
             foreach (var mark in StageControl.ObjectArrowCornerMarks(screen, stage.DeviceDpi / 96f))

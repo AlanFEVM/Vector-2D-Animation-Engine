@@ -1,4 +1,4 @@
-﻿namespace VectorAnimationEngine;
+﻿﻿﻿﻿﻿namespace VectorAnimationEngine;
 
 internal sealed partial class MainForm
 {
@@ -1137,7 +1137,7 @@ internal sealed partial class MainForm
     {
         ModernMessageDialog.Show(
             this,
-            $"{UiLocalization.T(message)}\r\n\r\n{detail}",
+            $"{UiLocalization.T(message)}\r\n\r\n{UiLocalization.TranslateKnownText(detail)}",
             UiLocalization.T("Images"),
             MessageBoxButtons.OK,
             MessageBoxIcon.Error);

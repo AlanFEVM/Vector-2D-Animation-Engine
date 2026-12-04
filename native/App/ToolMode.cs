@@ -28,7 +28,11 @@ internal enum ToolMode
     Gradient,
     SnapPoint,
     Eraser,
-    ObjectSelect
+    ObjectSelect,
+    // Minecraft scene block brush. Both tools write one grid cell per pointer step inside the
+    // chunk that is open for editing; they stay hidden unless that context is active.
+    BlockPaint,
+    BlockErase
 }
 
 internal enum GradientHandleKind

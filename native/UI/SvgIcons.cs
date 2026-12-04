@@ -107,11 +107,27 @@ internal enum SvgIconKind
     SceneSlate,
     InspectorSettings,
     InspectorObject,
-    InspectorTools
+    InspectorTools,
+    BlockPaint,
+    BlockErase,
+    Mcp,
+    Shortcuts,
+    TimelinePlay,
+    TimelinePause,
+    TimelineLoop
 }
 
 internal static partial class SvgIcons
 {
+    private static void DrawSettingsSvg(Graphics graphics, RectangleF bounds, Color color, string path)
+    {
+        var opacity = (color.A / 255f).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var xml = $"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1024 1024'><path fill='#{color.R:X2}{color.G:X2}{color.B:X2}' fill-opacity='{opacity}' d='{path}'/></svg>";
+        var document = Svg.SvgDocument.FromSvg<Svg.SvgDocument>(xml);
+        using var bitmap = document.Draw(Math.Max(1, (int)bounds.Width), Math.Max(1, (int)bounds.Height));
+        graphics.DrawImage(bitmap, bounds);
+    }
+
     public static Bitmap CreateBitmap(
         SvgIconKind kind,
         Size size,
@@ -175,6 +191,31 @@ internal static partial class SvgIcons
                 g.DrawLine(thinPen, P(referenceBounds, 13, 3.15f), P(referenceBounds, 16, 6.65f));
                 break;
             }
+            case SvgIconKind.BlockPaint:
+            {
+                // Two grid cells with the upper-right one filled, plus an add badge: paint one more
+                // block into the existing grid.
+                const float blockCell = 5.2f;
+                for (var row = 0; row < 2; row++)
+                    for (var column = 0; column < 2; column++)
+                        DrawRectangle(g, row == 0 && column == 1 ? pen : thinPen,
+                            Rect(referenceBounds, 3 + column * blockCell, 3 + row * blockCell, blockCell, blockCell));
+                g.FillRectangle(fill, Rect(referenceBounds, 3 + blockCell, 3, blockCell, blockCell));
+                g.DrawLine(pen, P(referenceBounds, 19, 14.5f), P(referenceBounds, 19, 22));
+                g.DrawLine(pen, P(referenceBounds, 15.25f, 18.25f), P(referenceBounds, 22.75f, 18.25f));
+                break;
+            }
+            case SvgIconKind.BlockErase:
+            {
+                // The same grid with a removal slash: erase the block under the pointer.
+                const float blockCell = 5.2f;
+                for (var row = 0; row < 2; row++)
+                    for (var column = 0; column < 2; column++)
+                        DrawRectangle(g, thinPen,
+                            Rect(referenceBounds, 3 + column * blockCell, 3 + row * blockCell, blockCell, blockCell));
+                g.DrawLine(pen, P(referenceBounds, 4.5f, 20), P(referenceBounds, 19.5f, 4.5f));
+                break;
+            }
             case SvgIconKind.Copy:
                 g.DrawRectangle(pen, r.X + r.Width * 0.26f, r.Y + r.Height * 0.26f,
                     r.Width * 0.64f, r.Height * 0.64f);
@@ -195,6 +236,26 @@ internal static partial class SvgIcons
             case SvgIconKind.InspectorColor:
                 DrawInspectorRailIcon(g, kind, r, color);
                 break;
+            case SvgIconKind.Shortcuts:
+            {
+                const string frame = "M794.978462 118.153846H233.629538C151.355077 118.153846 78.769231 192 78.769231 275.692308v467.692307C78.769231 832 151.355077 905.846154 233.629538 905.846154h556.504616c87.118769 0 154.860308-73.846154 154.860308-157.538462V275.692308c4.844308-83.692308-67.741538-157.538462-150.016-157.538462z"
+                    + "M866.461538 741.139692C866.461538 788.873846 828.888615 827.076923 781.942154 827.076923H242.057846C195.111385 827.076923 157.538462 788.873846 157.538462 741.139692V282.860308C157.538462 235.126154 195.111385 196.923077 242.057846 196.923077h539.884308C828.888615 196.923077 866.461538 235.126154 866.461538 282.860308v458.279384z";
+                const string keys = "M367.104 359.227077h-34.461538c-19.692308 0-39.384615 14.336-39.384616 38.203077s19.692308 33.398154 39.384616 33.398154h34.461538c19.692308 0 39.384615-14.296615 39.384615-38.203077 0-23.827692-19.692308-33.398154-39.384615-33.398154z"
+                    + "m0 233.944615h-34.461538c-19.692308 0-39.384615 14.296615-39.384616 38.203077 0 23.827692 14.769231 38.163692 39.384616 38.163693h34.461538c19.692308 0 39.384615-14.336 39.384615-38.203077s-19.692308-38.203077-39.384615-38.203077z"
+                    + "m196.923077-162.343384c19.692308 0 39.384615-14.296615 39.384615-38.203077 0-23.827692-14.769231-38.163692-39.384615-38.163693h-34.461539c-19.692308 0-39.384615 14.336-39.384615 38.203077s19.692308 38.203077 39.384615 38.203077h34.461539z"
+                    + "m162.461538-71.601231c-19.692308 0-39.384615 14.336-39.384615 38.203077v195.741538h-128c-19.692308 0-39.384615 14.296615-39.384615 38.203077 0 23.827692 14.769231 38.163692 39.384615 38.163693h167.384615c19.692308 0 39.384615-14.336 39.384616-38.203077v-233.944616c0-19.062154-19.692308-38.163692-39.384616-38.163692z";
+                DrawSettingsSvg(g, r, color, frame + keys);
+                break;
+            }
+            case SvgIconKind.Mcp:
+            {
+                const string path = "M576 85.333333c0 18.944-8.234667 35.968-21.333333 47.701334V213.333333h213.333333a128 128 0 0 1 128 128v426.666667a128 128 0 0 1-128 128H256a128 128 0 0 1-128-128V341.333333a128 128 0 0 1 128-128h213.333333V133.034667A64 64 0 1 1 576 85.333333z"
+                    + "M256 298.666667a42.666667 42.666667 0 0 0-42.666667 42.666666v426.666667a42.666667 42.666667 0 0 0 42.666667 42.666667h512a42.666667 42.666667 0 0 0 42.666667-42.666667V341.333333a42.666667 42.666667 0 0 0-42.666667-42.666666H256z"
+                    + " m-170.666667 128H0v256h85.333333v-256z m853.333334 0h85.333333v256h-85.333333v-256z"
+                    + "M384 618.666667a64 64 0 1 0 0-128 64 64 0 0 0 0 128z m256 0a64 64 0 1 0 0-128 64 64 0 0 0 0 128z";
+                DrawSettingsSvg(g, r, color, path);
+                break;
+            }
             case SvgIconKind.AutoKeyframe:
             {
                 using var autoPen = new Pen(color, referenceSize / 14f)
@@ -896,6 +957,38 @@ internal static partial class SvgIcons
                 DrawChevron(g, thinPen, P(r, 19, 7), 1);
                 DrawChevron(g, pen, P(r, 5, 18), 3);
                 break;
+            case SvgIconKind.TimelinePlay:
+            case SvgIconKind.TimelinePause:
+            case SvgIconKind.TimelineLoop:
+            {
+                using var outline = new Pen(color, referenceSize / 12f)
+                { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+                PointF V(float x, float y) => P(referenceBounds, x, y);
+                if (kind == SvgIconKind.TimelinePlay)
+                {
+                    g.DrawPolygon(outline, [V(4, 3), V(20, 12), V(4, 21)]);
+                    break;
+                }
+                if (kind == SvgIconKind.TimelinePause)
+                {
+                    g.DrawLine(outline, V(8, 3), V(8, 21));
+                    g.DrawLine(outline, V(16, 3), V(16, 21));
+                    break;
+                }
+
+                using var upper = new GraphicsPath();
+                upper.AddLine(V(6, 6), V(14, 6));
+                upper.AddBezier(V(14, 6), V(19, 6), V(22, 9), V(21, 14));
+                g.DrawPath(outline, upper);
+                g.FillPolygon(solidFill, [V(4, 6), V(9, 3), V(9, 9)]);
+
+                using var lower = new GraphicsPath();
+                lower.AddBezier(V(3, 10), V(2, 15), V(5, 18), V(10, 18));
+                lower.AddLine(V(10, 18), V(18, 18));
+                g.DrawPath(outline, lower);
+                g.FillPolygon(solidFill, [V(20, 18), V(15, 15), V(15, 21)]);
+                break;
+            }
             case SvgIconKind.TimelineFolder:
             {
                 var xml = $"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1024 1024' fill='#{color.R:X2}{color.G:X2}{color.B:X2}' fill-opacity='{(color.A / 255f).ToString(System.Globalization.CultureInfo.InvariantCulture)}'><path stroke='#{color.R:X2}{color.G:X2}{color.B:X2}' stroke-width='18' stroke-linejoin='round' d='M111.104 388.096h25.088V165.888c0-18.432 15.36-33.792 33.792-33.792h250.368c9.728 0 19.456 4.608 25.6 12.288l116.224 126.464h292.352c18.432 0 33.28 14.848 33.792 33.28v83.456h25.6c18.432 0 33.28 14.848 33.28 33.28 0 2.048 0 3.584-0.512 5.632l-53.248 431.616c-1.536 10.24-7.168 18.944-15.36 24.576a32.8704 32.8704 0 0 1-23.552 9.728H169.984c-8.704 0-16.896-3.072-23.04-9.216-8.704-6.144-14.336-15.36-15.872-26.112L77.824 425.472c-2.56-17.92 10.24-34.816 28.672-36.864h1.024l3.584-0.512z m92.16 0h617.984v-49.664h-273.92V337.92c-9.216 0-17.92-4.096-24.064-10.752L405.504 199.68H203.264v188.416zM875.52 455.168H148.992l45.056 365.568h635.904l45.568-365.568z'/></svg>";

@@ -154,7 +154,7 @@ internal sealed class CameraParallaxPanel : UserControl
             {
                 var layer = layers[index];
                 var row = _rows[index];
-                row.Name.Text = layer.Name;
+                UiLocalization.SetDataText(row.Name, layer.Name);
                 _help.SetToolTip(row.Name, layer.Name);
                 _help.SetToolTip(row.Toggle, layer.Name);
                 row.Toggle.AccessibleName = layer.Name;

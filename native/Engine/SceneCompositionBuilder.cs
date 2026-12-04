@@ -274,12 +274,15 @@ internal static partial class SceneCompositionBuilder
         foreach (var sceneLayer in sceneDefinition.Layers)
         {
             if (sceneLayerFilter is not null && !sceneLayerFilter.Contains(sceneLayer.Id)) continue;
-            if (!sceneLayer.Visible
+            if (sceneLayer.Kind == SceneLayerKind.Folder || !sceneDefinition.IsLayerVisible(sceneLayer)
                 || !timeline.EvaluateTargetExposure(sceneLayer.Id, localFrame).HasContent)
             {
                 continue;
             }
 
+            var hostLayer = Array.IndexOf(sceneDefinition.DrawingScene.LayerIds, sceneLayer.Id);
+            var outlined = sceneLayer.Outline || (sceneLayer.ParentLayerId.Length > 0
+                && sceneDefinition.DrawingScene.IsLayerEffectivelyOutlined(hostLayer));
             var firstLayer = layers.Count;
             foreach (var instance in sceneDefinition.InstancesInLayer(sceneLayer.Id))
             {
@@ -305,18 +308,17 @@ internal static partial class SceneCompositionBuilder
                     new HashSet<string>(StringComparer.Ordinal),
                     $"{instance.Name} / {sceneLayer.Name}",
                     instance.Id,
-                    inheritedOutline: sceneLayer.Outline,
+                    inheritedOutline: outlined,
                     inheritedOutlineColorArgb: sceneLayer.ColorArgb);
             }
 
-            var hostLayer = Array.IndexOf(sceneDefinition.DrawingScene.LayerIds, sceneLayer.Id);
             if (includeDirectDrawing && sceneLayer.Kind == SceneLayerKind.Content && directLayers.Contains(hostLayer))
             {
                 layers.Add(new CompositionLayer(
                     sceneDefinition.DrawingScene, hostLayer, localFrame, sceneLayer.Name,
                     Matrix3x2.Identity, Matrix4x4.Identity, true, Vector3.Zero,
                     1f, 1f, Color.White.ToArgb(), SpatialOpticalMaterial.Default,
-                    LayerBlendMode.Normal, sceneLayer.Outline, sceneLayer.ColorArgb,
+                    LayerBlendMode.Normal, outlined, sceneLayer.ColorArgb,
                     new SceneCompositionObjectOwner("", sceneDefinition.Id) { SceneLayerId = sceneLayer.Id }));
             }
             if (!compositeWithHostLayers && sceneLayer.BlendMode != LayerBlendMode.Normal && layers.Count > firstLayer)
@@ -326,7 +328,7 @@ internal static partial class SceneCompositionBuilder
                     firstLayer,
                     sceneLayer.Name,
                     sceneLayer.BlendMode,
-                    sceneLayer.Outline,
+                    outlined,
                     sceneLayer.ColorArgb);
             }
             if (hostLayer >= 0 && layers.Count > firstLayer)

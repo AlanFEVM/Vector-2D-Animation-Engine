@@ -551,7 +551,7 @@ internal sealed partial class VectorScene
                 {
                     DrawingLayerKind.Folder => $"Folder {previousCount:0000}",
                     DrawingLayerKind.Mask => $"Mask {previousCount:0000}",
-                    _ => $"Layer {previousCount:0000}"
+                    _ => DefaultLayerName(previousCount + 1)
                 }
                 : name.Trim());
         LayerKinds = InsertLayerValue(LayerKinds, index, kind);

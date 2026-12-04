@@ -264,7 +264,7 @@ internal sealed partial class MainForm : Form
             }
 
             var exposure = sceneDefinition.Timeline.EvaluateTargetExposure(maskLayer.Id, _frame);
-            var maskFrame = maskLayer.Visible && exposure.HasContent ? _frame : -1;
+            var maskFrame = sceneDefinition.IsLayerVisible(maskLayer) && exposure.HasContent ? _frame : -1;
 
             var instanceIds = sceneDefinition.InstancesInLayer(contentLayer.Id)
                 .Select(instance => instance.Id)
@@ -599,8 +599,7 @@ internal sealed partial class MainForm : Form
         }
         else if (!IsShiftPressed())
         {
-            ClearSelection();
-            ClearSceneOpticsLightSelection();
+            ClearStageAndTimelineSelectionFromEmptyClick();
         }
 
         if (hitInstance is not null

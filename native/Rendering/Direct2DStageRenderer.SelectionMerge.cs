@@ -79,6 +79,20 @@ internal sealed partial class Direct2DStageRenderer
     {
         if (!_mergedSelectionActive) return false;
         var scene = stage.Scene;
+        if (scene.GetImportedComponent(objectIndex) > 0)
+        {
+            // An imported component merges as one component box, matching its single-object
+            // selection presentation.
+            var componentBounds = scene.GetObjectWorldBounds(objectIndex);
+            foreach (var sibling in scene.GetImportedComponentObjects(objectIndex))
+                componentBounds = RectangleF.Union(componentBounds, scene.GetObjectWorldBounds(sibling));
+            if (componentBounds.Width > 0 && componentBounds.Height > 0)
+            {
+                AppendMergedRectangle(stage, componentBounds,
+                    stage.SelectionHighlightForObject(objectIndex, SelectionHighlightKind.Fill));
+            }
+            return true;
+        }
         if (stage.GetHighlightOcclusionContours(objectIndex).Length > 0)
         {
             foreach (var contour in stage.ClipHighlightPolylines(objectIndex,

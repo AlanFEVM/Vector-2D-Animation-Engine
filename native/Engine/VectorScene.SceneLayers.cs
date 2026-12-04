@@ -27,24 +27,22 @@ internal sealed partial class VectorScene
                 && previous < oldLocked.Length && oldLocked[previous]).ToArray();
             LayerOpacity = layers.Select(layer => oldIndexById.TryGetValue(layer.Id, out var previous)
                 && previous < oldOpacity.Length ? oldOpacity[previous] : 1f).ToArray();
-            LayerParentIds = new string[LayerCount];
-            Array.Fill(LayerParentIds, "");
             LayerStart = new int[LayerCount];
             LayerEnd = Enumerable.Repeat(-1, LayerCount).ToArray();
         }
-        var visibilityChanged = changed || !LayerVisible.SequenceEqual(layers.Select(layer => layer.Visible));
+        var visibilityChanged = changed || !LayerVisible.SequenceEqual(layers.Select(layer => layer.Visible))
+            || !LayerParentIds.SequenceEqual(layers.Select(layer => layer.ParentLayerId));
         var metadataChanged = visibilityChanged
             || !LayerNames.SequenceEqual(layers.Select(layer => layer.Name))
-            || !LayerKinds.SequenceEqual(layers.Select(layer => layer.Kind == SceneLayerKind.Mask
-                ? DrawingLayerKind.Mask : DrawingLayerKind.Drawing))
+            || !LayerKinds.SequenceEqual(layers.Select(layer => layer.Kind.ToDrawingLayerKind()))
             || !LayerBlendModes.SequenceEqual(layers.Select(layer => layer.BlendMode))
             || !LayerOutline.SequenceEqual(layers.Select(layer => layer.Outline))
             || !LayerColorArgb.SequenceEqual(layers.Select(layer => layer.ColorArgb));
         ActiveLayer = Math.Max(0, Array.IndexOf(LayerIds, activeLayerId));
         if (!metadataChanged) return;
         LayerNames = layers.Select(layer => layer.Name).ToArray();
-        LayerKinds = layers.Select(layer => layer.Kind == SceneLayerKind.Mask
-            ? DrawingLayerKind.Mask : DrawingLayerKind.Drawing).ToArray();
+        LayerKinds = layers.Select(layer => layer.Kind.ToDrawingLayerKind()).ToArray();
+        LayerParentIds = layers.Select(layer => layer.ParentLayerId).ToArray();
         LayerMaskIds = Enumerable.Repeat("", LayerCount).ToArray();
         LayerVisible = layers.Select(layer => layer.Visible).ToArray();
         if (visibilityChanged) InvalidateQueryActiveKeyframes();

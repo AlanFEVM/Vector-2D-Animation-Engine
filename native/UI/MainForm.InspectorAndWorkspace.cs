@@ -71,6 +71,7 @@ internal sealed partial class MainForm : Form
         UpdateObjectGeometryPanel(validSelection);
         UpdateImageInspector(validSelection);
         var bindObjectMaterial = !_inspectorToolContextActive && IsDrawingInspectorContext()
+            && !(_inspectorCategory == InspectorCategory.Tools && IsShapeTool(_tool))
             && _selectedSceneInstanceIds.Count == 0 && validSelection.Length > 0
             && validSelection.All(index => _scene.ShapeKind[index] is not
                 (ShapeKind.ImportedSvg or ShapeKind.Bitmap or ShapeKind.MixingStroke));
@@ -81,6 +82,7 @@ internal sealed partial class MainForm : Form
                 ? validSelection.All(index => _scene.ShapeKind[index] == ShapeKind.Text)
                 : _tool == ToolMode.Text)));
         UpdateObjectAppearancePanel(validSelection, bindObjectMaterial);
+        UpdateShapeToolPaintPreview();
         var selectedSceneInstances = SelectedSceneInstances();
         var sceneInstance = SelectedSceneInstance();
         RefreshSceneOpticsInspector();
@@ -979,8 +981,8 @@ internal sealed partial class MainForm : Form
         try
         {
             PlaceDrawingObjectInstancePanel();
-            _workspaceHeader.Height = ScaleResponsive(IsSymbolEditing ? 92 : 74, DeviceDpi / 96d);
             _drawingObjectRow.Visible = basicDrawing;
+            UpdateWorkspaceHeaderHeight();
             _sceneDimensionButton.Visible = sceneWorkspace && _applicationSettings.Experimental3DEnabled;
             _timeline.Visible = true;
             UpdateShotDirectorWorkspace(view);
@@ -1095,6 +1097,9 @@ internal sealed partial class MainForm : Form
     private bool IsToolVisibleForCurrentContext(ToolMode tool)
     {
         if (!_applicationSettings.Experimental3DEnabled && tool == ToolMode.Transform3D) return false;
+        // Extension-provided tools own their own availability: they only make sense while the
+        // extension reports an active editing context.
+        if (tool is ToolMode.BlockPaint or ToolMode.BlockErase) return IsNativeExtensionToolContext();
         var workspace = _workspaceTabs.SelectedView;
         if (IsSymbolEditing) return tool != ToolMode.Transform3D;
         if (IsShotDirectorContext()) return tool is ToolMode.ObjectSelect or ToolMode.Select or ToolMode.Transform or ToolMode.Hand;
@@ -1257,7 +1262,7 @@ internal sealed partial class MainForm : Form
             : kind == DrawingElementKind.Fill;
     }
 
-    private static bool IsShapeTool(ToolMode tool)
+    internal static bool IsShapeTool(ToolMode tool)
     {
         return tool is ToolMode.Rectangle or ToolMode.Ellipse or ToolMode.Triangle or ToolMode.Polygon or ToolMode.Star;
     }
@@ -1336,6 +1341,8 @@ internal sealed partial class MainForm : Form
         };
     }
 
+    internal static SvgIconKind ToolIconKindFor(ToolMode tool) => ToolIconKind(tool);
+
     private static SvgIconKind ToolIconKind(ToolMode tool)
     {
         return tool switch
@@ -1358,6 +1365,8 @@ internal sealed partial class MainForm : Form
             ToolMode.Gradient => SvgIconKind.Gradient,
             ToolMode.SnapPoint => SvgIconKind.Snap,
             ToolMode.Eraser => SvgIconKind.Eraser,
+            ToolMode.BlockPaint => SvgIconKind.BlockPaint,
+            ToolMode.BlockErase => SvgIconKind.BlockErase,
             ToolMode.Transform3D => SvgIconKind.Transform3D,
             ToolMode.Transform => SvgIconKind.Transform,
             ToolMode.Distort => SvgIconKind.Distort,
@@ -1471,6 +1480,7 @@ internal sealed partial class MainForm : Form
         RefreshToolPairGroup(_transformToolGroup, workspace, drawingToolsBlocked);
         RefreshToolPairGroup(_paintToolGroup, workspace, drawingToolsBlocked);
         RefreshObjectDrawingToggle();
+        RefreshNativeExtensionToolbarOptions();
 
         if (_shapeToolButton is not null)
         {
@@ -1604,6 +1614,12 @@ internal sealed partial class MainForm : Form
         if (tools.Parent is null || _stageMetrics.Parent is not Control stagePanel) return;
 
         var top = _applicationSettings.ToolbarPosition == ToolbarPosition.Top;
+        if (_timeline.HeightResizeActive)
+        {
+            HideToolFlyouts();
+            if (!top) LayoutToolPaletteHeight(stagePanel);
+            return;
+        }
         if (top)
         {
             LayoutHeaderToolPalette(stagePanel);
@@ -1639,6 +1655,13 @@ internal sealed partial class MainForm : Form
         tools.Visible = true;
         tools.BringToFront();
 
+        LayoutToolPaletteHeight(stagePanel);
+    }
+
+    private void LayoutToolPaletteHeight(Control stagePanel)
+    {
+        var tools = _toolPalette;
+        var previousBounds = tools.Bounds;
         var visibleStageHeight = stagePanel.ClientSize.Height;
         if (_timeline.Visible && ReferenceEquals(_timeline.Parent, this))
         {
@@ -1655,20 +1678,51 @@ internal sealed partial class MainForm : Form
         {
             tools.AutoSize = true;
             tools.WrapContents = false;
+            RepaintToolPaletteLayout(previousBounds);
+            LayoutVisibleToolFlyouts();
             return;
         }
 
-        var columns = Math.Clamp((int)Math.Ceiling(oneColumnHeight / (double)availableHeight), 2, 3);
-        var rows = (int)Math.Ceiling(paletteControls.Length / (double)columns);
         var rowHeight = paletteControls.Length == 0
             ? Theme.IconButtonSize
             : paletteControls.Max(control => control.Height + control.Margin.Vertical);
-        tools.AutoSize = false;
-        tools.WrapContents = true;
-        tools.Height = Math.Min(availableHeight, tools.Padding.Vertical + rows * rowHeight);
-        tools.Width = tools.Padding.Horizontal
-            + columns * Theme.IconButtonSize
-            + (columns - 1) * Theme.GapXs;
+        var rowCapacity = Math.Max(1, (availableHeight - tools.Padding.Vertical) / rowHeight);
+        var columns = (int)Math.Ceiling(paletteControls.Length / (double)rowCapacity);
+        var rows = (int)Math.Ceiling(paletteControls.Length / (double)columns);
+        var columnWidth = paletteControls.Max(control => control.Width + control.Margin.Horizontal);
+        tools.SuspendLayout();
+        try
+        {
+            tools.AutoSize = false;
+            tools.WrapContents = true;
+            tools.Size = new Size(
+                tools.Padding.Horizontal + columns * columnWidth,
+                tools.Padding.Vertical + rows * rowHeight);
+        }
+        finally
+        {
+            tools.ResumeLayout(true);
+        }
+        RepaintToolPaletteLayout(previousBounds);
+        LayoutVisibleToolFlyouts();
+    }
+
+    private void RepaintToolPaletteLayout(Rectangle previousBounds)
+    {
+        var tools = _toolPalette;
+        if (tools.Bounds == previousBounds || !tools.IsHandleCreated || !tools.Visible) return;
+        if (_stage.IsHandleCreated && _stage.Visible && ReferenceEquals(_stage.Parent, tools.Parent))
+        {
+            var repaintBounds = Rectangle.Union(previousBounds, tools.Bounds);
+            repaintBounds.Offset(-_stage.Left, -_stage.Top);
+            repaintBounds.Intersect(_stage.ClientRectangle);
+            if (!repaintBounds.IsEmpty)
+            {
+                _stage.Invalidate(repaintBounds);
+                _stage.Update();
+            }
+        }
+        tools.Refresh();
     }
 
     private sealed class DrawingObjectNameDialog : ModernDialogForm

@@ -6,7 +6,8 @@ internal enum WindowChromeButtonKind
     Minimize,
     Maximize,
     Restore,
-    Close
+    Close,
+    Settings
 }
 
 internal sealed class WindowChromeButton : Control
@@ -26,7 +27,33 @@ internal sealed class WindowChromeButton : Control
         ForeColor = Theme.Text;
         DoubleBuffered = true;
         Cursor = Cursors.Default;
+        TabStop = kind == WindowChromeButtonKind.Settings;
+        AccessibleRole = AccessibleRole.PushButton;
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        SetStyle(ControlStyles.Selectable, kind == WindowChromeButtonKind.Settings);
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        if (Kind == WindowChromeButtonKind.Settings && e.KeyCode is Keys.Enter or Keys.Space)
+        {
+            e.Handled = true;
+            e.SuppressKeyPress = true;
+            OnClick(EventArgs.Empty);
+        }
+        base.OnKeyDown(e);
+    }
+
+    protected override void OnGotFocus(EventArgs e)
+    {
+        base.OnGotFocus(e);
+        Invalidate();
+    }
+
+    protected override void OnLostFocus(EventArgs e)
+    {
+        base.OnLostFocus(e);
+        Invalidate();
     }
 
     protected override void OnMouseEnter(EventArgs e)
@@ -83,6 +110,11 @@ internal sealed class WindowChromeButton : Control
         var cy = Height / 2f;
         switch (Kind)
         {
+            case WindowChromeButtonKind.Settings:
+                var size = Math.Max(24, (int)Math.Round(28f * DeviceDpi / 96f));
+                SvgIcons.Draw(g, SvgIconKind.Settings,
+                    new Rectangle((Width - size) / 2, (Height - size) / 2, size, size), iconColor);
+                break;
             case WindowChromeButtonKind.Restart:
                 DrawRestartIcon(g, pen, cx, cy);
                 break;
@@ -101,6 +133,8 @@ internal sealed class WindowChromeButton : Control
                 g.DrawLine(pen, cx + 5, cy - 5, cx - 5, cy + 5);
                 break;
         }
+        if (Focused && ShowFocusCues)
+            Theme.DrawKeyboardFocus(g, Rectangle.Inflate(ClientRectangle, -3, -3));
     }
 
     // Circular arrow with the gap at the top right. The chevron tip sits exactly
@@ -137,7 +171,7 @@ internal sealed class WindowChromeButton : Control
             return _pressed ? Color.FromArgb(132, 36, 36) : Color.FromArgb(184, 56, 56);
         }
 
-        if (_pressed) return Theme.Accent;
+        if (_pressed) return Kind == WindowChromeButtonKind.Settings ? Theme.AccentPressedSurface : Theme.Accent;
         return _hovered ? Theme.PanelStrong : Theme.Top;
     }
 }

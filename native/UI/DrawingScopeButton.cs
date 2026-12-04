@@ -1,12 +1,10 @@
-using System.Drawing.Drawing2D;
-
 namespace VectorAnimationEngine;
 
 internal sealed class DrawingScopeButton : Button
 {
-    private readonly Icon _applicationIcon = new(typeof(MainForm), "Application.ico");
     private bool _current = true;
     private bool _hover;
+    private bool _pressed;
 
     public DrawingScopeButton()
     {
@@ -15,8 +13,12 @@ internal sealed class DrawingScopeButton : Button
         FlatStyle = FlatStyle.Flat;
         FlatAppearance.BorderSize = 0;
         Font = Theme.UiFont(8.5f, FontStyle.Bold);
+        AccessibleRole = AccessibleRole.ButtonDropDown;
         MouseEnter += (_, _) => { _hover = true; Invalidate(); };
         MouseLeave += (_, _) => { _hover = false; Invalidate(); };
+        MouseDown += (_, eventArgs) => { _pressed = eventArgs.Button == MouseButtons.Left; Invalidate(); };
+        MouseUp += (_, _) => { _pressed = false; Invalidate(); };
+        MouseCaptureChanged += (_, _) => { _pressed = false; Invalidate(); };
     }
 
     public int PreferredScopeWidth
@@ -24,9 +26,9 @@ internal sealed class DrawingScopeButton : Button
         get
         {
             var flags = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
-            var textWidth = new[] { UiLocalization.T("Current scope"), UiLocalization.T("Open scope") }
+            var textWidth = new[] { UiLocalization.T("Symbol Canvas"), UiLocalization.T("Free Canvas") }
                 .Max(label => TextRenderer.MeasureText(label, Font, Size.Empty, flags).Width);
-            return textWidth + (int)Math.Ceiling(36 * DeviceDpi / 96f);
+            return textWidth + (int)Math.Ceiling(54 * DeviceDpi / 96f);
         }
     }
 
@@ -35,77 +37,54 @@ internal sealed class DrawingScopeButton : Button
         get => _current;
         set
         {
-            if (_current == value) return;
-            SetScope(value);
+            _current = value;
+            AccessibleName = UiLocalization.T(_current ? "Symbol Canvas" : "Free Canvas");
+            Invalidate();
         }
     }
 
-    // The scope label stays fixed ("当前"/"打开") and the thumb jumps without
-    // animation; the object name is only exposed through the hover tooltip.
-    private void SetScope(bool current)
+    protected override void OnKeyDown(KeyEventArgs e)
     {
-        _current = current;
-        AccessibleDescription = _current ? UiLocalization.T("Current scope") : UiLocalization.T("Open scope");
-        Invalidate();
-    }
-
-    protected override void OnClick(EventArgs e)
-    {
-        CurrentScope = !CurrentScope;
-        base.OnClick(e);
+        if (e.KeyCode == Keys.Down)
+        {
+            PerformClick();
+            e.Handled = true;
+            e.SuppressKeyPress = true;
+            return;
+        }
+        base.OnKeyDown(e);
     }
 
     protected override void OnPaint(PaintEventArgs e)
     {
         var scale = DeviceDpi / 96f;
-        var background = Parent?.BackColor ?? Theme.Top;
-        e.Graphics.Clear(background);
-        var surface = SystemInformation.HighContrast ? SystemColors.Control
-            : Theme.Mix(Theme.PanelStrong, _current ? Theme.Accent : Theme.Text, _current ? 0.12f : _hover ? 0.07f : 0.025f);
-        using var fill = new SolidBrush(surface);
-        using var border = new Pen(Theme.ControlOutline, Math.Max(1, scale));
+        e.Graphics.Clear(Parent?.BackColor ?? Theme.Top);
         var bounds = Rectangle.Inflate(ClientRectangle, -1, -1);
-        void PaintRounded(Rectangle box, Brush brush, Pen? edge, float radius)
-        {
-            using var path = new GraphicsPath();
-            var diameter = Math.Min(Math.Min(box.Width, box.Height), radius * 2);
-            path.AddArc(box.Left, box.Top, diameter, diameter, 180, 90);
-            path.AddArc(box.Right - diameter, box.Top, diameter, diameter, 270, 90);
-            path.AddArc(box.Right - diameter, box.Bottom - diameter, diameter, diameter, 0, 90);
-            path.AddArc(box.Left, box.Bottom - diameter, diameter, diameter, 90, 90);
-            path.CloseFigure();
-            var state = e.Graphics.Save();
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            e.Graphics.FillPath(brush, path);
-            if (edge is not null) e.Graphics.DrawPath(edge, path);
-            e.Graphics.Restore(state);
-        }
-        PaintRounded(bounds, fill, border, 6 * scale);
-        var side = Math.Min(Height - 8 * scale, 24 * scale);
-        var left = 4 * scale + (Width - side - 8 * scale) * (_current ? 1 : 0);
-        var thumb = new Rectangle((int)left, (int)((Height - side) / 2), (int)side, (int)side);
-        using var thumbFill = new SolidBrush(SystemInformation.HighContrast ? SystemColors.Highlight
-            : Theme.Text);
-        PaintRounded(thumb, thumbFill, null, 4 * scale);
-        var iconInset = Math.Max(1, (int)Math.Round(2 * scale));
-        var iconBounds = Rectangle.Inflate(thumb, -iconInset, -iconInset);
-        e.Graphics.DrawIcon(_applicationIcon, iconBounds);
-        var leftText = Rectangle.FromLTRB((int)(side + 10 * scale), 0, Width - (int)(6 * scale), Height);
-        var rightText = Rectangle.FromLTRB((int)(6 * scale), 0, Width - (int)(side + 10 * scale), Height);
-        var labelBounds = _current ? rightText : leftText;
-        var textColor = SystemInformation.HighContrast ? SystemColors.ControlText
-            : _current ? Theme.AccentLabel : Theme.SecondaryText;
-        var label = _current ? UiLocalization.T("Current scope") : UiLocalization.T("Open scope");
-        TextRenderer.DrawText(e.Graphics, label, Font, labelBounds,
-            textColor, TextFormatFlags.HorizontalCenter
-            | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix
+        if (bounds.Width <= 0 || bounds.Height <= 0) return;
+        var surface = SystemInformation.HighContrast ? SystemColors.Control
+            : Theme.Mix(Theme.PanelStrong, Theme.Accent, _pressed ? 0.18f : _hover ? 0.12f : 0.04f);
+        var foreground = !Enabled ? Theme.DisabledText
+            : SystemInformation.HighContrast ? SystemColors.ControlText : Theme.Text;
+        using var fill = new SolidBrush(surface);
+        using var border = new Pen(SystemInformation.HighContrast ? SystemColors.ControlText
+            : _hover && Enabled ? Theme.Accent : Theme.ControlOutline, Math.Max(1, scale));
+        Theme.FillUiRectangle(e.Graphics, fill, bounds);
+        Theme.DrawUiRectangle(e.Graphics, border, bounds);
+        var iconSize = (int)Math.Round(16 * scale);
+        SvgIcons.Draw(e.Graphics, _current ? SvgIconKind.Objects : SvgIconKind.Pencil,
+            new Rectangle((int)(8 * scale), (Height - iconSize) / 2, iconSize, iconSize), foreground);
+        var labelBounds = Rectangle.FromLTRB((int)(30 * scale), 0, Width - (int)(22 * scale), Height);
+        TextRenderer.DrawText(e.Graphics, UiLocalization.T(_current ? "Symbol Canvas" : "Free Canvas"),
+            Font, labelBounds, foreground, TextFormatFlags.Left | TextFormatFlags.VerticalCenter
+            | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix
             | TextFormatFlags.NoPadding);
+        using var arrow = new Pen(foreground, Math.Max(1, scale));
+        var centerX = Width - 12 * scale;
+        var centerY = Height / 2f;
+        e.Graphics.DrawLines(arrow, new[] {
+            new PointF(centerX - 3 * scale, centerY - scale),
+            new PointF(centerX, centerY + 2 * scale),
+            new PointF(centerX + 3 * scale, centerY - scale) });
         if (Focused && ShowFocusCues) Theme.DrawKeyboardFocus(e.Graphics, Rectangle.Inflate(bounds, -3, -3));
-    }
-
-    protected override void Dispose(bool disposing)
-    {
-        if (disposing) _applicationIcon.Dispose();
-        base.Dispose(disposing);
     }
 }

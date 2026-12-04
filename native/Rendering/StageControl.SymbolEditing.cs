@@ -9,6 +9,26 @@ internal sealed partial class StageControl
     // Owned by the editor session. The reference is frozen at entry, never project geometry.
     internal Bitmap? SymbolEditingReference { get; private set; }
     private Matrix3x2 _symbolReferencePixelsToWorld;
+    private int _symbolEditingVeilOpacityPercent = ApplicationSettings.DefaultSymbolEditingVeilOpacityPercent;
+
+    internal int SymbolEditingVeilOpacityPercent
+    {
+        get => _symbolEditingVeilOpacityPercent;
+        set
+        {
+            value = Math.Clamp(value, 0, 100);
+            if (_symbolEditingVeilOpacityPercent == value) return;
+            _symbolEditingVeilOpacityPercent = value;
+            if (SymbolEditingReference is not null)
+            {
+                _direct2DRenderer.ClearSymbolEditingReference();
+                ClearGdiBaseFrameCache();
+            }
+            Invalidate();
+        }
+    }
+
+    internal int SymbolEditingVeilAlpha => (SymbolEditingVeilOpacityPercent * 255 + 50) / 100;
 
     internal void SetSymbolEditingReference(Bitmap? image, Matrix3x2 pixelsToWorld = default)
     {
@@ -40,7 +60,7 @@ internal sealed partial class StageControl
             graphics.DrawImage(image, new Rectangle(0, 0, image.Width, image.Height));
         }
         finally { graphics.Restore(state); }
-        using var veil = new SolidBrush(Color.FromArgb(180, Color.White));
+        using var veil = new SolidBrush(Color.FromArgb(SymbolEditingVeilAlpha, Color.White));
         graphics.FillRectangle(veil, ClientRectangle);
     }
 

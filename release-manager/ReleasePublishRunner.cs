@@ -26,7 +26,8 @@ internal sealed class ReleasePublishRunner
         string outputDirectory,
         ReleaseSourceFingerprints sourceFingerprints,
         Action<string> log,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool extensionPackage = false)
     {
         ArgumentNullException.ThrowIfNull(version);
         ArgumentException.ThrowIfNullOrWhiteSpace(outputDirectory);
@@ -67,6 +68,8 @@ internal sealed class ReleasePublishRunner
         startInfo.ArgumentList.Add(sourceFingerprints.ManifestSha256);
         startInfo.ArgumentList.Add("-ExpectedPropsSha256");
         startInfo.ArgumentList.Add(sourceFingerprints.PropsSha256);
+        startInfo.ArgumentList.Add("-Package");
+        startInfo.ArgumentList.Add(extensionPackage ? "MinecraftScene" : "Engine");
 
         using var process = new Process { StartInfo = startInfo, EnableRaisingEvents = true };
         var cancellationAcknowledged = false;
@@ -135,7 +138,7 @@ internal sealed class ReleasePublishRunner
                 await File.ReadAllTextAsync(resultPath, CancellationToken.None).ConfigureAwait(false),
                 new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
                 ?? throw new InvalidDataException("The publish result contract is empty.");
-            await VerifyResultAsync(result, version, outputDirectory, CancellationToken.None).ConfigureAwait(false);
+            await VerifyResultAsync(result, version, outputDirectory, extensionPackage, CancellationToken.None).ConfigureAwait(false);
             return result;
         }
         finally
@@ -149,6 +152,7 @@ internal sealed class ReleasePublishRunner
         ReleasePublishResult result,
         Version requestedVersion,
         string outputDirectory,
+        bool extensionPackage,
         CancellationToken cancellationToken)
     {
         if (result.SchemaVersion != 1) throw new InvalidDataException("Unsupported publish result schema.");
@@ -164,7 +168,9 @@ internal sealed class ReleasePublishRunner
             throw new InvalidDataException("The publish result points outside the selected output directory.");
         }
         if (!File.Exists(artifactPath)) throw new FileNotFoundException("The published artifact is missing.", artifactPath);
-        var expectedName = $"VectorAnimationEngine-{requestedVersion.ToString(3)}-win-x64.exe";
+        var expectedName = extensionPackage
+            ? $"MinecraftScene-{requestedVersion.ToString(3)}.zip"
+            : $"VectorAnimationEngine-{requestedVersion.ToString(3)}-win-x64.exe";
         if (!string.Equals(Path.GetFileName(artifactPath), expectedName, StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidDataException("The publish result artifact name does not match the formal package contract.");

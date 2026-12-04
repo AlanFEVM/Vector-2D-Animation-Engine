@@ -197,6 +197,18 @@ internal static partial class Benchmark
             if (ShortcutProfiles.ResolveWorkbenchKey(profile, Keys.Control | Keys.D) != (Keys.Control | Keys.D)
                 || !ShortcutProfiles.IsReservedGesture(Keys.Control | Keys.D2))
                 throw new InvalidOperationException("Stage shortcuts broke the default profile or workspace reservations.");
+            var custom = ShortcutProfiles.CreateCustomProfile("Contextual shortcut regression", profile);
+            foreach (var contextualKey in new[] { Keys.F, Keys.NumPad1, Keys.Shift | Keys.Down })
+            {
+                if (!ShortcutProfiles.TryCreateGesture(contextualKey, out var gesture)
+                    || !ShortcutProfiles.TrySetBinding(custom, ShortcutCommandIds.InsertFrame, [gesture], false,
+                        out var remapped, out _, out _))
+                    throw new InvalidOperationException($"{contextualKey} was rejected as a global reservation.");
+                var normalized = ShortcutProfiles.Normalize(remapped.Id, [remapped]);
+                var restored = ShortcutProfiles.ResolveProfile(normalized.ActiveProfileId, normalized.CustomProfiles);
+                if (ShortcutProfiles.ResolveWorkbenchKey(restored, contextualKey) != Keys.F5)
+                    throw new InvalidOperationException($"{contextualKey} did not retain its assigned command.");
+            }
             var lower = scene.AddObject(0, new PointF(3000, 3000), new SizeF(800, 800), 0, 0,
                 Color.Coral, Color.Transparent, 4, ShapeKind.Rectangle);
             var upper = scene.AddObject(0, new PointF(3000, 3000), new SizeF(800, 800), 0, 0,

@@ -300,13 +300,14 @@ internal sealed partial class Direct2DStageRenderer
         }
     }
 
-    private RenderStats DrawReference3DCurrentScene(StageControl stage)
+    private RenderStats DrawReference3DCurrentScene(StageControl stage, IReadOnlyList<int>? layers = null)
     {
         var scene = stage.Scene;
         var visible = 0;
         long atoms = 0;
         for (var layer = scene.LayerCount - 1; layer >= 0; layer--)
         {
+            if (layers is not null && !layers.Contains(layer)) continue;
             if (!scene.ShouldRenderLayerContent(layer)) continue;
             var objects = stage.GetReference3DLayerObjects(layer);
             if (objects.Length == 0) continue;
@@ -320,7 +321,8 @@ internal sealed partial class Direct2DStageRenderer
             this, stage, scene, compositionPlan, referenceProjection: true);
         var drawnObjects = new HashSet<int>();
         var planStarted = Stopwatch.GetTimestamp();
-        var renderItems = stage.GetReference3DSceneRenderItems();
+        var renderItems = layers is null ? stage.GetReference3DSceneRenderItems()
+            : stage.GetReference3DCompositeLayerRenderItems(layers);
         LastReference3DPlanLookupMilliseconds +=
             Stopwatch.GetElapsedTime(planStarted).TotalMilliseconds;
         var previousDenseRenderMode = _reference3DDenseRenderMode;

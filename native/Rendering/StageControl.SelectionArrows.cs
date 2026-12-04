@@ -15,6 +15,24 @@ internal sealed partial class StageControl
     private (VectorScene Scene, long Geometry, long Summary, long Content, long Selection, int Frame, ulong Layers, long Occlusion) _objectArrowFillKey;
     private ObjectArrowStippleMask? _objectArrowStippleMask;
     private float _objectArrowStippleMaskZoom;
+    private bool _objectArrowStippleMaskHasStrokes;
+    private readonly Dictionary<int, RectangleF> _importedSelectionMemberBounds = new();
+    private (VectorScene Scene, long Geometry, long Summary, long Content, long Selection, int Frame) _importedSelectionBoundsKey;
+
+    private RectangleF GetImportedSelectionMemberBounds(int objectIndex)
+    {
+        // 缩放和平移只改变屏幕投影，组件成员的精确曲线包围盒仍可复用。
+        var key = (Scene, Scene.GeometryRevision, Scene.SummaryRevision, Scene.ActiveContentRevision,
+            SelectionRenderRevision, Frame);
+        if (_importedSelectionBoundsKey != key)
+        {
+            _importedSelectionBoundsKey = key;
+            _importedSelectionMemberBounds.Clear();
+        }
+        if (!_importedSelectionMemberBounds.TryGetValue(objectIndex, out var bounds))
+            _importedSelectionMemberBounds[objectIndex] = bounds = Scene.GetObjectWorldBounds(objectIndex);
+        return bounds;
+    }
 
     internal readonly record struct ObjectArrowSelectionRegion(int ObjectIndex, PointF[][] Contours, PointF PatternOrigin);
     internal readonly record struct ObjectArrowStippleMask(PointF[][] Contours, PointF PatternOrigin);
@@ -54,7 +72,80 @@ internal sealed partial class StageControl
         is ShapeKind.ImportedSvg or ShapeKind.Text
         || Scene.ShapeKind[objectIndex] == ShapeKind.Bitmap
             && (!Scene.TryGetBitmapObjectData(objectIndex, out var bitmap) || !bitmap.IsBrokenApart)
-        || Scene.ShapeKind[objectIndex] == ShapeKind.MixingStroke && !Scene.TryGetMixingBrushLocalRegion(objectIndex, out _);
+        || Scene.ShapeKind[objectIndex] == ShapeKind.MixingStroke && !Scene.TryGetMixingBrushLocalRegion(objectIndex, out _)
+        || Scene.GetImportedComponent(objectIndex) > 0;
+
+    private static PointF[][] BoundsSelectionContour(RectangleF bounds) =>
+        bounds.Width > 0.001f && bounds.Height > 0.001f
+            ? [[new PointF(bounds.Left, bounds.Top), new PointF(bounds.Right, bounds.Top),
+                new PointF(bounds.Right, bounds.Bottom), new PointF(bounds.Left, bounds.Bottom),
+                new PointF(bounds.Left, bounds.Top)]]
+            : [];
+
+    /// <summary>
+    /// One selection box per imported component touched by the current selection. Converted
+    /// import artwork is presented like a placed component, so every selected part of the
+    /// same component shares a single rectangular box instead of one contour per part.
+    /// </summary>
+    internal IReadOnlyList<ImportedComponentSelectionBox> ImportedComponentSelectionBoxes()
+    {
+        if (SelectedObjects.Count == 0) return [];
+        List<ImportedComponentSelectionBox>? boxes = null;
+        foreach (var index in SelectedObjects)
+        {
+            if ((uint)index >= Scene.ObjectCount) continue;
+            var component = Scene.GetImportedComponent(index);
+            if (component == 0 || !Scene.IsObjectActive(index, Frame)) continue;
+            var bounds = GetImportedSelectionMemberBounds(index);
+            if (bounds.Width <= 0.001f && bounds.Height <= 0.001f) continue;
+            boxes ??= [];
+            var slot = boxes.FindIndex(box => box.Component == component);
+            if (slot < 0)
+            {
+                boxes.Add(new ImportedComponentSelectionBox(component, index, bounds));
+                continue;
+            }
+
+            var existing = boxes[slot];
+            boxes[slot] = existing with { Bounds = RectangleF.Union(existing.Bounds, bounds) };
+        }
+
+        return boxes ?? [];
+    }
+
+    /// <summary>True when the object is the first selected object of its imported component.</summary>
+    internal bool IsImportedComponentSelectionRepresentative(int objectIndex)
+    {
+        var component = Scene.GetImportedComponent(objectIndex);
+        if (component == 0) return false;
+        foreach (var index in SelectedObjects)
+        {
+            if ((uint)index >= Scene.ObjectCount) continue;
+            if (Scene.GetImportedComponent(index) != component) continue;
+            return index == objectIndex;
+        }
+
+        return false;
+    }
+
+    internal readonly record struct ImportedComponentSelectionBox(int Component, int Representative, RectangleF Bounds);
+
+    internal bool UsesOnlyImportedComponentBoxes => !SelectionArrows.SymbolSelectionUsesPaths
+        && _selectedElements.Length == 0 && _selectedObjects.Length > 0
+        && _selectedObjects.All(index => Scene.GetImportedComponent(index) > 0);
+
+    internal void PrepareSelectedOutlineOccluders()
+    {
+        // A selection made entirely of imported component boxes never clips individual paths.
+        // Avoid scanning their geometry to prepare an occluder batch that no outline will use.
+        if (UsesOnlyImportedComponentBoxes)
+        {
+            Scene.ClearSelectionOccluderCandidates();
+            return;
+        }
+
+        Scene.PrepareSelectionOutlineBatch(SelectedObjects, Frame);
+    }
 
     private void PrepareObjectArrowSelection()
     {
@@ -157,9 +248,12 @@ internal sealed partial class StageControl
 
     internal ObjectArrowStippleMask GetObjectArrowStippleMask()
     {
-        if (SelectedObjects.Count == 0) return new([], PointF.Empty);
+        if (SelectedObjects.Count == 0 || UsesOnlyImportedComponentBoxes)
+            return new([], PointF.Empty);
         PrepareObjectArrowSelection();
-        if (_objectArrowStippleMask is { } cached && _objectArrowStippleMaskZoom == Zoom) return cached;
+        if (_objectArrowStippleMask is { } cached
+            && (!_objectArrowStippleMaskHasStrokes || _objectArrowStippleMaskZoom == Zoom)) return cached;
+        _objectArrowStippleMaskHasStrokes = false;
         const int precision = 4;
         var coverage = new PathsD();
         var left = float.PositiveInfinity;
@@ -175,6 +269,7 @@ internal sealed partial class StageControl
         }
         foreach (var stroke in ObjectArrowSelectedStrokes())
         {
+            _objectArrowStippleMaskHasStrokes = true;
             var contours = new PathsD(stroke.Contours.Where(contour => contour.Length > 0)
                 .Select(contour => new PathD(contour.Select(point => new PointD(point.X, point.Y)))));
             if (contours.Count == 0) continue;
@@ -203,7 +298,9 @@ internal sealed partial class StageControl
             && SelectionFeedbackSuppressed == suppress) return;
         var clearsMoveFeedback = ObjectSelectionMode != objectSelection && SelectionMoveFeedbackActive;
         if (ObjectSelectionMode != objectSelection) ClearSelectionFillDragFront(invalidate: false);
+        var outlineChanged = SelectionArrows.SymbolSelectionUsesPaths != settings.SymbolSelectionUsesPaths;
         SelectionArrows = settings;
+        if (outlineChanged) SelectionRenderRevision++;
         ObjectSelectionMode = objectSelection;
         SelectionFeedbackSuppressed = suppress;
         if (clearsMoveFeedback) Invalidate();
@@ -213,6 +310,21 @@ internal sealed partial class StageControl
     internal PointF[][] GetObjectArrowSelectionContours(int objectIndex)
     {
         if (TryGetTranslatedBitmapMoveOutline(objectIndex, out var translated)) return translated;
+        if (Scene.GetImportedComponent(objectIndex) > 0 && !SelectionArrows.SymbolSelectionUsesPaths)
+        {
+            // The component is one selectable unit: only its first selected object draws the
+            // shared box, so the whole component keeps a single rectangular outline.
+            if (!IsImportedComponentSelectionRepresentative(objectIndex)) return [];
+            var component = Scene.GetImportedComponent(objectIndex);
+            var componentBounds = GetImportedSelectionMemberBounds(objectIndex);
+            foreach (var index in SelectedObjects)
+                if ((uint)index < Scene.ObjectCount && index != objectIndex
+                    && Scene.GetImportedComponent(index) == component
+                    && Scene.IsObjectActive(index, Frame))
+                    componentBounds = RectangleF.Union(componentBounds, GetImportedSelectionMemberBounds(index));
+            return BoundsSelectionContour(componentBounds);
+        }
+
         var contours = GetObjectBoundaryContoursForRendering(Scene, objectIndex);
         var shape = Scene.ShapeKind[objectIndex];
         return ClipHighlightPolylines(objectIndex, contours,
@@ -227,7 +339,9 @@ internal sealed partial class StageControl
         {
             if ((uint)objectIndex >= Scene.ObjectCount || !Scene.IsObjectActive(objectIndex, Frame)) continue;
             if (!ObjectArrowUsesBounds(objectIndex)) continue;
-            var objectBounds = Scene.GetObjectWorldBounds(objectIndex);
+            var objectBounds = Scene.GetImportedComponent(objectIndex) > 0
+                ? GetImportedSelectionMemberBounds(objectIndex)
+                : Scene.GetObjectWorldBounds(objectIndex);
             if (!float.IsFinite(objectBounds.X) || !float.IsFinite(objectBounds.Y)
                 || !float.IsFinite(objectBounds.Width) || !float.IsFinite(objectBounds.Height)) continue;
             bounds = initialized ? RectangleF.Union(bounds, objectBounds) : objectBounds;
@@ -263,7 +377,7 @@ internal sealed partial class StageControl
         graphics.InterpolationMode = InterpolationMode.NearestNeighbor;
         try
         {
-            Scene.PrepareSelectionOutlineBatch(SelectedObjects, Frame);
+            PrepareSelectedOutlineOccluders();
             using var outline = new Pen(Theme.Accent, SelectionArrows.OutlineWidth * DeviceDpi / 96f);
             using var tile = ObjectSelectionPattern.AcquireBitmap();
             using var stipple = new TextureBrush(tile.Bitmap, WrapMode.Tile);
@@ -297,10 +411,17 @@ internal sealed partial class StageControl
                     }
                 }
             }
+            if (!DrawingObjectSelectionVisible && !SelectionArrows.ShowCornerMarks
+                && !SelectionArrows.ShowSelectionLabel) return;
             if (!TryGetObjectArrowSelectionBounds(out var bounds)) return;
             var screen = WorldToScreenBounds(bounds);
             if (DrawingObjectSelectionVisible)
-                graphics.DrawRectangle(outline, screen.X, screen.Y, screen.Width, screen.Height);
+            {
+                if (DrawingObjectSelectionContours.Length > 0)
+                    DrawComponentSelectionContours(graphics, DrawingObjectSelectionContours, outline);
+                else
+                    graphics.DrawRectangle(outline, screen.X, screen.Y, screen.Width, screen.Height);
+            }
             if (SelectionArrows.ShowCornerMarks)
             {
                 foreach (var mark in ObjectArrowCornerMarks(screen, DeviceDpi / 96f))

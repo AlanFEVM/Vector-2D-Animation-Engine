@@ -19,6 +19,8 @@ internal sealed partial class StageControl
 
     /// <summary>平面视图缩放上限，与 <see cref="ApplyZoomAt"/> 的钳制保持一致。</summary>
     internal const float MaximumZoom = 64f;
+    private const float MinimumReferenceZoom = 0.25f;
+    private const float MaximumReferenceZoom = 8f;
 
     // 40 ms 时间常数：单格滚轮约 150 ms 走完 97% 的剩余距离，既能跟住连续滚轮，又消除了单格跳变。
     private const double SmoothZoomTimeConstantMilliseconds = 40;
@@ -30,6 +32,7 @@ internal sealed partial class StageControl
     private static readonly long SmoothZoomFrameInterval = Math.Max(1, Stopwatch.Frequency / 144);
 
     private bool _smoothZoomActive;
+    private bool _smoothReferenceZoom;
     private float _smoothZoomTarget = 1;
     private Point _smoothZoomAnchor;
     private bool _smoothZoomInteractivePreview = true;
@@ -56,14 +59,37 @@ internal sealed partial class StageControl
             return;
         }
 
-        var baseZoom = _smoothZoomActive ? _smoothZoomTarget : Zoom;
-        var target = (float)Math.Clamp((double)baseZoom * factor, MinimumZoom, MaximumZoom);
         _smoothZoomAnchor = screen;
         _smoothZoomInteractivePreview = interactivePreview;
+        QueueSmoothZoom(factor, reference: false);
+    }
+
+    internal void ZoomReferenceCameraSmooth(float factor)
+    {
+        if (!float.IsFinite(factor) || factor <= 0) return;
+        if (!IsHandleCreated || IsDisposed || Disposing || _disposingResources)
+        {
+            ZoomReferenceCamera(factor);
+            return;
+        }
+
+        CompleteReferenceCameraTransitionForDirectInput();
+        QueueSmoothZoom(factor, reference: true);
+    }
+
+    private void QueueSmoothZoom(float factor, bool reference)
+    {
+        if (_smoothZoomActive && _smoothReferenceZoom != reference) CancelSmoothZoom();
+        _smoothReferenceZoom = reference;
+        var current = SmoothZoomScale;
+        var baseZoom = _smoothZoomActive ? _smoothZoomTarget : current;
+        var target = reference
+            ? (float)Math.Clamp((double)baseZoom * factor, MinimumReferenceZoom, MaximumReferenceZoom)
+            : (float)Math.Clamp((double)baseZoom * factor, MinimumZoom, MaximumZoom);
         if (!_smoothZoomActive)
         {
             // 已在缩放上下限：视图不会变化，不必开启帧循环。
-            if (target == Zoom) return;
+            if (target == current) return;
             _smoothZoomActive = true;
             _smoothZoomTarget = target;
             _smoothZoomLastTick = Stopwatch.GetTimestamp() - SmoothZoomFrameInterval;
@@ -87,7 +113,14 @@ internal sealed partial class StageControl
         if (_smoothZoomFrameTimer is null && !_smoothZoomActive) return;
         StopSmoothZoomFrames();
         _smoothZoomActive = false;
-        _smoothZoomTarget = Zoom;
+    }
+
+    private float SmoothZoomScale => _smoothReferenceZoom ? ReferenceZoomScale : Zoom;
+
+    private void ApplySmoothZoomScale(float scale)
+    {
+        if (_smoothReferenceZoom) ApplyReferenceZoomScale(scale);
+        else ApplyZoomAt(_smoothZoomAnchor, scale, _smoothZoomInteractivePreview);
     }
 
     private void AdvanceSmoothZoomFrame(long now)
@@ -98,7 +131,7 @@ internal sealed partial class StageControl
         if (elapsed <= 0) elapsed = 1000d / 144d;
         else if (elapsed > 250) elapsed = 250;
 
-        var current = Zoom;
+        var current = SmoothZoomScale;
         var target = _smoothZoomTarget;
         if (!(current > 0) || !float.IsFinite(target) || target <= 0)
         {
@@ -112,14 +145,13 @@ internal sealed partial class StageControl
         {
             StopSmoothZoomFrames();
             _smoothZoomActive = false;
-            _smoothZoomTarget = Zoom;
-            ApplyZoomAt(_smoothZoomAnchor, target, _smoothZoomInteractivePreview);
+            ApplySmoothZoomScale(target);
             return;
         }
 
         var progress = 1d - Math.Exp(-elapsed / SmoothZoomTimeConstantMilliseconds);
         var next = (float)(target * Math.Exp(-remaining * (1d - progress)));
-        ApplyZoomAt(_smoothZoomAnchor, next, _smoothZoomInteractivePreview);
+        ApplySmoothZoomScale(next);
     }
 
     private void StartSmoothZoomFrames()
@@ -144,7 +176,8 @@ internal sealed partial class StageControl
         try
         {
             if (_smoothZoomFrameTimer is null || _disposingResources || IsDisposed || Disposing
-                || !IsHandleCreated || !Visible || !_smoothZoomActive)
+                || !IsHandleCreated || !Visible || !_smoothZoomActive
+                || _smoothReferenceZoom && (!UsesReferenceProjection || ShotWorkspacePreviewActive))
             {
                 CancelSmoothZoom();
                 return;

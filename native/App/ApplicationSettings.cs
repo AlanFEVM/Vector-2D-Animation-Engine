@@ -34,6 +34,13 @@ internal enum TimelineFrameHeightPreset
     High
 }
 
+internal enum TimelineExposureColorMode
+{
+    Default,
+    ThemeHighlight,
+    Custom
+}
+
 internal sealed record ApplicationSettings
 {
     public const int DefaultThemeHueDegrees = 210;
@@ -47,6 +54,7 @@ internal sealed record ApplicationSettings
     public const int MinimumBrightnessPercent = 50;
     public const int MaximumBrightnessPercent = 150;
     public const int DefaultWorkspaceColorArgb = unchecked((int)0xFF111315);
+    public const int DefaultTimelineExposureColorArgb = unchecked((int)0xFF4FB3A2);
 
     public ToolShortcutPreset ToolShortcutPreset { get; init; } = ToolShortcutPreset.TraditionalFlash;
     public string ActiveShortcutProfileId { get; init; } = "";
@@ -62,6 +70,9 @@ internal sealed record ApplicationSettings
     public int AccentBrightnessPercent { get; init; } = DefaultAccentBrightnessPercent;
     public int TimelineFrameWidth { get; init; } = 14;
     public TimelineFrameHeightPreset TimelineFrameHeight { get; init; } = TimelineFrameHeightPreset.Medium;
+    public TimelineExposureColorMode TimelineExposureColorMode { get; init; } = TimelineExposureColorMode.ThemeHighlight;
+    public int TimelineExposureColorArgb { get; init; } = DefaultTimelineExposureColorArgb;
+    public bool TimelineExposureOutlineVisible { get; init; } = true;
     public bool TimelineAutoKeyframeEnabled { get; init; } = false;
     /// <summary>
     /// Operation preference. When enabled, holding Shift while dragging a Free Transform scale handle
@@ -82,6 +93,8 @@ internal sealed record ApplicationSettings
     public EnterPlaybackViewSettings EnterPlaybackView { get; init; } = new();
     public WindowCornerStyle WindowCornerStyle { get; init; } = WindowCornerStyle.Square;
     public int WorkspaceColorArgb { get; init; } = DefaultWorkspaceColorArgb;
+    public const int DefaultSymbolEditingVeilOpacityPercent = 85;
+    public int SymbolEditingVeilOpacityPercent { get; init; } = DefaultSymbolEditingVeilOpacityPercent;
     /// <summary>Enables the loopback JSON-RPC bridge used by Codex and MCP clients.</summary>
     public bool CodexIntegrationEnabled { get; init; } = false;
     public bool CodexIntegrationAllowChanges { get; init; } = false;
@@ -197,6 +210,7 @@ internal static class ApplicationSettingsStore
             ToolShortcutPreset = preset,
             SelectionArrows = (settings.SelectionArrows ?? new()).Normalized(),
             ImageImportAutoPlaceLimit = Math.Clamp(settings.ImageImportAutoPlaceLimit, 0, 1000),
+            SymbolEditingVeilOpacityPercent = Math.Clamp(settings.SymbolEditingVeilOpacityPercent, 0, 100),
             ActiveShortcutProfileId = shortcutProfiles.ActiveProfileId,
             CustomShortcutProfiles = shortcutProfiles.CustomProfiles,
             Language = language,
@@ -211,6 +225,9 @@ internal static class ApplicationSettingsStore
             TimelineFrameWidth = Math.Clamp(settings.TimelineFrameWidth, 8, 32),
             WindowCornerStyle = cornerStyle,
             TimelineFrameHeight = frameHeight,
+            TimelineExposureColorMode = settings.TimelineExposureColorMode == TimelineExposureColorMode.Custom
+                ? TimelineExposureColorMode.Custom : TimelineExposureColorMode.ThemeHighlight,
+            TimelineExposureColorArgb = OpaqueArgb(settings.TimelineExposureColorArgb),
             EnterPlaybackView = (settings.EnterPlaybackView ?? new()).Normalized(),
             WorkspaceColorArgb = OpaqueArgb(settings.WorkspaceColorArgb),
             CodexIntegrationPort = Math.Clamp(settings.CodexIntegrationPort, 1024, 65535),

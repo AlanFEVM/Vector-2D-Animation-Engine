@@ -1,4 +1,4 @@
-﻿﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Numerics;
@@ -884,6 +884,7 @@ internal sealed partial class StageControl : Control
     public VectorScene? UnderlayScene { get; private set; }
     public VectorScene? OnionSkinScene { get; private set; }
     public VectorScene? DragPreviewScene { get; private set; }
+    private bool _dragPreviewIsDrawingPreview;
     private VectorScene? _dragPreviewSourceScene;
     private HashSet<int> _dragPreviewHiddenObjects = [];
     private VectorScene? _editingTextScene;
@@ -1005,6 +1006,7 @@ internal sealed partial class StageControl : Control
     public PointF TransformFocus => _transformFocus;
     public bool DrawingObjectSelectionVisible { get; private set; }
     public RectangleF DrawingObjectSelectionBounds => _drawingObjectSelectionBounds;
+    internal PointF[][] DrawingObjectSelectionContours { get; private set; } = [];
     public bool DrawingObjectAnchorVisible { get; private set; }
     public PointF DrawingObjectAnchor => _drawingObjectAnchor;
     internal static Color TextAreaBorderColor => Color.FromArgb(255, 79, 179, 162);
@@ -1024,8 +1026,6 @@ internal sealed partial class StageControl : Control
     public bool DrawingPreviewHasCurve { get; private set; }
     public IReadOnlyList<CubicDrawingPreviewSegment> DrawingPreviewCurveSegments { get; private set; } = Array.Empty<CubicDrawingPreviewSegment>();
     public PointF DrawingPreviewControl2 { get; private set; }
-    public ShapeKind DrawingPreviewShape { get; private set; } = ShapeKind.Rectangle;
-    public int DrawingPreviewShapeVertexCount { get; private set; }
     public Color DrawingPreviewColor { get; private set; } = Color.White;
     public float DrawingPreviewStroke { get; private set; } = 2;
     public bool PenAnchorGuidesVisible { get; private set; }
@@ -1282,16 +1282,18 @@ internal sealed partial class StageControl : Control
         BitmapImageOpacityProvider?.Invoke(assetId, key) ?? BitmapImageRasterizer.IsKnownOpaqueSource(key);
     private readonly Dictionary<string, BitmapImageRasterKey?> _paintBitmapKeys = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ImageAssetDefinition?> _paintBitmapAssets = new(StringComparer.Ordinal);
-    internal Dictionary<string, ImageAssetDefinition?>? PaintBitmapAssets => _paintInProgress ? _paintBitmapAssets : null;
+    private bool _shotPreviewCaptureInProgress;
+    private bool CacheBitmapLookups => _paintInProgress || _shotPreviewCaptureInProgress;
+    internal Dictionary<string, ImageAssetDefinition?>? PaintBitmapAssets => CacheBitmapLookups ? _paintBitmapAssets : null;
 
     internal bool TryGetBitmapImageKey(string assetId, out BitmapImageRasterKey key)
     {
         key = default;
         if (BitmapImageKeyResolver is null) return false;
-        if (!_paintInProgress || !_paintBitmapKeys.TryGetValue(assetId, out var resolved))
+        if (!CacheBitmapLookups || !_paintBitmapKeys.TryGetValue(assetId, out var resolved))
         {
             resolved = BitmapImageKeyResolver(assetId);
-            if (_paintInProgress) _paintBitmapKeys[assetId] = resolved;
+            if (CacheBitmapLookups) _paintBitmapKeys[assetId] = resolved;
         }
         if (resolved is not { } value) return false;
         key = value;
@@ -1305,16 +1307,24 @@ internal sealed partial class StageControl : Control
         return true;
     }
 
-    // Origin feedback, artwork and software fallback share one asset lookup per
-    // paint. Never retain it across paints: file/settings/provider changes must
-    // be observed on the next frame, and idle stages must not pin decoded pixels.
+    // Artwork, overlays and software fallback share one asset lookup per paint or
+    // shot capture. The next render can see file, settings and provider changes.
     private readonly Dictionary<string, BitmapImageRaster?> _paintBitmapImages = new(StringComparer.Ordinal);
     private readonly HashSet<string> _paintBitmapValidatedPaths = new(StringComparer.OrdinalIgnoreCase);
-    internal ISet<string>? PaintBitmapValidatedPaths => _paintInProgress ? _paintBitmapValidatedPaths : null;
+    internal ISet<string>? PaintBitmapValidatedPaths => CacheBitmapLookups ? _paintBitmapValidatedPaths : null;
     private readonly Dictionary<string, Dictionary<string, FileInfo>?> _paintBitmapDirectoryFiles = new(StringComparer.OrdinalIgnoreCase);
     internal Dictionary<string, Dictionary<string, FileInfo>?>? PaintBitmapDirectoryFiles =>
-        _paintInProgress && (Scene.ObjectCount >= 64 || SelectionMoveFeedbackActive && SelectedObjects.Count >= 8)
+        CacheBitmapLookups && (Scene.ObjectCount >= 64 || SelectionMoveFeedbackActive && SelectedObjects.Count >= 8)
             ? _paintBitmapDirectoryFiles : null;
+
+    private void ClearBitmapLookups()
+    {
+        _paintBitmapImages.Clear();
+        _paintBitmapKeys.Clear();
+        _paintBitmapAssets.Clear();
+        _paintBitmapValidatedPaths.Clear();
+        _paintBitmapDirectoryFiles.Clear();
+    }
 
     /// <summary>
     /// Host-supplied sampling mode for an image asset, derived from its import filter mode.
@@ -1326,10 +1336,10 @@ internal sealed partial class StageControl : Control
     {
         raster = null!;
         if (string.IsNullOrWhiteSpace(imageAssetId) || BitmapImageResolver is null) return false;
-        if (!_paintInProgress || !_paintBitmapImages.TryGetValue(imageAssetId, out var resolved))
+        if (!CacheBitmapLookups || !_paintBitmapImages.TryGetValue(imageAssetId, out var resolved))
         {
             resolved = BitmapImageResolver(imageAssetId);
-            if (_paintInProgress) _paintBitmapImages[imageAssetId] = resolved;
+            if (CacheBitmapLookups) _paintBitmapImages[imageAssetId] = resolved;
         }
         if (resolved is null) return false;
         raster = resolved;
@@ -1487,6 +1497,7 @@ internal sealed partial class StageControl : Control
         _fillAnimationTimer.Tick += (_, _) => TickFillAnimation();
         _selectionSweepTimer.Tick += (_, _) => TickSelectionSweep();
         _selectionHighlightTimer.Tick += (_, _) => TickSelectionHighlight();
+        _blockOccludedPulseTimer.Tick += (_, _) => TickBlockOccludedPulse();
         _zoomLodPreviewTimer.Tick += (_, _) => TickZoomLodPreviewIdle();
         _reference3DOpticalPreviewTimer.Tick += (_, _) =>
             EndReference3DOpticalInteractionPreview();
@@ -1516,8 +1527,10 @@ internal sealed partial class StageControl : Control
         bool requestPaint = true,
         bool preserveSelectionRenderCache = false,
         bool preserveReference3DRenderPlanCache = false,
-        bool preserveReferenceNavigation = false)
+        bool preserveReferenceNavigation = false,
+        bool editorNavigationOnly = false)
     {
+        if (basePresentationChanged && !editorNavigationOnly) _planarShotContentRevision++;
         if (basePresentationChanged && !preserveReferenceNavigation)
         {
             _referenceNavigationContentRevision++;
@@ -1751,6 +1764,7 @@ internal sealed partial class StageControl : Control
         OnionSkinScene = null;
         _onionSkinMaskPlan = null;
         DragPreviewScene = null;
+        _dragPreviewIsDrawingPreview = false;
         _dragPreviewCompositionResult = null;
         _dragPreviewSourceScene = null;
         _dragPreviewHiddenObjects.Clear();
@@ -1827,7 +1841,8 @@ internal sealed partial class StageControl : Control
         VectorScene? scene,
         VectorScene? sourceScene = null,
         IReadOnlyCollection<int>? hiddenSourceObjects = null,
-        SceneCompositionResult? composition = null)
+        SceneCompositionResult? composition = null,
+        bool drawingPreview = false)
     {
         var nextPreviewScene = scene is { ObjectCount: > 0 } ? scene : null;
         var nextSourceScene = nextPreviewScene is not null ? sourceScene : null;
@@ -1837,6 +1852,7 @@ internal sealed partial class StageControl : Control
         var sourceVisibilityChanged = !ReferenceEquals(_dragPreviewSourceScene, nextSourceScene)
             || !_dragPreviewHiddenObjects.SetEquals(nextHiddenObjects);
         DragPreviewScene = nextPreviewScene;
+        _dragPreviewIsDrawingPreview = nextPreviewScene is not null && drawingPreview;
         _dragPreviewCompositionResult = nextPreviewScene is null ? null : composition;
         _dragPreviewSourceScene = nextSourceScene;
         _dragPreviewHiddenObjects = nextHiddenObjects;
@@ -2143,7 +2159,7 @@ internal sealed partial class StageControl : Control
             _referenceZoomScale = Math.Clamp(_referenceZoomScale / factor, 0.25f, 8f);
         }
         PulseReferenceNavigationPreview();
-        RequestStageFrame(basePresentationChanged: true, preserveReferenceNavigation: true);
+        RequestStageFrame(basePresentationChanged: true, preserveReferenceNavigation: true, editorNavigationOnly: true);
     }
 
     public void DollyReferenceCameraByPixels(float dy)
@@ -2162,26 +2178,28 @@ internal sealed partial class StageControl : Control
             _referenceZoomScale = Math.Clamp(_referenceZoomScale / factor, 0.25f, 8f);
         }
         PulseReferenceNavigationPreview();
-        RequestStageFrame(basePresentationChanged: true, preserveReferenceNavigation: true);
+        RequestStageFrame(basePresentationChanged: true, preserveReferenceNavigation: true, editorNavigationOnly: true);
     }
 
     public void ZoomReferenceCamera(float factor)
     {
+        CancelSmoothZoom();
         CompleteReferenceCameraTransitionForDirectInput();
+        ApplyReferenceZoomScale(Math.Clamp(_referenceZoomScale * factor, MinimumReferenceZoom, MaximumReferenceZoom));
+    }
+
+    private void ApplyReferenceZoomScale(float scale)
+    {
         PulseReference3DOpticalInteractionPreview();
         // Zoom only changes the projection scale. It must not touch the orbit target: the target is
         // subtracted from every world point before projection, so translating it would slide the whole
         // scene across the screen. Doing that on each wheel tick made zooming drift instead of scale,
         // and the drift depended on the current lens, so the gesture felt unstable and did not reverse.
-        var previousZoom = _referenceZoomScale;
-        _referenceZoomScale = Math.Clamp(_referenceZoomScale * factor, 0.25f, 8f);
-        if (Math.Abs(previousZoom - _referenceZoomScale) < 0.0000001f)
-        {
-            return;
-        }
+        if (_referenceZoomScale == scale) return;
+        _referenceZoomScale = scale;
 
         PulseReferenceNavigationPreview();
-        RequestStageFrame(basePresentationChanged: true, preserveReferenceNavigation: true);
+        RequestStageFrame(basePresentationChanged: true, preserveReferenceNavigation: true, editorNavigationOnly: true);
     }
 
     public void PanReferenceCamera(float dx, float dy)
@@ -2207,7 +2225,7 @@ internal sealed partial class StageControl : Control
         _referenceTargetY = Math.Clamp(_referenceTargetY + upY * vertical, -5_000_000, 5_000_000);
         _referenceTargetZ = Math.Clamp(_referenceTargetZ + rightZ * horizontal + upZ * vertical, -5_000_000, 5_000_000);
         PulseReferenceNavigationPreview();
-        RequestStageFrame(basePresentationChanged: true, preserveReferenceNavigation: true);
+        RequestStageFrame(basePresentationChanged: true, preserveReferenceNavigation: true, editorNavigationOnly: true);
     }
 
     public void SetReferenceCameraOrientation(
@@ -2350,7 +2368,8 @@ internal sealed partial class StageControl : Control
             basePresentationChanged: true,
             preserveReference3DWorkspaceFrameCache: true,
             preserveSelectionRenderCache: true,
-            preserveReference3DRenderPlanCache: true);
+            preserveReference3DRenderPlanCache: true,
+            editorNavigationOnly: true);
         RaiseViewChanged();
     }
 
@@ -2414,7 +2433,8 @@ internal sealed partial class StageControl : Control
             basePresentationChanged: true,
             preserveReference3DWorkspaceFrameCache: true,
             preserveSelectionRenderCache: true,
-            preserveReference3DRenderPlanCache: true);
+            preserveReference3DRenderPlanCache: true,
+            editorNavigationOnly: true);
         RaiseViewChanged();
     }
 
@@ -2663,9 +2683,11 @@ internal sealed partial class StageControl : Control
         InvalidateSelectionState();
     }
 
-    public void SetDrawingObjectSelectionOverlay(RectangleF bounds, PointF? anchor = null)
+    public void SetDrawingObjectSelectionOverlay(RectangleF bounds, PointF? anchor = null,
+        PointF[][]? contours = null)
     {
-        var visible = bounds.Width > 0.001f && bounds.Height > 0.001f;
+        contours ??= [];
+        var visible = contours.Length > 0 || (bounds.Width > 0.001f && bounds.Height > 0.001f);
         var anchorVisible = visible
             && anchor is { } point
             && float.IsFinite(point.X)
@@ -2673,6 +2695,7 @@ internal sealed partial class StageControl : Control
         var nextAnchor = anchorVisible ? anchor!.Value : PointF.Empty;
         if (DrawingObjectSelectionVisible == visible
             && _drawingObjectSelectionBounds == (visible ? bounds : RectangleF.Empty)
+            && DrawingObjectSelectionContours.Length == 0 && contours.Length == 0
             && DrawingObjectAnchorVisible == anchorVisible
             && _drawingObjectAnchor == nextAnchor)
         {
@@ -2681,10 +2704,15 @@ internal sealed partial class StageControl : Control
 
         DrawingObjectSelectionVisible = visible;
         _drawingObjectSelectionBounds = visible ? bounds : RectangleF.Empty;
+        DrawingObjectSelectionContours = contours;
         DrawingObjectAnchorVisible = anchorVisible;
         _drawingObjectAnchor = nextAnchor;
         InvalidateSelectionState();
     }
+
+    internal const float TransformResizeHandleSize = 11f;
+    internal const float TransformOutlineWidth = 0.8f;
+    internal const float TransformKeylineWidth = 1.5f;
 
     public TransformHandleKind HitTestTransformHandle(Point screen)
     {
@@ -2697,15 +2725,6 @@ internal sealed partial class StageControl : Control
             ConsiderHandle(kind, point, 10f);
         }
 
-        foreach (var (kind, point, _) in geometry.RotationHandles)
-        {
-            ConsiderHandle(kind, point, 11f);
-        }
-
-        foreach (var (kind, point, _) in geometry.SkewHandles)
-        {
-            ConsiderHandle(kind, point, 10f);
-        }
         if (nearestHandle != TransformHandleKind.None) return nearestHandle;
 
         if (IsTransformFocusVisible(geometry)
@@ -2714,7 +2733,19 @@ internal sealed partial class StageControl : Control
             return TransformHandleKind.Focus;
         }
 
-        return geometry.Contains(screen) ? TransformHandleKind.Move : TransformHandleKind.None;
+        if (geometry.Contains(screen)) return TransformHandleKind.Move;
+
+        foreach (var (kind, point, _) in geometry.RotationHandles)
+        {
+            ConsiderHandle(kind, point, 16f);
+        }
+
+        foreach (var (kind, point, _) in geometry.SkewHandles)
+        {
+            ConsiderHandle(kind, point, 14f);
+        }
+
+        return nearestHandle;
 
         void ConsiderHandle(TransformHandleKind kind, PointF point, float hitRadius)
         {
@@ -3329,11 +3360,7 @@ internal sealed partial class StageControl : Control
         finally
         {
             _paintInProgress = false;
-            _paintBitmapImages.Clear();
-            _paintBitmapKeys.Clear();
-            _paintBitmapAssets.Clear();
-            _paintBitmapValidatedPaths.Clear();
-            _paintBitmapDirectoryFiles.Clear();
+            if (!CacheBitmapLookups) ClearBitmapLookups();
         }
 
         if (rendered)
@@ -3859,6 +3886,8 @@ internal sealed partial class StageControl : Control
         }
         DrawBlockChunkEditingMask(g);
         DrawBlockLayerHighlight(g);
+        DrawBlockBrushPreview(g);
+        DrawBlockBrushCursor(g);
         DrawReference3DSelection(g);
         DrawTransformOverlay(g);
         DrawDistortOverlay(g);
@@ -3975,6 +4004,8 @@ internal sealed partial class StageControl : Control
         {
             DrawBlockChunkEditingMask(g);
             DrawBlockLayerHighlight(g);
+            DrawBlockBrushPreview(g);
+            DrawBlockBrushCursor(g);
             if (!MarqueeLodPreviewActive) DrawActiveMaskOutline(g);
             DrawLayerContentHighlight(g);
             DrawSelection(g);
@@ -4054,15 +4085,18 @@ internal sealed partial class StageControl : Control
 
     protected override void OnResize(EventArgs e)
     {
+        var paintWasInProgress = _paintInProgress;
         CompleteReferenceCameraTransition(invalidate: false);
         base.OnResize(e);
         ResetFrameSchedulerState();
-        _direct2DRenderer.Resize(ClientSize);
+        _paintInProgress = paintWasInProgress;
         ClearGdiBaseFrameCache();
         if (_pendingVisibleWorldWidth is { } visibleWorldWidth) SetVisibleWorldWidthCore(visibleWorldWidth, raiseViewChanged: false);
         if (MarqueeVisible && MarqueeOverlayActive) UpdateMarqueeOverlay();
         Invalidate();
         RaiseViewChanged();
+        if (!paintWasInProgress && IsHandleCreated && Visible && ClientSize.Width > 0 && ClientSize.Height > 0)
+            Update();
     }
 
     private void RaiseViewChanged() => ViewChanged?.Invoke(this, EventArgs.Empty);
@@ -4103,6 +4137,7 @@ internal sealed partial class StageControl : Control
         ClearLassoPreviewForLifecycle();
         _handledPenPointers.Clear();
         if (!_disposingResources) _selectionHighlightTimer.Stop();
+        if (!_disposingResources) _blockOccludedPulseTimer.Stop();
         try
         {
             _direct2DRenderer.ReleaseTarget();
@@ -4133,6 +4168,7 @@ internal sealed partial class StageControl : Control
             _fillAnimationTimer.Dispose();
             _selectionSweepTimer.Dispose();
             _selectionHighlightTimer.Dispose();
+            _blockOccludedPulseTimer.Dispose();
             _zoomLodPreviewTimer.Dispose();
             _reference3DOpticalPreviewTimer.Dispose();
             DisposeReferenceCameraTransitions();
@@ -4182,10 +4218,8 @@ internal sealed partial class StageControl : Control
     public void SetDrawingPreview(
         PointF start,
         PointF end,
-        ShapeKind shape,
         Color color,
-        float stroke,
-        int shapeVertexCount = 0)
+        float stroke)
     {
         DrawingPreviewVisible = true;
         DrawingPreviewStart = start;
@@ -4194,8 +4228,6 @@ internal sealed partial class StageControl : Control
         DrawingPreviewHasCurve = false;
         DrawingPreviewControl2 = DrawingPreviewControl;
         DrawingPreviewCurveSegments = Array.Empty<CubicDrawingPreviewSegment>();
-        DrawingPreviewShape = shape;
-        DrawingPreviewShapeVertexCount = shapeVertexCount;
         DrawingPreviewColor = color;
         DrawingPreviewStroke = stroke;
         InvalidateOverlay();
@@ -4227,8 +4259,6 @@ internal sealed partial class StageControl : Control
         DrawingPreviewEnd = end;
         DrawingPreviewHasCurve = true;
         DrawingPreviewCurveSegments = [new CubicDrawingPreviewSegment(start, control1, control2, end)];
-        DrawingPreviewShape = ShapeKind.Line;
-        DrawingPreviewShapeVertexCount = 0;
         DrawingPreviewColor = color;
         DrawingPreviewStroke = stroke;
         InvalidateOverlay();
@@ -4252,8 +4282,6 @@ internal sealed partial class StageControl : Control
         DrawingPreviewEnd = segments[^1].End;
         DrawingPreviewHasCurve = true;
         DrawingPreviewCurveSegments = segments.ToArray();
-        DrawingPreviewShape = ShapeKind.Line;
-        DrawingPreviewShapeVertexCount = 0;
         DrawingPreviewColor = color;
         DrawingPreviewStroke = stroke;
         InvalidateOverlay();
@@ -4261,6 +4289,7 @@ internal sealed partial class StageControl : Control
 
     public void ClearDrawingPreview()
     {
+        if (_dragPreviewIsDrawingPreview) BindDragPreviewScene(null);
         if (!DrawingPreviewVisible) return;
         DrawingPreviewVisible = false;
         DrawingPreviewHasCurve = false;
@@ -5810,7 +5839,7 @@ internal sealed partial class StageControl : Control
         {
             _direct2DRenderer.InvalidateSelectionCommands();
             RequestStageFrame(basePresentationChanged: true, preserveSelectionRenderCache: true,
-                preserveReferenceNavigation: navigationPreview);
+                preserveReferenceNavigation: navigationPreview, editorNavigationOnly: true);
         }
     }
 

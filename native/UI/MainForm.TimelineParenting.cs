@@ -28,7 +28,6 @@ internal sealed partial class MainForm
             _timeline.BoundTimeline.GetMotionParentTargetId(targetId);
         _timeline.CanMotionParent = CanSetTimelineMotionParent;
         _timeline.MotionParentingAvailable = true;
-        _timeline.MotionParentingVisible = true;
         _timeline.MotionParentRequested += (_, request) => SetTimelineMotionParent(request);
     }
 

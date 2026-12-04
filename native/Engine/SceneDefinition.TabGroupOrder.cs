@@ -6,8 +6,8 @@ internal sealed partial class SceneDefinition
     {
         var layer = _layers.FirstOrDefault(item => item.Id == targetId);
         if (layer is null) return;
-        var root = _layers.FirstOrDefault(item => item.Id == layer.MaskLayerId) ?? layer;
-        foreach (var item in _layers.Where(item => item.Id == root.Id || item.MaskLayerId == root.Id))
+        var root = ParentLayers(layer).LastOrDefault() ?? LayerBlockRoot(layer);
+        foreach (var item in LayerBlock(root))
         {
             var track = _timeline.FindTrackByTargetId(item.Id);
             if (track is not null) _timeline.SetTrackTabGroup(track.Id, groupId);
@@ -21,11 +21,8 @@ internal sealed partial class SceneDefinition
         foreach (var layer in _layers)
         {
             if (visited.Contains(layer.Id)) continue;
-            var mask = _layers.FirstOrDefault(candidate => candidate.Id == layer.MaskLayerId);
-            var root = mask ?? layer;
-            var block = root.Kind == SceneLayerKind.Mask
-                ? new[] { root }.Concat(_layers.Where(candidate => candidate.MaskLayerId == root.Id)).ToArray()
-                : new[] { root };
+            var root = ParentLayers(layer).LastOrDefault() ?? LayerBlockRoot(layer);
+            var block = LayerBlock(root).ToArray();
             visited.UnionWith(block.Select(item => item.Id));
             var groupId = _timeline.FindTrackByTargetId(root.Id)?.TabGroupId ?? AnimationTimeline.DefaultTabGroupId;
             foreach (var item in block)

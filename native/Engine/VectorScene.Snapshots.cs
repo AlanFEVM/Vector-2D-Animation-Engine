@@ -64,6 +64,7 @@ internal sealed partial class VectorScene
             StrokeArgb = StrokeArgb[..ObjectCount],
             ObjectHidden = ObjectHidden[..ObjectCount],
             ObjectLocked = ObjectLocked[..ObjectCount],
+            ObjectImportedComponent = ObjectImportedComponent[..ObjectCount],
             FillAutoMergeProtected = FillAutoMergeProtected[..ObjectCount],
             FillBoundaryLinkDetached = FillBoundaryLinkDetached[..ObjectCount],
             QuadraticLineEditing = QuadraticLineEditing[..ObjectCount],
@@ -224,6 +225,9 @@ internal sealed partial class VectorScene
         StrokeArgb = snapshot.StrokeArgb.ToArray();
         ObjectHidden = snapshot.ObjectHidden.Length == ObjectCount ? snapshot.ObjectHidden.ToArray() : new bool[ObjectCount];
         ObjectLocked = snapshot.ObjectLocked.Length == ObjectCount ? snapshot.ObjectLocked.ToArray() : new bool[ObjectCount];
+        ObjectImportedComponent = snapshot.ObjectImportedComponent.Length == ObjectCount
+            ? snapshot.ObjectImportedComponent.ToArray()
+            : new int[ObjectCount];
         FillAutoMergeProtected = snapshot.FillAutoMergeProtected.Length == ObjectCount
             ? snapshot.FillAutoMergeProtected.ToArray()
             : new bool[ObjectCount];

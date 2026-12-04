@@ -330,10 +330,19 @@ internal static partial class Benchmark
             {
                 ImageAssetId = "cached-image", PlacedSize = new SizeF(1280, 720)
             });
+            scene.AddBitmapObject(0, new PointF(800, 0), new BitmapObjectData
+            {
+                ImageAssetId = "cached-image", PlacedSize = new SizeF(240, 240)
+            });
             using (var stage = new StageControl(scene) { ClientSize = new Size(720, 480) })
             {
-                stage.BitmapImageResolver = assetId => assetId == "cached-image"
-                    ? BitmapImageRasterizer.Decode(path, settings) : null;
+                var lookups = 0;
+                stage.BitmapImageResolver = assetId =>
+                {
+                    if (assetId != "cached-image") return null;
+                    lookups++;
+                    return BitmapImageRasterizer.Decode(path, settings);
+                };
                 var camera = SceneShotSettings.Default with
                 {
                     Kind = SceneShotCameraKind.TwoD,
@@ -346,6 +355,7 @@ internal static partial class Benchmark
                 var viewBefore = stage.CaptureViewState();
                 for (var frame = 0; frame < 8; frame++)
                 {
+                    lookups = 0;
                     var captured = stage.TryCaptureShotPreview(camera with { X = frame * 2 },
                         new Size(256, 144), out var preview);
                     using (preview)
@@ -355,6 +365,8 @@ internal static partial class Benchmark
                         var center = preview!.GetPixel(preview.Width / 2, preview.Height / 2);
                         AssertTimeline(center.R > 200 && center.G < 40 && center.B < 40,
                             "Bitmap camera scrubbing lost the visible source pixels.");
+                        AssertTimeline(lookups == 1,
+                            $"A shot capture should resolve the shared bitmap once. Lookups={lookups}.");
                     }
                 }
                 AssertTimeline(BitmapImageRasterizer.SourceReadCount == sourceReads

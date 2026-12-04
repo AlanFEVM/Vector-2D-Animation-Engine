@@ -1456,8 +1456,8 @@ internal static class ProjectVaultStore
             var drawingLayerIds = contentLayerIds.ToHashSet(StringComparer.Ordinal);
             if (!drawing.LayerIds.SequenceEqual(layerIds, StringComparer.Ordinal)
                 || !string.Equals(drawing.LayerIds[drawing.ActiveLayer], scene.Layers.ActiveLayerId, StringComparison.Ordinal)
-                || scene.Layers.Layers.Where((layer, index) => drawing.LayerKinds[index]
-                    != (layer.Kind == SceneLayerKind.Mask ? DrawingLayerKind.Mask : DrawingLayerKind.Drawing)).Any()
+                || scene.Layers.Layers.Where((layer, index) => drawing.LayerKinds[index] != layer.Kind.ToDrawingLayerKind()
+                    || drawing.LayerParentIds[index] != layer.ParentLayerId).Any()
                 || drawing.ObjectLayer.Any(layer => !drawingLayerIds.Contains(drawing.LayerIds[layer])))
             {
                 throw new InvalidDataException($"Scene '{scene.Id}' has invalid drawing-layer ownership.");
@@ -1764,6 +1764,7 @@ internal static class ProjectVaultStore
         if (layers.Any(layer => layer is null
                 || !IsSafeStableId(layer.Id)
                 || layer.Name is null
+                || layer.ParentLayerId is null
                 || layer.MaskLayerId is null
                 || !float.IsFinite(layer.ParallaxDepth)
                 || Math.Abs(layer.ParallaxDepth) > SceneShotSettings.MaximumPosition
@@ -1783,8 +1784,18 @@ internal static class ProjectVaultStore
             .Where(layer => layer.Kind == SceneLayerKind.Mask)
             .ToDictionary(layer => layer.Id, StringComparer.Ordinal);
         var claimedMasks = new HashSet<string>(StringComparer.Ordinal);
+        var precedingFolders = new HashSet<string>(StringComparer.Ordinal);
         foreach (var layer in layers)
         {
+            if (layer.ParentLayerId.Length > 0 && !precedingFolders.Contains(layer.ParentLayerId))
+                throw new InvalidDataException($"Scene '{sceneId}' has an invalid parent on layer '{layer.Id}'.");
+            if (layer.Kind == SceneLayerKind.Folder)
+            {
+                if (layer.MaskLayerId.Length > 0 || layer.MaskScene is not null)
+                    throw new InvalidDataException($"Scene '{sceneId}' has mask data on folder '{layer.Id}'.");
+                precedingFolders.Add(layer.Id);
+                continue;
+            }
             if (layer.Kind == SceneLayerKind.Mask)
             {
                 if (!string.IsNullOrWhiteSpace(layer.MaskLayerId) || layer.MaskScene is null)
@@ -1800,7 +1811,8 @@ internal static class ProjectVaultStore
                 throw new InvalidDataException($"Scene '{sceneId}' has mask geometry on content layer '{layer.Id}'.");
             }
             if (string.IsNullOrWhiteSpace(layer.MaskLayerId)) continue;
-            if (!masks.ContainsKey(layer.MaskLayerId) || !claimedMasks.Add(layer.MaskLayerId))
+            if (!masks.TryGetValue(layer.MaskLayerId, out var mask) || mask.ParentLayerId != layer.ParentLayerId
+                || !claimedMasks.Add(layer.MaskLayerId))
             {
                 throw new InvalidDataException($"Scene '{sceneId}' has an invalid or multiply claimed mask link.");
             }
@@ -2756,6 +2768,7 @@ internal static class ProjectVaultStore
             AtomCount = source.AtomCount,
             Argb = source.Argb,
             StrokeArgb = source.StrokeArgb,
+            ObjectImportedComponent = source.ObjectImportedComponent,
             FillAutoMergeProtected = source.FillAutoMergeProtected,
             FillBoundaryLinkDetached = source.FillBoundaryLinkDetached,
             QuadraticLineEditing = source.QuadraticLineEditing,

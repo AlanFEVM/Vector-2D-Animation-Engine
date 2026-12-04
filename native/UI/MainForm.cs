@@ -238,6 +238,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
     private readonly Dictionary<string, Button> _drawingObjectTabButtons = new();
     private Button? _activeDrawingObjectTabButton;
     private SvgIconButton? _addDrawingObjectTabButton;
+    private readonly DrawingObjectNameLabel _drawingObjectNameLabel = new();
     private IReadOnlyList<SceneDefinition> _scenes => _project.Scenes;
     private IReadOnlyList<DrawingObjectDefinition> _drawingObjects => _project.DrawingObjects;
     private readonly AnimatedToolTip _toolTip = new();
@@ -269,7 +270,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         Environment.GetEnvironmentVariable("V2D_DEV_TOOLS") == "1";
     private Panel? _topBar;
     private Label? _topPlaybackFpsLabel;
-    private WindowChromeButton? _restartWindowButton;
+    private WindowChromeButton? _settingsWindowButton;
     private WindowChromeButton? _minimizeWindowButton;
     private WindowChromeButton? _maximizeButton;
     private WindowChromeButton? _closeWindowButton;
@@ -977,6 +978,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
             NavigationPreviewEnabled = _applicationSettings.NavigationPreviewEnabled,
             Experimental3DEnabled = _applicationSettings.Experimental3DEnabled,
             SimpleSelectionHighlightEnabled = _applicationSettings.SimpleSelectionHighlightEnabled,
+            SymbolEditingVeilOpacityPercent = _applicationSettings.SymbolEditingVeilOpacityPercent,
             Dock = DockStyle.Fill,
             BackColor = Color.FromArgb(_applicationSettings.WorkspaceColorArgb)
         };
@@ -996,6 +998,8 @@ internal sealed partial class MainForm : Form, IMessageFilter
         _sceneEditorPanel.SetExperimental3DEnabled(_applicationSettings.Experimental3DEnabled);
         _libraryVaultPanel.SetExperimental3DEnabled(_applicationSettings.Experimental3DEnabled);
         _timeline.FrameHeightPreset = _applicationSettings.TimelineFrameHeight;
+        _timeline.SetExposureAppearance(_applicationSettings.TimelineExposureColorMode,
+            Color.FromArgb(_applicationSettings.TimelineExposureColorArgb), _applicationSettings.TimelineExposureOutlineVisible);
         _timeline.AutoKeyframeEnabled = _applicationSettings.TimelineAutoKeyframeEnabled;
         _drawSettingsPanel = new DrawSettingsPanel(_drawSettings);
         _drawSettingsPanel.SetPencilPresentation();
@@ -1334,11 +1338,11 @@ internal sealed partial class MainForm : Form, IMessageFilter
         Theme.StyleNumeric(_topPlaybackFps);
         top.Controls.Add(playbackFpsLabel);
         top.Controls.Add(_topPlaybackFps);
-        var restart = CreateWindowButton(WindowChromeButtonKind.Restart, "Restart editor");
-        _restartWindowButton = restart;
-        restart.Click += (_, _) => RequestEditorRestart();
-        restart.MouseEnter += (_, _) => _toolTip.ShowFor(restart, RestartEditorToolTip());
-        restart.MouseLeave += (_, _) => _toolTip.HideTip();
+        var settings = CreateWindowButton(WindowChromeButtonKind.Settings, "Settings");
+        _settingsWindowButton = settings;
+        settings.Click += (_, _) => ShowSettings();
+        settings.MouseEnter += (_, _) => _toolTip.ShowFor(settings, "Settings");
+        settings.MouseLeave += (_, _) => _toolTip.HideTip();
         var minimize = CreateWindowButton(WindowChromeButtonKind.Minimize, "Minimize");
         _minimizeWindowButton = minimize;
         minimize.Click += (_, _) => WindowState = FormWindowState.Minimized;
@@ -1354,7 +1358,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         close.Click += (_, _) => Close();
         close.MouseEnter += (_, _) => _toolTip.ShowFor(close, "Close");
         close.MouseLeave += (_, _) => _toolTip.HideTip();
-        top.Controls.Add(restart);
+        top.Controls.Add(settings);
         top.Controls.Add(minimize);
         top.Controls.Add(_maximizeButton);
         top.Controls.Add(close);
@@ -1378,6 +1382,8 @@ internal sealed partial class MainForm : Form, IMessageFilter
         body.Controls.Add(_workspaceHeader);
         _workspaceTabs.Dock = DockStyle.Top;
         _workspaceTabs.Height = 38;
+        // A localized or resized tab row changes the free area that hosts the symbol controls.
+        _workspaceTabs.WorkbenchActionsChanged += (_, _) => RefreshInlineDrawingObjectRowIfNeeded();
         _workspaceHeader.Controls.Add(_workspaceTabs);
         _drawingObjectRow.Dock = DockStyle.Bottom;
         _drawingObjectRow.Height = 36;
@@ -1397,6 +1403,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         _drawingObjectTabs.Padding = new Padding(8, 3, 8, 5);
         _drawingObjectTabs.Margin = Padding.Empty;
         _drawingObjectTabs.AccessibleRole = AccessibleRole.PageTabList;
+        _drawingObjectTabs.Controls.Add(_drawingObjectNameLabel);
         _drawSnappingStrip.Dock = DockStyle.Fill;
         _drawSnappingStrip.Margin = Padding.Empty;
         _drawingObjectRow.Controls.Add(_drawingObjectTabs, 0, 0);
@@ -1482,8 +1489,12 @@ internal sealed partial class MainForm : Form, IMessageFilter
         void LayoutMetricActions()
         {
             var scale = metrics.DeviceDpi / 96d;
-            var rightInset = ScaleResponsive(6, scale);
-            var actionGap = ScaleResponsive(6, scale);
+            // Share the workspace header's right inset so both bars end on one vertical edge.
+            var rightInset = ScaleResponsive(8, scale);
+            var actionGap = ScaleResponsive(8, scale);
+            // Zoom and panel toggles form two groups: tight inside a group, wider between groups.
+            var pairGap = ScaleResponsive(2, scale);
+            var groupGap = ScaleResponsive(12, scale);
             var side = Math.Max(1, metrics.ClientSize.Height - 2 * ScaleResponsive(3, scale));
             foreach (var button in new[] { _propertiesPanelButton, _timelinePanelButton, zoomOut, zoomIn })
                 button.SetBounds(button.Left, (metrics.ClientSize.Height - side) / 2, side, side);
@@ -1491,27 +1502,46 @@ internal sealed partial class MainForm : Form, IMessageFilter
             if (_sceneDimensionButton.Visible)
             {
                 _sceneDimensionButton.Left = right - _sceneDimensionButton.Width;
-                right = _sceneDimensionButton.Left - actionGap;
+                right = _sceneDimensionButton.Left - pairGap;
             }
 
             if (_sceneProjectionButton.Visible)
             {
                 _sceneProjectionButton.Left = right - _sceneProjectionButton.Width;
-                right = _sceneProjectionButton.Left - actionGap;
+                right = _sceneProjectionButton.Left - pairGap;
+            }
+
+            if (_sceneDimensionButton.Visible || _sceneProjectionButton.Visible)
+            {
+                right -= groupGap - pairGap;
             }
 
             zoomIn.Left = right - zoomIn.Width;
-            zoomOut.Left = zoomIn.Left - actionGap - zoomOut.Width;
-            _timelinePanelButton.Left = zoomOut.Left - actionGap - _timelinePanelButton.Width;
-            _propertiesPanelButton.Left = _timelinePanelButton.Left - actionGap - _propertiesPanelButton.Width;
+            zoomOut.Left = zoomIn.Left - pairGap - zoomOut.Width;
+            _timelinePanelButton.Left = zoomOut.Left - groupGap - _timelinePanelButton.Width;
+            _propertiesPanelButton.Left = _timelinePanelButton.Left - pairGap - _propertiesPanelButton.Width;
             var contentRight = _propertiesPanelButton.Left - actionGap;
             if (_eraserOptionsStrip.Visible)
             {
                 _eraserOptionsStrip.Left = Math.Max(0, contentRight - _eraserOptionsStrip.Width);
                 contentRight = _eraserOptionsStrip.Left - actionGap;
             }
+            if (_drawSnappingStrip.Visible)
+            {
+                var compactWidth = ScaleResponsive(DrawSnappingStrip.CompactStripWidth, scale);
+                var overflow = contentRight < compactWidth;
+                var snappingWidth = overflow
+                    ? Math.Min(Math.Max(0, contentRight), ScaleResponsive(DrawSnappingStrip.OverflowStripWidth, scale))
+                    : compactWidth;
+                _drawSnappingStrip.SetCompact(true);
+                _drawSnappingStrip.SetOverflowMode(overflow);
+                _drawSnappingStrip.SetBounds(Math.Max(0, contentRight - snappingWidth), 0,
+                    snappingWidth, metrics.ClientSize.Height);
+            }
         }
         metrics.Resize += (_, _) => LayoutMetricActions();
+        metrics.Layout += (_, _) => LayoutMetricActions();
+        _drawSnappingStrip.VisibleChanged += (_, _) => LayoutMetricActions();
         _sceneDimensionButton.VisibleChanged += (_, _) => LayoutMetricActions();
         _sceneProjectionButton.VisibleChanged += (_, _) => LayoutMetricActions();
         _eraserOptionsStrip.VisibleChanged += (_, _) => LayoutMetricActions();
@@ -1553,6 +1583,9 @@ internal sealed partial class MainForm : Form, IMessageFilter
         AddTool(tools, SvgIconKind.Eyedropper, ToolMode.Eyedropper, "Eyedropper Tool");
         AddTool(tools, SvgIconKind.Snap, ToolMode.SnapPoint, "Snap Point Tool");
         AddTool(tools, SvgIconKind.Eraser, ToolMode.Eraser, "Eraser Tool");
+        AddTool(tools, SvgIconKind.BlockPaint, ToolMode.BlockPaint, "Block Paint Tool");
+        AddTool(tools, SvgIconKind.BlockErase, ToolMode.BlockErase, "Block Erase Tool");
+        AddNativeExtensionToolbarOptions(tools);
         AddObjectDrawingToggle(tools);
 
         var vaultButton = new SvgIconButton(SvgIconKind.Vault)
@@ -1574,17 +1607,6 @@ internal sealed partial class MainForm : Form, IMessageFilter
         stagePanel.Resize += (_, _) => LayoutToolPalette();
         LayoutToolPalette();
         vaultDrawer.BringToFront();
-        void LayoutVaultDrawer()
-        {
-            var top = _workspaceHeader.Bottom;
-            var height = Math.Max(0, body.ClientSize.Height - top);
-            if (vaultDrawer.Top != top || vaultDrawer.Height != height)
-            {
-                vaultDrawer.SetBounds(0, top, _vaultDrawerExpandedWidth, height);
-                _libraryVaultPanel.Height = vaultDrawer.ClientSize.Height;
-                ApplyVaultDrawerClip();
-            }
-        }
         body.Resize += (_, _) => LayoutVaultDrawer();
         LayoutVaultDrawer();
         RefreshToolButtons();
@@ -1595,6 +1617,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         {
             LayoutToolPalette();
             if (_timelinePanelOpen
+                && _timeline.HeightResizeActive
                 && !_workspacePanelAnimationTimer.Enabled
                 && _timeline.Visible
                 && _timeline.Height > 0
@@ -1788,11 +1811,8 @@ internal sealed partial class MainForm : Form, IMessageFilter
         ]);
 
         var extensions = Root("Extensions");
+        extensions.DropDownItems.Add(Command("Import Extension...", ShowExtensionImportDialog));
         AddNativeExtensionCommands((label, action) => extensions.DropDownItems.Add(Command(label, action)));
-        if (!extensions.HasDropDownItems)
-        {
-            extensions.DropDownItems.Add(Command("Available Extensions...", ShowExtensionsEmptyState));
-        }
 
         var help = Root("Help");
         help.DropDownItems.AddRange([releaseNotes, acknowledgements]);
@@ -1957,7 +1977,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
             AppLog.Error($"Unable to import SVG: {fileName}", exception);
             ModernMessageDialog.Show(
                 this,
-                $"{UiLocalization.T("The SVG could not be imported.")}\r\n\r\n{exception.Message}",
+                $"{UiLocalization.T("The SVG could not be imported.")}\r\n\r\n{UiLocalization.TranslateKnownText(exception.Message)}",
                 UiLocalization.T("SVG Import"),
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Error);
@@ -2035,11 +2055,17 @@ internal sealed partial class MainForm : Form, IMessageFilter
         dialog.NavigationPreviewEnabled = _applicationSettings.NavigationPreviewEnabled;
         dialog.ImageImportAutoPlaceLimit = _applicationSettings.ImageImportAutoPlaceLimit;
         dialog.SetWorkspaceColor(Color.FromArgb(_applicationSettings.WorkspaceColorArgb));
+        dialog.SymbolEditingVeilOpacityPercent = _applicationSettings.SymbolEditingVeilOpacityPercent;
+        dialog.SetTimelineExposureColor(_applicationSettings.TimelineExposureColorMode,
+            Color.FromArgb(_applicationSettings.TimelineExposureColorArgb));
+        dialog.ShowExposureOutline = _applicationSettings.TimelineExposureOutlineVisible;
         dialog.SetCodexSettings(_applicationSettings, AppHost.Current?.CodexBridgeStatus ?? "Stopped");
         dialog.SetSelectionSettings(_applicationSettings.SelectionArrows);
         using var previewTimer = new System.Windows.Forms.Timer { Interval = 60 };
         void PreviewCorners(object? sender, EventArgs e) => ApplyWindowCornerStyle(dialog.SelectedWindowCornerStyle);
         void PreviewWorkspace(object? sender, EventArgs e) => PreviewWorkspaceColor(dialog.SelectedWorkspaceColor);
+        void PreviewExposure(object? sender, EventArgs e) =>
+            _timeline.SetExposureAppearance(dialog.SelectedExposureColorMode, dialog.SelectedExposureColor, dialog.ShowExposureOutline);
         void ApplyDraftTheme()
         {
             ApplyThemePreview(dialog.SelectedColorTheme,
@@ -2053,25 +2079,10 @@ internal sealed partial class MainForm : Form, IMessageFilter
             if (!previewTimer.Enabled) previewTimer.Start();
         }
         dialog.SaveRequested = SavePanelSettings;
-        dialog.OperationPreferencesSaveRequested = child => CommitPanelSettings(_applicationSettings with
-        {
-            FreeTransformShiftProportionalEnabled = child.FreeTransformShiftProportionalEnabled,
-            ImageImportAutoPlaceLimit = child.ImageImportAutoPlaceLimit,
-            ToolbarPosition = child.SelectedToolbarPosition
-        }, child);
-        dialog.ShortcutProfilesSaveRequested = child => CommitPanelSettings(_applicationSettings with
-        {
-            ToolShortcutPreset = ShortcutProfiles.LegacyPresetForProfile(child.SelectedShortcutProfileId, child.CustomShortcutProfiles),
-            ActiveShortcutProfileId = child.SelectedShortcutProfileId,
-            CustomShortcutProfiles = child.CustomShortcutProfiles
-        }, child);
-        dialog.SelectionPreferencesSaveRequested = child => CommitPanelSettings(_applicationSettings with
-        {
-            SelectionArrows = child.SelectedSettings
-        }, child);
         dialog.CornerPreviewChanged += PreviewCorners;
         dialog.ThemePreviewChanged += PreviewTheme;
         dialog.WorkspaceColorPreviewChanged += PreviewWorkspace;
+        dialog.TimelineExposurePreviewChanged += PreviewExposure;
         try { dialog.ShowDialog(this); }
         finally
         {
@@ -2079,10 +2090,12 @@ internal sealed partial class MainForm : Form, IMessageFilter
             dialog.ThemePreviewChanged -= PreviewTheme;
             dialog.CornerPreviewChanged -= PreviewCorners;
             dialog.WorkspaceColorPreviewChanged -= PreviewWorkspace;
-            // The model holds only successfully saved settings. Unsaved theme/corner
-            // previews roll back while explicitly applied child preferences remain.
+            dialog.TimelineExposurePreviewChanged -= PreviewExposure;
+            // Appearance previews roll back to the last successfully saved preferences.
             ApplyWindowCornerStyle(_applicationSettings.WindowCornerStyle);
             PreviewWorkspaceColor(Color.FromArgb(_applicationSettings.WorkspaceColorArgb));
+            _timeline.SetExposureAppearance(_applicationSettings.TimelineExposureColorMode,
+                Color.FromArgb(_applicationSettings.TimelineExposureColorArgb), _applicationSettings.TimelineExposureOutlineVisible);
             ApplyThemePreview(_applicationSettings.ColorTheme,
                 _applicationSettings.ThemeHueDegrees, _applicationSettings.ThemeSaturationPercent, _applicationSettings.ThemeBrightnessPercent,
                 _applicationSettings.AccentHueDegrees, _applicationSettings.AccentSaturationPercent, _applicationSettings.AccentBrightnessPercent);
@@ -2425,6 +2438,22 @@ internal sealed partial class MainForm : Form, IMessageFilter
         }
         PositionVaultToolStrip();
         _vaultDrawerTimer.Stop();
+    }
+
+    /// <summary>
+    /// Keeps the Vault drawer flush under the workspace header. The header height follows
+    /// the active workspace (the symbol row is hidden outside Basic Drawing), so callers
+    /// that change it must re-run this instead of waiting for a window resize.
+    /// </summary>
+    private void LayoutVaultDrawer()
+    {
+        if (_vaultDrawer is not { Parent: { } host } vaultDrawer) return;
+        var top = _workspaceHeader.Bottom;
+        var height = Math.Max(0, host.ClientSize.Height - top);
+        if (vaultDrawer.Top == top && vaultDrawer.Height == height) return;
+        vaultDrawer.SetBounds(0, top, _vaultDrawerExpandedWidth, height);
+        _libraryVaultPanel.Height = vaultDrawer.ClientSize.Height;
+        ApplyVaultDrawerClip();
     }
 
     private void ApplyVaultDrawerClip()
@@ -2810,14 +2839,24 @@ internal sealed partial class MainForm : Form, IMessageFilter
                     _drawingObjectTabButtons[drawingObject.Id] = button;
                 }
                 if (button.Text != drawingObject.Name) button.Text = drawingObject.Name;
-                button.AccessibleName = drawingObject.Name;
+                button.AccessibleName = UiLocalization.T(drawingObject.IsOpenCanvas ? "Free Canvas" : "Symbol Canvas");
+                button.AccessibleDescription = drawingObject.IsOpenCanvas
+                    ? UiLocalization.T("Draw freely; create reusable symbols from selected artwork")
+                    : drawingObject.Name;
                 var width = button is DrawingScopeButton scopeButton
                     ? scopeButton.PreferredScopeWidth : button.Width;
                 if (button.Width != width) button.Width = width;
                 if (_drawingObjectTabs.Controls.GetChildIndex(button) != 0)
                     _drawingObjectTabs.Controls.SetChildIndex(button, 0);
             }
+            UpdateDrawingObjectNamePresentation(drawingObject);
             if (_addDrawingObjectTabButton is null) AddNewDrawingObjectButton();
+            if (_addDrawingObjectTabButton is { } addButton)
+            {
+                addButton.Text = UiLocalization.T("New Symbol…");
+                addButton.Width = TextRenderer.MeasureText(addButton.Text, addButton.Font).Width
+                    + ScaleDrawingObjectTabMetric(48);
+            }
             UpdateSymbolEditingBreadcrumb();
         }
         finally
@@ -2825,6 +2864,53 @@ internal sealed partial class MainForm : Form, IMessageFilter
             _drawingObjectTabs.ResumeLayout(performLayout: true);
         }
         RefreshToolButtons();
+    }
+
+    /// <summary>
+    /// Keeps the edited target visible in the header. The mode selector alone only says which
+    /// kind of document is active; the symbol name is the part the user actually needs.
+    /// </summary>
+    private void UpdateDrawingObjectNamePresentation(DrawingObjectDefinition? drawingObject)
+    {
+        var label = _drawingObjectNameLabel;
+        if (drawingObject is null)
+        {
+            label.Visible = false;
+            return;
+        }
+
+        // Symbol names are user data; only the shared open canvas carries a UI caption.
+        var caption = drawingObject.IsOpenCanvas ? "" : drawingObject.Name;
+        if (label.Text != caption) label.Text = caption;
+        label.AccessibleName = caption;
+
+        var height = ScaleDrawingObjectTabMetric(28);
+        if (label.Height != height) label.Height = height;
+        var margin = new Padding(0, 0, ScaleDrawingObjectTabMetric(10), 0);
+        if (label.Margin != margin) label.Margin = margin;
+        var width = MeasureDrawingObjectNameWidth(caption);
+        _drawingObjectNameNaturalWidth = width;
+        if (label.Width != width) label.Width = width;
+        RefreshDrawingObjectNameVisibility(IsSymbolEditing || ActiveBlockChunkBreadcrumb is not null);
+
+        if (_activeDrawingObjectTabButton is not null
+            && _drawingObjectTabs.Controls.Contains(label)
+            && _drawingObjectTabs.Controls.GetChildIndex(label) != 1)
+        {
+            _drawingObjectTabs.Controls.SetChildIndex(label, 1);
+        }
+    }
+
+    private int MeasureDrawingObjectNameWidth(string caption)
+    {
+        if (string.IsNullOrEmpty(caption)) return 0;
+        using var font = Theme.UiFont(9.5f);
+        // Default measurement flags keep the padding AutoEllipsis needs; NoPadding would
+        // clip the last glyph into an ellipsis even for short names.
+        var textWidth = TextRenderer.MeasureText(caption, font, Size.Empty,
+            TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width;
+        return Math.Clamp(textWidth + ScaleDrawingObjectTabMetric(4),
+            ScaleDrawingObjectTabMetric(32), ScaleDrawingObjectTabMetric(220));
     }
 
     private void AddDrawingObjectTab(int index)
@@ -2838,29 +2924,23 @@ internal sealed partial class MainForm : Form, IMessageFilter
             Tag = drawingObject.Id,
             AutoEllipsis = true,
             AccessibleName = drawingObject.Name,
-            AccessibleRole = AccessibleRole.PageTab
+            AccessibleRole = AccessibleRole.ButtonDropDown
         };
         button.Width = button.PreferredScopeWidth;
         button.CurrentScope = !drawingObject.IsOpenCanvas;
-        button.Click += (_, _) => SwitchDrawingScope(button.CurrentScope);
+        button.Click += (_, _) =>
+        {
+            ShowDrawingScopeMenu(button);
+        };
         button.MouseEnter += (_, _) =>
         {
             var current = _drawingObjects.FirstOrDefault(item => Equals(button.Tag, item.Id));
-            if (current is not null) _toolTip.ShowFor(button, $"{current.Name} ({current.Kind})");
+            if (current is null) return;
+            _toolTip.ShowFor(button, UiLocalization.T(current.IsOpenCanvas
+                ? "Draw freely; create reusable symbols from selected artwork"
+                : "Edit the last active symbol without changing the free canvas"));
         };
         button.MouseLeave += (_, _) => _toolTip.HideTip();
-        var dragStart = Point.Empty;
-        button.MouseDown += (_, e) => dragStart = e.Location;
-        button.MouseMove += (_, e) =>
-        {
-            var current = _drawingObjects.FirstOrDefault(item => Equals(button.Tag, item.Id));
-            if (e.Button != MouseButtons.Left || current is null || !current.IsLibrarySymbol) return;
-            if (Math.Abs(e.X - dragStart.X) < SystemInformation.DragSize.Width / 2 && Math.Abs(e.Y - dragStart.Y) < SystemInformation.DragSize.Height / 2) return;
-            var dragData = new DataObject();
-            dragData.SetData(typeof(DrawingObjectDragData), new DrawingObjectDragData(_project.Id, current.Id));
-            dragData.SetData(typeof(VaultItem), current.ToVaultItem());
-            button.DoDragDrop(dragData, DragDropEffects.Copy);
-        };
         _activeDrawingObjectTabButton = button;
         _drawingObjectTabButtons[drawingObject.Id] = button;
         _drawingObjectTabs.Controls.Add(button);
@@ -2870,15 +2950,16 @@ internal sealed partial class MainForm : Form, IMessageFilter
     {
         var button = new SvgIconButton(SvgIconKind.Add)
         {
-            Text = "Symbol",
-            Width = ScaleDrawingObjectTabMetric(104),
+            Text = UiLocalization.T("New Symbol…"),
+            Width = ScaleDrawingObjectTabMetric(124),
             Height = ScaleDrawingObjectTabMetric(28),
             Margin = new Padding(ScaleDrawingObjectTabMetric(4), 0, ScaleDrawingObjectTabMetric(6), 0),
             AutoEllipsis = true,
-            AccessibleName = "Add Symbol"
+            AccessibleName = UiLocalization.T("New Symbol…"),
+            AccessibleRole = AccessibleRole.ButtonMenu
         };
         Theme.StyleToolbarButton(button);
-        button.Click += (_, _) => AddDrawingObject();
+        button.Click += (_, _) => ShowNewSymbolMenu(button);
         _addDrawingObjectTabButton = button;
         _drawingObjectTabs.Controls.Add(button);
     }
@@ -2937,6 +3018,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         return !IsEditableDrawingContext() && !IsSceneDrawingAvailable()
             || IsShotDirectorContext()
             || IsSceneDrawingContext() && IsSceneReferenceView()
+            || IsSceneDrawingAvailable() && source.GetLayerKind(source.ActiveLayer) == DrawingLayerKind.Folder
             || source.IsLayerEffectivelyLocked(source.ActiveLayer);
     }
 
@@ -3096,10 +3178,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
             AddOpenCanvasSelectionToSymbol();
             return;
         }
-        if (!CommitTextEdit()) return;
-        if (!TryAskNewSymbolName(out var name)) return;
-        _project.AddDrawingObject(name);
-        SelectDrawingObject(_drawingObjects.Count - 1);
+        AddBlankDrawingObject();
     }
 
     private void RenameDrawingObject(string drawingObjectId)
@@ -3390,7 +3469,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         ApplyProjectPlaybackSettingsToCurrentContext();
         SyncTimelineFrameRange();
         SetFrame(
-            Math.Clamp(_frame, 0, _playbackSettings.EndFrame),
+            _frame,
             refreshScenePanels: false,
             reuseCachedSceneComposition: true);
         ClearSelection();

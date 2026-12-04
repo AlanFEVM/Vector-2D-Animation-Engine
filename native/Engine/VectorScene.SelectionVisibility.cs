@@ -4,6 +4,28 @@ namespace VectorAnimationEngine;
 
 internal sealed partial class VectorScene
 {
+    /// <summary>
+    /// Imported component id of an object, or 0 when the object is not converted import
+    /// artwork. Every object converted from one imported element shares the same id.
+    /// </summary>
+    internal int GetImportedComponent(int objectIndex) =>
+        (uint)objectIndex < ObjectCount && objectIndex < ObjectImportedComponent.Length
+            ? ObjectImportedComponent[objectIndex]
+            : 0;
+
+    /// <summary>
+    /// All objects of the imported component the object belongs to, so the Stage selects and
+    /// highlights the component as one unit. Empty when the object is not imported artwork.
+    /// </summary>
+    internal int[] GetImportedComponentObjects(int objectIndex)
+    {
+        var component = GetImportedComponent(objectIndex);
+        if (component == 0) return [];
+        return Enumerable.Range(0, ObjectCount)
+            .Where(index => ObjectImportedComponent[index] == component)
+            .ToArray();
+    }
+
     private readonly Dictionary<SelectionOutlineCacheKey, PointF[][]> _visibleSelectionCache = new();
     private long _visibleSelectionGeometryRevision = -1;
     private long _visibleSelectionSummaryRevision = -1;

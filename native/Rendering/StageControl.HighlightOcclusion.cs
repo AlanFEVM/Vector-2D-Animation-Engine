@@ -12,6 +12,7 @@ internal sealed partial class StageControl
     internal long HighlightCoverageBuilds { get; private set; }
     private readonly Dictionary<int, PointF[][]> _highlightOcclusionContours = new();
     private readonly Dictionary<int, PointF[][]> _opaqueHighlightContours = new();
+    private readonly Dictionary<string, (BitmapImageRasterKey Key, bool Opaque)?> _highlightBitmapSources = new(StringComparer.Ordinal);
 
     // Include presentation and raster identity: an image can become transparent after
     // relinking/import-setting changes without changing its placement geometry.
@@ -22,20 +23,23 @@ internal sealed partial class StageControl
             if (_paintInProgress && _highlightOcclusionPrepared) return _highlightOcclusionState;
             var paint = new System.HashCode();
             for (var index = 0; index < Scene.ObjectCount; index++) paint.Add(Scene.Argb[index]);
+            var layers = GetReference3DWorkspaceFrameLayerRenderState(Scene, Frame);
             var state = (Scene, Scene.GeometryRevision, Scene.SummaryRevision, Scene.ActiveContentRevision,
-                Frame, GetReference3DWorkspaceFrameLayerRenderState(Scene, Frame), CaptureViewState(), Size, paint.ToHashCode());
+                Frame, layers, CaptureViewState(), Size, paint.ToHashCode());
             if (_highlightOcclusionPrepared && _highlightOcclusionKey == state) return _highlightOcclusionState;
-            _highlightOcclusionPrepared = true;
-            _highlightOcclusionKey = state;
             var hash = new System.HashCode();
             hash.Add(Scene); hash.Add(Scene.GeometryRevision); hash.Add(Scene.SummaryRevision);
             hash.Add(Scene.ActiveContentRevision); hash.Add(Frame);
-            hash.Add(GetReference3DWorkspaceFrameLayerRenderState(Scene, Frame));
+            hash.Add(layers);
             // Only ordinary 2D bitmap contours are independent of view scale.
             // Sparse local queries use a screen-sized padding and retain their
             // original per-view invalidation, as do projection and previews.
             var reusable = Scene.ObjectCount <= 2048 && !UsesReferenceProjection
                 && !HasDistortPreview && !Scene.HasDisplayLayerEffects && !HasSceneCompositionMaskClips(Scene);
+            // Cursor hit testing can prepare the highlight outside OnPaint. Resolve
+            // each shared bitmap source once for this occlusion calculation as well.
+            _highlightOcclusionPrepared = false;
+            _highlightBitmapSources.Clear();
             for (var index = 0; index < Scene.ObjectCount; index++)
             {
                 reusable &= Scene.ShapeKind[index] == ShapeKind.Bitmap
@@ -44,9 +48,15 @@ internal sealed partial class StageControl
                 hash.Add(Scene.Width[index]); hash.Add(Scene.Height[index]); hash.Add(Scene.Angle[index]);
                 hash.Add(Scene.ObjectHidden[index]);
                 hash.Add(Scene.Argb[index]);
-                if (Scene.ShapeKind[index] == ShapeKind.Bitmap && Scene.TryGetBitmapObjectData(index, out var bitmap)
-                    && TryGetBitmapImageKey(bitmap.ImageAssetId, out var key))
-                { hash.Add(key); hash.Add(IsBitmapImageKnownOpaque(bitmap.ImageAssetId, key)); }
+                if (Scene.ShapeKind[index] != ShapeKind.Bitmap || !Scene.TryGetBitmapObjectData(index, out var bitmap)) continue;
+                if (!_highlightBitmapSources.TryGetValue(bitmap.ImageAssetId, out var source))
+                {
+                    source = TryGetBitmapImageKey(bitmap.ImageAssetId, out var key)
+                        ? (key, IsBitmapImageKnownOpaque(bitmap.ImageAssetId, key))
+                        : null;
+                    _highlightBitmapSources.Add(bitmap.ImageAssetId, source);
+                }
+                hash.Add(source);
             }
             var worldState = hash.ToHashCode();
             if (!reusable || _bitmapHighlightWorldState != worldState)
@@ -58,6 +68,8 @@ internal sealed partial class StageControl
             // Screen command lists still need fresh stroke widths and clipping.
             hash.Add(CaptureViewState()); hash.Add(Size);
             _highlightOcclusionState = hash.ToHashCode();
+            _highlightOcclusionKey = state;
+            _highlightOcclusionPrepared = true;
             return _highlightOcclusionState;
         }
     }
@@ -113,9 +125,9 @@ internal sealed partial class StageControl
         {
             opaque = (uint)Scene.Argb[candidate] >> 24 == 255
                 && Scene.TryGetBitmapObjectData(candidate, out var bitmap)
-                && TryGetBitmapImageKey(bitmap.ImageAssetId, out var key)
-                && BitmapImageRasterizer.ObjectClipKey(key, bitmap) == key
-                && IsBitmapImageKnownOpaque(bitmap.ImageAssetId, key);
+                && _highlightBitmapSources.TryGetValue(bitmap.ImageAssetId, out var source)
+                && source is { Opaque: true } image
+                && BitmapImageRasterizer.ObjectClipKey(image.Key, bitmap) == image.Key;
             for (var layer = (int)Scene.ObjectLayer[candidate]; opaque && layer >= 0; layer = Scene.GetLayerParentIndex(layer))
                 opaque = Scene.ShouldRenderLayerContent(layer) && !Scene.IsLayerEffectivelyOutlined(layer)
                     && Scene.LayerOpacity[layer] == 1 && Scene.LayerBlendModes[layer] == LayerBlendMode.Normal

@@ -36,7 +36,7 @@ internal static partial class Benchmark
         AssertTimeline(marks.Length == 4 && marks[0].Corner == new PointF(15, 25)
             && marks.All(mark => mark.Start.X != mark.Corner.X && mark.End.Y != mark.Corner.Y),
             "Object selection corner marks lost their screen-space geometry.");
-        var routing = HotReloadModuleResolver.Resolve([typeof(SelectionPreferencesDialog)]);
+        var routing = HotReloadModuleResolver.Resolve([typeof(SelectionPreferencesPanel)]);
         AssertTimeline(routing.Includes(HotReloadModule.Shell), "Selection preferences lost shell hot-reload routing.");
         using var form = new MainForm
         {
@@ -759,6 +759,23 @@ internal static partial class Benchmark
             "Merging overlapping stipple fills cancelled their paint or filled a hole.");
         using var rings = Capture();
         AssertSingleOpacity(rings);
+        var zoomAnchor = new Point(stage.Width / 2, stage.Height / 2);
+        foreach (var factor in new[] { 1.2f, 0.8f, 1.5f, 0.7f })
+        {
+            stage.ZoomAt(zoomAnchor, factor, interactivePreview: true);
+            AssertTimeline(ReferenceEquals(mask.Contours, stage.GetObjectArrowStippleMask().Contours),
+                "Zoom rebuilt world-space fill stipple coverage.");
+        }
+        stage.SetSelection([ring]);
+        AssertTimeline(!ReferenceEquals(mask.Contours, stage.GetObjectArrowStippleMask().Contours),
+            "Changing selection retained stale fill stipple coverage.");
+        var stroke = scene.AddLineSegment(0, new PointF(-1000, 0), new PointF(1000, 0),
+            20, Color.Transparent, Color.White, 8);
+        stage.SetSelection([ring, stroke]);
+        var strokeMask = stage.GetObjectArrowStippleMask();
+        stage.ZoomAt(zoomAnchor, 1.2f, interactivePreview: true);
+        AssertTimeline(!ReferenceEquals(strokeMask.Contours, stage.GetObjectArrowStippleMask().Contours),
+            "Zoom retained stroke coverage with stale screen-space width or tessellation.");
         Console.WriteLine("selection_stipple_overlap=ok,duplicates=idempotent,crossings=single-pass,holes=preserved");
 
         Bitmap Capture()

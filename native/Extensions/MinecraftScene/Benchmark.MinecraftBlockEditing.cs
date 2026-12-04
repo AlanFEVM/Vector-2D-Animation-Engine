@@ -9,6 +9,8 @@ internal static partial class Benchmark
         VerifyBiomeTintImport();
         VerifyPropagation();
         VerifyLightingQuality();
+        VerifyShaftSkyAttenuation();
+        VerifyShaftWidthScaling();
         VerifyNightVision();
         var temporary = Directory.CreateTempSubdirectory("v2d-block-grid-");
         try
@@ -24,7 +26,16 @@ internal static partial class Benchmark
             }));
             WriteTexture("stone", Color.Gray);
             WriteTexture("torch", Color.Gold);
+            WriteTexture("dirt", Color.SaddleBrown);
+            WriteTexture("oak_log", Color.SaddleBrown);
+            VerifyTreeSurfaceLighting(temporary.FullName);
             VerifyChunks(temporary.FullName);
+            VerifyReopenedChunkWithDeletedTexture(temporary.FullName);
+            VerifyHorizon(temporary.FullName);
+            VerifyDeepSkylight(temporary.FullName);
+            VerifySurfaceWall(temporary.FullName);
+            VerifyVerticalShaft(temporary.FullName);
+            VerifyWideShaftProjection(temporary.FullName);
             var project = new VectorProject();
             const SceneBlockLightQuality quality = SceneBlockLightQuality.HighDetailed;
             var plan = MinecraftSectionImport.Prepare(source, temporary.FullName, "", 16, true, default, editable: true, quality: quality);
@@ -116,6 +127,42 @@ internal static partial class Benchmark
         }
     }
 
+    private static void VerifyReopenedChunkWithDeletedTexture(string directory)
+    {
+        var source = Path.Combine(directory, "deleted-texture.json");
+        File.WriteAllText(source, """
+            {"bounds":{"minX":0,"minY":0,"minZ":0,"maxX":3,"maxY":1,"maxZ":1},"front":"maxZ",
+             "blocks":[{"x":0,"y":1,"z":1,"id":"test:dirt","occlude":false},
+                       {"x":1,"y":1,"z":1,"id":"test:stone"}]}
+            """);
+        var project = new VectorProject();
+        var plan = MinecraftSectionImport.Prepare(source, directory, "", 16, true, default, editable: true);
+        var (scene, _) = MinecraftSectionImport.CreateScene(project, plan);
+        var grid = scene.BlockGrid!;
+        var deleted = new SceneBlockGrid.Cell(0, 0, 0);
+        var existing = new SceneBlockGrid.Cell(1, 0, 0);
+        var empty = new SceneBlockGrid.Cell(2, 0, 0);
+        var deletedMaterial = grid.Get(deleted);
+        var stone = grid.Get(existing);
+        var assetId = grid.Palette[deletedMaterial].AssetId!;
+        scene.DrawingScene.RemoveObjects(scene.DrawingScene.FindBitmapObjectsUsingImageAsset(assetId));
+        Require(project.TryRemoveImageAsset(assetId, out _), "Could not delete the MC texture from the Vault.");
+
+        var manifest = ProjectVaultStore.Save(project, Path.Combine(directory, "DeletedTexture", "DeletedTexture.v2dProject"));
+        var reopened = ProjectVaultStore.Load(manifest);
+        var restored = reopened.Scenes.Single(item => item.Id == scene.Id);
+        var restoredGrid = restored.BlockGrid!;
+        Require(restoredGrid.Get(deleted) == deletedMaterial && reopened.FindImageAsset(assetId) is null,
+            "The loaded grid must reproduce the missing texture from the saved Vault.");
+        IReadOnlyList<MinecraftBlockEditing.CellEdit> edits = [new(existing, -1), new(empty, stone)];
+        Require(MinecraftBlockEditing.ApplyCells(reopened, restored, edits) == 2
+            && restoredGrid.Get(existing) == -1 && restoredGrid.Get(empty) == stone
+            && restoredGrid.Get(deleted) == deletedMaterial,
+            "A deleted texture must not prevent adding or erasing nearby blocks after reopening.");
+        Require(MinecraftBlockEditing.Apply(reopened, restored, deleted, -1) && restoredGrid.Get(deleted) == -1,
+            "Erasing a cell whose Vault texture was deleted must succeed without a bitmap placement.");
+    }
+
     private static void VerifyChunks(string directory)
     {
         var path = Path.Combine(directory, "chunks.json");
@@ -149,10 +196,11 @@ internal static partial class Benchmark
         using var timeline = new TimelineStrip(first);
         second.SynchronizeTimelineTracks();
         Require(timeline.VisibleTrackRowCount == 16 && first.Timeline.Tracks.Select(track => first.LayerName(track.TargetId))
-            .SequenceEqual(Enumerable.Range(0, 16).Reverse().Select(SceneBlockChunk.DepthLabel))
-            && second.Timeline.Tracks.All(track => second.TryGetDepth(track.TargetId, out var depth) && depth is >= 48 and <= 63)
+            .SequenceEqual(Enumerable.Range(0, 16).Select(SceneBlockChunk.DepthLabel))
+            && second.Timeline.Tracks.Select(track => second.LayerName(track.TargetId))
+                .SequenceEqual(Enumerable.Range(48, 16).Select(SceneBlockChunk.DepthLabel))
             && !ReferenceEquals(first.Timeline, second.Timeline),
-            "Chunk timelines must present their own depth tracks.");
+            "Chunk timelines must present their own depth tracks from nearest to farthest.");
         var torch = Enumerable.Range(0, grid.Palette.Count).Single(index => grid.Palette[index].Name == MinecraftLightMaterials.Torch);
         var source = new SceneBlockGrid.Cell(15, 31, 0);
         var sample = new SceneBlockGrid.Cell(16, 31, 1);
@@ -161,11 +209,12 @@ internal static partial class Benchmark
             && grid.Lighting().Block(sampleAir) == 13 && Warmth(scene, grid, sample) != 0,
             "The torch should light the adjacent chunk and update the projected block.");
         var manifest = ProjectVaultStore.Save(project, Path.Combine(directory, "Chunks", "Chunks.v2dProject"));
-        var restored = ProjectVaultStore.Load(manifest).Scenes.Single(item => item.Id == scene.Id);
+        var reopened = ProjectVaultStore.Load(manifest);
+        var restored = reopened.Scenes.Single(item => item.Id == scene.Id);
         Require(restored.BlockGrid is { NightVision: true } saved && SceneBlockChunk.Enumerate(saved).SequenceEqual(chunks)
             && saved.Get(source) == torch && Warmth(restored, saved, sample) != 0,
             "Chunk identity and lighting must survive reopening.");
-        VerifyChunkWorkbench(project, scene, grid, chunks.Take(4).ToArray());
+        VerifyChunkWorkbench(reopened, restored, restored.BlockGrid!, chunks.Take(4).ToArray());
         Console.WriteLine("minecraft_chunks=four_slabs,sixteen_depth_tracks,cross_chunk_lighting,save_open,workbench");
 
         static uint Warmth(SceneDefinition definition, SceneBlockGrid blocks, SceneBlockGrid.Cell cell)
@@ -227,6 +276,10 @@ internal static partial class Benchmark
         Require(stage.GetBlockLayerHighlightRuns().Any(run => run.Contains(rear))
             && !stage.GetBlockLayerHighlightRuns().Any(run => run.Contains(front)),
             "Selecting another outer slab must replace the stage highlight.");
+        click = Point.Round(stage.WorldToScreen(rear.X, rear.Y));
+        if (stage.UsesReferenceProjection
+            && stage.TryProjectScenePosition(new System.Numerics.Vector3(rear.X, rear.Y, 0), out var projectedRear, out _))
+            click = Point.Round(projectedRear);
         doubleClick.Invoke(form, [stage, new MouseEventArgs(MouseButtons.Left, 2, click.X, click.Y, 0)]);
         Require(timeline.Context is SceneBlockChunkTimeline editor
             && editor.Chunk == (chunks[^1] with { Z = 3 })
@@ -236,20 +289,24 @@ internal static partial class Benchmark
         Require(back.Visible && back.Text == UiLocalization.T("Back to scene"),
             "The chunk editor must expose the ordinary symbol breadcrumb return button.");
         Require(stage.TryGetBlockChunkEditingMask(corners), "The active chunk must create an editing mask.");
-        Require(timeline.SelectSingleLayerTarget(SceneBlockChunkTimeline.TargetId(63))
+        Require(timeline.BoundTimeline.FindTrack(timeline.ActiveTrackId ?? "")?.TargetId == SceneBlockChunkTimeline.TargetId(63)
             && stage.GetBlockLayerHighlightRuns().Count == 1 && stage.GetBlockLayerHighlightRuns()[0].Contains(rear),
-            "Chunk editing must highlight only the selected depth inside the opened chunk.");
+            "Double-clicking a block must select and highlight its depth inside the opened chunk after reopening.");
         var inside = Point.Round(new PointF((corners[0].X + corners[2].X) / 2,
             (corners[0].Y + corners[2].Y) / 2));
         using (var pixels = new Bitmap(stage.Width, stage.Height))
         {
             using var graphics = Graphics.FromImage(pixels);
-            graphics.Clear(Color.Black);
-            RequireMethod(typeof(StageControl), "DrawBlockChunkEditingMask", [typeof(Graphics)])
-                .Invoke(stage, [graphics]);
-            Require(stage.ClientRectangle.Contains(inside) && pixels.GetPixel(inside.X, inside.Y).R == 0
-                && pixels.GetPixel(1, 1).R == StageControl.BlockChunkEditingVeil.A,
-                "The editing veil must fade the outer stage without changing pixels inside the chunk.");
+            var drawMask = RequireMethod(typeof(StageControl), "DrawBlockChunkEditingMask", [typeof(Graphics)]);
+            foreach (var (percent, expectedAlpha) in new[] { (0, 0), (40, 102), (100, 255) })
+            {
+                stage.SymbolEditingVeilOpacityPercent = percent;
+                graphics.Clear(Color.Black);
+                drawMask.Invoke(stage, [graphics]);
+                Require(stage.ClientRectangle.Contains(inside) && pixels.GetPixel(inside.X, inside.Y).R == 0
+                    && pixels.GetPixel(1, 1).R == expectedAlpha,
+                    $"The {percent}% editing veil must fade only the stage outside the chunk.");
+            }
             graphics.Clear(Color.Black);
             var rearRun = stage.GetBlockLayerHighlightRuns()[0];
             Require(stage.TryProjectBlockBounds(rearRun, corners), "Could not project the selected cell.");
@@ -263,6 +320,28 @@ internal static partial class Benchmark
         Require(ReferenceEquals(timeline.Context, scene) && !stage.TryGetBlockChunkEditingMask(corners) && !back.Visible
             && stage.GetBlockLayerHighlightRuns().Any(run => run.Contains(rear)),
             "Leaving the chunk must restore the outer scene timeline.");
+
+        doubleClick.Invoke(form, [stage, new MouseEventArgs(MouseButtons.Left, 2, click.X, click.Y, 0)]);
+        var editCell = new SceneBlockGrid.Cell(21, 26, 63);
+        var material = grid.Get(new(20, 26, 63));
+        var center = grid.Center(editCell);
+        var target = Point.Round(stage.WorldToScreen(center.X, center.Y));
+        if (stage.RendersReferenceProjection
+            && stage.TryProjectScenePosition(new System.Numerics.Vector3(center.X, center.Y, 0), out var projectedTarget, out _))
+            target = Point.Round(projectedTarget);
+        form.MinecraftBlockMaterial = material;
+        var activate = RequireMethod(typeof(MainForm), "ActivateTool", [typeof(ToolMode)]);
+        var up = RequireMethod(typeof(MainForm), "StageMouseUp", [typeof(object), typeof(MouseEventArgs)]);
+        var pointer = new MouseEventArgs(MouseButtons.Left, 1, target.X, target.Y, 0);
+        activate.Invoke(form, [ToolMode.BlockPaint]);
+        down.Invoke(form, [stage, pointer]);
+        up.Invoke(form, [stage, pointer]);
+        Require(grid.Get(editCell) == material, "The reopened chunk brush must place a block in the projected cell at the selected depth.");
+        activate.Invoke(form, [ToolMode.BlockErase]);
+        down.Invoke(form, [stage, pointer]);
+        up.Invoke(form, [stage, pointer]);
+        Require(grid.Get(editCell) == -1 && grid.Get(new(20, 26, 63)) == material,
+            "The reopened chunk brush must erase the same cell and preserve the neighbouring block.");
     }
 
     private static void VerifyOuterMinecraftLayerVisibility(TimelineStrip timeline, StageControl stage, SceneDefinition scene,
@@ -391,11 +470,55 @@ internal static partial class Benchmark
         Require(flat.Tiles.Select(tile => tile.Cell).SequenceEqual(plan.Tiles.Select(tile => tile.Cell)),
             "Grouping must preserve the nearest visible cells from the original import.");
         var brighter = plan.Tiles.Zip(flat.Tiles).Count(pair => pair.First.ShadowCorners < pair.Second.ShadowCorners);
-        Require(brighter > 0, "Night vision did not brighten the reported section.");
+        Require(plan.Tiles.Zip(flat.Tiles).All(pair => Enumerable.Range(0, 4).All(corner =>
+                (pair.First.ShadowCorners >> (corner * 8) & 255) <= (pair.Second.ShadowCorners >> (corner * 8) & 255))),
+            "Night vision darkened a reported section face.");
         var project = new VectorProject();
         var (scene, _) = MinecraftSectionImport.CreateScene(project, plan);
         VerifyMinecraftFrontPaintOrder(scene, plan);
+        if (Environment.GetEnvironmentVariable("VECTOR_MC_VERIFY_IMAGE") is { Length: > 0 } imagePath)
+            RunExplicitGpuRegression(() => VerifyMinecraftSectionPixels(project, scene, imagePath));
         Console.WriteLine($"minecraft_reported_section={plan.Name},blocks:{plan.SourceCount},visible:{plan.Tiles.Length},night_vision_brighter:{brighter},outer_layers:{scene.Layers.Count},front_order:ok");
+    }
+
+    private static void VerifyMinecraftSectionPixels(VectorProject project, SceneDefinition scene, string imagePath)
+    {
+        using var host = new Form { ClientSize = new Size(960, 640), ShowInTaskbar = false,
+            StartPosition = FormStartPosition.Manual, Location = new Point(-3000, -3000) };
+        using var stage = new StageControl(scene.DrawingScene)
+        {
+            Dock = DockStyle.Fill,
+            BitmapImageResolver = id => project.FindImageAsset(id) is { } asset
+                ? BitmapImageRasterizer.Decode(asset.SourcePath, asset.ImportSettings) : null,
+            BitmapImageKeyResolver = id => project.FindImageAsset(id) is { } asset
+                && BitmapImageRasterizer.TryGetSourceKey(new FileInfo(asset.SourcePath), asset.ImportSettings, out var key) ? key : null,
+            BitmapImageSamplingProvider = _ => BitmapSampling.Point
+        };
+        host.Controls.Add(stage);
+        host.Show();
+        Application.DoEvents();
+        stage.Fit();
+        PaintStage(stage);
+        PaintStage(stage);
+        Require(stage.LastFrameUsedDirect2D, "Reported Minecraft section did not use Direct2D.");
+        var pixels = CaptureStageGpuPixels(stage);
+        using var gpu = new Bitmap(stage.Width, stage.Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+        var data = gpu.LockBits(stage.ClientRectangle, System.Drawing.Imaging.ImageLockMode.WriteOnly,
+            System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+        try
+        {
+            for (var row = 0; row < stage.Height; row++)
+                System.Runtime.InteropServices.Marshal.Copy(pixels, row * stage.Width * 4,
+                    IntPtr.Add(data.Scan0, row * data.Stride), stage.Width * 4);
+        }
+        finally { gpu.UnlockBits(data); }
+        gpu.Save(imagePath, System.Drawing.Imaging.ImageFormat.Png);
+        using var gdi = new Bitmap(stage.Width, stage.Height);
+        using (var graphics = Graphics.FromImage(gdi))
+            RequireMethod(typeof(StageControl), "DrawGdiFrame").Invoke(stage, [graphics]);
+        gdi.Save(Path.ChangeExtension(imagePath, "gdi.png"), System.Drawing.Imaging.ImageFormat.Png);
+        var renderer = (Direct2DStageRenderer)RequireField(typeof(StageControl), "_direct2DRenderer").GetValue(stage)!;
+        Console.WriteLine($"minecraft_section_pixels=real_hwnd,direct2d,gdi,batched:{renderer.DrewBlockTilesThisFrame},image:{imagePath}");
     }
 
     private static void VerifyBiomeTintImport()
@@ -606,6 +729,555 @@ internal static partial class Benchmark
                             "Incremental light must match a full rebuild.");
                     }
         }
+    }
+
+    /// <summary>
+    /// The horizon is one row per column, and only the front slice uses the cross-section fill: a
+    /// block drawn onto that slice stays exposed instead of being shaded as if it were buried.
+    /// Natural cave columns and columns the editor digs open then shade a revealed face the same way.
+    /// </summary>
+    private static void VerifyHorizon(string directory)
+    {
+        var source = Path.Combine(directory, "horizon.json");
+        File.WriteAllText(source, System.Text.Json.JsonSerializer.Serialize(new
+        {
+            bounds = new { minX = 0, minY = 0, minZ = 0, maxX = 3, maxY = 7, maxZ = 0 },
+            front = "maxZ",
+            blocks = new object[]
+            {
+                // maxY = 7, so screenY = 7 - y. Column 0 reaches the top of the section.
+                new { x = 0, y = 7, z = 0, id = "test:stone" },
+                new { x = 0, y = 6, z = 0, id = "test:stone" },
+                new { x = 0, y = 5, z = 0, id = "test:stone" },
+                // Column 1 stops three rows down: screenY 0-2 is air above its horizon.
+                new { x = 1, y = 4, z = 0, id = "test:stone" },
+                new { x = 1, y = 3, z = 0, id = "test:stone" },
+                // Column 2 has its top block buried, so the mark lifts the surface row above it.
+                new { x = 2, y = 7, z = 0, id = "test:stone" },
+                new { x = 2, y = 6, z = 0, id = "test:stone", covered = true },
+                // Column 3 is a full column.
+                new { x = 3, y = 7, z = 0, id = "test:stone" },
+                new { x = 3, y = 6, z = 0, id = "test:stone" },
+                new { x = 3, y = 5, z = 0, id = "test:stone" },
+                new { x = 3, y = 4, z = 0, id = "test:stone" },
+                new { x = 3, y = 3, z = 0, id = "test:stone" },
+                new { x = 3, y = 2, z = 0, id = "test:stone" }
+            }
+        }));
+        var plan = MinecraftSectionImport.Prepare(source, directory, "", 16, true, default, editable: true);
+        Require(plan.Horizon is { Length: 4 }, "The import must record one horizon row per column.");
+        var project = new VectorProject();
+        var (scene, _) = MinecraftSectionImport.CreateScene(project, plan);
+        var grid = scene.BlockGrid ?? throw new InvalidOperationException("Missing horizon block grid.");
+        Require(grid.Horizon(0, 0) == 0 && grid.Horizon(1, 0) == 3
+            && grid.Horizon(2, 0) == 0 && grid.Horizon(3, 0) == 0,
+            $"Horizon rows must be one entry per column: {grid.Horizon(0, 0)},{grid.Horizon(1, 0)},{grid.Horizon(2, 0)},{grid.Horizon(3, 0)}.");
+        Require(grid.Capture().Horizon?.Length == grid.Columns, "Saved grids must keep one horizon row per column.");
+        Require(plan.Tiles.All(tile => tile.ShadowCorners == grid.Lighting().Shade(tile.Cell, grid.IsCrossSectionCell(tile.Cell)).Shadows),
+            "Import and editing must use the same terrain horizon.");
+
+        var drawn = new SceneBlockGrid.Cell(1, 2, 0);
+        grid.Set(drawn, 0);
+        Require(!grid.IsCrossSectionCell(drawn) && grid.IsCrossSectionCell(drawn with { Y = 3 })
+            && !grid.IsCrossSectionCell(drawn with { Y = 3, Depth = 1 }),
+            "The horizon must separate surface additions from the front cut through the terrain.");
+
+        // Legacy payloads stored one entry per cell; each column collapses to its topmost row.
+        var captured = grid.Capture();
+        var baseline = new SceneBlockGrid(captured);
+        Require(baseline.Horizon(0, 0) == grid.Horizon(0, 0), "A captured grid must round-trip through its snapshot.");
+        var legacyRows = new int[captured.Columns * captured.Rows];
+        Array.Fill(legacyRows, -1);
+        legacyRows[2 * captured.Columns] = 2;
+        legacyRows[5 * captured.Columns + 1] = 5;
+        var legacy = new SceneBlockGrid(new()
+        {
+            Columns = captured.Columns, Rows = captured.Rows, CellPixels = captured.CellPixels,
+            SectionDepth = captured.SectionDepth, Layers = captured.Layers, Palette = captured.Palette,
+            Shadows = captured.Shadows, ProceduralLighting = captured.ProceduralLighting,
+            LightDepth = captured.LightDepth, LightQuality = captured.LightQuality, NightVision = captured.NightVision,
+            LightPoints = captured.LightPoints, Positions = captured.Positions, Materials = captured.Materials,
+            HiddenDepths = captured.HiddenDepths, LockedDepths = captured.LockedDepths,
+            CrossSection = captured.CrossSection, Horizon = legacyRows
+        });
+        Require(legacy.Horizon(0, 0) == 2 && legacy.Horizon(1, 0) == 5 && legacy.Horizon(2, 0) == -1,
+            "Legacy per-cell horizons must collapse to the topmost row of each column.");
+
+        // A dug column and a natural cave column reveal the same face with the same light.
+        var cave = new SceneBlockGrid(new()
+        {
+            Columns = 2, Rows = 3, CellPixels = 16, SectionDepth = 2,
+            Layers = new() { [0] = "front", [1] = "back" },
+            Palette = new[] { new BlockGridMaterial("stone", null, true) },
+            ProceduralLighting = true, LightDepth = 2, LightQuality = SceneBlockLightQuality.HighDetailed,
+            Positions = new long[] { 0, 6, 7, 8, 9, 10, 11 }, Materials = new int[7],
+            Horizon = new[] { 0, -1 }
+        });
+        var sealedFace = cave.Lighting().Shade(new SceneBlockGrid.Cell(0, 0, 1));
+        cave.Set(new SceneBlockGrid.Cell(0, 0, 0), -1);
+        var dug = cave.Lighting().Shade(new SceneBlockGrid.Cell(0, 0, 1));
+        var natural = cave.Lighting().Shade(new SceneBlockGrid.Cell(1, 0, 1));
+        Require(dug == natural && dug != sealedFace,
+            "A dug column and a natural cave column must shade the revealed face the same way.");
+        Console.WriteLine("minecraft_horizon=per_column,terrain_fill,legacy_migration,dug_equals_natural");
+    }
+
+    private static void VerifyDeepSkylight(string directory)
+    {
+        var source = Path.Combine(directory, "deep-skylight.json");
+        File.WriteAllText(source, """
+            {"generator":"orthocamera","front":"minX",
+             "bounds":{"minX":0,"maxX":17,"minY":0,"maxY":31,"minZ":0,"maxZ":2},
+             "blocks":[
+               {"x":0,"y":30,"z":1,"id":"test:stone","occlude":false,"faceSky":15},
+               {"x":0,"y":2,"z":1,"id":"test:stone","occlude":true,"faceSky":0},
+               {"x":0,"y":3,"z":0,"id":"test:stone","occlude":true,"faceSky":15},
+               {"x":0,"y":3,"z":1,"id":"test:stone","occlude":true,"faceSky":15},
+               {"x":0,"y":3,"z":2,"id":"test:stone","occlude":true,"faceSky":15},
+               {"x":16,"y":31,"z":1,"id":"test:stone","occlude":true,"faceSky":15},
+               {"x":17,"y":0,"z":1,"id":"test:stone","occlude":true,"faceSky":15}
+             ]}
+            """);
+        var plan = MinecraftSectionImport.Prepare(source, directory, "", 16, true, default, editable: true);
+        var project = new VectorProject();
+        var (scene, _) = MinecraftSectionImport.CreateScene(project, plan);
+        var grid = scene.BlockGrid ?? throw new InvalidOperationException("Missing deep skylight grid.");
+        var roof = new SceneBlockGrid.Cell(1, 0, 16);
+        var farFace = new SceneBlockGrid.Cell(1, 31, 17);
+        var front = new SceneBlockGrid.Cell(1, 29, 0);
+        Require(grid.Horizon(1, 0) == 28 && !grid.IsCrossSectionCell(front with { Y = 1 }),
+            "A non-occluding block must not pull the terrain horizon upward.");
+        var initial = ReadShadows(farFace);
+        Require(grid.Lighting().Sky(farFace with { Depth = 16 }) == 14
+            && (initial & 255) < 120, "An exposed far slab sampled the front opening instead of the adjacent air.");
+        var stone = grid.Get(roof);
+        Require(MinecraftBlockEditing.Apply(project, scene, roof, -1)
+            && grid.Lighting().Sky(farFace with { Depth = 16 }) == 15 && ReadShadows(farFace) < initial,
+            "Opening a high roof must update the exposed bitmap down the whole shaft.");
+        Require(MinecraftBlockEditing.Apply(project, scene, roof, stone) && ReadShadows(farFace) == initial,
+            "Closing the roof left stale far-slab brightness.");
+        var beforeTorch = ReadLighting(front);
+        Require(MinecraftBlockEditing.ApplyLight(project, scene, front with { Y = 30 }, 15)
+            && ReadLighting(front) != beforeTorch && ReadLighting(front).Warmth != 0
+            && ReadLighting(front) == grid.Lighting().Shade(front, grid.IsCrossSectionCell(front)),
+            "The front cut retained its baked lighting after adding light.");
+        Require(MinecraftBlockEditing.ApplyLight(project, scene, front with { Y = 30 }, 0)
+            && ReadLighting(front) == beforeTorch, "Removing the light left stale front-cut lighting.");
+        Console.WriteLine("minecraft_deep_skylight=local_front_air,vertical_relight,front_cut_relight");
+
+        uint ReadShadows(SceneBlockGrid.Cell cell) => ReadLighting(cell).Shadows;
+
+        SceneBlockLightVolume.Face ReadLighting(SceneBlockGrid.Cell cell)
+        {
+            for (var index = 0; index < scene.DrawingScene.ObjectCount; index++)
+                if (scene.DrawingScene.TryGetBitmapObjectData(index, out var bitmap) && bitmap.BlockGridKey == grid.Encode(cell))
+                    return new(bitmap.ShadowCorners, bitmap.WarmLightCorners);
+            throw new InvalidOperationException("Missing projected skylight bitmap.");
+        }
+    }
+
+    private static void VerifyTreeSurfaceLighting(string directory)
+    {
+        var source = Path.Combine(directory, "surface-trees.json");
+        var ground = from column in Enumerable.Range(0, 64)
+            from height in Enumerable.Range(0, 2)
+            from depth in Enumerable.Range(0, 2)
+            where column != 3 || height != 0 || depth != 1
+            select new { x = column, y = height, z = depth, id = "test:dirt" };
+        var trunks = Enumerable.Range(2, 8).Select(height => new { x = 2, y = height, z = 1, id = "minecraft:oak_log" });
+        File.WriteAllText(source, System.Text.Json.JsonSerializer.Serialize(new
+        {
+            bounds = new { minX = 0, minY = 0, minZ = 0, maxX = 63, maxY = 11, maxZ = 1 },
+            front = "maxZ",
+            blocks = ground.Concat(trunks).Append(new { x = 3, y = 0, z = 1, id = "minecraft:oak_log" })
+        }));
+        foreach (var quality in Enum.GetValues<SceneBlockLightQuality>())
+            foreach (var nightVision in new[] { false, true })
+            {
+                var plan = MinecraftSectionImport.Prepare(source, directory, "", 16, true, default,
+                    editable: true, quality: quality, nightVision: nightVision);
+                var project = new VectorProject();
+                var (scene, _) = MinecraftSectionImport.CreateScene(project, plan);
+                var grid = scene.BlockGrid ?? throw new InvalidOperationException("Missing tree block grid.");
+                Require(grid.Horizon(2, 0) == 10 && grid.Horizon(40, 0) == 10,
+                    "An imported tree trunk raised the terrain horizon above the ground.");
+                var originals = Enumerable.Range(2, 8).Select(row => new SceneBlockGrid.Cell(2, row, 0)).ToArray();
+                var additions = originals.Select(cell => cell with { X = 40 }).ToArray();
+                var timber = grid.Get(originals[0]);
+                Require(originals.All(cell => !grid.IsCrossSectionCell(cell)) && grid.IsCrossSectionCell(new(3, 11, 0)),
+                    "Surface trunks and buried timber did not retain their distinct surface/cut classifications.");
+                Require(MinecraftBlockEditing.ApplyCells(project, scene, additions.Select(cell => (cell, timber)).ToArray()) == additions.Length
+                    && originals.Zip(additions).All(pair => Read(pair.First) == Read(pair.Second)),
+                    $"Imported and painted trunks at the same depth use different shading ({quality}, night vision: {nightVision}).");
+
+                var snapshot = grid.Capture();
+                var legacyHorizon = (int[])snapshot.Horizon!.Clone();
+                legacyHorizon[2] = 2;
+                grid = new SceneBlockGrid(new()
+                {
+                    Columns = snapshot.Columns, Rows = snapshot.Rows, CellPixels = snapshot.CellPixels,
+                    SectionDepth = snapshot.SectionDepth, Layers = snapshot.Layers, Palette = snapshot.Palette,
+                    Shadows = snapshot.Shadows, ProceduralLighting = snapshot.ProceduralLighting,
+                    LightDepth = snapshot.LightDepth, LightQuality = snapshot.LightQuality, NightVision = snapshot.NightVision,
+                    LightPoints = snapshot.LightPoints, Positions = snapshot.Positions, Materials = snapshot.Materials,
+                    HiddenDepths = snapshot.HiddenDepths, LockedDepths = snapshot.LockedDepths,
+                    CrossSection = snapshot.CrossSection, Horizon = legacyHorizon
+                });
+                scene.BlockGrid = grid;
+                Require(grid.Horizon(2, 0) == 10 && legacyHorizon[2] == 2,
+                    "Legacy tree horizons were not migrated without modifying the source snapshot.");
+                var drawing = scene.DrawingScene;
+                var originalKeys = originals.Select(grid.Encode).ToHashSet();
+                var indices = Enumerable.Range(0, drawing.ObjectCount).Where(index =>
+                    drawing.TryGetBitmapObjectData(index, out var bitmap)
+                    && bitmap.BlockGridKey is { } key && originalKeys.Contains(key)).ToArray();
+                var order = drawing.ObjectOrder.Take(drawing.ObjectCount).ToArray();
+                var objectCount = drawing.ObjectCount;
+                drawing.UpdateBlockLighting(indices.Select(index => (index, 0x88888888u, 0u)));
+                Require(MinecraftBlockEditing.RefreshLighting(scene) >= originals.Length
+                    && originals.Zip(additions).All(pair => Read(pair.First) == Read(pair.Second))
+                    && drawing.ObjectCount == objectCount && order.SequenceEqual(drawing.ObjectOrder.Take(objectCount)),
+                    "Refreshing legacy trunk shading changed block order/count or retained stale shadows.");
+                var revision = drawing.GeometryRevision;
+                Require(MinecraftBlockEditing.RefreshLighting(scene) == 0 && drawing.GeometryRevision == revision,
+                    "Refreshing unchanged block lighting was not idempotent.");
+
+                grid = new SceneBlockGrid(grid.Capture());
+                scene.BlockGrid = grid;
+                drawing.UpdateBlockLighting(indices.Select(index => (index, 0x88888888u, 0u)));
+                Require(MinecraftBlockEditing.ApplyLight(project, scene, new(60, 2, 0), 15)
+                    && originals.Zip(additions).All(pair => Read(pair.First) == Read(pair.Second)),
+                    "The first distant edit did not refresh saved lighting outside its local relight region.");
+                Require(MinecraftBlockEditing.Apply(project, scene, new(8, 10, 0), timber), "Replace a ground cell with timber.");
+                var encoded = System.Text.Json.JsonSerializer.Serialize(grid.Capture());
+                var decoded = System.Text.Json.JsonSerializer.Deserialize<SceneBlockGridSnapshot>(encoded)!;
+                var restored = new SceneBlockGrid(decoded);
+                Require(decoded.HorizonVersion == SceneBlockGrid.CurrentHorizonVersion
+                    && restored.Horizon(8, 0) == 10 && restored.IsCrossSectionCell(new(8, 10, 0)),
+                    "Restoring a corrected horizon moved it again after a later timber edit.");
+
+                SceneBlockLightVolume.Face Read(SceneBlockGrid.Cell cell)
+                {
+                    for (var index = 0; index < scene.DrawingScene.ObjectCount; index++)
+                        if (scene.DrawingScene.TryGetBitmapObjectData(index, out var bitmap) && bitmap.BlockGridKey == grid.Encode(cell))
+                            return new(bitmap.ShadowCorners, bitmap.WarmLightCorners);
+                    throw new InvalidOperationException("Missing tree face.");
+                }
+            }
+        Require(new[] { "minecraft:oak_log", "minecraft:stripped_birch_log", "minecraft:oak_wood",
+                "minecraft:crimson_stem", "minecraft:warped_hyphae", "minecraft:bamboo_block" }.All(BlockGridMaterial.IsTreeTrunk)
+            && !BlockGridMaterial.IsTreeTrunk("minecraft:oak_planks") && !BlockGridMaterial.IsTreeTrunk("test:oak_log"),
+            "Tree horizon classification included construction planks or unrelated namespaces.");
+        Console.WriteLine("minecraft_tree_lighting=import_paint_parity,all_grades,night_vision,legacy_horizon,stale_refresh,stable_order,restore");
+    }
+
+    private static void VerifySurfaceWall(string directory)
+    {
+        var source = Path.Combine(directory, "surface-wall.json");
+        var blocks = from column in Enumerable.Range(0, 20)
+            from height in Enumerable.Range(0, 10)
+            from depth in Enumerable.Range(0, 3)
+            where column != 10 || height != 3 || depth != 1
+            select new { x = column, y = height, z = depth, id = "test:dirt" };
+        File.WriteAllText(source, System.Text.Json.JsonSerializer.Serialize(new
+        {
+            bounds = new { minX = 0, minY = 0, minZ = 0, maxX = 19, maxY = 23, maxZ = 2 },
+            front = "minZ", blocks
+        }));
+        var cells = (from row in Enumerable.Range(6, 8) from column in Enumerable.Range(6, 8)
+            select new SceneBlockGrid.Cell(column, row, 0)).ToArray();
+        foreach (var quality in Enum.GetValues<SceneBlockLightQuality>())
+            foreach (var nightVision in new[] { false, true })
+            {
+                var plan = MinecraftSectionImport.Prepare(source, directory, "", 16, true, default,
+                    editable: true, quality: quality, nightVision: nightVision);
+                var project = new VectorProject();
+                var (scene, _) = MinecraftSectionImport.CreateScene(project, plan);
+                var grid = scene.BlockGrid ?? throw new InvalidOperationException("Missing surface wall grid.");
+                var material = grid.Get(new(10, 14, 0));
+                var original = Faces();
+                Require(MinecraftBlockEditing.ApplyCells(project, scene, cells.Select(cell => (cell, material)).ToArray()) == 64,
+                    "The 8x8 surface wall was not placed by the block brush.");
+                var placed = Faces();
+                Require(cells.All(cell => !grid.IsCrossSectionCell(cell)
+                    && placed[grid.Encode(cell)] == new SceneBlockLightVolume.Face(0, 0)),
+                    $"An exposed 8x8 surface wall shadowed its own front face ({quality}, night vision: {nightVision}).");
+                var pocket = new SceneBlockGrid.Cell(9, 20, 1);
+                var rear = pocket with { Depth = 2 };
+                Require(grid.Get(pocket) < 0 && grid.Lighting().Sky(pocket) == 0 && grid.Lighting().Block(pocket) == 0
+                    && grid.Lighting().Shade(rear, false).Shadows != 0,
+                    "Front face display lighting leaked into the sealed volume or a rear face.");
+                var restored = new SceneBlockGrid(grid.Capture());
+                Require(cells.All(cell => restored.Lighting().Shade(cell, restored.IsCrossSectionCell(cell))
+                    == placed[grid.Encode(cell)]), "Surface face lighting changed after restoring the block grid.");
+                Require(MinecraftBlockEditing.ApplyCells(project, scene, cells.Select(cell => (cell, -1)).ToArray()) == 64,
+                    "The 8x8 surface wall was not erased by the block brush.");
+                var erased = Faces();
+                Require(cells.All(cell => grid.Get(cell) < 0 && grid.Horizon(cell.X, cell.Y) == 14)
+                    && original.Count == erased.Count && original.All(pair => erased[pair.Key] == pair.Value),
+                    "Erasing the surface wall changed the fixed horizon or left stale terrain shading.");
+
+                Dictionary<long, SceneBlockLightVolume.Face> Faces()
+                {
+                    var faces = new Dictionary<long, SceneBlockLightVolume.Face>();
+                    for (var index = 0; index < scene.DrawingScene.ObjectCount; index++)
+                        if (scene.DrawingScene.TryGetBitmapObjectData(index, out var bitmap) && bitmap.BlockGridKey is >= 0)
+                            faces.Add(bitmap.BlockGridKey.Value, new(bitmap.ShadowCorners, bitmap.WarmLightCorners));
+                    return faces;
+                }
+            }
+        Console.WriteLine("minecraft_surface_wall=8x8,all_grades,night_vision,no_self_occlusion,sealed_cave,restore,erase");
+    }
+
+    private static void VerifyVerticalShaft(string directory)
+    {
+        var source = Path.Combine(directory, "vertical-shaft.json");
+        var blocks = from column in Enumerable.Range(0, 20)
+            from height in Enumerable.Range(0, 18)
+            from depth in Enumerable.Range(0, 3)
+            where column != 14 || height != 7 || depth != 1
+            select new { x = column, y = height, z = depth, id = "test:stone" };
+        File.WriteAllText(source, System.Text.Json.JsonSerializer.Serialize(new
+        {
+            bounds = new { minX = 0, minY = 0, minZ = 0, maxX = 19, maxY = 23, maxZ = 2 },
+            front = "maxZ", blocks
+        }));
+        var shaft = Enumerable.Range(6, 14).Select(row => new SceneBlockGrid.Cell(10, row, 0)).ToArray();
+        SceneBlockGrid.Cell[] walls = [new(8, 15, 0), new(9, 15, 0), new(11, 15, 0), new(12, 15, 0),
+            new(10, 20, 0), new(10, 21, 0)];
+        var rear = new SceneBlockGrid.Cell(10, 15, 1);
+        var upperRear = rear with { Y = 8 };
+        var pocket = new SceneBlockGrid.Cell(14, 16, 1);
+        foreach (var quality in Enum.GetValues<SceneBlockLightQuality>())
+            foreach (var nightVision in new[] { false, true })
+            {
+                var plan = MinecraftSectionImport.Prepare(source, directory, "", 16, true, default,
+                    editable: true, quality: quality, nightVision: nightVision);
+                var project = new VectorProject();
+                var (scene, _) = MinecraftSectionImport.CreateScene(project, plan);
+                var grid = scene.BlockGrid ?? throw new InvalidOperationException("Missing vertical shaft grid.");
+                var material = grid.Get(shaft[0]);
+                var original = walls.ToDictionary(cell => cell, Read);
+                Require(MinecraftBlockEditing.ApplyCells(project, scene, shaft.Select(cell => (cell, -1)).ToArray()) == shaft.Length,
+                    "Digging the vertical shaft did not remove every requested cell.");
+                var volume = grid.Lighting();
+                Require(shaft.All(cell => volume.Sky(cell) == 15) && grid.Get(pocket) < 0
+                    && volume.Sky(pocket) == 0 && volume.Block(pocket) == 0,
+                    "Shaft skylight decayed vertically or leaked through solid rock into a sealed air pocket.");
+                Require(walls.All(cell => grid.IsOpaque(cell) && volume.Sky(cell) == 0 && Read(cell) == original[cell]),
+                    $"Shaft skylight spilled onto the artificial cut outside the shaft ({quality}, night vision: {nightVision}).");
+                var opened = Read(rear);
+                var upperOpened = Read(upperRear);
+                Require(opened == volume.Shade(rear, false) && opened.Warmth == 0,
+                    "The exposed rear face did not use the shaft's attenuated skylight sample.");
+                Require(Enumerable.Range(0, 4).All(corner =>
+                    (upperOpened.Shadows >> (corner * 8) & 255) < (opened.Shadows >> (corner * 8) & 255)),
+                    $"Projected shaft walls stayed equally bright at different depths ({quality}, night vision: {nightVision}).");
+                if (nightVision || quality is SceneBlockLightQuality.High or SceneBlockLightQuality.HighDetailed)
+                {
+                    var section = Read(walls[0]);
+                    Require(Enumerable.Range(0, 4).All(corner =>
+                        (opened.Shadows >> (corner * 8) & 255) >= (section.Shadows >> (corner * 8) & 255) + 24),
+                        $"The shaft wall merged into the artificial section fill ({quality}, night vision: {nightVision}).");
+                }
+                var restored = new SceneBlockGrid(grid.Capture());
+                Require(restored.Lighting().Sky(shaft[^1]) == 15
+                    && restored.Lighting().Shade(rear, false) == opened
+                    && restored.Lighting().Shade(upperRear, false) == upperOpened
+                    && walls.All(cell => restored.Lighting().Shade(cell, restored.IsCrossSectionCell(cell)) == original[cell]),
+                    "Restoring the grid lost the fixed horizon used to keep shaft display fill inside its bounds.");
+                Require(MinecraftBlockEditing.Apply(project, scene, shaft[0], material)
+                    && volume.Sky(shaft[^1]) == 0 && Read(rear).Shadows > opened.Shadows,
+                    "Closing the shaft mouth left stale skylight below the roof.");
+                Require(MinecraftBlockEditing.Apply(project, scene, shaft[0], -1)
+                    && volume.Sky(shaft[^1]) == 15 && Read(rear) == opened && Read(upperRear) == upperOpened,
+                    "Reopening the shaft did not restore its rear-face lighting.");
+                Require(MinecraftBlockEditing.ApplyCells(project, scene, shaft.Select(cell => (cell, material)).ToArray()) == shaft.Length
+                    && walls.All(cell => Read(cell) == original[cell]),
+                    "Filling the shaft left stale shading outside the excavation.");
+
+                SceneBlockLightVolume.Face Read(SceneBlockGrid.Cell cell)
+                {
+                    for (var index = 0; index < scene.DrawingScene.ObjectCount; index++)
+                        if (scene.DrawingScene.TryGetBitmapObjectData(index, out var bitmap) && bitmap.BlockGridKey == grid.Encode(cell))
+                            return new(bitmap.ShadowCorners, bitmap.WarmLightCorners);
+                    throw new InvalidOperationException("Missing vertical shaft bitmap.");
+                }
+            }
+        Console.WriteLine("minecraft_vertical_shaft=unattenuated_sky,attenuated_wall_display,no_cut_spill,sealed_pocket,restore,close,reopen,fill");
+    }
+
+    private static void VerifyShaftSkyAttenuation()
+    {
+        var shallow = new SceneBlockGrid.Cell(8, 8, 4);
+        var middle = shallow with { Y = 28 };
+        var deep = shallow with { Y = 64 };
+        foreach (var quality in Enum.GetValues<SceneBlockLightQuality>())
+            foreach (var nightVision in new[] { false, true })
+            {
+                var narrow = Build(quality, nightVision, false);
+                var wide = Build(quality, nightVision, true);
+                var upper = narrow.Shade(shallow, false);
+                var centre = narrow.Shade(middle, false);
+                var lower = narrow.Shade(deep, false);
+                Require(Enumerable.Range(0, 4).All(corner => Corner(upper, corner) < Corner(centre, corner)
+                    && Corner(centre, corner) <= Corner(lower, corner)),
+                    $"A narrow shaft did not darken continuously with depth ({quality}, night vision: {nightVision}).");
+                Require(narrow.Sky(deep with { Depth = 3 }) == 15 && narrow.Block(deep with { Depth = 3 }) == 0
+                    && Corner(wide.Shade(deep with { Depth = 6 }, false), 0) < Corner(lower, 0),
+                    "Display attenuation changed actual skylight or failed to account for the wider opening.");
+                var skySample = deep with { Depth = 3 };
+                narrow.Relight(skySample, false, 0, 0, 15);
+                var torch = narrow.Shade(deep, false);
+                Require(torch.Shadows < lower.Shadows && torch.Warmth > 0 && narrow.Block(skySample) == 15,
+                    "Shaft sky attenuation suppressed a local torch or its warm light.");
+                if (nightVision || quality is SceneBlockLightQuality.High or SceneBlockLightQuality.HighDetailed)
+                {
+                    var section = narrow.Shade(deep with { X = 6, Depth = 3 }, true);
+                    Require(Enumerable.Range(0, 4).All(corner => Corner(torch, corner) < Corner(section, corner)),
+                        "Shaft contrast must not cap a torch-lit wall below the artificial section brightness.");
+                }
+                narrow.Relight(skySample, false, 0, 0, 0);
+                Require(narrow.Shade(deep, false) == lower, "Removing the torch left stale attenuated shaft shading.");
+                var roof = new SceneBlockGrid.Cell(8, 4, 3);
+                narrow.Relight(roof, true, 0, 0, 0);
+                Require(narrow.Sky(skySample) == 0 && narrow.Shade(deep, false).Shadows > lower.Shadows,
+                    "Closing the shaft did not darken it after warming the sky-visibility cache.");
+                narrow.Relight(roof, false, 0, 0, 0);
+                Require(narrow.Shade(deep, false) == lower,
+                    "Reopening the shaft did not restore the depth-dependent display shading.");
+                for (var row = 4; row < 80; row++) narrow.Relight(new(7, row, 3), false, 0, 0, 0);
+                var expanded = narrow.Shade(deep, false);
+                Require(expanded.Shadows < lower.Shadows,
+                    "Widening the shaft did not invalidate its cached sky visibility.");
+                narrow.Build();
+                Require(narrow.Shade(deep, false) == expanded,
+                    "Incremental shaft attenuation disagreed with a full lighting rebuild.");
+
+                var open = new SceneBlockLightVolume(17, 80, 9, quality, nightVision);
+                open.Set(deep, true, 0, 0, 0);
+                open.Build();
+                Require(open.Shade(deep, false).Shadows == 0,
+                    "Open outdoor faces were darkened solely because of their absolute height.");
+            }
+        Console.WriteLine("minecraft_shaft_attenuation=depth,width,all_grades,night_vision,torch,close,reopen,widen,incremental_full,outdoors");
+
+        static uint Corner(SceneBlockLightVolume.Face face, int corner) => face.Shadows >> (corner * 8) & 255;
+
+        static SceneBlockLightVolume Build(SceneBlockLightQuality quality, bool nightVision, bool wide)
+        {
+            var volume = new SceneBlockLightVolume(17, 80, 9, quality, nightVision);
+            for (var row = 4; row < 80; row++)
+                for (var column = 0; column < 17; column++)
+                    for (var depth = 0; depth < 9; depth++)
+                    {
+                        var air = wide ? column is >= 5 and <= 11 && depth is >= 1 and <= 5 : column == 8 && depth == 3;
+                        if (!air) volume.Set(new(column, row, depth), true, 0, 0, 0);
+                    }
+            volume.Build();
+            return volume;
+        }
+    }
+
+    private static void VerifyWideShaftProjection(string directory)
+    {
+        var source = Path.Combine(directory, "wide-shaft.json");
+        var blocks = from column in Enumerable.Range(0, 42)
+            from height in Enumerable.Range(0, 40)
+            from depth in Enumerable.Range(0, 2)
+            where depth == 0 || column is 0 or 41
+            select new { x = column, y = height, z = depth, id = "test:stone" };
+        File.WriteAllText(source, System.Text.Json.JsonSerializer.Serialize(new
+        {
+            bounds = new { minX = 0, minY = 0, minZ = 0, maxX = 41, maxY = 47, maxZ = 1 },
+            front = "maxZ", blocks
+        }));
+        foreach (var quality in Enum.GetValues<SceneBlockLightQuality>())
+            foreach (var nightVision in new[] { false, true })
+            {
+                var plan = MinecraftSectionImport.Prepare(source, directory, "", 16, true, default,
+                    editable: true, quality: quality, nightVision: nightVision);
+                var project = new VectorProject();
+                var (scene, _) = MinecraftSectionImport.CreateScene(project, plan);
+                var grid = scene.BlockGrid ?? throw new InvalidOperationException("Missing wide shaft grid.");
+                var wall = Enumerable.Range(8, 28).Select(row => new SceneBlockGrid.Cell(0, row, 0)).ToArray();
+                var material = grid.Get(wall[0]);
+                var rear = new SceneBlockGrid.Cell(36, 36, 1);
+                var before = Read();
+                Require(MinecraftBlockEditing.ApplyCells(project, scene, wall.Select(cell => (cell, -1)).ToArray()) == wall.Length,
+                    "Opening a wide shaft's side did not remove the full wall.");
+                var after = Read();
+                var rebuilt = new SceneBlockGrid(grid.Capture());
+                Require(after.Shadows < before.Shadows && after == rebuilt.Lighting().Shade(rear, false),
+                    "A width change left stale projected shading beyond the ordinary block-light radius.");
+                Require(MinecraftBlockEditing.ApplyCells(project, scene, wall.Select(cell => (cell, material)).ToArray()) == wall.Length
+                    && Read() == before, "Restoring a wide shaft's side did not restore the far wall's display lighting.");
+
+                SceneBlockLightVolume.Face Read()
+                {
+                    for (var index = 0; index < scene.DrawingScene.ObjectCount; index++)
+                        if (scene.DrawingScene.TryGetBitmapObjectData(index, out var bitmap) && bitmap.BlockGridKey == grid.Encode(rear))
+                            return new(bitmap.ShadowCorners, bitmap.WarmLightCorners);
+                    throw new InvalidOperationException("Missing wide shaft rear face.");
+                }
+            }
+        Console.WriteLine("minecraft_wide_shaft_projection=far_wall,invalidate,incremental_full,restore");
+    }
+
+    private static void VerifyShaftWidthScaling()
+    {
+        var sampleSky = RequireMethod(typeof(SceneBlockLightVolume), "FaceSky", [typeof(SceneBlockGrid.Cell)]);
+        float ReadSky(SceneBlockLightVolume volume, SceneBlockGrid.Cell cell) => (float)sampleSky.Invoke(volume, [cell])!;
+        foreach (var quality in Enum.GetValues<SceneBlockLightQuality>())
+            foreach (var nightVision in new[] { false, true })
+            {
+                var previous = 0f;
+                float? normalized = null;
+                for (var width = 1; width <= 24; width++)
+                {
+                    var height = 6 * width + 6;
+                    var volume = new SceneBlockLightVolume(width + 2, Math.Max(32, height), 2, quality, nightVision);
+                    for (var row = 4; row < Math.Max(32, height); row++)
+                        for (var column = 0; column < width + 2; column++)
+                        {
+                            volume.Set(new(column, row, 1), true, 0, 0, 0);
+                            if (column == 0 || column == width + 1)
+                                volume.Set(new(column, row, 0), true, 0, 0, 0);
+                        }
+                    volume.Build();
+                    var columnSample = 1 + (width - 1) / 2;
+                    var fixedDepth = new SceneBlockGrid.Cell(columnSample, 27, 0);
+                    var sky = ReadSky(volume, fixedDepth);
+                    Require(sky > previous && sky - previous < .7f,
+                        $"Shaft width introduced a skylight jump or a search-radius cutoff ({width}, {quality}, night vision: {nightVision}).");
+                    previous = sky;
+                    var scaled = fixedDepth with { Y = 3 + 6 * width };
+                    var scaledSky = ReadSky(volume, scaled);
+                    Require(normalized is null || Math.Abs(scaledSky - normalized.Value) < .0001f,
+                        "Equal depth-to-width ratios must use the same display attenuation, independent of shaft width.");
+                    normalized = scaledSky;
+                    Require(volume.Sky(scaled) == 15 && volume.Block(scaled) == 0,
+                        "Width-dependent display lighting changed actual sky or block-light levels.");
+                    if (nightVision || quality is SceneBlockLightQuality.High or SceneBlockLightQuality.HighDetailed)
+                    {
+                        var rear = scaled with { Depth = 1 };
+                        var face = volume.Shade(rear, false);
+                        var section = volume.Shade(rear with { X = 0 }, true);
+                        Require(Enumerable.Range(0, 4).All(corner =>
+                            (face.Shadows >> (corner * 8) & 255) >= (section.Shadows >> (corner * 8) & 255) + 24),
+                            $"A deeper wide-shaft wall merged into cut-section fill ({width}, {quality}, night vision: {nightVision}).");
+                    }
+                    volume.Relight(scaled, true, 0, 0, 0);
+                    var edited = ReadSky(volume, fixedDepth);
+                    volume.Build();
+                    Require(ReadSky(volume, fixedDepth) == edited,
+                        "Wide-shaft incremental display lighting disagreed with a full rebuild.");
+                    volume.Relight(scaled, false, 0, 0, 0);
+                    Require(ReadSky(volume, fixedDepth) == sky && ReadSky(volume, scaled) == scaledSky,
+                        "Reopening a widened shaft left stale display attenuation.");
+                }
+            }
+        Console.WriteLine("minecraft_shaft_width=1_to_24,continuous,normalized_depth,no_radius_cutoff,cut_contrast,incremental_full,reopen");
     }
 
     private static void Require(bool condition, string message)

@@ -150,8 +150,9 @@ internal static partial class Benchmark
             void VerifyBlockTileNavigation()
             {
                 const float cell = 400;
-                var grid = new VectorScene();
-                grid.CreateEmpty(2, 1);
+                var definition = new SceneDefinition(initialFrameCount: 12);
+                var grid = definition.DrawingScene;
+                grid.CreateEmpty(2, 12);
                 var opaque = new BitmapImageRaster(new("opaque-block-navigation", 16, 16));
                 var leaf = new BitmapImageRaster(new("alpha-block-navigation", 16, 16));
                 for (var offset = 0; offset < opaque.Pixels.Length; offset += 4)
@@ -165,12 +166,16 @@ internal static partial class Benchmark
                 for (var y = 0; y < 12; y++)
                     for (var x = 0; x < 24; x++)
                         grid.AddBitmapObject(1, new PointF((x - 11.5f) * cell, (y - 5.5f) * cell),
-                            new BitmapObjectData { ImageAssetId = "stone", PlacedSize = new(cell, cell) });
+                            new BitmapObjectData
+                            {
+                                ImageAssetId = "stone", PlacedSize = new(cell, cell), BlockGridKey = y * 24 + x
+                            });
                 grid.AddBitmapObject(0, new PointF(-.5f * cell, -.5f * cell),
                     new BitmapObjectData { ImageAssetId = "leaf", PlacedSize = new(cell, cell) });
                 stage.BitmapImageResolver = asset => asset == "stone" ? opaque : leaf;
                 stage.BitmapImageKeyResolver = asset => asset == "stone" ? opaque.Key : leaf.Key;
                 stage.BindScene(grid);
+                stage.ConfigureReferenceView(definition);
                 // Cross the dense zoom threshold while preserving the regular lattice.
                 for (var x = 0; x < 32; x++)
                     grid.AddBitmapObject(1, new PointF((x + 25.5f) * cell, .5f * cell),
@@ -240,8 +245,43 @@ internal static partial class Benchmark
                     opaque = new BitmapImageRaster(new("changed-block-navigation", 16, 16));
                     PaintStage(stage);
                     AssertTimeline(renderer.BlockTileCacheBuilds == startingBuilds + 3, "A changed source did not update the block chunks.");
+
+                    AssertTimeline(grid.InsertTimelineBlankKeyframe(0, 4), "Could not add the terrain playback fixture's blank Cel.");
+                    stage.SetReference3DPlaybackActive(active: true);
+                    try
+                    {
+                        stage.Frame = 1;
+                        PaintStage(stage);
+                        var playbackBuilds = renderer.BlockTileCacheBuilds;
+                        var playbackUploads = renderer.BlockTileBitmapUploads;
+                        var playbackDraws = renderer.BlockTileCacheDraws;
+                        var heldObjects = stage.LastStats.DrawnObjects;
+                        for (var frame = 2; frame < 4; frame++)
+                        {
+                            stage.Frame = frame;
+                            PaintStage(stage);
+                        }
+                        AssertTimeline(stage.LastFrameUsedDirect2D && renderer.BlockTileCacheDraws >= playbackDraws + 2
+                            && renderer.BlockTileCacheBuilds == playbackBuilds && renderer.BlockTileBitmapUploads == playbackUploads,
+                            "Held terrain Cels did not reuse the playback tile cache.");
+                        stage.Frame = 4;
+                        PaintStage(stage);
+                        AssertTimeline(renderer.DrewBlockTilesThisFrame && renderer.BlockTileCacheBuilds == playbackBuilds + 1
+                            && stage.LastStats.DrawnObjects == heldObjects - 1,
+                            "The playback tile cache retained a block from the previous Cel.");
+                        stage.Frame = 0;
+                        PaintStage(stage);
+                        AssertTimeline(renderer.DrewBlockTilesThisFrame && stage.LastStats.DrawnObjects == heldObjects,
+                            "Looping terrain playback did not restore the populated Cel.");
+                    }
+                    finally
+                    {
+                        stage.SetReference3DPlaybackActive(active: false);
+                        stage.Frame = 0;
+                    }
+
                     var drawsBeforeOffGrid = renderer.BlockTileCacheDraws;
-                    grid.AddBitmapObject(0, new PointF(41, 73),
+                    grid.AddBitmapObject(1, new PointF(41, 73),
                         new BitmapObjectData { ImageAssetId = "leaf", PlacedSize = new(cell, cell) });
                     PaintStage(stage);
                     AssertTimeline(renderer.BlockTileCacheDraws == drawsBeforeOffGrid,
@@ -256,7 +296,7 @@ internal static partial class Benchmark
                     Environment.SetEnvironmentVariable("VECTOR_DISABLE_BITMAP_LAYER", previousBitmapLayer);
                     Environment.SetEnvironmentVariable("VECTOR_DISABLE_BLOCK_TILE_CACHE", previousChunks);
                 }
-                Console.WriteLine("block_tile_navigation=legacy_grid,point_pixels,alpha,painter_order,camera_reuse,relight,asset_change,off_grid,device_reset");
+                Console.WriteLine("block_tile_navigation=point_pixels,alpha,painter_order,camera_reuse,relight,asset_change,playback_exposures,off_grid,device_reset");
 
                 void PixelAgrees(byte[] expected, byte[] actual, PointF sample)
                 {

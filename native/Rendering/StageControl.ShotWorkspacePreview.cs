@@ -39,6 +39,8 @@ internal sealed partial class StageControl
         && _shotFramingSettings.PinsPlanarRotation && CanRenderPlanarShotPreview;
     private bool CanRenderPlanarShotPreview => ReferenceDimension == SceneDimension.TwoD
         && _reference2DViewDirection == ReferenceViewDirection.Front && !_referenceCameraTransitionActive;
+    internal bool UsesPlanarShotCapture(SceneShotSettings settings) =>
+        settings.PinsPlanarRotation && CanRenderPlanarShotPreview;
     internal bool ShotWorkspacePreviewActive => CanPreviewPlanarShot
         && ShotPreviewMode != ShotWorkspacePreviewMode.ObserveCamera;
 
@@ -47,6 +49,7 @@ internal sealed partial class StageControl
         if (!Enum.IsDefined(mode)) throw new ArgumentOutOfRangeException(nameof(mode));
         if (!CanPreviewPlanarShot) mode = ShotWorkspacePreviewMode.ObserveCamera;
         if (ShotPreviewMode == mode && !reanchor) return;
+        if (mode != ShotWorkspacePreviewMode.ObserveCamera) CancelSmoothZoom();
         if (mode == ShotWorkspacePreviewMode.LockCamera)
         {
             if (!TryResolveShotFramingGeometry(_shotFramingSettings, out var geometry)) return;

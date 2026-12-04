@@ -58,9 +58,7 @@ internal sealed partial class MainForm
             (int)Math.Round(logicalClientWidth * 0.21),
             232,
             VaultDrawerExpandedWidth);
-        var minimumTimelineHeight = ScaleResponsive(118, scale);
-        // Six rows need a little more than a fifth of the window, so the share was raised or the
-        // default height would be clipped straight back to about four rows on a tall window.
+        var minimumTimelineHeight = TimelineStrip.MinimumExpandedHeightFor(dpi);
         var responsiveTimelineCap = Math.Max(
             minimumTimelineHeight,
             (int)Math.Round(clientSize.Height * 0.28));
@@ -163,13 +161,13 @@ internal sealed partial class MainForm
         if (_responsiveLayoutDpi == dpi && _timelinePanelMinimumSize.Height > 0) return;
         var previousDpi = Math.Max(ResponsiveReferenceDpi, _responsiveLayoutDpi);
         _timelinePanelPreferredHeight = Math.Max(
-            ScaleResponsive(118, dpi / (double)ResponsiveReferenceDpi),
+            TimelineStrip.MinimumExpandedHeightFor(dpi),
             (int)Math.Round(_timelinePanelPreferredHeight * dpi / (double)previousDpi));
         _responsiveLayoutDpi = dpi;
         var scale = dpi / (double)ResponsiveReferenceDpi;
         _timelinePanelMinimumSize = new Size(
             ScaleResponsive(360, scale),
-            ScaleResponsive(118, scale));
+            TimelineStrip.MinimumExpandedHeightFor(dpi));
         _timeline.MinimumSize = _timelinePanelMinimumSize;
     }
 
@@ -204,13 +202,9 @@ internal sealed partial class MainForm
 
             _inspectorHost.Width = _inspectorPanelOpen ? metrics.InspectorWidth : 0;
             _inspectorHost.Visible = _inspectorPanelOpen;
-            var availableDrawingObjectRowWidth = Math.Max(0, ClientSize.Width - _inspectorHost.Width);
-            var compactSnapping = availableDrawingObjectRowWidth < ScaleResponsive(680, DeviceDpi / 96d);
-            _drawSnappingStrip.Visible = true;
-            _drawSnappingStrip.SetCompact(compactSnapping);
-            _drawingObjectRow.ColumnStyles[1].Width = ScaleResponsive(
-                (compactSnapping ? DrawSnappingStrip.CompactStripWidth : DrawSnappingStrip.PreferredStripWidth) + 12,
-                DeviceDpi / 96d);
+            // The symbol row may fold into the tab row, so the header owns both the snapping
+            // presentation and the row height.
+            UpdateWorkspaceHeaderHeight();
             if (_timelinePanelOpen)
             {
                 _timeline.MinimumSize = _timelinePanelMinimumSize;
@@ -248,7 +242,7 @@ internal sealed partial class MainForm
     private void LayoutTopBar()
     {
         if (_layingOutTopBar || _topBar is null
-            || _restartWindowButton is null
+            || _settingsWindowButton is null
             || _minimizeWindowButton is null
             || _maximizeButton is null
             || _closeWindowButton is null
@@ -262,7 +256,7 @@ internal sealed partial class MainForm
         {
             PositionWindowChromeButtons(
                 _topBar,
-                _restartWindowButton,
+                _settingsWindowButton,
                 _minimizeWindowButton,
                 _maximizeButton,
                 _closeWindowButton);
@@ -270,7 +264,7 @@ internal sealed partial class MainForm
             var scale = DeviceDpi / 96d;
             var gap = ScaleResponsive(8, scale);
             // Reserve the window controls first; MenuStrip otherwise docks over this entire row.
-            var contentRight = _restartWindowButton.Left - gap;
+            var contentRight = _settingsWindowButton.Left - gap;
             // A language change can move items out of overflow and update their preferred widths.
             // Measure once more after layout so the final category is visible when space allows.
             for (var pass = 0; pass < 2; pass++)
@@ -308,18 +302,18 @@ internal sealed partial class MainForm
             }
 
             var fpsFits = (_projectTitleLabel?.Right ?? _menuBar.Right) + gap
-                <= _restartWindowButton.Left - _topPlaybackFps.Width - _topPlaybackFpsLabel.Width - 18;
+                <= _settingsWindowButton.Left - _topPlaybackFps.Width - _topPlaybackFpsLabel.Width - 18;
             _topPlaybackFps.Visible = fpsFits;
             _topPlaybackFpsLabel.Visible = fpsFits;
             if (fpsFits)
             {
                 PositionTopPlaybackFpsControls(
                     _topBar,
-                    _restartWindowButton,
+                    _settingsWindowButton,
                     _topPlaybackFpsLabel,
                     _topPlaybackFps);
             }
-            _restartWindowButton.BringToFront();
+            _settingsWindowButton.BringToFront();
             _minimizeWindowButton.BringToFront();
             _maximizeButton.BringToFront();
             _closeWindowButton.BringToFront();

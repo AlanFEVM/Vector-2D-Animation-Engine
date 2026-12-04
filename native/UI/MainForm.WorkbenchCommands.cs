@@ -728,7 +728,8 @@ internal sealed partial class MainForm : Form
             return;
         }
 
-        if (_tool is ToolMode.InkBottle or ToolMode.Eyedropper or ToolMode.Gradient or ToolMode.SnapPoint)
+        if (_tool is ToolMode.InkBottle or ToolMode.Eyedropper or ToolMode.Gradient or ToolMode.SnapPoint
+            or ToolMode.BlockPaint or ToolMode.BlockErase)
         {
             _stage.ClearBrushTipCursor();
             _stage.ClearFillToolCursor();
@@ -1310,6 +1311,10 @@ internal sealed partial class MainForm : Form
         _timeline.MoveLayerOutOfMaskRequested += (_, _) => MoveTimelineLayerOutOfMask();
         _timeline.FrameWidthCommitted += (_, _) => PersistTimelineFrameWidth();
         _timeline.FrameHeightCommitted += (_, _) => PersistTimelineFrameHeight();
+        _timeline.PlaybackRequested += (_, _) => TogglePlayback();
+        _timeline.LoopPlaybackRequested += (_, _) => _playbackSettings.LoopPlayback = !_playbackSettings.LoopPlayback;
+        _timeline.LoopRangeRequested += (_, range) => _playbackSettings.SetFrameRange(range.Start, range.End);
+        _timeline.LoopPlayback = _playbackSettings.LoopPlayback;
         _timeline.AutoKeyframeChanged += (_, _) => PersistTimelineAutoKeyframe();
         _timeline.SelectedTweenChanged += (_, _) =>
         {
@@ -1433,7 +1438,24 @@ internal sealed partial class MainForm : Form
             UpdateStatusBar();
             PersistProjectPlaybackFps();
         };
-        _playbackSettings.LoopPlaybackChanged += (_, _) => PersistProjectLoopPlayback();
+        _playbackSettings.LoopPlaybackChanged += (_, _) =>
+        {
+            var looping = _playbackSettings.LoopPlayback;
+            if (looping && !_syncingProjectPlaybackSettings && !_loopPlaybackEnabledForProject)
+            {
+                _loopPlaybackEnabledForProject = true;
+                var lastFrame = Math.Max(0, _timeline.Context.FrameCount - 1);
+                if (_playbackSettings.StartFrame == 0 && _playbackSettings.EndFrame == lastFrame)
+                {
+                    const int loopFrameCount = 4;
+                    var start = Math.Clamp(_frame, 0, Math.Max(0, lastFrame - (loopFrameCount - 1)));
+                    var end = Math.Min(lastFrame, start + loopFrameCount - 1);
+                    _playbackSettings.SetFrameRange(start, end);
+                }
+            }
+            _timeline.LoopPlayback = looping;
+            PersistProjectLoopPlayback();
+        };
         _playbackSettings.FrameRangeChanged += (_, _) =>
         {
             var timelineLastFrame = Math.Max(0, _timeline.Context.FrameCount - 1);
@@ -1445,10 +1467,7 @@ internal sealed partial class MainForm : Form
                 return;
             }
 
-            _timeline.StartFrame = _playbackSettings.StartFrame;
-            _timeline.EndFrame = _playbackSettings.EndFrame;
             SyncTimelineFrameRange();
-            SetFrame(_frame);
             PersistProjectPlaybackRange();
         };
         _materialEditor.ContinuousEditStarted += (_, _) => BeginMaterialContinuousEdit();
@@ -1696,6 +1715,7 @@ internal sealed partial class MainForm : Form
             if (!_stage.Capture) _stage.ClearPenAnchorGuides();
             _stage.ClearBrushTipCursor();
             _stage.ClearFillToolCursor();
+            HandleNativeExtensionStagePointerLeave();
             ClearFillHoverPreview();
             if (!_stage.Capture) ApplyToolCursor();
         };
@@ -2054,6 +2074,8 @@ internal sealed partial class MainForm : Form
         SetProjectDirty(false);
     }
 
+    private bool _loopPlaybackEnabledForProject;
+
     private void AssignProjectDocument(VectorProject project, string manifestPath, bool dirty)
     {
         ArgumentNullException.ThrowIfNull(project);
@@ -2066,6 +2088,7 @@ internal sealed partial class MainForm : Form
         InvalidateSceneCompositionCache();
         _project.Changed -= ProjectChanged;
         _project = project;
+        _loopPlaybackEnabledForProject = project.LoopPlayback;
         ProjectTemporaryResources.Ensure(project.Id);
         foreach (var asset in project.ImageAssets) ProjectTemporaryResources.Adopt(asset.SourcePath);
         foreach (var asset in project.ExternalSvgAssets) ProjectTemporaryResources.Adopt(asset.SourcePath);
@@ -2096,10 +2119,10 @@ internal sealed partial class MainForm : Form
 
     private void UpdateProjectTitle()
     {
-        var name = string.IsNullOrWhiteSpace(_project.Name) ? UiLocalization.T("Untitled Project") : _project.Name;
+        var name = string.IsNullOrWhiteSpace(_project.Name) ? "Untitled Project" : _project.Name;
         var dirtySuffix = _projectDirty ? " *" : "";
-        Text = $"{name}{dirtySuffix} - Vector 2D Animation Engine";
-        if (_projectTitleLabel is not null) _projectTitleLabel.Text = name + dirtySuffix;
+        UiLocalization.SetDataText(this, $"{name}{dirtySuffix} - Vector 2D Animation Engine");
+        if (_projectTitleLabel is not null) UiLocalization.SetDataText(_projectTitleLabel, name + dirtySuffix);
     }
 
     private bool TryContinueAfterUnsavedChanges()
@@ -2366,7 +2389,7 @@ internal sealed partial class MainForm : Form
             stopAtEnd = nextFrame >= end;
         }
 
-        if (nextFrame == currentFrame)
+        if (nextFrame == _frame)
         {
             _playbackAccumulator = remainingAccumulator;
             if (stopAtEnd) StopPlayback();
@@ -2576,9 +2599,7 @@ internal sealed partial class MainForm : Form
         bool reuseCachedSceneComposition = false)
     {
         var timelineLastFrame = Math.Max(0, _timeline.Context.FrameCount - 1);
-        var maximum = Math.Min(_playbackSettings.EndFrame, timelineLastFrame);
-        var minimum = Math.Min(_playbackSettings.StartFrame, maximum);
-        var next = Math.Clamp(frame, minimum, maximum);
+        var next = Math.Clamp(frame, 0, timelineLastFrame);
         var frameChanged = next != _frame;
         if (frameChanged)
         {
@@ -2638,6 +2659,11 @@ internal sealed partial class MainForm : Form
                     // scene and composition. Rebuilding here would restore the
                     // editable scene and put the full composition cost back on
                     // the UI thread.
+                }
+                else if (_playing && IsSceneDrawingContext() && _stage.CanPlayBlockSceneDirectly)
+                {
+                    // Stage.Frame evaluates the local terrain Cels directly. With no
+                    // instances or masks there is no composition to rebuild here.
                 }
                 else if (frameChanged)
                 {
@@ -2781,8 +2807,11 @@ internal sealed partial class MainForm : Form
             if (_spatialTransformKeyboardActive) CancelSpatialTransformKeyboard();
             return base.ProcessCmdKey(ref msg, physicalKeyData);
         }
-        keyData = keyData is (Keys.Control | Keys.C) or (Keys.Control | Keys.V)
-            ? keyData : ShortcutProfiles.ResolveWorkbenchKey(profile, keyData);
+        if (keyData is not ((Keys.Control | Keys.C) or (Keys.Control | Keys.V))
+            && (!ShortcutProfiles.HasContextualFixedShortcutConflict(keyData) || !ContextOwnsShortcut(keyData)))
+        {
+            keyData = ShortcutProfiles.ResolveWorkbenchKey(profile, keyData);
+        }
         if (keyData == Keys.F1)
         {
             ToggleInspectorPanel();
