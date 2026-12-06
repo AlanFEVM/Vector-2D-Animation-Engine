@@ -459,7 +459,7 @@ internal sealed partial class Direct2DStageRenderer
         out int drawnObjects)
     {
         drawnObjects = 0;
-        if (stage.ShotWorkspacePreviewActive || _capturingShotPreview)
+        if (stage.ShotWorkspacePreviewActive || _capturingShotPreview || stage.HeldBlockPlaybackFrame is not null)
         {
             LastReference3DCpuRasterFallbackReason = "shot_gpu_commands";
             return false;
@@ -579,7 +579,7 @@ internal sealed partial class Direct2DStageRenderer
         out RenderStats stats)
     {
         stats = default;
-        if (stage.ShotWorkspacePreviewActive || _capturingShotPreview)
+        if (stage.ShotWorkspacePreviewActive || _capturingShotPreview || stage.HeldBlockPlaybackFrame is not null)
         {
             LastReference3DPlaybackGdiStatus = "shot_workspace_preview";
             return false;

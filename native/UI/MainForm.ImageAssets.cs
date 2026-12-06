@@ -149,7 +149,8 @@ internal sealed partial class MainForm
 
     private void UpdateImageInspector(int[] selection)
     {
-        var asset = selection.Length == 1 && _scene.TryGetBitmapObjectData(selection[0], out var bitmap)
+        var asset = selection.Length == 1 && !_stage.IsBlockChunkSelectionMember(selection[0])
+            && _scene.TryGetBitmapObjectData(selection[0], out var bitmap)
             ? FindImageAsset(bitmap.ImageAssetId) : null;
         _imageInspector.Visible = asset is not null;
         if (asset is null)
@@ -198,10 +199,13 @@ internal sealed partial class MainForm
     /// so dragging a folder of sprites is one gesture instead of one dialog per file.
     /// Files the project already references by the same source path are skipped.
     /// </summary>
-    private void ImportImageAssetsFromFiles(IReadOnlyList<string> fileNames)
+    private void ImportImageAssetsFromFiles(IReadOnlyList<string> fileNames, PointF? dropPosition = null)
     {
         if (fileNames.Count == 0) return;
         if (!EnsureImagePlacementAllowed()) return;
+        var existingAssets = dropPosition.HasValue
+            ? fileNames.Select(FindDroppedImageFileAsset).OfType<ImageAssetDefinition>().Select(asset => asset.Id).ToArray()
+            : Array.Empty<string>();
         using var progress = new ImageImportProgressDialog(fileNames.Count);
         ImageImportBatchResult? result = null;
         progress.Shown += async (_, _) =>
@@ -235,13 +239,16 @@ internal sealed partial class MainForm
         };
         progress.ShowDialog(this);
         if (result is null) return;
-        var autoPlaced = CompleteImageBatchPlacement(result.ImportedAssetIds, result.PlacementCandidateCount);
+        var autoPlaced = dropPosition.HasValue
+            ? !result.Cancelled && PlaceLibraryAssets(new(_project.Id, [],
+                existingAssets.Concat(result.ImportedAssetIds).Distinct(StringComparer.Ordinal).ToArray(), []), dropPosition)
+            : CompleteImageBatchPlacement(result.ImportedAssetIds, result.PlacementCandidateCount);
         var summary = string.Format(
             UiLocalization.T("Imported: {0}\nSkipped: {1}\nFailed: {2}\nNot processed: {3}"),
             result.Imported, result.Skipped, result.Failed,
             fileNames.Count - result.Imported - result.Skipped - result.Failed);
         if (result.Cancelled) summary = UiLocalization.T("Image import cancelled.") + "\n\n" + summary;
-        if (result.Imported > 0 && !autoPlaced)
+        if (result.Imported > 0 && !autoPlaced && !dropPosition.HasValue)
             summary += "\n\n" + string.Format(UiLocalization.T(
                 "Images were added to the library only (auto-place limit: {0}). Select assets in the library and drag them onto the stage to place them."),
                 _applicationSettings.ImageImportAutoPlaceLimit);
@@ -1081,10 +1088,25 @@ internal sealed partial class MainForm
         }
 
         fileName = files[0];
-        var dropped = fileName;
-        asset = _project.ImageAssets.FirstOrDefault(candidate =>
-            string.Equals(candidate.OriginalSourcePath, dropped, StringComparison.OrdinalIgnoreCase)
-            || string.Equals(candidate.SourcePath, dropped, StringComparison.OrdinalIgnoreCase));
+        asset = FindDroppedImageFileAsset(fileName);
+        return true;
+    }
+
+    private ImageAssetDefinition? FindDroppedImageFileAsset(string fileName) =>
+        _project.ImageAssets.FirstOrDefault(candidate =>
+            string.Equals(candidate.OriginalSourcePath, fileName, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(candidate.SourcePath, fileName, StringComparison.OrdinalIgnoreCase));
+
+    private static bool TryResolveDroppedImageFiles(IDataObject? data, out string[] files)
+    {
+        files = [];
+        if (data?.GetDataPresent(DataFormats.FileDrop) != true
+            || data.GetData(DataFormats.FileDrop) is not string[] paths
+            || paths.Length < 2
+            || !paths.All(path => !string.IsNullOrWhiteSpace(path)
+                && BitmapImageFormats.IsSupportedExtension(Path.GetExtension(path)) && File.Exists(path)))
+            return false;
+        files = paths;
         return true;
     }
 

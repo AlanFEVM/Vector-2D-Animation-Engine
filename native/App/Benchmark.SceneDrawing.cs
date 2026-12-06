@@ -93,11 +93,37 @@ internal static partial class Benchmark
                 "A scene brush stroke did not commit to its current Cel alongside an existing instance: "
                 + $"objects={drawing.ObjectCount},frames={string.Join(',', drawing.ObjectKeyframeFrame.Take(drawing.ObjectCount))},"
                 + $"symbols={project.DrawingObjects.Count},instances={scene.Instances.Count}.");
+            activate.Invoke(form, [ToolMode.Select]);
+            var brushObjectCount = drawing.ObjectCount;
+            var deletedPoint = new PointF(-1050, -550);
+            AssertTimeline(drawing.HitTestElement(deletedPoint, 11, 0).IsValid,
+                "Scene brush fixture did not cover the intended deletion point.");
+            MarqueeBrushMiddle();
+            AssertTimeline(drawing.ObjectCount > brushObjectCount && stage.SelectedObjects.Count > 0,
+                "Scene brush marquee did not split the stroke.");
+            AssertTimeline(RequireMethod(typeof(MainForm), "DeleteSelectedObject").Invoke(form, null) is true
+                && drawing.ObjectCount > 0 && !drawing.HitTestElement(deletedPoint, 11, 0).IsValid,
+                "Deleting the selected scene brush portion did not leave a gap and retain the rest of the stroke.");
+            MarqueeBrushMiddle();
+            AssertTimeline(stage.SelectedObjects.Count == 0 && !drawing.HitTestElement(deletedPoint, 11, 0).IsValid,
+                "A second marquee restored the deleted scene brush portion.");
+            AssertTimeline(undo.Invoke(form, null) is true && drawing.ObjectCount == brushObjectCount
+                && drawing.HitTestElement(deletedPoint, 11, 0).IsValid,
+                "One undo did not restore the unsplit scene brush stroke.");
             undo.Invoke(form, null);
             AssertTimeline(drawing.ObjectCount == 0 && scene.Instances.Count == 1,
                 "Undoing a scene brush stroke also removed the existing symbol instance.");
             Console.WriteLine("scene_brush_with_instance=ok");
             Console.WriteLine("scene_drawing_interaction=ok");
+
+            void MarqueeBrushMiddle()
+            {
+                var marqueeStart = Point.Round(stage.WorldToScreen(-1150, -2000));
+                var marqueeEnd = Point.Round(stage.WorldToScreen(-950, 1000));
+                RequireField(typeof(MainForm), "_startScreen").SetValue(form, marqueeStart);
+                RequireMethod(typeof(MainForm), "BeginBlankMarqueeSelection").Invoke(form, [marqueeStart]);
+                RequireMethod(typeof(MainForm), "CompleteMarqueeSelection").Invoke(form, [marqueeEnd]);
+            }
         }
         finally
         {

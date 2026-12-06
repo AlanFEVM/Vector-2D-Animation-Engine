@@ -2,18 +2,29 @@ namespace VectorAnimationEngine;
 
 internal sealed partial class SceneDefinition
 {
-    internal SceneShotSettings ResolveShotParallaxAnchor(string shotId)
+    internal SceneShotSettings ResolveShotParallaxAnchor(string shotId, int frame) =>
+        ResolveShotParallaxAnchor(shotId, frame, out _);
+
+    internal SceneShotSettings ResolveShotParallaxAnchor(string shotId, int frame, out int anchorFrame)
     {
+        anchorFrame = 0;
         var shot = FindShot(shotId);
         if (shot is null) return SceneShotSettings.Default;
         var track = FindShotTrack(shotId);
-        if (track is not null)
+        if (track is null) return shot.Settings;
+
+        var anchor = shot.Settings;
+        // Discrete camera settings are held from the source keyframe through a Classic tween.
+        var exposure = track.EvaluateExposure(frame);
+        while (exposure.HasContent)
         {
-            foreach (var keyframe in track.Keyframes)
-                if (keyframe.HasContent && TryEvaluateShotSettings(shotId, keyframe.Frame, out var settings))
-                    return settings;
+            var settings = shot.EvaluateSettings(exposure.SourceKeyframeFrame);
+            if (!settings.PinsPlanarRotation || !settings.Parallax.Enabled) break;
+            anchor = settings;
+            anchorFrame = exposure.SourceKeyframeFrame;
+            exposure = track.EvaluateExposure(exposure.SourceKeyframeFrame - 1);
         }
-        return shot.Settings;
+        return anchor;
     }
 
     internal bool SetLayerParallax(string layerId, float depth, bool enabled)

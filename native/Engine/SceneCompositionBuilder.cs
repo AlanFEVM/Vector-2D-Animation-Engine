@@ -53,9 +53,16 @@ internal sealed class SceneCompositionResult
     public IReadOnlyDictionary<int, SceneCompositionObjectOwner> ObjectOwners => _ownerView ??= new IndexedOwnerMap(_owners);
     public IReadOnlyList<SceneCompositionObjectPose> ObjectPoses => _poses;
     public IReadOnlyList<SpatialOpticalMaterial> ObjectMaterials => _materials;
+    internal SceneCompositionObjectPose[] CopyPoses() => (SceneCompositionObjectPose[])_poses.Clone();
     public IReadOnlyDictionary<int, (int Start, int Count)> HostLayerRanges { get; internal set; }
         = new Dictionary<int, (int Start, int Count)>();
     public SceneCompositionMaskPlan LayerMasks { get; internal set; } = SceneCompositionMaskPlan.Empty;
+
+    internal SceneCompositionResult WithPoses(SceneCompositionObjectPose[] poses) => new(_owners, poses, _materials)
+    {
+        HostLayerRanges = HostLayerRanges,
+        LayerMasks = LayerMasks
+    };
 
     public bool TryGetOwner(int objectIndex, out SceneCompositionObjectOwner owner)
     {

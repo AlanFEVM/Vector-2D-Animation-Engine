@@ -29,7 +29,9 @@ internal sealed record ShotDirectorItem
     public int ColorArgb { get; init; } = SceneShotDefinition.DefaultColorArgb;
     public bool IsActive { get; init; }
     public SceneShotSettings Framing { get; init; } = SceneShotSettings.Default;
+    public decimal PlaybackFps { get; init; } = SceneShotDefinition.DefaultPlaybackFps;
     public SceneShotMicroMotionSettings MicroMotion { get; init; } = new();
+    public string FramingAlignmentLayerId { get; init; } = "";
     public bool FramingEditable { get; init; }
     public int KeyframeCount { get; init; }
     public int TweenCount { get; init; }
@@ -85,6 +87,12 @@ internal sealed class ShotDirectorFramingEventArgs(string shotId, SceneShotSetti
 {
     public string ShotId { get; } = shotId;
     public SceneShotSettings Settings { get; } = settings;
+}
+
+internal sealed class ShotDirectorPlaybackFpsEventArgs(string shotId, decimal fps) : EventArgs
+{
+    public string ShotId { get; } = shotId;
+    public decimal Fps { get; } = fps;
 }
 
 /// <summary>
@@ -176,6 +184,19 @@ internal sealed partial class ShotDirectorPanel : UserControl
     private readonly ComboBox _aspectRatioEditor = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     private readonly ComboBox _projectionEditor = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     private readonly ComboBox _previewModeEditor = new() { DropDownStyle = ComboBoxStyle.DropDownList };
+    private readonly ModernNumericUpDown _cameraPlaybackFps = new()
+    {
+        Minimum = SceneShotDefinition.MinimumPlaybackFps,
+        Maximum = SceneShotDefinition.MaximumPlaybackFps,
+        Value = SceneShotDefinition.DefaultPlaybackFps,
+        DecimalPlaces = 2,
+        TrimTrailingZeros = true,
+        Increment = 1m,
+        Suffix = "fps",
+        ShowSuffix = true,
+        AccessibleName = "Camera frame rate",
+        AccessibleDescription = "Sets this camera's animation sampling rate during playback."
+    };
     private bool _updatingPreviewMode;
     private readonly ModernNumericUpDown _positionX = SpatialInput("Camera position X");
     private readonly ModernNumericUpDown _positionY = SpatialInput("Camera position Y");
@@ -289,6 +310,7 @@ internal sealed partial class ShotDirectorPanel : UserControl
     public event EventHandler? ShotEditCompleted;
     public event EventHandler? ShotEditCanceled;
     public event EventHandler<ShotDirectorFramingEventArgs>? ShotFramingCommitted;
+    public event EventHandler<ShotDirectorPlaybackFpsEventArgs>? ShotPlaybackFpsChanged;
     public event EventHandler<ShotDirectorMicroMotionEventArgs>? ShotMicroMotionCommitted;
     public event EventHandler<ShotDirectorEventArgs>? ShotFramingResetRequested;
 
@@ -471,9 +493,9 @@ internal sealed partial class ShotDirectorPanel : UserControl
             Theme.StyleComboBoxSelection(editor, Font.Size, Theme.ControlHeight);
         _previewModeEditor.Items.AddRange(new object[]
         {
-            new PreviewModeItem(ShotWorkspacePreviewMode.ObserveCamera, "1 · Observe"),
-            new PreviewModeItem(ShotWorkspacePreviewMode.LockCamera, "2 · Locked"),
-            new PreviewModeItem(ShotWorkspacePreviewMode.CameraView, "3 · Camera")
+            new PreviewModeItem(ShotWorkspacePreviewMode.ObserveCamera, "Observe Camera"),
+            new PreviewModeItem(ShotWorkspacePreviewMode.LockCamera, "Lock Camera"),
+            new PreviewModeItem(ShotWorkspacePreviewMode.CameraView, "Camera View")
         });
         _previewModeEditor.SelectedIndex = 0;
         _previewModeEditor.Enabled = false;
@@ -520,6 +542,20 @@ internal sealed partial class ShotDirectorPanel : UserControl
         AddEditor(_kindEditor, "Type");
         AddEditor(_projectionEditor, "Mode");
         AddEditor(_aspectRatioEditor, "Aspect ratio");
+        Theme.StyleNumeric(_cameraPlaybackFps);
+        _cameraPlaybackFps.Font = Theme.UiFont(11f);
+        AddEditor(_cameraPlaybackFps, "Camera frame rate");
+        _help.SetToolTip(_cameraPlaybackFps, UiLocalization.T(_cameraPlaybackFps.AccessibleDescription));
+        _cameraPlaybackFps.Enter += (_, _) => ShotEditStarted?.Invoke(this, EventArgs.Empty);
+        _cameraPlaybackFps.Leave += (_, _) => ShotEditCompleted?.Invoke(this, EventArgs.Empty);
+        _cameraPlaybackFps.InteractionStarted += (_, _) => ShotEditStarted?.Invoke(this, EventArgs.Empty);
+        _cameraPlaybackFps.InteractionCompleted += (_, _) => ShotEditCompleted?.Invoke(this, EventArgs.Empty);
+        _cameraPlaybackFps.InteractionCanceled += (_, _) => ShotEditCanceled?.Invoke(this, EventArgs.Empty);
+        _cameraPlaybackFps.ValueChanged += (_, _) =>
+        {
+            if (!_updatingEditors && ActiveShot() is { } shot)
+                ShotPlaybackFpsChanged?.Invoke(this, new ShotDirectorPlaybackFpsEventArgs(shot.Id, _cameraPlaybackFps.Value));
+        };
         AddAxisEditors("Position", [_positionX, _positionY, _positionZ], ["X", "Y", "Z"]);
         AddAxisEditors("Rotation", [_rotationX, _rotationY, _rotationZ], ["X", "Y", "Z"]);
         AddEditor(_focalLength, "Focal length");
@@ -753,6 +789,7 @@ internal sealed partial class ShotDirectorPanel : UserControl
             _nameEditor.Text = shot?.Name ?? "";
             _detailEditor.Text = shot?.Detail ?? "";
             SetCameraEditors(shot?.Framing ?? SceneShotSettings.Default);
+            _cameraPlaybackFps.Value = shot?.PlaybackFps ?? SceneShotDefinition.DefaultPlaybackFps;
             SetMicroMotionEditors(shot?.MicroMotion ?? new());
             _framingEditable = shot?.FramingEditable == true;
             var kind = shot?.Framing.Kind ?? SceneShotCameraKind.ThreeD;
@@ -772,7 +809,8 @@ internal sealed partial class ShotDirectorPanel : UserControl
 
     private void SetCameraEditors(SceneShotSettings settings)
     {
-        ParallaxEditor.Bind(_state.ActiveShotId, _state.CurrentFrame, settings, _state.ParallaxLayers);
+        ParallaxEditor.Bind(_state.ActiveShotId, _state.CurrentFrame, settings, _state.ParallaxLayers,
+            ActiveShot()?.FramingAlignmentLayerId ?? "");
         _aspectRatioEditor.SelectedIndex = Array.FindIndex(
             _aspectRatioEditor.Items.Cast<AspectRatioItem>().ToArray(), item => item.AspectRatio == settings.AspectRatio);
         _positionX.Value = (decimal)settings.X;
@@ -797,7 +835,7 @@ internal sealed partial class ShotDirectorPanel : UserControl
     private void ApplyEditorState()
     {
         var enabled = _state.IsAvailable && ActiveShot() is not null && _framingEditable && ActiveCameraAllowed;
-        foreach (var editor in new[] { _positionX, _positionY, _positionZ, _rotationX, _rotationY, _rotationZ, _focalLength, _orthographicSize, _zoomEditor })
+        foreach (var editor in new[] { _positionX, _positionY, _positionZ, _rotationZ, _focalLength, _orthographicSize, _zoomEditor })
         {
             editor.Enabled = enabled;
             editor.TabStop = enabled;
@@ -817,6 +855,8 @@ internal sealed partial class ShotDirectorPanel : UserControl
         _projectionEditor.Enabled = enabled;
         _kindEditor.Enabled = enabled && _experimental3DEnabled;
         ParallaxEditor.Enabled = enabled && ActiveShot()?.Framing.Kind == SceneShotCameraKind.TwoD;
+        _cameraPlaybackFps.Enabled = _state.IsAvailable && ActiveShot() is not null && ActiveCameraAllowed;
+        _cameraPlaybackFps.TabStop = _lensDisclosure.Expanded && _cameraPlaybackFps.Enabled;
         ApplyMicroMotionEditorState(_state.IsAvailable && ActiveShot() is not null && ActiveCameraAllowed);
     }
 

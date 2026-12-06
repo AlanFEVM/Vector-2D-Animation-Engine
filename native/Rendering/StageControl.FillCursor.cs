@@ -102,7 +102,7 @@ internal sealed partial class StageControl
         _fillSystemCursorHandle = null;
     }
 
-    private sealed class FillCursorHandle : SafeHandleZeroOrMinusOneIsInvalid
+    internal sealed class FillCursorHandle : SafeHandleZeroOrMinusOneIsInvalid
     {
         internal FillCursorHandle(IntPtr handle) : base(ownsHandle: true) => SetHandle(handle);
 

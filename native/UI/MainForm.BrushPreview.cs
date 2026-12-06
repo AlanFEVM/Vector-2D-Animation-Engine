@@ -59,15 +59,18 @@ internal sealed partial class MainForm
         _tool == ToolMode.Brush && ActiveBrushContinuous()
         && (_freehandBrushSmoothing > 0 || !ActiveBrushShape().IsRadiallySymmetric);
 
-    private const double RegularBrushPreviewIntervalMilliseconds = 16;
+    private const double FreehandPreviewFrameIntervalMilliseconds = 16;
 
     private double RegularBrushAreaPreviewInterval() =>
-        _tool == ToolMode.Brush ? RegularBrushPreviewIntervalMilliseconds
-            : Math.Max(ShapeGradientPreviewIntervalMilliseconds, PencilPreviewMinimumIntervalMilliseconds(_freehandSamples.Count));
+        _tool == ToolMode.Brush ? FreehandPreviewFrameIntervalMilliseconds
+            : Math.Max(ShapeGradientPreviewIntervalMilliseconds, LargeFreehandPreviewMinimumIntervalMilliseconds(_freehandSamples.Count));
 
-    private bool IsBrushPreviewThrottled()
+    private bool IsFreehandPreviewThrottled()
     {
         if (!_freehandDrawing) return false;
+        if (_pencilStroke is { PreviewPoints.Count: > 1 })
+            return Stopwatch.GetElapsedTime(_freehandPencilPreviewUpdatedAt).TotalMilliseconds
+                < FreehandPreviewFrameIntervalMilliseconds;
         if (_freehandPressureBrush)
         {
             return IsBrushAreaPreviewBound
@@ -82,7 +85,7 @@ internal sealed partial class MainForm
             return _brushTrajectoryPreviewSampleCount > 1
                 && _freehandSamples.Count > _brushTrajectoryPreviewSampleCount
                 && Stopwatch.GetElapsedTime(_brushTrajectoryPreviewUpdatedAt).TotalMilliseconds
-                    < RegularBrushPreviewIntervalMilliseconds;
+                    < FreehandPreviewFrameIntervalMilliseconds;
         }
         if (_freehandErasing)
         {

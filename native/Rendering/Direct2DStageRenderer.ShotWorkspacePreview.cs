@@ -23,47 +23,11 @@ internal sealed partial class Direct2DStageRenderer
             context.Transform = Matrix3x2.Identity;
             context.BeginDraw();
             drawing = true;
-            stats = stage.RenderShotWorkspaceScene(projection =>
+            stats = stage.RenderShotWorkspaceScene((projection, layerTransforms) =>
             {
                 var elements = projection.Elements;
                 transform = new Matrix3x2(elements[0], elements[1], elements[2], elements[3], elements[4], elements[5]);
-                stage.BeginScenePassOrder();
-                if (!fitted) DrawGrid(stage);
-                DrawCanvasBackground(stage);
-                if (stage.RendersReferenceProjection) return DrawReference3DScene(stage);
-                var editable = stage.Scene;
-                var combined = default(RenderStats);
-                try
-                {
-                    if (stage.OnionSkinScene is { } onionSkin)
-                    {
-                        stage.Scene = onionSkin;
-                        stage.RecordOnionSkinScenePass();
-                        combined = DrawScene(stage, int.MaxValue, forceObjectRenderer: true);
-                    }
-                    if (stage.UnderlayScene is { } underlay)
-                    {
-                        stage.RecordUnderlayScenePass();
-                        if (stage.IsUnderlayHostScene(editable))
-                        {
-                            _underlayRenderOrder.Collect(underlay, stage.VisibleWorldBounds(), stage.Frame);
-                            _underlayDrawLimit = int.MaxValue;
-                            _underlayDrawnObjects = 0;
-                            combined = RenderStats.Combine(combined, new RenderStats(
-                                _underlayRenderOrder.VisibleCount, _underlayRenderOrder.VisibleCount,
-                                _underlayRenderOrder.VisibleAtoms, 0, _underlayRenderOrder.ScannedCount, false));
-                        }
-                        else
-                        {
-                            stage.Scene = underlay;
-                            combined = RenderStats.Combine(combined, DrawScene(stage, int.MaxValue, forceObjectRenderer: true));
-                        }
-                    }
-                    stage.Scene = editable;
-                    stage.RecordEditableScenePass();
-                    return RenderStats.Combine(combined, DrawScene(stage, int.MaxValue, forceObjectRenderer: true));
-                }
-                finally { stage.Scene = editable; }
+                return DrawShotPreviewScene(stage, layerTransforms, drawGrid: !fitted);
             });
             var result = context.EndDraw();
             drawing = false;
@@ -80,7 +44,9 @@ internal sealed partial class Direct2DStageRenderer
                     corners[2].X - corners[0].X, corners[2].Y - corners[0].Y), AntialiasMode.Aliased);
             try
             {
-                if (!fitted || stage.CanvasPresentation is null)
+                if (stage.SolidShotBackgroundArgb is { } solidBackground)
+                    context.FillRectangle(Rect(0, 0, stage.Width, stage.Height), BrushFor(solidBackground));
+                else if (!fitted || stage.CanvasPresentation is null)
                     context.FillRectangle(Rect(0, 0, stage.Width, stage.Height), BrushFor(stage.BackColor.ToArgb()));
                 context.Transform = transform;
                 context.DrawImage(commands);

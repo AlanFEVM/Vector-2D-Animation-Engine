@@ -17,6 +17,8 @@ internal static partial class Benchmark
         RunPressurePreviewReleaseRegression();
         RunPressurePathCurvatureAndWorkRegression();
         RunPressureInputKnotsRegression();
+        RunPressureTurnRoundingRegression();
+        RunDensePressureTurnRegression();
         Console.WriteLine("pressure_preview_stability=ok");
     }
 
@@ -105,9 +107,9 @@ internal static partial class Benchmark
         using var form = new MainForm { ShowInTaskbar = false };
         var tabs = (WorkspaceTabs)RequireField(typeof(MainForm), "_workspaceTabs").GetValue(form)!;
         tabs.SelectedView = WorkspaceView.BasicDrawing;
-        RequireMethod(typeof(MainForm), "SwitchDrawingScope").Invoke(form, [true]);
+        RequireMethod(typeof(MainForm), "SwitchDrawingScope").Invoke(form, [true, false]);
         var settings = (DrawSettings)RequireField(typeof(MainForm), "_drawSettings").GetValue(form)!;
-        settings.PressureBrushOptions = PressureBrushOptions.Default;
+        settings.PressureBrushOptions = PressureBrushOptions.Default with { Stabilizer = 0 };
         RequireMethod(typeof(MainForm), "ActivateTool", [typeof(ToolMode)]).Invoke(form, [ToolMode.PressureBrush]);
         var stage = (StageControl)RequireField(typeof(MainForm), "_stage").GetValue(form)!;
         Point[] events = [new(100, 300), new(180, 180), new(300, 100), new(420, 180), new(500, 300)];
@@ -125,9 +127,7 @@ internal static partial class Benchmark
         var smoothed = FreehandStrokeProcessor.SmoothPressureProfileSpatial(raw, 100, scale);
         AssertBrushGeometry(smoothed.SequenceEqual(raw),
             "Sparse pressure events were pulled toward distant neighbours outside the smoothing radius.");
-        var interpolate = RequireMethod(typeof(BrushStrokeBuilder), "InterpolatePressureRange",
-            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
-        var curved = (PressureBrushPoint[])interpolate.Invoke(null, [smoothed, 0, smoothed.Length, 100, 1f])!;
+        var curved = BrushStrokeBuilder.InterpolatePressureRange(smoothed, 0, smoothed.Length, 100, 1f, scale);
         var probe = curved.MaxBy(sample => DistanceFromChords(sample.Point));
         var curveDeviation = DistanceFromChords(probe.Point);
         Console.WriteLine($"pressure_input_knots_curve_deviation={curveDeviation:0.00}");
@@ -158,6 +158,85 @@ internal static partial class Benchmark
         }
     }
 
+    private static void RunPressureTurnRoundingRegression()
+    {
+        const float scale = 25;
+        foreach (var returnY in new[] { 0f, 80f, 600f })
+        {
+            PressureBrushPoint[] source =
+            [
+                new(new PointF(-1600, 0), 45),
+                new(PointF.Empty, 95),
+                new(new PointF(-1050, returnY), 210)
+            ];
+            var raw = BrushStrokeBuilder.InterpolatePressureRange(source, 0, source.Length, 0, 1f, scale);
+            var rounded = BrushStrokeBuilder.InterpolatePressureRange(source, 0, source.Length, 100, 1f, scale);
+            AssertBrushGeometry(raw.SequenceEqual(source) && rounded.Length > source.Length
+                && rounded[0] == source[0] && rounded[^1] == source[^1]
+                && rounded.All(sample => sample.Point.X < 0)
+                && rounded.Max(sample => sample.Point.X) > -4 * scale,
+                "Pressure turn rounding retained a cusp, overshot, or changed the stroke ends.");
+            AssertBrushGeometry(rounded.Zip(rounded.Skip(1)).All(pair => pair.First.Diameter <= pair.Second.Diameter),
+                "A rounded pressure turn introduced a width reversal.");
+
+            var completed = BrushStrokeBuilder.InterpolatePressureRange(source, 0, 2, 100, 1f, scale);
+            var tail = BrushStrokeBuilder.InterpolatePressureRange(source, 1, 3, 100, 1f, scale);
+            AssertBrushGeometry(completed[^1] == tail[0] && completed.Concat(tail.Skip(1)).SequenceEqual(rounded),
+                "Splitting pressure ink at a sharp turn changed its shape or width.");
+        }
+        Console.WriteLine("pressure_turn_rounding=ok");
+    }
+
+    private static void RunDensePressureTurnRegression()
+    {
+        foreach (var scale in new[] { 12.5f, 25f, 50f })
+        foreach (var cornerDiameter in new[] { 8f, 16f })
+        {
+            // Samples cluster on one side of the turn, as they do when a pen slows down.
+            PressureBrushPoint[] raw =
+            [
+                Sample(25, -1), Sample(16, -1), Sample(9, -1), Sample(5, -1), Sample(2, -1),
+                Sample(0, 0), Sample(1, 1), Sample(2, 1), Sample(3, 1), Sample(5, 1),
+                Sample(9, 1), Sample(16, 1), Sample(25, 1)
+            ];
+            var profile = FreehandStrokeProcessor.SmoothPressureProfileSpatial(raw, 100, scale);
+            AssertBrushGeometry(profile[0] == raw[0] && profile[^1] == raw[^1]
+                && profile.Max(sample => sample.Point.X) < -1.5f * scale
+                && profile.Max(sample => sample.Diameter) <= 10f * scale,
+                "A dense pressure turn retained a sharp peak or an isolated width bulge.");
+
+            var tip = BrushShape.CreateTraditionalBrush();
+            var ink = new BrushStrokeBuilder.PressureInk(tip);
+            ink.Update(raw, 0, 0, scale);
+            var unsmoothed = NewBrushGeometryScene();
+            var rawObjects = ink.Commit(unsmoothed, 0, Color.Black);
+            var bulge = new PointF(3.5f * scale, 0);
+            AssertBrushGeometry(BrushGeometryContains(unsmoothed, rawObjects, bulge),
+                "The dense pressure turn fixture did not cover the expected bulge.");
+
+            ink.Update(profile, 0, 100, scale);
+            var solid = NewBrushGeometryScene();
+            var solidObjects = ink.Commit(solid, 0, Color.Black);
+            var preview = NewBrushGeometryScene();
+            var previewObjects = new BrushStrokeBuilder.PressurePreview(tip)
+                .Build(preview, 0, profile, 0, Color.Black, 100, scale);
+            AssertBrushGeometry(solidObjects.Length == 1 && previewObjects.Length == 1
+                && BrushGeometryContains(solid, solidObjects, PointF.Empty)
+                && BrushGeometryContains(preview, previewObjects, PointF.Empty)
+                && !BrushGeometryContains(solid, solidObjects, bulge)
+                && !BrushGeometryContains(preview, previewObjects, bulge),
+                $"The swept pressure turn retained a bulge or disconnected its legs (scale={scale}, diameter={cornerDiameter}, "
+                + $"objects={solidObjects.Length}/{previewObjects.Length}, "
+                + $"center={BrushGeometryContains(solid, solidObjects, PointF.Empty)}/{BrushGeometryContains(preview, previewObjects, PointF.Empty)}, "
+                + $"bulge={BrushGeometryContains(solid, solidObjects, bulge)}/{BrushGeometryContains(preview, previewObjects, bulge)}).");
+
+            PressureBrushPoint Sample(float distance, int side) => new(
+                new PointF(-distance * scale, side * distance * 0.55f * scale),
+                (side == 0 ? cornerDiameter : 8) * scale);
+        }
+        Console.WriteLine("pressure_dense_turn=ok");
+    }
+
     private static void RunPressurePathCurvatureAndWorkRegression()
     {
         foreach (var roundness in new[] { 100, 35 })
@@ -165,7 +244,7 @@ internal static partial class Benchmark
             using var form = new MainForm { ShowInTaskbar = false };
             var tabs = (WorkspaceTabs)RequireField(typeof(MainForm), "_workspaceTabs").GetValue(form)!;
             tabs.SelectedView = WorkspaceView.BasicDrawing;
-            RequireMethod(typeof(MainForm), "SwitchDrawingScope").Invoke(form, [true]);
+            RequireMethod(typeof(MainForm), "SwitchDrawingScope").Invoke(form, [true, false]);
             var settings = (DrawSettings)RequireField(typeof(MainForm), "_drawSettings").GetValue(form)!;
             settings.PressureBrushOptions = PressureBrushOptions.Default with { Roundness = roundness, Angle = 32 };
             RequireMethod(typeof(MainForm), "ActivateTool", [typeof(ToolMode)]).Invoke(form, [ToolMode.PressureBrush]);
@@ -238,7 +317,7 @@ internal static partial class Benchmark
             using var form = new MainForm { ShowInTaskbar = false };
             var tabs = (WorkspaceTabs)RequireField(typeof(MainForm), "_workspaceTabs").GetValue(form)!;
             tabs.SelectedView = WorkspaceView.BasicDrawing;
-            RequireMethod(typeof(MainForm), "SwitchDrawingScope").Invoke(form, [true]);
+            RequireMethod(typeof(MainForm), "SwitchDrawingScope").Invoke(form, [true, false]);
             var stage = (StageControl)RequireField(typeof(MainForm), "_stage").GetValue(form)!;
             var host = (VectorScene)RequireField(typeof(MainForm), "_scene").GetValue(form)!;
             var settings = (DrawSettings)RequireField(typeof(MainForm), "_drawSettings").GetValue(form)!;
@@ -309,7 +388,9 @@ internal static partial class Benchmark
                 < (options with { Taper = 100 }).Diameter(400, mouse, 1600),
             "Velocity direction or distance-based leading taper is incorrect.");
         var target = new PointF(100, 0);
-        AssertBrushGeometry(options.Stabilize(PointF.Empty, target, 1) == target
+        AssertBrushGeometry(options.Stabilize(PointF.Empty, new PointF(2, 0), 1) == PointF.Empty
+            && options.Stabilize(PointF.Empty, target, 1) == new PointF(97, 0)
+            && (options with { Stabilizer = 0 }).Stabilize(PointF.Empty, target, 1) == target
             && (options with { Stabilizer = 100 }).Stabilize(PointF.Empty, target, 1) == new PointF(75, 0)
             && (options with { Stabilizer = 100 }).Stabilize(PointF.Empty, target, 2) == new PointF(50, 0),
             "Stabilizer distance does not respect the Stage scale or its zero setting.");

@@ -86,6 +86,8 @@ internal sealed partial class ShotDirectorPanel
     {
         if (!_designedCameraInitialized || _layingOutDesignedCamera) return;
         _layingOutDesignedCamera = true;
+        SuspendLayout();
+        _inspector.SuspendContentLayout();
         try
         {
         var inset = ScaleMetric(16);
@@ -156,6 +158,7 @@ internal sealed partial class ShotDirectorPanel
         Heading(_lensHeading, _lensDisclosure);
         Field(_nameEditor, _lensDisclosure.Expanded);
         Field(_aspectRatioEditor, _lensDisclosure.Expanded);
+        Field(_cameraPlaybackFps, _lensDisclosure.Expanded);
         Field(_detailEditor, _lensDisclosure.Expanded && _experimental3DEnabled);
         Field(_kindEditor, _lensDisclosure.Expanded && _experimental3DEnabled);
         Field(_projectionEditor, _lensDisclosure.Expanded);
@@ -187,10 +190,17 @@ internal sealed partial class ShotDirectorPanel
         }
         if (_curveEditor is { Visible: true } curveEditor)
             curveEditor.SetBounds(inset, y, fieldWidth, curveEditor.Height);
-        _inspector.Content.PerformLayout();
-        _inspector.Content.Invalidate();
         }
-        finally { _layingOutDesignedCamera = false; }
+        finally
+        {
+            ResumeLayout(false);
+            try
+            {
+                _inspector.ResumeContentLayout(performLayout: true);
+                _inspector.Content.Invalidate();
+            }
+            finally { _layingOutDesignedCamera = false; }
+        }
     }
 
     private void LayoutDesignedField(Control editor, int top, int right, Label? caption = null)

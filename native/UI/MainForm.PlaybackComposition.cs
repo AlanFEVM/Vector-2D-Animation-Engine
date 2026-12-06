@@ -20,9 +20,11 @@ internal sealed partial class MainForm
     // Match the existing playback timer cadence. Posting at 2 ms can keep a
     // busy WinForms queue permanently non-empty and starve paint/input work.
     internal const int PlaybackSchedulerIntervalMilliseconds = 8;
+    private const int WmPlaybackTick = 0x8000 + 0x561;
     private const int PlaybackPreloaderWaitMilliseconds = 50;
     private bool _playbackTimerResolutionActive;
     private PlaybackSchedulerState? _playbackSchedulerState;
+    private int _playbackSchedulerGeneration;
     private Thread? _playbackSchedulerThread;
     private PlaybackCompositionPreloader? _playbackCompositionPreloader;
     private bool _playbackCompositionSceneActive;
@@ -77,6 +79,12 @@ internal sealed partial class MainForm
             _playbackCompositionPreloadStatus = "direct_block_scene";
             return;
         }
+        if (IsShotDirectorContext() && CanReuseHeldBlockComposition(definition))
+        {
+            _stage.HeldBlockPlaybackFrame = ResolveBlockPlaybackExposure(definition, _frame);
+            _playbackCompositionPreloadStatus = "held_block_composition";
+            return;
+        }
 
         if (definition.Layers.Any(layer =>
                 layer.Kind == SceneLayerKind.Mask
@@ -125,6 +133,68 @@ internal sealed partial class MainForm
             AppLog.Warn($"Playback composition prefetch skipped: {exception.Message}");
             StopPlaybackCompositionPreload();
         }
+    }
+
+    private bool CanReuseHeldBlockComposition(SceneDefinition definition) =>
+        IsScene2DFrontView() && definition.BlockGrid is not null
+        && definition.Lights.Count == 0
+        && definition.Instances.All(instance => instance.StateKeyframes.Count == 0
+            && (instance.PlaybackMode == DrawingObjectPlaybackMode.HoldFrame
+                || _drawingObjects.Any(source => source.Id == instance.DrawingObjectId && source.FrameCount == 1)))
+        && definition.Layers.All(layer =>
+            definition.DrawingScene.Timeline.FindTrackByTargetId(layer.Id) is not { Tweens.Count: > 0 }
+            && (layer.MaskScene is null || layer.MaskScene.Timeline.Tracks.All(track => track.Tweens.Count == 0)));
+
+    private bool TryReuseHeldBlockCompositionForScrub(int frame)
+    {
+        if (_playing || ActiveScene() is not { } definition || definition.HasOnionSkinPreviewEnabled
+            || !CanReuseHeldBlockComposition(definition)) return false;
+
+        var exposure = ResolveBlockPlaybackExposure(definition, frame);
+        if (_timeline.IsScrubbingPlayhead && IsSceneDrawingContext() && _stage.CanPlayBlockSceneDirectly
+            && _stage.UnderlayScene is null)
+        {
+            // The editable surface evaluates its Cels directly, including when the scrub crosses a key.
+            _stage.HeldBlockScrubFrame = exposure;
+            return true;
+        }
+        if (!IsShotDirectorContext() || !ReferenceEquals(_stage.Scene, _sceneEditStage)
+            || !SceneCompositionSourcesMatch(definition)
+            || ResolveBlockPlaybackExposure(definition, _sceneCompositionCacheFrame) != exposure) return false;
+
+        // Frame-dependent controls still update while the artwork and chunks stay warm.
+        _stage.HeldBlockScrubFrame = exposure;
+        return true;
+    }
+
+    private static int ResolveBlockPlaybackExposure(SceneDefinition definition, int frame)
+    {
+        var start = 0;
+        // SceneDefinition and its drawing surface share this timeline. The public
+        // scene getter also synchronizes every Cel, which frame evaluation does not need.
+        var timeline = definition.DrawingScene.Timeline;
+        foreach (var layer in definition.Layers)
+        {
+            if (timeline.FindTrackByTargetId(layer.Id) is { } track) IncludeTrack(track);
+            if (layer.MaskScene is not null)
+                foreach (var maskTrack in layer.MaskScene.Timeline.Tracks) IncludeTrack(maskTrack);
+        }
+        return start;
+
+        void IncludeTrack(AnimationTimelineTrack track)
+        {
+            var boundary = frame >= track.Duration ? track.Duration : track.EvaluateExposure(frame).SourceKeyframeFrame;
+            start = Math.Max(start, boundary);
+        }
+    }
+
+    private bool TryReuseBlockPlaybackComposition(int frame)
+    {
+        if (!_playing || _stage.HeldBlockPlaybackFrame is not { } previous || ActiveScene() is not { } definition)
+            return false;
+        var exposure = ResolveBlockPlaybackExposure(definition, frame);
+        _stage.HeldBlockPlaybackFrame = exposure;
+        return previous == exposure;
     }
 
     private bool TryApplyPlaybackComposition(int frame, out int appliedFrame)
@@ -213,6 +283,7 @@ internal sealed partial class MainForm
 
     private void StopPlaybackCompositionPreload()
     {
+        _stage.HeldBlockPlaybackFrame = null;
         if (_playbackCompositionPreloader is not null)
         {
             _playbackCompositionPreloadStatus = "stopped";
@@ -243,7 +314,7 @@ internal sealed partial class MainForm
         StopPlaybackScheduler();
         _timer.Stop();
 
-        var state = new PlaybackSchedulerState(this);
+        var state = new PlaybackSchedulerState(this, Handle, ++_playbackSchedulerGeneration);
         _playbackSchedulerState = state;
         var thread = new Thread(() => RunPlaybackScheduler(state))
         {
@@ -333,19 +404,15 @@ internal sealed partial class MainForm
     private void PostPlaybackTick(PlaybackSchedulerState state)
     {
         if (!state.TickGate.TryReserve()) return;
-        try
-        {
-            BeginInvoke(state.UiTickCallback);
-        }
-        catch (ObjectDisposedException)
-        {
+        // WinForms drains all BeginInvoke delegates for a window in one message.
+        // A slow capture can let the two clocks refill that drain indefinitely.
+        if (!PostWorkbenchMessage(state.Window, WmPlaybackTick, (IntPtr)state.Generation, IntPtr.Zero))
             state.TickGate.CancelReservation();
-        }
-        catch (InvalidOperationException)
-        {
-            state.TickGate.CancelReservation();
-        }
     }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "PostMessageW")]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool PostWorkbenchMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
 
     [System.Runtime.InteropServices.DllImport("winmm.dll")]
     private static extern uint timeBeginPeriod(uint periodMilliseconds);
@@ -1047,22 +1114,24 @@ internal sealed partial class MainForm
         private readonly MainForm _owner;
         private readonly Action _tickCore;
 
-        public PlaybackSchedulerState(MainForm owner)
+        public PlaybackSchedulerState(MainForm owner, IntPtr window, int generation)
         {
             _owner = owner;
             _tickCore = RunTickCore;
-            UiTickCallback = RunReservedTick;
+            Window = window;
+            Generation = generation;
         }
 
         public CancellationTokenSource Cancellation { get; } = new();
         public TaskCompletionSource<bool> Completion { get; } = new(
             TaskCreationOptions.RunContinuationsAsynchronously);
         public PlaybackUiTickGate TickGate { get; } = new();
-        public Action UiTickCallback { get; }
+        public IntPtr Window { get; }
+        public int Generation { get; }
 
-        private void RunReservedTick()
+        public void RunReservedTick()
         {
-            TickGate.ExecuteReserved(_tickCore);
+            if (TickGate.IsReserved) TickGate.ExecuteReserved(_tickCore);
         }
 
         private void RunTickCore()

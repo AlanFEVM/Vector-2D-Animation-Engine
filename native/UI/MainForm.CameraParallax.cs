@@ -7,6 +7,11 @@ internal sealed partial class MainForm
     private void InitializeCameraParallax()
     {
         var editor = _shotDirectorPanel.ParallaxEditor;
+        editor.FramingAlignmentChanged += (shotId, layerId) =>
+        {
+            if (ActiveScene() is { } scene)
+                ApplySceneShotEdit(scene, () => scene.SetShotFramingAlignmentLayer(shotId, layerId));
+        };
         editor.EditStarted += (_, _) =>
         {
             var scene = ActiveScene();
@@ -18,7 +23,11 @@ internal sealed partial class MainForm
         editor.EditCanceled += (_, _) => CancelSceneShotEdit();
         editor.SettingsChanged += (_, eventArgs) =>
         {
-            ApplySceneShotFraming(eventArgs);
+            ApplySceneShotFramingEdit(eventArgs.ShotId, SceneShotCameraKind.TwoD, current => current with
+            {
+                Z = eventArgs.CameraZ ?? current.Z,
+                Parallax = eventArgs.Settings
+            });
             _shotDirectorFramingPushed = null;
             PushShotDirectorFraming();
             RefreshShotPreview();

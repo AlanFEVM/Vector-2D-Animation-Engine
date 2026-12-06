@@ -76,8 +76,11 @@ internal sealed partial class MainForm
     /// </summary>
     private void UpdateShotFramingGizmo()
     {
-        _stage.SetShotPreviewTime(Math.Max(0, _frame), _playbackSettings.Fps);
         _stage.SetShotFramingPresentation(_applicationSettings.SimpleCameraStyleEnabled, _tool == ToolMode.Transform);
+        var activeScene = ActiveScene();
+        var alignmentLayerId = activeScene?.FindShot(_activeShotId)?.FramingAlignmentLayerId ?? "";
+        _stage.SetShotFramingAlignmentLayer(activeScene?.FindLayer(alignmentLayerId) is
+            { Kind: SceneLayerKind.Content, ParallaxEnabled: true } ? alignmentLayerId : "");
         ClearShotFramingFeedback();
         if (!IsShotDirectorContext()
             || !IsSceneCompositionContext() || ActiveScene() is not { } scene)
@@ -90,17 +93,11 @@ internal sealed partial class MainForm
             _shotPreviewModeCameraId = "";
             return;
         }
-        // Blank exposures and out-of-range frames still retain a camera outline.
-        var frames = scene.Shots.Where(IsSceneShotAllowed).Select(shot => new StageControl.ShotFrameDisplay(
-            shot.Id,
-            scene.TryEvaluateShotSettings(shot.Id, Math.Max(0, _frame), out var settings)
-                ? settings : shot.EvaluateSettings(Math.Max(0, _frame)),
-            shot.Id == _activeShotId)).OrderBy(frame => frame.Selected).ToArray();
-        _stage.SetShotFrameDisplays(frames);
+        UpdateShotFrameDisplays(scene);
         if (scene.FindShot(_activeShotId) is { } activeShot && IsSceneShotAllowed(activeShot)
-            && frames.FirstOrDefault(frame => frame.Selected) is { Selected: true } activeFrame)
+            && _stage.HasSelectedShotFrame)
         {
-            _stage.SetShotFramingGizmo(activeFrame.Settings, activeShot.Name);
+            _stage.SetShotFramingGizmo(_stage.ShotFramingGizmoSettings, activeShot.Name);
             _stage.SetShotPreviewMicroMotion(activeShot.MicroMotion);
             UpdateShotMicroMotionPlaybackPreview(activeShot);
             var mode = _stage.CanPreviewPlanarShot ? _shotDirectorPanel.PreviewMode : ShotWorkspacePreviewMode.ObserveCamera;
@@ -116,6 +113,31 @@ internal sealed partial class MainForm
             _shotDirectorPanel.SetPreviewMode(ShotWorkspacePreviewMode.ObserveCamera, enabled: false);
             _shotPreviewModeCameraId = "";
         }
+    }
+
+    private void UpdateShotFrameDisplays(SceneDefinition scene)
+    {
+        // Blank exposures and out-of-range frames still retain a camera outline.
+        var frame = Math.Max(0, _frame);
+        var frames = scene.Shots.Where(IsSceneShotAllowed).Select(shot => new StageControl.ShotFrameDisplay(
+            shot.Id,
+            TryEvaluateShotPresentation(scene, shot.Id, frame, out var settings)
+                ? settings : shot.EvaluateSettings(frame),
+            shot.Id == _activeShotId)).OrderBy(display => display.Selected).ToArray();
+        _stage.SetShotFrameDisplays(frames);
+        if (scene.FindShot(_activeShotId) is { } activeShot && _stage.HasSelectedShotFrame)
+            _stage.SetShotPreviewTime(ResolveShotPreviewTime(activeShot, frame));
+    }
+
+    private bool TryEvaluateShotPresentation(SceneDefinition scene, string shotId, int frame, out SceneShotSettings settings) =>
+        _playing
+            ? scene.TryEvaluateShotPlaybackSettings(shotId, frame, _shotPlaybackSecondsIntoFrame, _playbackSettings.Fps, out settings)
+            : scene.TryEvaluateShotSettings(shotId, frame, out settings);
+
+    private double ResolveShotPreviewTime(SceneShotDefinition shot, int frame)
+    {
+        var time = frame / (double)_playbackSettings.Fps;
+        return shot.SamplePlaybackTime(time + (_playing ? _shotPlaybackSecondsIntoFrame : 0));
     }
 
     private static string BuildShotFramingGizmoLabel(
@@ -393,7 +415,8 @@ internal sealed partial class MainForm
             screen,
             session.FrameStart.Screen,
             session.FrameStart.HandleScreen,
-            session.FrameStart.CenterScreen);
+            session.FrameStart.CenterScreen,
+            session.EditFrame);
     }
 
     /// <summary>
@@ -775,7 +798,8 @@ internal sealed partial class MainForm
 
     private void RenderShotPreviewFrame()
     {
-        if (_syncingFrame || !_shotDirectorInitialized || !_shotPreviewOverlay.Visible) return;
+        if (_syncingFrame || !_shotDirectorInitialized || !_shotPreviewOverlay.Visible
+            || _shotPreviewOverlay.IsResizing || _resizingWorkbenchWindow || _timeline.HeightResizeActive) return;
         var scene = IsSceneBuildingContext() ? ActiveScene() : null;
         var shot = scene is not null && _activeShotId.Length > 0 ? scene.FindShot(_activeShotId) : null;
         if (shot is not null && !IsSceneShotAllowed(shot))
@@ -794,7 +818,7 @@ internal sealed partial class MainForm
         var frame = Math.Max(0, _frame);
         var settings = _shotFramingPointerSession is { } session && session.ShotId == shot.Id
             ? session.LastSettings
-            : scene.TryEvaluateShotSettings(shot.Id, frame, out var evaluated)
+            : TryEvaluateShotPresentation(scene, shot.Id, frame, out var evaluated)
             ? evaluated
             : shot.Settings;
         var caption = string.Format(
@@ -804,18 +828,20 @@ internal sealed partial class MainForm
             frame);
         var size = _shotPreviewOverlay.PreviewPixelSize;
         var key = new ShotPreviewFrameKey(_stage.CreateShotPreviewSourceState(_stage.UsesPlanarShotCapture(settings)), settings,
-            scene.ResolveShotParallaxAnchor(shot.Id), size, caption,
-            frame / (double)_playbackSettings.Fps, shot.MicroMotion);
+            settings.Parallax.Enabled ? scene.ResolveShotParallaxAnchor(shot.Id, frame) : default, size, caption,
+            shot.MicroMotion.Enabled ? ResolveShotPreviewTime(shot, frame) : 0, shot.MicroMotion);
         if (_shotPreviewFrameKey == key && _shotPreviewOverlay.HasPreview) return;
         if (_stage.TryCaptureShotPreview(settings, size, out var bitmap, key.ParallaxAnchor, key.TimeSeconds, key.MicroMotion))
         {
             _shotPreviewOverlay.SetPreview(bitmap, caption);
             _shotPreviewFrameKey = key;
+            _stage.ExpandedShotPreviewVisible = _shotPreviewOverlay.Expanded;
             return;
         }
 
         _shotPreviewFrameKey = null;
         _shotPreviewOverlay.SetPreview(null);
+        _stage.ExpandedShotPreviewVisible = false;
     }
 
     private static Vector2 ToVector(PointF point) => new(point.X, point.Y);

@@ -364,6 +364,7 @@ internal static class HotReloadModuleResolver
             or nameof(ReleaseNotesPanel)
             or nameof(AcknowledgementsDialog)
             or nameof(SettingsDialog)
+            or nameof(AnimationExportDialog)
             or nameof(OperationPreferencesPanel)
             or nameof(SelectionPreferencesPanel)
             or nameof(SelectionArrowSettings)

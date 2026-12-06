@@ -15,6 +15,8 @@ internal sealed record BlockGridMaterial(string Name, string? AssetId, bool Occl
     public override string ToString() => Name;
 }
 
+internal sealed record SceneBlockCel(long[] Positions, int[] Materials, Dictionary<long, bool> CutFaces);
+
 internal sealed class SceneBlockGridSnapshot
 {
     public int Columns { get; init; }
@@ -47,6 +49,8 @@ internal sealed class SceneBlockGridSnapshot
     public int HorizonVersion { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public Dictionary<long, bool>? CutFaceOverrides { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, PointF>? LayerOffsets { get; init; }
 }
 
 internal sealed class SceneBlockGrid
@@ -58,6 +62,9 @@ internal sealed class SceneBlockGrid
     private readonly HashSet<long> _lockedDepths;
     private readonly HashSet<long> _crossSection;
     private readonly Dictionary<long, bool> _cutFaceOverrides = [];
+    private readonly Dictionary<string, PointF> _layerOffsets = new(StringComparer.Ordinal);
+    private (VectorScene Drawing, long Geometry, long Content, int Assets)? _checkedArtwork;
+    private bool _artworkMatches;
     private readonly int[]? _horizon;
     private int _horizonVersion;
     private SceneBlockLightVolume? _lighting;
@@ -102,6 +109,15 @@ internal sealed class SceneBlockGrid
         CellPixels = snapshot.CellPixels;
         SectionDepth = snapshot.SectionDepth;
         Layers = new Dictionary<int, string>(snapshot.Layers);
+        if (snapshot.LayerOffsets is { } offsets)
+        {
+            var layerIds = Layers.Values.ToHashSet(StringComparer.Ordinal);
+            if (offsets.Count > layerIds.Count || offsets.Any(pair => !layerIds.Contains(pair.Key)
+                || !float.IsFinite(pair.Value.X) || !float.IsFinite(pair.Value.Y)))
+                throw new InvalidDataException("Invalid scene block layer offsets.");
+            foreach (var (layerId, offset) in offsets)
+                if (!offset.IsEmpty) _layerOffsets.Add(layerId, offset);
+        }
         Palette = Array.AsReadOnly((BlockGridMaterial[])snapshot.Palette.Clone());
         Shadows = Array.AsReadOnly((string[])snapshot.Shadows.Clone());
         ProceduralLighting = snapshot.ProceduralLighting;
@@ -239,6 +255,79 @@ internal sealed class SceneBlockGrid
     internal PointF Center(Cell cell) => new((cell.X + .5f - Columns * .5f) * CellSize,
         (cell.Y + .5f - Rows * .5f) * CellSize);
 
+    internal PointF LayerOffset(string layerId) => _layerOffsets.GetValueOrDefault(layerId);
+    internal PointF LayerOffset(int depth) => Layers.TryGetValue(depth, out var layerId) ? LayerOffset(layerId) : PointF.Empty;
+    internal bool HasLayerOffsets => _layerOffsets.Count != 0;
+    internal long PlacementRevision { get; private set; }
+
+    internal PointF ArtworkCenter(Cell cell)
+    {
+        var center = Center(cell);
+        var offset = LayerOffset(cell.Depth);
+        return new(VectorUnits.Quantize(center.X) + offset.X, VectorUnits.Quantize(center.Y) + offset.Y);
+    }
+
+    internal bool TrySynchronizeArtworkOffsets(VectorScene drawing, VectorProject project)
+    {
+        var key = (drawing, drawing.GeometryRevision, drawing.ActiveContentRevision, project.ImageAssets.Count);
+        if (_checkedArtwork == key) return _artworkMatches;
+        _artworkMatches = ReadArtworkOffsets(drawing, project);
+        _checkedArtwork = key;
+        return _artworkMatches;
+    }
+
+    private bool ReadArtworkOffsets(VectorScene drawing, VectorProject project)
+    {
+        var assets = project.ImageAssets.Select(asset => asset.Id).ToHashSet(StringComparer.Ordinal);
+        var layers = Layers.Values.Distinct(StringComparer.Ordinal)
+            .ToDictionary(id => id, id => Array.IndexOf(drawing.LayerIds, id), StringComparer.Ordinal);
+        if (layers.Values.Any(index => index < 0 || drawing.GetLayerKind(index) != DrawingLayerKind.Drawing)) return false;
+
+        var expected = new Dictionary<long, string>();
+        foreach (var column in _columns.Keys)
+        {
+            foreach (var (cell, material) in Column(column % Columns, column / Columns, visibleOnly: true))
+            {
+                var key = Encode(cell);
+                if (Palette[material].AssetId is { } asset && assets.Contains(asset)) expected.Add(key, asset);
+                if (Shadow(cell, material) is { } shadow && assets.Contains(shadow)) expected.Add(~key, shadow);
+            }
+        }
+
+        var offsets = new Dictionary<string, PointF>(StringComparer.Ordinal);
+        for (var index = 0; index < drawing.ObjectCount; index++)
+        {
+            if (drawing.ObjectKeyframeFrame[index] != 0 || !drawing.TryGetBitmapObjectData(index, out var bitmap)
+                || bitmap.BlockGridKey is not { } key) continue;
+            if (!expected.Remove(key, out var asset) || bitmap.ImageAssetId != asset) return false;
+            var cell = Decode(key < 0 ? ~key : key);
+            var center = Center(cell);
+            var layerId = Layers[cell.Depth];
+            if (drawing.ObjectLayer[index] != layers[layerId]
+                || drawing.Angle[index] != 0 || drawing.Width[index] != CellSize || drawing.Height[index] != CellSize
+                || bitmap.PlacedSize.Width != CellSize || bitmap.PlacedSize.Height != CellSize
+                || bitmap.VisibleContours is not null || bitmap.IsBrokenApart || drawing.TryGetObjectDistortionsView(index, out _))
+                return false;
+            var offset = new PointF(drawing.X[index] - VectorUnits.Quantize(center.X),
+                drawing.Y[index] - VectorUnits.Quantize(center.Y));
+            if (offsets.TryGetValue(layerId, out var previous)
+                && (Math.Abs(offset.X - previous.X) > 0.01f || Math.Abs(offset.Y - previous.Y) > 0.01f))
+                return false;
+            offsets.TryAdd(layerId, offset);
+        }
+
+        if (expected.Count != 0) return false;
+        // Blank layers keep their last known placement so new blocks can be stamped there later.
+        foreach (var (layerId, offset) in offsets)
+        {
+            if (offset == LayerOffset(layerId)) continue;
+            if (offset.IsEmpty) _layerOffsets.Remove(layerId);
+            else _layerOffsets[layerId] = offset;
+            PlacementRevision++;
+        }
+        return true;
+    }
+
     internal IEnumerable<(Cell Cell, int Material)> Column(int x, int y, bool visibleOnly, int? chunkDepth = null)
     {
         if (!Contains(x, y) || !_columns.TryGetValue(y * Columns + x, out var list)) yield break;
@@ -267,6 +356,89 @@ internal sealed class SceneBlockGrid
         foreach (var (column, entries) in _columns)
             foreach (var (depth, material) in entries)
                 yield return (new Cell(column % Columns, column / Columns, depth), material);
+    }
+
+    internal SceneBlockCel CaptureCel(string layerId)
+    {
+        var cells = Cells().Where(item => Layers[item.Cell.Depth] == layerId)
+            .Select(item => (Key: Encode(item.Cell), item.Material)).OrderBy(item => item.Key).ToArray();
+        return new(cells.Select(item => item.Key).ToArray(), cells.Select(item => item.Material).ToArray(),
+            cells.Where(item => _cutFaceOverrides.ContainsKey(item.Key))
+                .ToDictionary(item => item.Key, item => _cutFaceOverrides[item.Key]));
+    }
+
+    internal SceneBlockGrid GridAtFrame(AnimationTimeline timeline, int frame)
+    {
+        var layers = ResolveCellOverrides(timeline, frame);
+        if (layers.Count == 0) return this;
+
+        var result = new SceneBlockGrid(Capture());
+        foreach (var (cell, _) in Cells())
+            if (layers.ContainsKey(Layers[cell.Depth])) result.Set(cell, -1);
+        foreach (var (id, cel) in layers)
+        {
+            if (cel is null) continue;
+            result.ValidateCel(id, cel);
+            for (var index = 0; index < cel.Positions.Length; index++)
+            {
+                var key = cel.Positions[index];
+                var cell = Decode(key);
+                result.Set(cell, cel.Materials[index]);
+                if (cel.CutFaces.TryGetValue(key, out var cut)) result.SetCutFaceOverride(cell, cut);
+            }
+        }
+        return result;
+    }
+
+    internal IEnumerable<(Cell Cell, int Material)> VisibleCellsAtFrame(AnimationTimeline timeline, int frame)
+    {
+        var layers = ResolveCellOverrides(timeline, frame);
+        foreach (var (cell, material) in Cells())
+            if (!layers.ContainsKey(Layers[cell.Depth]) && !IsDepthHidden(cell)) yield return (cell, material);
+        foreach (var cel in layers.Values)
+        {
+            if (cel is null) continue;
+            for (var index = 0; index < cel.Positions.Length; index++)
+            {
+                var cell = Decode(cel.Positions[index]);
+                if (!IsDepthHidden(cell)) yield return (cell, cel.Materials[index]);
+            }
+        }
+    }
+
+    private Dictionary<string, SceneBlockCel?> ResolveCellOverrides(AnimationTimeline timeline, int frame)
+    {
+        var layers = new Dictionary<string, SceneBlockCel?>(StringComparer.Ordinal);
+        foreach (var id in Layers.Values.Distinct(StringComparer.Ordinal))
+        {
+            var track = timeline.FindTrackByTargetId(id);
+            if (track is null) continue;
+            var exposure = track.EvaluateExposure(frame);
+            if (track.KeyframeAt(exposure.SourceKeyframeFrame)?.BlockCel is { } cel) layers.Add(id, cel);
+            else if (frame > 0 && !exposure.HasContent) layers.Add(id, null);
+        }
+        return layers;
+    }
+
+    internal void ValidateCel(string layerId, SceneBlockCel cel)
+    {
+        if (cel.Positions is null || cel.Materials is null || cel.CutFaces is null
+            || cel.Positions.Length != cel.Materials.Length || cel.Positions.Length > 1_000_000
+            || !Layers.Values.Contains(layerId, StringComparer.Ordinal))
+            throw new InvalidDataException("Invalid block keyframe data.");
+        var previous = -1L;
+        for (var index = 0; index < cel.Positions.Length; index++)
+        {
+            var key = cel.Positions[index];
+            if (key <= previous || key / _area > int.MaxValue
+                || !Layers.TryGetValue(Decode(key).Depth, out var owner) || owner != layerId
+                || (uint)cel.Materials[index] >= Palette.Count)
+                throw new InvalidDataException("Invalid block keyframe cell.");
+            previous = key;
+        }
+        if (cel.CutFaces.Keys.Any(key => Array.BinarySearch(cel.Positions, key) < 0
+                || !SupportsSectionDrawing(Decode(key).Depth)))
+            throw new InvalidDataException("Invalid block keyframe cut face.");
     }
 
     private int ChunkColumns => SceneBlockChunk.CountFor(Columns);
@@ -474,6 +646,7 @@ internal sealed class SceneBlockGrid
             HiddenDepths = _hiddenDepths.Order().ToArray(), LockedDepths = _lockedDepths.Order().ToArray(),
             CrossSection = _crossSection.Order().ToArray(),
             CutFaceOverrides = _cutFaceOverrides.Count == 0 ? null : new(_cutFaceOverrides),
+            LayerOffsets = _layerOffsets.Count == 0 ? null : new(_layerOffsets),
             Horizon = _horizon is null ? null : (int[])_horizon.Clone(), HorizonVersion = _horizonVersion
         };
     }

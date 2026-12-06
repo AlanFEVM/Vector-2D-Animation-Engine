@@ -14,7 +14,8 @@ internal sealed partial class MainForm : Form
         if (!CanActivateTool(tool)) return;
         var toolChanged = tool != _tool;
         if (toolChanged && !CommitTextEdit()) return;
-        var transitionStarted = (toolChanged || _inspectorCategory != InspectorCategory.Tools)
+        var transitionStarted = (_inspectorCategory != DefaultInspectorCategory(tool)
+            || toolChanged && _inspectorCategory == InspectorCategory.Tools)
             && BeginInspectorTransition();
         try
         {
@@ -45,6 +46,7 @@ internal sealed partial class MainForm : Form
         RestoreDrawingToolPaint();
         _inspectorToolContextActive = true;
         _tool = tool;
+        if (tool is ToolMode.Transform or ToolMode.Distort) SelectCurrentBlockSceneLayerContents(preserveChunkSelection: true);
         if (tool is ToolMode.Brush or ToolMode.PressureBrush) ClearSelection();
         RefreshStageLayerContentHighlight();
         RefreshSelectionArrowPresentation();
@@ -1265,12 +1267,15 @@ internal sealed partial class MainForm : Form
         };
         _timeline.PlayheadScrubCompleted += (_, _) =>
         {
-            if (!IsDisposed && !Disposing && IsSceneBuildingContext()) _hierarchyPanel.BindScene(_scene);
+            if (IsDisposed || Disposing || !IsSceneBuildingContext()) return;
+            if (IsSceneDrawingContext()) _stage.HeldBlockScrubFrame = null;
+            _hierarchyPanel.BindScene(_scene);
         };
         _timeline.ActiveLayerChanged += (_, _) =>
         {
             if (_timeline.Context is SceneBlockChunkTimeline)
             {
+                RefreshNativeExtensionChunkOutline();
                 RefreshNativeExtensionInspector();
                 RefreshStageLayerContentHighlight();
                 return;
@@ -1284,9 +1289,10 @@ internal sealed partial class MainForm : Form
                 && !SynchronizeSceneLightSelectionFromTimeline())
             {
                 ClearSceneOpticsLightSelection();
-                HandleSceneLayerEditingContextChanged();
+                HandleSceneLayerEditingContextChanged(preserveTimelineBinding: true);
             }
             MarkProjectDirty();
+            if (_tool is ToolMode.Transform or ToolMode.Distort) SelectCurrentBlockSceneLayerContents();
             if (_lastDrawingToolsBlocked != DrawingToolsBlocked()) RefreshToolButtons();
             RefreshLayerBlendModePanel();
             UpdateInspectorForTimelineLayerChange();
@@ -1432,6 +1438,7 @@ internal sealed partial class MainForm : Form
         _playbackSettings.FpsChanged += (_, _) =>
         {
             _playbackAccumulator = 0;
+            _shotPlaybackSecondsIntoFrame = 0;
             SyncTopPlaybackFps();
             _timeline.PlaybackFps = _playbackSettings.Fps;
             RebuildEditableInstanceComposition();
@@ -2372,9 +2379,15 @@ internal sealed partial class MainForm : Form
         var processedUpdates = updateCount;
         _playbackAccumulator += updateCount * fixedDeltaSeconds;
         var framesToAdvance = (int)(_playbackAccumulator / frameStep);
-        if (framesToAdvance <= 0) return processedUpdates;
+        if (framesToAdvance <= 0)
+        {
+            _shotPlaybackSecondsIntoFrame = Math.Max(_shotPlaybackSecondsIntoFrame, _playbackAccumulator);
+            UpdateShotPlaybackBetweenFrames();
+            return processedUpdates;
+        }
 
-        var remainingAccumulator = _playbackAccumulator - framesToAdvance * frameStep;
+        // Keep only the subframe remainder so a composition miss can retry the same next frame.
+        _playbackAccumulator -= framesToAdvance * frameStep;
         var currentFrame = Math.Clamp(_frame, start, end);
         var nextFrame = currentFrame;
         var stopAtEnd = false;
@@ -2391,30 +2404,49 @@ internal sealed partial class MainForm : Form
 
         if (nextFrame == _frame)
         {
-            _playbackAccumulator = remainingAccumulator;
             if (stopAtEnd) StopPlayback();
+            else
+            {
+                _shotPlaybackSecondsIntoFrame = _playbackAccumulator;
+                UpdateShotPlaybackBetweenFrames();
+            }
             return processedUpdates;
         }
 
         TracePlaybackDiagnostic(
             $"set_frame_begin current={currentFrame} next={nextFrame} updates={updateCount}");
+        var previousShotTime = _shotPlaybackSecondsIntoFrame;
+        _shotPlaybackSecondsIntoFrame = _playbackAccumulator;
         var frameApplied = SetFrame(nextFrame, invalidate: false);
         TracePlaybackDiagnostic($"set_frame_end frame={_frame}");
         if (frameApplied)
         {
-            _playbackAccumulator = remainingAccumulator;
+            // Present both indicators for the applied frame before the next
+            // posted shot-monitor capture can delay their paint messages.
+            if (_shotPreviewOverlay.Visible)
+            {
+                _timeline.Update();
+                if (_stage.ShotPreviewMode == ShotWorkspacePreviewMode.ObserveCamera
+                    && !_stage.DeferStagePaintForShotPreview)
+                {
+                    _stage.Update();
+                }
+            }
             if (stopAtEnd) StopPlayback();
         }
         else
         {
-            // Keep the current target frame stable while its immutable
-            // composition is being prepared. Discarding the blocked frame's
-            // whole step prevents the accumulator from racing past the
-            // preloader and requesting a different frame on every tick.
-            _playbackAccumulator = remainingAccumulator;
+            // Until the next artwork frame is ready, keep the camera clock moving only forward.
+            _shotPlaybackSecondsIntoFrame = previousShotTime;
         }
 
         return processedUpdates;
+    }
+
+    private void UpdateShotPlaybackBetweenFrames()
+    {
+        if (IsShotDirectorContext() && ActiveScene() is { } scene)
+            UpdateShotFrameDisplays(scene);
     }
 
     private void TracePlaybackDiagnostic(string message)
@@ -2463,9 +2495,8 @@ internal sealed partial class MainForm : Form
         if (_stage.OnionSkinScene is not null) _stage.BindOnionSkinScene(null);
         _updateBatcher.Reset();
         _playbackAccumulator = 0;
-        _playbackWarmupPending = true;
+        _shotPlaybackSecondsIntoFrame = 0;
         _timer.Interval = PlaybackTimerIntervalMs;
-        _clock.Restart();
         UpdateShotFramingGizmo();
         // Establish the playback background immediately. The composition
         // preloader may need a snapshot restore before the next frame is
@@ -2475,6 +2506,9 @@ internal sealed partial class MainForm : Form
         UpdateCanvasWorkspace();
         UpdateSpatialTransformPanelState();
         ResetPerformanceRateSample();
+        if (_stage.DeferStagePaintForShotPreview) _shotPreviewDisplayClock?.Capture();
+        _playbackWarmupPending = !_stage.DeferStagePaintForShotPreview;
+        _clock.Restart();
         StartPlaybackScheduler();
     }
 
@@ -2493,6 +2527,7 @@ internal sealed partial class MainForm : Form
             EndPlaybackTimerResolution();
             return;
         }
+        var redrawStage = _stage.DeferStagePaintForShotPreview;
         _playing = false;
         EndEnterPlaybackView();
         StopPlaybackScheduler();
@@ -2518,6 +2553,7 @@ internal sealed partial class MainForm : Form
         RefreshStageLayerContentHighlight();
         UpdateShotFramingGizmo();
         RefreshShotPreview(force: true);
+        if (redrawStage) _stage.Invalidate();
     }
 
     private void ResetPerformanceRateSample()
@@ -2645,7 +2681,7 @@ internal sealed partial class MainForm : Form
             _frame = next;
             _shotDirectorPanel.SetPlayhead(next);
             PushShotDirectorFraming();
-            UpdateShotFramingGizmo();
+            if (!_playing) UpdateShotFramingGizmo();
             TracePlaybackDiagnostic(
                 $"set_frame_apply next={next} changed={frameChanged} scene_building={IsSceneBuildingContext()}");
             if (IsSceneBuildingContext())
@@ -2660,10 +2696,12 @@ internal sealed partial class MainForm : Form
                     // editable scene and put the full composition cost back on
                     // the UI thread.
                 }
-                else if (_playing && IsSceneDrawingContext() && _stage.CanPlayBlockSceneDirectly)
+                else if (TryReuseBlockPlaybackComposition(next)
+                    || frameChanged && TryReuseHeldBlockCompositionForScrub(next)
+                    || _playing && IsSceneDrawingContext() && _stage.CanPlayBlockSceneDirectly)
                 {
-                    // Stage.Frame evaluates the local terrain Cels directly. With no
-                    // instances or masks there is no composition to rebuild here.
+                    // The Stage can use the current held composition or evaluate
+                    // the local terrain Cels directly.
                 }
                 else if (frameChanged)
                 {
@@ -2713,10 +2751,6 @@ internal sealed partial class MainForm : Form
                 }
             }
 
-            // The shot camera handle stays on screen while playing, so it has to be re-evaluated for the
-            // frame that is now displayed. Without this it would freeze at the playback start frame and
-            // silently disagree with the animated shot.
-            if (frameChanged && _playing) UpdateShotFramingGizmo();
             if (frameChanged && (_selectedElements.Count > 0
                 || !_playing && IsSceneBuildingContext() && !_motionTrackEnabled
                     && (_selectedObjects.Count > 0 || _selectedSceneInstanceIds.Count > 0
@@ -2727,6 +2761,7 @@ internal sealed partial class MainForm : Form
                 if (_timeline.HasFrameSelection && !_motionTrackEnabled) SynchronizeSelectionFromTimelineFrames();
                 UpdateFillEdgeBezierOverlay();
             }
+            else UpdateShotFramingGizmo();
         }
         finally
         {

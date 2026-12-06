@@ -24,6 +24,7 @@ internal sealed partial class MainForm
             AccentSaturationPercent = dialog.SelectedAccentSaturationPercent,
             AccentBrightnessPercent = dialog.SelectedAccentBrightnessPercent,
             SimpleSelectionHighlightEnabled = dialog.SimpleSelectionHighlightEnabled,
+            MarqueeBorderDashed = dialog.MarqueeBorderDashed,
             SelectionArrows = dialog.SelectionSettings,
             ExperimentalSceneLightingEnabled = dialog.ExperimentalSceneLightingEnabled,
             NavigationPreviewEnabled = dialog.NavigationPreviewEnabled,
@@ -52,6 +53,9 @@ internal sealed partial class MainForm
         _stage.ExperimentalSceneLightingEnabled = settings.ExperimentalSceneLightingEnabled;
         _stage.NavigationPreviewEnabled = settings.NavigationPreviewEnabled;
         _stage.SimpleSelectionHighlightEnabled = settings.SimpleSelectionHighlightEnabled;
+        _timeline.SimpleSelectionHighlightEnabled = settings.SimpleSelectionHighlightEnabled;
+        _timeline.SetSelectionBorderDashed(settings.MarqueeBorderDashed);
+        _stage.SetMarqueeBorderDashed(settings.MarqueeBorderDashed);
         _stage.SymbolEditingVeilOpacityPercent = settings.SymbolEditingVeilOpacityPercent;
         RefreshSceneOpticsInspector();
         HideToolFlyouts();

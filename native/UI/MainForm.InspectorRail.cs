@@ -22,7 +22,6 @@ internal sealed partial class MainForm
     }
 
     private readonly Panel _inspectorRail = new();
-    private readonly ComboBox _inspectorCategorySelector = new();
     private InspectorCategory[] _inspectorCategoryOrder =
         [InspectorCategory.None, InspectorCategory.Color,
             InspectorCategory.Camera, InspectorCategory.Scene];
@@ -30,8 +29,8 @@ internal sealed partial class MainForm
     private static readonly InspectorCategory[] InspectorPropertyOrder =
         [InspectorCategory.None, InspectorCategory.Tools, InspectorCategory.Document];
     private readonly Panel _inspectorPropertyNavigation = new();
-    private readonly Dictionary<InspectorCategory, Button> _inspectorPropertyButtons = [];
-    private InspectorCategory _inspectorPropertyCategory = InspectorCategory.None;
+    private readonly Dictionary<InspectorCategory, SvgIconButton> _inspectorPropertyButtons = [];
+    private InspectorCategory _inspectorPropertyCategory = InspectorCategory.Document;
     private readonly HashSet<string> _inspectorSelectedInstanceIds = new(StringComparer.Ordinal);
     private bool _objectInspectorSelectionPending;
     private bool _inspectorToolContextActive;
@@ -43,9 +42,8 @@ internal sealed partial class MainForm
     private readonly Label _appearanceInspectorSummary = new();
     private readonly Label _inspectorUnavailableMessage = new();
     private readonly Button _inspectorContextButton = new();
-    private readonly Dictionary<InspectorCategory, Button> _inspectorCategoryButtons = [];
-    private InspectorCategory _inspectorCategory = InspectorCategory.None;
-    private InspectorCategory? _presentedInspectorCategory;
+    private readonly Dictionary<InspectorCategory, SvgIconButton> _inspectorCategoryButtons = [];
+    private InspectorCategory _inspectorCategory = InspectorCategory.Document;
     private readonly record struct InspectorPresentation(
         InspectorCategory Category, bool DrawingContext, ToolMode? Tool,
         bool Text, bool Image, bool ImportedSvg, bool SceneInstance, bool Tween, bool Multiple);
@@ -86,9 +84,7 @@ internal sealed partial class MainForm
             };
             Theme.StyleStandardButton(button);
             button.Click += (_, _) => ToggleInspectorCategory((InspectorCategory)button.Tag!);
-            button.MouseEnter += (_, _) => _toolTip.ShowFor(button,
-                category == InspectorCategory.Physics ? "Physics is not available." : label);
-            button.MouseLeave += (_, _) => _toolTip.HideTip();
+            BindInspectorWorkspaceHint(button, category, label);
             _inspectorCategoryButtons[category] = button;
             _inspectorRail.Controls.Add(button);
         }
@@ -109,8 +105,7 @@ internal sealed partial class MainForm
             };
             Theme.StyleToolbarButton(button);
             button.Click += (_, _) => RevealInspectorCategory(category, "properties page");
-            button.MouseEnter += (_, _) => _toolTip.ShowFor(button, InspectorPropertyLabel(category));
-            button.MouseLeave += (_, _) => _toolTip.HideTip();
+            BindInspectorWorkspaceHint(button, category, InspectorPropertyLabel(category));
             _inspectorPropertyButtons[category] = button;
             _inspectorPropertyNavigation.Controls.Add(button);
         }
@@ -120,22 +115,17 @@ internal sealed partial class MainForm
         _colorInspectorPage.ContentPadding = new Padding(0, 0, 2, 0);
         _colorInspectorPage.Visible = false;
         inspector.Controls.Add(_colorInspectorPage);
-        _inspectorCategorySelector.DropDownStyle = ComboBoxStyle.DropDownList;
-        _inspectorCategorySelector.AccessibleName = "Inspector categories";
-        Theme.StyleComboBox(_inspectorCategorySelector);
-        _inspectorCategorySelector.SelectedIndexChanged += (_, _) =>
-        {
-            if (_layingOutInspectorRail || _inspectorCategorySelector.SelectedIndex < 0) return;
-            var category = _inspectorCategoryOrder[_inspectorCategorySelector.SelectedIndex];
-            RevealInspectorCategory(category == InspectorCategory.None ? AvailableInspectorPropertyCategory() : category,
-                "category selector");
-            LayoutInspectorCategoryRail();
-        };
-        inspector.Controls.Add(_inspectorCategorySelector);
         BuildInspectorContextPages(inspector);
         inspector.Layout += (_, _) => LayoutInspectorCategoryRail();
         inspector.VisibleChanged += (_, _) => LayoutInspectorCategoryRail();
         LayoutInspectorCategoryRail();
+    }
+
+    private void BindInspectorWorkspaceHint(SvgIconButton button, InspectorCategory category, string label)
+    {
+        button.MouseEnter += (_, _) => _toolTip.ShowFor(button, InspectorWorkspaceHint(category) ?? label);
+        button.MouseLeave += (_, _) => _toolTip.HideTip();
+        button.MouseDoubleClick += (_, _) => JumpToInspectorWorkspace(category);
     }
 
     private void BuildInspectorContextPages(Control inspector)
@@ -171,15 +161,7 @@ internal sealed partial class MainForm
         Theme.StyleStandardButton(_inspectorContextButton);
         _inspectorContextButton.UseMnemonic = false;
         _inspectorContextButton.Height = Theme.ControlHeight;
-        _inspectorContextButton.Click += (_, _) =>
-        {
-            var view = _inspectorCategory is InspectorCategory.Camera or InspectorCategory.Scene
-                ? WorkspaceView.SceneEditor : WorkspaceView.BasicDrawing;
-            if (!CommitTextEdit()) return;
-            if (IsSymbolEditing && !ExitSceneSymbolEditing()) return;
-            _workspaceTabs.SelectView(view);
-            ApplyInspectorCategoryPresentation(_inspectorCategory);
-        };
+        _inspectorContextButton.Click += (_, _) => JumpToInspectorWorkspace(_inspectorCategory);
         UiComposition.MountVertical(_inspectorUnavailablePage.Content,
             [new(_inspectorUnavailableMessage), new(_inspectorContextButton)]);
         _colorInspectorPage.Content.SizeChanged += (_, _) =>
@@ -210,11 +192,11 @@ internal sealed partial class MainForm
         ConfigureNativeExtensionToolPanel(_toolContextPanel);
     }
 
-    private void UpdateShapeToolPaintPreview()
+    private void UpdateDrawingToolPaintPreview()
     {
-        if (_inspectorCategory != InspectorCategory.Tools || !IsShapeTool(_tool) || _drawingToolPaint is not null) return;
-        var fill = _materialEditor.GetGradientPaintForTarget(strokeTarget: false);
-        _toolContextPanel.SetShapePaintPreview(_materialEditor.Fill, _materialEditor.Stroke, fill.Kind, fill.Stops);
+        if (_inspectorCategory != InspectorCategory.Tools || _drawingToolPaint is not null
+            || !(ToolContextPanel.ShowsFillSwatch(_tool) || ToolContextPanel.ShowsStrokeSwatch(_tool))) return;
+        _toolContextPanel.SetPaintPreview(_materialEditor.CapturePaintState());
     }
 
     private void LayoutInspectorCategoryRail()
@@ -226,67 +208,77 @@ internal sealed partial class MainForm
         try
         {
             var scale = host.DeviceDpi / 96d;
-            var available = _inspectorPanelOpen
-                && host.ClientSize.Width >= ScaleResponsive(InspectorRailMinHostWidth, scale);
-            var width = available ? ScaleResponsive(InspectorRailWidth, scale) : 0;
-            var compact = _inspectorPanelOpen && !available;
+            var compact = host.ClientSize.Width < ScaleResponsive(InspectorRailMinHostWidth, scale);
+            var width = ScaleResponsive(InspectorRailWidth, scale);
             var properties = IsInspectorPropertyCategory(_inspectorCategory);
             var propertyHeight = ScaleResponsive(InspectorPropertyButtonHeight, scale);
             var gap = ScaleResponsive(InspectorRailButtonGap, scale);
-            var selectorHeight = compact ? ScaleResponsive(Theme.ControlHeight + 8, scale)
-                + (properties ? propertyHeight + gap : 0) : 0;
-            host.Padding = new Padding(_inspectorRailBasePadding.Left, _inspectorRailBasePadding.Top + selectorHeight,
-                _inspectorRailBasePadding.Right + width, _inspectorRailBasePadding.Bottom);
-            _inspectorCategorySelector.Visible = compact;
-            if (compact)
-            {
-                var labels = _inspectorCategoryOrder.Select(category => UiLocalization.T(InspectorCategoryLabel(category))).ToArray();
-                if (!_inspectorCategorySelector.Items.Cast<string>().SequenceEqual(labels))
-                {
-                    _inspectorCategorySelector.Items.Clear();
-                    _inspectorCategorySelector.Items.AddRange(labels);
-                }
-                _inspectorCategorySelector.SelectedIndex = Array.IndexOf(_inspectorCategoryOrder,
-                    properties ? InspectorCategory.None : _inspectorCategory);
-                _inspectorCategorySelector.SetBounds(_inspectorRailBasePadding.Left, _inspectorRailBasePadding.Top,
-                    Math.Max(1, host.ClientSize.Width - _inspectorRailBasePadding.Horizontal), ScaleResponsive(Theme.ControlHeight, scale));
-            }
-            _inspectorRail.Visible = available;
-            _inspectorRail.SetBounds(host.ClientSize.Width - width, 0, width, host.ClientSize.Height);
             var inset = ScaleResponsive(InspectorRailButtonInset, scale);
+            var categoryHeight = ScaleResponsive(InspectorRailButtonHeight, scale);
+            var railHeight = categoryHeight + 2 * inset;
+            var contentWidth = Math.Max(1, host.ClientSize.Width - _inspectorRailBasePadding.Horizontal);
+            var navigationHeight = compact ? railHeight + propertyHeight + 2 * gap : 0;
+            host.Padding = new Padding(_inspectorRailBasePadding.Left, _inspectorRailBasePadding.Top + navigationHeight,
+                _inspectorRailBasePadding.Right + (compact ? 0 : width), _inspectorRailBasePadding.Bottom);
+            _inspectorRail.Visible = _inspectorPanelOpen;
+            _inspectorRail.AutoScroll = !compact;
+            if (compact)
+                _inspectorRail.SetBounds(_inspectorRailBasePadding.Left, _inspectorRailBasePadding.Top, contentWidth, railHeight);
+            else
+                _inspectorRail.SetBounds(host.ClientSize.Width - width, 0, width, host.ClientSize.Height);
             var propertyParent = compact ? host : _inspectorRail;
             if (!ReferenceEquals(_inspectorPropertyNavigation.Parent, propertyParent))
                 propertyParent.Controls.Add(_inspectorPropertyNavigation);
             _inspectorPropertyNavigation.BackColor = SystemInformation.HighContrast
                 ? SystemColors.Control : Theme.Mix(Theme.PanelStrong, Theme.Accent, 0.06f);
-            _inspectorPropertyNavigation.Visible = _inspectorPanelOpen && properties;
+            _inspectorPropertyNavigation.Visible = _inspectorPanelOpen;
             _inspectorPropertyNavigation.AccessibleName = UiLocalization.T("Properties");
-            if (compact && properties)
+            if (compact)
             {
                 _inspectorPropertyNavigation.SetBounds(_inspectorRailBasePadding.Left,
-                    _inspectorRailBasePadding.Top + ScaleResponsive(Theme.ControlHeight + 8, scale),
-                    Math.Max(1, host.ClientSize.Width - _inspectorRailBasePadding.Horizontal), propertyHeight);
+                    _inspectorRailBasePadding.Top + railHeight + gap, contentWidth, propertyHeight);
             }
             var top = inset;
-            foreach (var category in _inspectorCategoryOrder)
+            for (var index = 0; index < _inspectorCategoryOrder.Length; index++)
             {
+                var category = _inspectorCategoryOrder[index];
                 var button = _inspectorCategoryButtons[category];
-                button.SetBounds(inset, top, Math.Max(1, width - inset * 2), ScaleResponsive(InspectorRailButtonHeight, scale));
-                top += button.Height + gap;
-                if (category == InspectorCategory.None && properties && available)
+                if (compact)
                 {
-                    var groupHeight = propertyHeight * InspectorPropertyOrder.Length + gap * 2 + inset * 2;
-                    _inspectorPropertyNavigation.SetBounds(0, top, Math.Max(1, width), groupHeight);
-                    top += groupHeight + ScaleResponsive(8, scale);
+                    var left = contentWidth * index / _inspectorCategoryOrder.Length;
+                    var right = contentWidth * (index + 1) / _inspectorCategoryOrder.Length;
+                    var buttonWidth = Math.Max(1, Math.Min(width - inset * 2, right - left));
+                    button.SetBounds(left + (right - left - buttonWidth) / 2, inset, buttonWidth, categoryHeight);
                 }
+                else
+                {
+                    button.SetBounds(inset, top, width - inset * 2, categoryHeight);
+                    top += categoryHeight + gap;
+                    if (category == InspectorCategory.None)
+                    {
+                        var groupHeight = propertyHeight * InspectorPropertyOrder.Length
+                            + gap * (InspectorPropertyOrder.Length - 1) + inset * 2;
+                        _inspectorPropertyNavigation.SetBounds(0, top, width, groupHeight);
+                        top += groupHeight + ScaleResponsive(8, scale);
+                    }
+                }
+                var label = InspectorCategoryLabel(category);
+                var active = category == InspectorCategory.None ? properties : category == _inspectorCategory;
+                var hint = InspectorWorkspaceHint(category);
+                button.AccessibleName = UiLocalization.T(label);
+                button.AccessibleDescription = UiLocalization.T(hint ?? (active ? "Visible" : "Hidden"));
+                button.IsContextUnavailable = hint is not null;
+                Theme.StyleStandardButton(button, active && hint is null);
             }
             for (var index = 0; index < InspectorPropertyOrder.Length; index++)
             {
                 var category = InspectorPropertyOrder[index];
                 var button = _inspectorPropertyButtons[category];
                 var label = InspectorPropertyLabel(category);
+                var hint = InspectorWorkspaceHint(category);
                 button.AccessibleName = UiLocalization.T(label);
                 button.Enabled = category != InspectorCategory.None || HasInspectorObjectTarget();
+                button.IsContextUnavailable = hint is not null;
                 button.Cursor = button.Enabled ? Cursors.Hand : Cursors.Default;
                 var buttonWidth = ScaleResponsive(InspectorRailWidth - InspectorRailButtonInset * 2 - 4, scale);
                 if (compact)
@@ -299,26 +291,13 @@ internal sealed partial class MainForm
                 {
                     button.SetBounds(inset + ScaleResponsive(4, scale), inset + index * (propertyHeight + gap), buttonWidth, propertyHeight);
                 }
-                Theme.StyleToolbarButton(button, category == _inspectorCategory);
-                button.AccessibleDescription = UiLocalization.T(!button.Enabled
+                Theme.StyleToolbarButton(button, category == _inspectorCategory && hint is null);
+                button.AccessibleDescription = UiLocalization.T(hint ?? (!button.Enabled
                     ? "Select an object on the stage to inspect its properties."
-                    : category == _inspectorCategory ? "Visible" : "Hidden");
+                    : category == _inspectorCategory ? "Visible" : "Hidden"));
             }
             _inspectorPropertyNavigation.Invalidate();
             ApplyInspectorPageVisibility();
-            var presentedCategory = _inspectorCategory;
-            if (_presentedInspectorCategory != presentedCategory)
-            {
-                foreach (var (id, button) in _inspectorCategoryButtons)
-                {
-                    var active = id == InspectorCategory.None ? properties : id == presentedCategory;
-                    Theme.StyleStandardButton(button, active);
-                    button.AccessibleDescription = id == InspectorCategory.Physics
-                        ? UiLocalization.T("Physics is not available.")
-                        : $"{UiLocalization.T(InspectorCategoryLabel(id))} {UiLocalization.T(active ? "Visible" : "Hidden")}";
-                }
-                _presentedInspectorCategory = presentedCategory;
-            }
             RestoreInspectorPresentationOrder();
         }
         finally
@@ -348,20 +327,17 @@ internal sealed partial class MainForm
         var camera = _inspectorCategory == InspectorCategory.Camera;
         var scene = _inspectorCategory == InspectorCategory.Scene;
         var drawingContext = IsDrawingInspectorContext();
-        var sceneContext = IsSceneWorkspaceSelected;
-        var unavailable = color && !drawingContext
-            || tools && !drawingContext && !sceneContext
-            || (camera || scene) && !sceneContext;
+        var showInstanceAppearance = color && ReferenceEquals(_drawingObjectInstancePanel.Parent, _colorInspectorPage.Content);
+        var requiredWorkspace = RequiredInspectorWorkspace(_inspectorCategory);
+        var unavailable = requiredWorkspace.HasValue;
         var document = IsDocumentInspectorContext;
-        _materialEditor.Visible = color && !unavailable;
+        _materialEditor.Visible = color && !showInstanceAppearance;
         _materialEditor.Enabled = _colorMaterialAvailable && drawingContext;
-        // Only announce exceptional states; the neutral "editing the selection" line was
-        // permanent filler above the material editor.
-        _appearanceInspectorSummary.Text = !_colorMaterialAvailable
-            ? UiLocalization.T("This selection has no editable fill or stroke.")
+        _appearanceInspectorSummary.Text = showInstanceAppearance ? ""
+            : !drawingContext ? UiLocalization.TranslateKnownText("Drawing defaults (read-only in this view)")
+            : !_colorMaterialAvailable ? UiLocalization.T("This selection has no editable fill or stroke.")
             : _selectedObjects.Count == 0 && !_selectedElement.IsValid
-                ? UiLocalization.T("No selection: current drawing appearance.")
-                : "";
+                ? UiLocalization.T("No selection: current drawing appearance.") : "";
         _appearanceInspectorSummary.Visible = _appearanceInspectorSummary.Text.Length > 0;
         _colorInspectorPage.Visible = color && !unavailable;
         _toolInspectorPage.Visible = tools && !unavailable;
@@ -378,10 +354,9 @@ internal sealed partial class MainForm
         _objectInspector.Visible = properties && !document;
         if (unavailable)
         {
-            _inspectorUnavailableMessage.Text = UiLocalization.T(camera || scene
-                ? "Open Scene & Animation to edit this category. Switching tabs does not change the workspace."
-                : "Tool and drawing appearance settings require a drawing workspace or scene mask. Switching tabs does not change the workspace.");
-            _inspectorContextButton.Text = UiLocalization.T(camera || scene
+            _inspectorUnavailableMessage.Text = UiLocalization.T(requiredWorkspace == WorkspaceView.SceneEditor
+                ? "Switch to Scene & Animation to use this page." : "Switch to Basic Drawing to use this page.");
+            _inspectorContextButton.Text = UiLocalization.T(requiredWorkspace == WorkspaceView.SceneEditor
                 ? "Open Scene & Animation" : "Open Basic Drawing");
         }
         if (_inspectorTransition is not { Visible: true }
@@ -403,10 +378,32 @@ internal sealed partial class MainForm
         if (!_inspectorPanelOpen || !_inspectorRail.Visible
             || !_inspectorCategoryButtons.TryGetValue(category, out var button) || !button.Enabled) return;
         if (category == InspectorCategory.None)
-            category = IsInspectorPropertyCategory(_inspectorCategory)
-                ? HasInspectorObjectTarget() ? InspectorCategory.None : InspectorCategory.Tools
-                : AvailableInspectorPropertyCategory();
+            category = AvailableInspectorPropertyCategory();
         RevealInspectorCategory(category, "category button");
+    }
+
+    private WorkspaceView? RequiredInspectorWorkspace(InspectorCategory category) => category switch
+    {
+        InspectorCategory.Tools when !IsDrawingInspectorContext() && !IsSceneWorkspaceSelected => WorkspaceView.BasicDrawing,
+        InspectorCategory.Camera or InspectorCategory.Scene when !IsSceneWorkspaceSelected => WorkspaceView.SceneEditor,
+        _ => null
+    };
+
+    private string? InspectorWorkspaceHint(InspectorCategory category) => RequiredInspectorWorkspace(category) switch
+    {
+        WorkspaceView.BasicDrawing => "Double-click to open this page in Basic Drawing.",
+        WorkspaceView.SceneEditor => "Double-click to open this page in Scene & Animation.",
+        _ => null
+    };
+
+    private void JumpToInspectorWorkspace(InspectorCategory category)
+    {
+        if (RequiredInspectorWorkspace(category) is not { } view || !CommitTextEdit()) return;
+        if (IsSymbolEditing && !ExitSceneSymbolEditing()) return;
+        _toolTip.HideTip();
+        _workspaceTabs.SelectView(view);
+        if (RequiredInspectorWorkspace(category) is null)
+            RevealInspectorCategory(category, "workspace shortcut");
     }
 
     /// <summary>
@@ -450,6 +447,7 @@ internal sealed partial class MainForm
         var key = keyData & Keys.KeyCode;
         if (key is < Keys.D1 or > Keys.D7) return false;
         var category = (InspectorCategory)(key - Keys.D1);
+        if (RequiredInspectorWorkspace(category).HasValue) return true;
         if (!_inspectorPanelOpen) ToggleInspectorPanel();
         RevealInspectorCategory(category, "keyboard shortcut");
         return true;
@@ -514,7 +512,6 @@ internal sealed partial class MainForm
         if (_inspectorTransition is { Visible: true } transition
             && ReferenceEquals(transition.Parent, _inspectorHost)) transition.BringToFront();
         if (_inspectorRail.Visible) _inspectorRail.BringToFront();
-        if (_inspectorCategorySelector.Visible) _inspectorCategorySelector.BringToFront();
         if (_inspectorPropertyNavigation.Visible) _inspectorPropertyNavigation.BringToFront();
     }
 
@@ -544,16 +541,24 @@ internal sealed partial class MainForm
             || TryResolveSelectedTimelineTween(out var tween)
                 && tween.SceneDefinition?.FindShot(tween.Track.TargetId) is null);
 
+    private InspectorCategory DefaultInspectorCategory(ToolMode tool) => IsSelectionArrow(tool)
+        ? InspectorCategory.Color : DefaultInspectorPropertyCategory(tool);
+
+    private InspectorCategory DefaultInspectorPropertyCategory(ToolMode tool) =>
+        IsSelectionArrow(tool) || RequiredInspectorWorkspace(InspectorCategory.Tools).HasValue
+            ? InspectorCategory.Document : InspectorCategory.Tools;
+
     private InspectorCategory AvailableInspectorPropertyCategory() =>
-        _inspectorPropertyCategory == InspectorCategory.None && !HasInspectorObjectTarget()
-            ? InspectorCategory.Tools : _inspectorPropertyCategory;
+        CanPresentInspectorCategory(_inspectorPropertyCategory)
+            && !RequiredInspectorWorkspace(_inspectorPropertyCategory).HasValue
+            ? _inspectorPropertyCategory : DefaultInspectorPropertyCategory(_tool);
 
     private void RevealToolInspectorForActivation()
     {
         if (_playing || _syncingFrame || !CommitTextEdit()) return;
         _inspectorToolContextActive = true;
         _objectInspectorSelectionPending = false;
-        RevealInspectorCategory(InspectorCategory.Tools, "tool activation");
+        RevealInspectorCategory(DefaultInspectorCategory(_tool), "tool activation");
     }
 
     private InspectorCategory ResolvePendingObjectInspectorCategory()
@@ -562,7 +567,8 @@ internal sealed partial class MainForm
         var hasTarget = HasInspectorObjectTarget();
         if (_objectInspectorSelectionPending && _inspectorPanelOpen && !_playing && !_syncingFrame && hasTarget)
             return InspectorCategory.None;
-        return _inspectorCategory == InspectorCategory.None && !hasTarget ? InspectorCategory.Tools : _inspectorCategory;
+        return _inspectorCategory == InspectorCategory.None && !hasTarget
+            ? DefaultInspectorCategory(_tool) : _inspectorCategory;
     }
 
     private void ApplyPendingObjectInspectorSelection()
@@ -579,7 +585,7 @@ internal sealed partial class MainForm
     private void CloseInspectorCategory()
     {
         _objectInspectorSelectionPending = false;
-        var category = HasInspectorObjectTarget() ? InspectorCategory.None : InspectorCategory.Tools;
+        var category = HasInspectorObjectTarget() ? InspectorCategory.None : DefaultInspectorPropertyCategory(_tool);
         ApplyInspectorCategoryPresentation(category);
         _inspectorCategoryButtons[InspectorCategory.None].Focus();
     }

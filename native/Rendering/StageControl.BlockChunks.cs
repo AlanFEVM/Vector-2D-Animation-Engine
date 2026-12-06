@@ -8,8 +8,7 @@ internal sealed partial class StageControl
     private RectangleF? _blockChunkOutline;
     private SceneBlockChunk? _blockChunkFocus;
     private (SceneBlockGrid Grid, string LayerId, int? Depth, SceneBlockChunk? Chunk)? _blockLayerHighlight;
-    private (VectorScene Scene, int Frame, long Geometry, long Content, long Presentation)? _blockLayerHighlightKey;
-    private (VectorScene Scene, int Frame, long Geometry, long Content, long Presentation)? _blockLayerOccludedKey;
+    private (VectorScene Scene, int Frame, long Geometry, long Content, long Presentation, long Placement)? _blockLayerHighlightKey;
     private readonly List<RectangleF> _blockLayerHighlightRuns = [];
     private readonly List<RectangleF> _blockLayerOccludedRuns = [];
     private readonly System.Windows.Forms.Timer _blockOccludedPulseTimer = new() { Interval = 40 };
@@ -68,6 +67,8 @@ internal sealed partial class StageControl
 
     internal Color BlockChunkEditingVeil => Color.FromArgb(SymbolEditingVeilAlpha, Color.White);
     internal SceneBlockGrid? BlockChunkGrid => _referenceSceneDefinition?.BlockGrid;
+    internal int? HeldBlockPlaybackFrame { get; set; }
+    internal int? HeldBlockScrubFrame { get; set; }
     internal bool CanPlayBlockSceneDirectly => _referenceSceneDefinition is { } definition
         && ReferenceEquals(Scene, definition.DrawingScene)
         && !RendersReferenceProjection && !ShotWorkspacePreviewActive
@@ -177,7 +178,7 @@ internal sealed partial class StageControl
         if (_blockBrushCursor is not { } cursor || RenderingCanvasOutput || PlaybackActive
             || !ReferenceEquals(BlockChunkGrid, cursor.Grid)) return false;
         erase = cursor.Erase;
-        var center = cursor.Grid.Center(new(cursor.X, cursor.Y, cursor.Depth));
+        var center = cursor.Grid.ArtworkCenter(new(cursor.X, cursor.Y, cursor.Depth));
         var size = cursor.Grid.CellSize;
         bounds = new(center.X - size * .5f, center.Y - size * .5f, size, size);
         return true;
@@ -218,7 +219,7 @@ internal sealed partial class StageControl
         {
             var key = grid.Encode(cell);
             if (!_blockBrushPreviewKeys.Add(key)) continue;
-            var center = grid.Center(cell);
+            var center = grid.ArtworkCenter(cell);
             _blockBrushPreview.Add(new(center.X - half, center.Y - half, size, size));
             _blockBrushPreviewOrder.Enqueue(key);
             changed = true;
@@ -389,7 +390,6 @@ internal sealed partial class StageControl
         ClearLayerContentHighlight();
         _blockLayerHighlight = next;
         _blockLayerHighlightKey = null;
-        _blockLayerOccludedKey = null;
         _blockLayerBaseColor = Color.FromArgb(255, color);
         EnsureBlockOccludedPulse();
         InvalidateOverlay();
@@ -481,7 +481,6 @@ internal sealed partial class StageControl
         if (_blockLayerHighlight is null) return;
         _blockLayerHighlight = null;
         _blockLayerHighlightKey = null;
-        _blockLayerOccludedKey = null;
         _blockLayerHighlightRuns.Clear();
         _blockLayerOccludedRuns.Clear();
         InvalidateOverlay();
@@ -493,19 +492,8 @@ internal sealed partial class StageControl
             || _blockLayerHighlight is not { } target || !ReferenceEquals(BlockChunkGrid, target.Grid))
             return [];
 
-        var key = (Scene, Frame, Scene.GeometryRevision, Scene.ActiveContentRevision, Scene.LayerPresentationRevision);
-        if (_blockLayerHighlightKey == key)
-        {
-            EnsureBlockOccludedPulse();
-            return _blockLayerHighlightRuns;
-        }
-        _blockLayerHighlightKey = key;
-        _blockLayerHighlightRuns.Clear();
-        var grid = target.Grid;
-        var (cells, _) = BlockLayerColumns(target);
-
-        // Merge adjacent cells into runs so the overlay stays cheap during pan and zoom.
-        AppendRuns(grid, cells, _blockLayerHighlightRuns);
+        UpdateBlockLayerRuns(target);
+        if (_blockLayerOccludedRuns.Count > 0) EnsureBlockOccludedPulse();
         return _blockLayerHighlightRuns;
     }
 
@@ -522,20 +510,9 @@ internal sealed partial class StageControl
         var layerIndex = Array.IndexOf(Scene.LayerIds, target.LayerId);
         if (layerIndex < 0 || !Scene.ShouldRenderLayerContent(layerIndex)) return [];
 
-        var key = (Scene, Frame, Scene.GeometryRevision, Scene.ActiveContentRevision, Scene.LayerPresentationRevision);
-        if (_blockLayerOccludedKey == key)
-        {
-            EnsureBlockOccludedPulse();
-            return _blockLayerOccludedRuns;
-        }
-        _blockLayerOccludedKey = key;
-        _blockLayerOccludedRuns.Clear();
-        var grid = target.Grid;
-        var (_, cells) = BlockLayerColumns(target);
-
-        AppendRuns(grid, cells, _blockLayerOccludedRuns);
-        if (_blockLayerOccludedRuns.Count == 0) StopBlockOccludedPulse();
-        else EnsureBlockOccludedPulse();
+        UpdateBlockLayerRuns(target);
+        if (_blockLayerOccludedRuns.Count > 0) EnsureBlockOccludedPulse();
+        else if (_blockLayerFadeStartedAt == 0) StopBlockOccludedPulse();
         return _blockLayerOccludedRuns;
     }
 
@@ -545,35 +522,37 @@ internal sealed partial class StageControl
     /// otherwise nearer terrain covers the layer completely and the column breathes instead. Splitting
     /// them keeps the two overlays from stacking, so the fade can reach full transparency.
     /// </summary>
-    private (HashSet<int> Placed, HashSet<int> Covered) BlockLayerColumns(
+    private void UpdateBlockLayerRuns(
         (SceneBlockGrid Grid, string LayerId, int? Depth, SceneBlockChunk? Chunk) target)
     {
         var grid = target.Grid;
+        var frame = HeldBlockScrubFrame ?? Frame;
+        var key = (Scene, frame, Scene.GeometryRevision, Scene.ActiveContentRevision,
+            Scene.LayerPresentationRevision, grid.PlacementRevision);
+        if (_blockLayerHighlightKey == key) return;
+        var offset = grid.LayerOffset(target.LayerId);
+        var blockers = new Dictionary<int, int>();
+        var highlighted = new Dictionary<int, int>();
+        foreach (var (cell, material) in grid.VisibleCellsAtFrame(_referenceSceneDefinition!.DrawingScene.Timeline, frame))
+        {
+            var column = cell.Y * grid.Columns + cell.X;
+            if (grid.Palette[material].Occludes && grid.LayerOffset(cell.Depth) == offset
+                && cell.Depth < blockers.GetValueOrDefault(column, int.MaxValue)) blockers[column] = cell.Depth;
+            if (IsTargetLayerCell(target, grid, cell) && cell.Depth < highlighted.GetValueOrDefault(column, int.MaxValue))
+                highlighted[column] = cell.Depth;
+        }
         var placed = new HashSet<int>();
         var covered = new HashSet<int>();
-        for (var y = 0; y < grid.Rows; y++)
-        for (var x = 0; x < grid.Columns; x++)
+        foreach (var (column, depth) in highlighted)
         {
-            var blocker = int.MaxValue;
-            var hasLayerCell = false;
-            var hasPlaced = false;
-            foreach (var (cell, material) in grid.Column(x, y, visibleOnly: false))
-            {
-                if (grid.Palette[material].Occludes && cell.Depth < blocker) blocker = cell.Depth;
-                if (IsTargetLayerCell(target, grid, cell)) hasLayerCell = true;
-            }
-            if (!hasLayerCell) continue;
-            foreach (var (cell, _) in grid.Column(x, y, visibleOnly: false))
-                if (IsTargetLayerCell(target, grid, cell) && cell.Depth <= blocker)
-                {
-                    hasPlaced = true;
-                    break;
-                }
-            if (hasPlaced) placed.Add(y * grid.Columns + x);
-            else covered.Add(y * grid.Columns + x);
+            if (depth <= blockers.GetValueOrDefault(column, int.MaxValue)) placed.Add(column);
+            else covered.Add(column);
         }
-
-        return (placed, covered);
+        _blockLayerHighlightRuns.Clear();
+        _blockLayerOccludedRuns.Clear();
+        AppendRuns(grid, offset, placed, _blockLayerHighlightRuns);
+        AppendRuns(grid, offset, covered, _blockLayerOccludedRuns);
+        _blockLayerHighlightKey = key;
     }
 
     private static bool IsTargetLayerCell(
@@ -583,7 +562,7 @@ internal sealed partial class StageControl
         && (target.Depth is not { } depth || depth == cell.Depth)
         && (target.Chunk is not { } chunk || SceneBlockChunk.FromCell(cell.X, cell.Y, cell.Depth) == chunk);
 
-    private static void AppendRuns(SceneBlockGrid grid, HashSet<int> cells, List<RectangleF> runs)
+    private static void AppendRuns(SceneBlockGrid grid, PointF offset, HashSet<int> cells, List<RectangleF> runs)
     {
         var ordered = cells.ToArray();
         Array.Sort(ordered);
@@ -597,8 +576,8 @@ internal sealed partial class StageControl
                 i++;
                 width++;
             }
-            runs.Add(new((x - grid.Columns * .5f) * grid.CellSize,
-                (y - grid.Rows * .5f) * grid.CellSize, width * grid.CellSize, grid.CellSize));
+            runs.Add(new((x - grid.Columns * .5f) * grid.CellSize + offset.X,
+                (y - grid.Rows * .5f) * grid.CellSize + offset.Y, width * grid.CellSize, grid.CellSize));
         }
     }
 

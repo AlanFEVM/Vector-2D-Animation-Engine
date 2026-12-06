@@ -76,6 +76,12 @@ internal sealed partial class MainForm
         _shotDirectorPanel.ShotEditCompleted += (_, _) => CompleteSceneShotEdit();
         _shotDirectorPanel.ShotEditCanceled += (_, _) => CancelSceneShotEdit();
         _shotDirectorPanel.ShotMicroMotionCommitted += (_, e) => ApplySceneShotMicroMotion(e);
+        _shotDirectorPanel.ShotPlaybackFpsChanged += (_, e) =>
+        {
+            if (ActiveScene() is not { } scene || scene.FindShot(e.ShotId) is not { } shot || !IsSceneShotAllowed(shot)) return;
+            ApplySceneShotEdit(scene, () => scene.UpdateShotPlaybackFps(e.ShotId, e.Fps));
+            RefreshShotPreview();
+        };
         _shotDirectorPanel.ShotFramingCommitted += (_, e) => ApplySceneShotFraming(e);
         _shotDirectorPanel.ShotFramingResetRequested += (_, e) => ResetSceneShotFraming(e.ShotId);
         InitializeCameraParallax();
@@ -255,6 +261,17 @@ internal sealed partial class MainForm
         if (!IsSceneWorkspaceSelected) return;
         FinishPointerInteractionForContextChange();
         RefreshShotDirector(force: true);
+        if (IsSceneCompositionContext() && ActiveScene() is { } scene)
+        {
+            var activeSurface = ShouldUseSceneDrawingSurface(scene) ? scene.DrawingScene : _sceneEditStage;
+            // A timeline tab or camera selection can change the required surface
+            // while the playhead stays on the same frame.
+            if (!ReferenceEquals(_scene, activeSurface))
+            {
+                if (_playing) StopPlayback();
+                RebuildSceneComposition();
+            }
+        }
         if (IsShotDirectorContext() && _tool is not (ToolMode.ObjectSelect or ToolMode.Select or ToolMode.Transform or ToolMode.Hand))
             _tool = ToolMode.Select;
         RefreshToolButtons();
@@ -371,12 +388,16 @@ internal sealed partial class MainForm
         return true;
     }
 
-    private void ApplySceneShotFraming(ShotDirectorFramingEventArgs e)
+    private void ApplySceneShotFraming(ShotDirectorFramingEventArgs e) =>
+        ApplySceneShotFramingEdit(e.ShotId, e.Settings.Kind, _ => e.Settings);
+
+    private void ApplySceneShotFramingEdit(string shotId, SceneShotCameraKind kind,
+        Func<SceneShotSettings, SceneShotSettings> updateSettings)
     {
-        if (!_applicationSettings.Experimental3DEnabled && !e.Settings.PinsPlanarRotation) return;
+        if (!_applicationSettings.Experimental3DEnabled && kind != SceneShotCameraKind.TwoD) return;
         var scene = ActiveScene();
-        if (scene is null || scene.FindShot(e.ShotId) is null) return;
-        if (!TryResolveSceneShotEditFrame(scene, e.ShotId, out var editFrame))
+        if (scene is null || scene.FindShot(shotId) is not { } shot) return;
+        if (!TryResolveSceneShotEditFrame(scene, shotId, out var editFrame))
         {
             PushShotDirectorFraming();
             return;
@@ -387,10 +408,10 @@ internal sealed partial class MainForm
         {
             if (_timeline.AutoKeyframeEnabled && editFrame == Math.Max(0, _frame))
             {
-                scene.InsertShotTimelineKeyframe(e.ShotId, editFrame);
+                scene.InsertShotTimelineKeyframe(shotId, editFrame);
             }
 
-            return scene.UpdateShotAtFrame(e.ShotId, editFrame, e.Settings);
+            return scene.UpdateShotAtFrame(shotId, editFrame, updateSettings(shot.EvaluateSettings(editFrame)));
         }, refreshTimelineOnComplete: true);
         if (!continuousEdit)
         {
@@ -489,7 +510,9 @@ internal sealed partial class MainForm
             hash.Add(shot.Name, StringComparer.Ordinal);
             hash.Add(shot.Detail, StringComparer.Ordinal);
             hash.Add(shot.Settings);
+            hash.Add(shot.PlaybackFps);
             hash.Add(shot.MicroMotion);
+            hash.Add(shot.FramingAlignmentLayerId);
             foreach (var keyframe in shot.StateKeyframes)
             {
                 hash.Add(keyframe.Frame);
@@ -553,7 +576,9 @@ internal sealed partial class MainForm
                 ColorArgb = shot?.ColorArgb ?? SceneShotDefinition.DefaultColorArgb,
                 IsActive = string.Equals(range.ShotId, _activeShotId, StringComparison.Ordinal),
                 Framing = framing,
+                PlaybackFps = shot?.PlaybackFps ?? SceneShotDefinition.DefaultPlaybackFps,
                 MicroMotion = shot?.MicroMotion ?? new(),
+                FramingAlignmentLayerId = shot?.FramingAlignmentLayerId ?? "",
                 FramingEditable = shot is not null && IsShotFramingEditable(scene, range.ShotId),
                 KeyframeCount = track?.Keyframes.Count(keyframe => keyframe.Kind == TimelineKeyframeKind.Populated) ?? 0,
                 TweenCount = track?.Tweens.Count(tween => tween.Kind == TimelineTweenKind.Classic) ?? 0
@@ -779,7 +804,9 @@ internal sealed partial class MainForm
                 || !string.Equals(left.Detail, right.Detail, StringComparison.Ordinal)
                 || left.DurationFrames != right.DurationFrames
                 || left.Settings != right.Settings
+                || left.PlaybackFps != right.PlaybackFps
                 || left.MicroMotion != right.MicroMotion
+                || left.FramingAlignmentLayerId != right.FramingAlignmentLayerId
                 || !left.StateKeyframes.SequenceEqual(right.StateKeyframes))
             {
                 return false;

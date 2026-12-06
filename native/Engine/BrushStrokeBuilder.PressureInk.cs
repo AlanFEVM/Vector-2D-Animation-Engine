@@ -46,7 +46,7 @@ internal static partial class BrushStrokeBuilder
             PathBezierNode[][] BuildPiece(int first, int last)
             {
                 SweptSampleCount += last - first;
-                var samples = InterpolatePressureRange(profile, first, last, smoothing, error * 0.5f);
+                var samples = InterpolatePressureRange(profile, first, last, smoothing, error * 0.5f, scale);
                 var tip = shape.NormalizedContour(shape.Layers[0].Threshold);
                 var polygons = Union(SweepPressureSamples(samples, tip, shape), FillRule.NonZero);
                 return CreatePressureContours(polygons, error, smoothing > 0);

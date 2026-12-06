@@ -10,8 +10,8 @@ internal sealed class ToolContextPanel : UserControl
     private readonly Label _title = new();
     private readonly Label _description = new() { AutoEllipsis = true, UseMnemonic = false };
     private readonly Label _unavailable = new() { AutoEllipsis = true, UseMnemonic = false };
-    private readonly ColorTargetButton _shapeFill = new("Fill");
-    private readonly ColorTargetButton _shapeStroke = new("Stroke") { OutlineSwatch = true };
+    private readonly ColorTargetButton _fillSwatch = new("Fill");
+    private readonly ColorTargetButton _strokeSwatch = new("Stroke") { OutlineSwatch = true };
     private readonly Dictionary<ToolOptionKind, (Label Caption, Control Editor)> _options = [];
     private readonly Button _related = new();
     private readonly Button _zoomIn = new() { Text = "+", AccessibleName = "Zoom In" };
@@ -50,9 +50,9 @@ internal sealed class ToolContextPanel : UserControl
         _description.ForeColor = _unavailable.ForeColor = Theme.PanelSecondaryText;
         _unavailable.Text = "This tool is not available in the current editing context.";
         Controls.AddRange([_title, _description, _unavailable, _related, _zoomIn, _zoomOut]);
-        Controls.AddRange([_shapeFill, _shapeStroke]);
-        _shapeFill.Click += (_, _) => ShapeColorRequested?.Invoke(false, _shapeFill);
-        _shapeStroke.Click += (_, _) => ShapeColorRequested?.Invoke(true, _shapeStroke);
+        Controls.AddRange([_fillSwatch, _strokeSwatch]);
+        _fillSwatch.Click += (_, _) => PaintColorRequested?.Invoke(false, _fillSwatch);
+        _strokeSwatch.Click += (_, _) => PaintColorRequested?.Invoke(true, _strokeSwatch);
         Controls.AddRange([_blackArrow, _whiteArrow]);
         Controls.Add(_extensionTools);
         _blackArrow.Click += (_, _) => SelectionArrowRequested?.Invoke(ToolMode.ObjectSelect);
@@ -111,7 +111,7 @@ internal sealed class ToolContextPanel : UserControl
     }
 
     public event Action<ToolOptionKind, decimal>? OptionChanged;
-    public event Action<bool, Control>? ShapeColorRequested;
+    public event Action<bool, Control>? PaintColorRequested;
     public event EventHandler? RelatedPageRequested;
     public event Action<float>? ZoomRequested;
     public event Action<ToolMode>? SelectionArrowRequested;
@@ -159,11 +159,22 @@ internal sealed class ToolContextPanel : UserControl
     internal static bool UsesObjectPage(ToolMode tool) => tool is ToolMode.ObjectSelect or ToolMode.Select or ToolMode.PolygonLasso
         or ToolMode.FreehandLasso or ToolMode.Transform or ToolMode.Transform3D or ToolMode.Distort;
 
-    public void SetShapePaintPreview(Color fill, Color stroke, GradientKind fillKind, IReadOnlyList<GradientStop> fillStops)
+    internal static bool ShowsFillSwatch(ToolMode tool) => MainForm.IsShapeTool(tool)
+        || tool is ToolMode.Brush or ToolMode.PressureBrush or ToolMode.MixingBrush;
+
+    internal static bool ShowsStrokeSwatch(ToolMode tool) => MainForm.IsShapeTool(tool)
+        || tool is ToolMode.Line or ToolMode.Pen or ToolMode.SimplePen or ToolMode.Pencil;
+
+    internal static bool SupportsSwatchGradients(ToolMode tool, bool strokeTarget) => strokeTarget
+        ? tool == ToolMode.Line
+        : MainForm.IsShapeTool(tool) || tool is ToolMode.Brush or ToolMode.PressureBrush;
+
+    public void SetPaintPreview(MaterialEditorPanel.PaintState paint)
     {
-        _shapeFill.SwatchColor = fill;
-        _shapeFill.SetGradientPreview(fillKind, fillStops);
-        _shapeStroke.SwatchColor = stroke;
+        _fillSwatch.SwatchColor = paint.Fill;
+        _strokeSwatch.SwatchColor = paint.Stroke;
+        _fillSwatch.SetGradientPreview(SupportsSwatchGradients(_tool, false) ? paint.FillKind : GradientKind.Solid, paint.FillStops);
+        _strokeSwatch.SetGradientPreview(SupportsSwatchGradients(_tool, true) ? paint.StrokeKind : GradientKind.Solid, paint.StrokeStops);
     }
 
     public void SetContext(ToolMode tool, string title, SvgIconKind icon, bool available, DrawSettings settings,
@@ -186,8 +197,8 @@ internal sealed class ToolContextPanel : UserControl
         _description.AccessibleDescription = description;
         _related.Text = UiLocalization.T(UsesObjectPage(tool) ? "Object Properties" : "Appearance");
         _related.AccessibleName = _related.Text;
-        _shapeFill.AccessibleName = UiLocalization.T("Edit fill color");
-        _shapeStroke.AccessibleName = UiLocalization.T("Edit stroke color");
+        _fillSwatch.AccessibleName = UiLocalization.T("Edit fill color");
+        _strokeSwatch.AccessibleName = UiLocalization.T("Edit stroke color");
         _updating = true;
         try
         {
@@ -257,17 +268,27 @@ internal sealed class ToolContextPanel : UserControl
         _unavailable.SetBounds(inset, ScaleMetric(top), width, ScaleMetric(52));
         if (!_available) top += 60;
         var tabIndex = 0;
-        _shapeFill.Visible = _shapeStroke.Visible = shape;
-        _shapeFill.Enabled = _shapeStroke.Enabled = _available;
-        if (shape)
+        var showFill = ShowsFillSwatch(_tool);
+        var showStroke = ShowsStrokeSwatch(_tool);
+        _fillSwatch.Visible = showFill;
+        _strokeSwatch.Visible = showStroke;
+        _fillSwatch.Enabled = _strokeSwatch.Enabled = _available;
+        if (showFill || showStroke)
         {
             var gap = ScaleMetric(8);
-            var fillWidth = Math.Max(1, (width - gap) / 2);
+            var fillWidth = showStroke ? Math.Max(1, (width - gap) / 2) : width;
             var rowHeight = ScaleMetric(Theme.ControlHeight);
-            _shapeFill.SetBounds(inset, ScaleMetric(top), fillWidth, rowHeight);
-            _shapeStroke.SetBounds(inset + fillWidth + gap, ScaleMetric(top), Math.Max(1, width - fillWidth - gap), rowHeight);
-            _shapeFill.TabIndex = tabIndex++;
-            _shapeStroke.TabIndex = tabIndex++;
+            if (showFill)
+            {
+                _fillSwatch.SetBounds(inset, ScaleMetric(top), fillWidth, rowHeight);
+                _fillSwatch.TabIndex = tabIndex++;
+            }
+            if (showStroke)
+            {
+                var strokeOffset = showFill ? fillWidth + gap : 0;
+                _strokeSwatch.SetBounds(inset + strokeOffset, ScaleMetric(top), Math.Max(1, width - strokeOffset), rowHeight);
+                _strokeSwatch.TabIndex = tabIndex++;
+            }
             top += Theme.ControlHeight + 8;
         }
         if (MainForm.IsSelectionArrow(_tool))
@@ -351,10 +372,10 @@ internal sealed class ToolContextPanel : UserControl
         ToolMode.Distort => "Drag the envelope handles to distort supported objects. This tool has no separate defaults.",
         ToolMode.Hand => "Drag to pan the view. Zoom changes the view only, not the document.",
         ToolMode.Rectangle or ToolMode.Ellipse or ToolMode.Triangle or ToolMode.Polygon or ToolMode.Star => "These options affect new shapes only.",
-        ToolMode.Line => "Drag to draw a line. Snapping uses the shared drawing settings; stroke is in Appearance.",
+        ToolMode.Line => "Drag to draw a line. Adjust the stroke color below and the width in Appearance.",
         ToolMode.Pen or ToolMode.SimplePen => "Place and drag path points on the stage. Snapping uses the shared drawing settings.",
-        ToolMode.Pencil => "Draw freehand paths. Smoothing is below; stroke and line width are in Appearance.",
-        ToolMode.Brush or ToolMode.PressureBrush or ToolMode.MixingBrush => "Brush tip and stroke settings are below. Color is managed in Appearance.",
+        ToolMode.Pencil => "Draw freehand paths. Adjust stroke color and smoothing below.",
+        ToolMode.Brush or ToolMode.PressureBrush or ToolMode.MixingBrush => "Adjust the brush color, tip and stroke settings below.",
         ToolMode.Text => "New text defaults are separate from selected text properties.",
         ToolMode.Fill => "Click an enclosed region to apply the current fill. Choose its material in Appearance.",
         ToolMode.InkBottle => "Click a stroke to apply the current stroke material and width from Appearance.",

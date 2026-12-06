@@ -19,7 +19,7 @@ internal sealed class SceneLayerDefinition
     internal VectorScene? MaskScene { get; set; }
 }
 
-internal sealed class SceneLayerSnapshot
+internal sealed record SceneLayerSnapshot
 {
     public DrawingObjectSnapPointDefinition[] SnapPoints { get; init; } = [];
     public VectorSceneSnapshot? DrawingScene { get; init; }

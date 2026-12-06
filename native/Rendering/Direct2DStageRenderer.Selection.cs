@@ -174,7 +174,7 @@ internal sealed partial class Direct2DStageRenderer
         foreach (var index in stage.SelectedObjects)
         {
             if (index == stage.SelectedObject || index < 0 || index >= stage.Scene.ObjectCount) continue;
-            if (stage.Scene.GetImportedComponent(index) > 0) continue;
+            if (stage.Scene.GetImportedComponent(index) > 0 || stage.IsBlockChunkSelectionMember(index)) continue;
             if (stage.SuppressFillEdgeBezierSelectionOutline(index)) continue;
             if (HasSelectedBoundaryElementFor(stage, index)) continue;
             if (!stage.Scene.IsObjectActive(index, stage.Frame)) continue;
@@ -210,6 +210,7 @@ internal sealed partial class Direct2DStageRenderer
             && !stage.SuppressFillEdgeBezierSelectionOutline(primary)
             && !HasSelectedBoundaryElementFor(stage, primary)
             && stage.Scene.GetImportedComponent(primary) == 0
+            && !stage.IsBlockChunkSelectionMember(primary)
             && stage.Scene.IsObjectActive(primary, stage.Frame))
         {
             DrawSelectionOutline(stage, primary, primary: true);
@@ -764,6 +765,7 @@ internal sealed partial class Direct2DStageRenderer
     /// </summary>
     private void DrawImportedComponentSelectionBoxes(StageControl stage)
     {
+        foreach (var bounds in stage.BlockChunkSelectionBoxes()) DrawSelectionBoundsRect(stage, bounds);
         if (stage.SelectionArrows.SymbolSelectionUsesPaths)
         {
             var brush = BrushFor(Theme.Accent.ToArgb());

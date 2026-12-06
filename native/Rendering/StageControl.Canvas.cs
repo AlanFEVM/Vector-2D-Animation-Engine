@@ -35,6 +35,9 @@ internal sealed partial class StageControl
     internal SceneCanvasPresentation? CanvasPresentation { get; private set; }
     private bool _renderingCanvasOutput;
 
+    internal int? SolidShotBackgroundArgb => CanvasPresentation?.Settings is
+        { BackgroundKind: SceneBackgroundKind.Solid } settings ? settings.ColorArgb : null;
+
     internal float CanvasWorldWidth => CanvasPresentation is { } canvas
         ? VectorUnits.FromPixels(canvas.Settings.Width) : Scene.StageWidth;
     internal float CanvasWorldHeight => CanvasPresentation is { } canvas

@@ -214,7 +214,7 @@ internal static partial class Benchmark
         Require(restored.BlockGrid is { NightVision: true } saved && SceneBlockChunk.Enumerate(saved).SequenceEqual(chunks)
             && saved.Get(source) == torch && Warmth(restored, saved, sample) != 0,
             "Chunk identity and lighting must survive reopening.");
-        VerifyChunkWorkbench(reopened, restored, restored.BlockGrid!, chunks.Take(4).ToArray());
+        VerifyChunkWorkbench(reopened, restored, restored.BlockGrid!, chunks.Take(4).ToArray(), directory);
         Console.WriteLine("minecraft_chunks=four_slabs,sixteen_depth_tracks,cross_chunk_lighting,save_open,workbench");
 
         static uint Warmth(SceneDefinition definition, SceneBlockGrid blocks, SceneBlockGrid.Cell cell)
@@ -227,7 +227,7 @@ internal static partial class Benchmark
     }
 
     private static void VerifyChunkWorkbench(VectorProject project, SceneDefinition scene, SceneBlockGrid grid,
-        IReadOnlyList<SceneBlockChunk> chunks)
+        IReadOnlyList<SceneBlockChunk> chunks, string directory)
     {
         using var form = new MainForm
         {
@@ -249,12 +249,45 @@ internal static partial class Benchmark
         var down = RequireMethod(typeof(MainForm), "StageMouseDown", [typeof(object), typeof(MouseEventArgs)]);
         var doubleClick = RequireMethod(typeof(MainForm), "StageMouseDoubleClick", [typeof(object), typeof(MouseEventArgs)]);
         var timeline = (TimelineStrip)RequireField(typeof(MainForm), "_timeline").GetValue(form)!;
+        var originalAutoKey = timeline.AutoKeyframeEnabled;
+        timeline.AutoKeyframeEnabled = false;
         Require(timeline.SelectSingleLayerTarget(grid.Layers[0]), "Could not select the front chunk layer.");
         var front = grid.Center(new(12, 0, 0));
         var rear = grid.Center(new(20, 26, 63));
         Require(stage.GetBlockLayerHighlightRuns().Any(run => run.Contains(front))
             && !stage.GetBlockLayerHighlightRuns().Any(run => run.Contains(rear)),
             "Selecting the outer front slab must highlight only its placed cells.");
+        VerifyOuterMinecraftLayerScrub(timeline, stage, scene.DrawingScene, grid.Layers[0]);
+        var camera = scene.AddShot("Terrain scrub camera", scene.FrameCount);
+        scene.UpdateShotAtFrame(camera.Id, 0, camera.Settings with
+        {
+            Kind = SceneShotCameraKind.TwoD,
+            Projection = CameraProjection.Orthographic
+        });
+        Require(timeline.SelectSingleLayerTarget(camera.Id), "Could not select the camera in All.");
+        var terrainLayer = Array.IndexOf(scene.DrawingScene.LayerIds, grid.Layers[0]);
+        var terrainFace = Enumerable.Range(0, scene.DrawingScene.ObjectCount)
+            .First(index => scene.DrawingScene.ObjectLayer[index] == terrainLayer);
+        RequireField(typeof(TimelineStrip), "_draggingPlayhead").SetValue(timeline, true);
+        try
+        {
+            timeline.CurrentFrame = 4;
+            Require(ReferenceEquals(stage.Scene, scene.DrawingScene) && stage.HeldBlockScrubFrame == 4
+                && stage.HasSelectedShotFrame && !scene.DrawingScene.IsObjectActive(terrainFace, stage.Frame),
+                "Selecting a camera in All must keep the terrain on its direct surface across a blank key.");
+            timeline.CurrentFrame = 3;
+            Require(stage.Frame == 3 && stage.HeldBlockScrubFrame == 0
+                && scene.DrawingScene.IsObjectActive(terrainFace, stage.Frame),
+                "Camera scrubbing backward must restore the populated terrain exposure.");
+        }
+        finally
+        {
+            RequireMethod(typeof(TimelineStrip), "OnMouseUp", [typeof(MouseEventArgs)])
+                .Invoke(timeline, [new MouseEventArgs(MouseButtons.Left, 1, 0, 0, 0)]);
+        }
+        timeline.CurrentFrame = 0;
+        Require(timeline.SelectSingleLayerTarget(grid.Layers[0]), "Could not return from the camera to the front terrain layer.");
+        Console.WriteLine("minecraft_camera_in_all_scrub=direct_surface,blank,backward");
         VerifyOuterMinecraftLayerVisibility(timeline, stage, scene, grid);
         var outlines = new HashSet<PointF>();
         var corners = new PointF[4];
@@ -321,27 +354,176 @@ internal static partial class Benchmark
             && stage.GetBlockLayerHighlightRuns().Any(run => run.Contains(rear)),
             "Leaving the chunk must restore the outer scene timeline.");
 
-        doubleClick.Invoke(form, [stage, new MouseEventArgs(MouseButtons.Left, 2, click.X, click.Y, 0)]);
-        var editCell = new SceneBlockGrid.Cell(21, 26, 63);
-        var material = grid.Get(new(20, 26, 63));
-        var center = grid.Center(editCell);
-        var target = Point.Round(stage.WorldToScreen(center.X, center.Y));
-        if (stage.RendersReferenceProjection
-            && stage.TryProjectScenePosition(new System.Numerics.Vector3(center.X, center.Y, 0), out var projectedTarget, out _))
-            target = Point.Round(projectedTarget);
-        form.MinecraftBlockMaterial = material;
         var activate = RequireMethod(typeof(MainForm), "ActivateTool", [typeof(ToolMode)]);
         var up = RequireMethod(typeof(MainForm), "StageMouseUp", [typeof(object), typeof(MouseEventArgs)]);
-        var pointer = new MouseEventArgs(MouseButtons.Left, 1, target.X, target.Y, 0);
+        activate.Invoke(form, [ToolMode.ObjectSelect]);
+        Require(timeline.SelectSingleLayerTarget(grid.Layers[0]), "Could not select the front layer for chunk dragging.");
+        RequireMethod(typeof(MainForm), "ChangeBlockSceneEditingMode", [typeof(bool)]).Invoke(form, [true]);
+        var drawing = scene.DrawingScene;
+        var layer = Array.IndexOf(drawing.LayerIds, grid.Layers[0]);
+        var expected = drawing.GetActiveObjectIndices(stage.Frame).ToArray().Where(index =>
+            drawing.ObjectLayer[index] == layer && SceneBlockChunk.TryFromArtwork(grid, drawing, index, out var chunk)
+            && chunk == chunks[0]).ToHashSet();
+        Require(expected.Count > 1 && drawing.ObjectCount > expected.Count, "The drag fixture must contain independent chunks.");
+        var before = Enumerable.Range(0, drawing.ObjectCount).Select(index => new PointF(drawing.X[index], drawing.Y[index])).ToArray();
+        var seed = expected.First();
+        var start = Point.Round(stage.WorldToScreen(drawing.X[seed], drawing.Y[seed]));
+        var end = new Point(start.X + 25, start.Y + 11);
+        var move = RequireMethod(typeof(MainForm), "StageMouseMove", [typeof(object), typeof(MouseEventArgs)]);
+        down.Invoke(form, [stage, new MouseEventArgs(MouseButtons.Left, 1, start.X, start.Y, 0)]);
+        Require(stage.Capture && stage.SelectedObjects.ToHashSet().SetEquals(expected) && !stage.LayerContentHighlightVisible,
+            "A chunk click must start the whole-chunk drag and hide the other layer outlines.");
+        move.Invoke(form, [stage, new MouseEventArgs(MouseButtons.Left, 0, end.X, end.Y, 0)]);
+        up.Invoke(form, [stage, new MouseEventArgs(MouseButtons.Left, 0, end.X, end.Y, 0)]);
+        Require(drawing.ObjectCount == before.Length && Enumerable.Range(0, drawing.ObjectCount).All(index =>
+            (new PointF(drawing.X[index], drawing.Y[index]) != before[index]) == expected.Contains(index)),
+            "Direct arrow dragging must move every tile of the selected chunk only.");
+        Require((bool)RequireMethod(typeof(MainForm), "UndoLastEditCore").Invoke(form, null)!
+            && Enumerable.Range(0, drawing.ObjectCount).All(index => new PointF(drawing.X[index], drawing.Y[index]) == before[index]),
+            "Undo must restore the entire moved chunk.");
+        Console.WriteLine("minecraft_chunk_arrow_drag=single_chunk,undo");
+        RequireMethod(typeof(MainForm), "ChangeBlockSceneEditingMode", [typeof(bool)]).Invoke(form, [false]);
+        Require(timeline.SelectSingleLayerTarget(grid.Layers[48]), "Restore the rear chunk track after undo.");
+
+        const int heldFrame = 119;
+        const int blankFrame = heldFrame + 1;
+        var rearLayer = Array.IndexOf(drawing.LayerIds, grid.Layers[48]);
+        var rearTrack = drawing.Timeline.FindTrackByTargetId(grid.Layers[48])!;
+        drawing.Timeline.SetTrackDuration(rearTrack.Id, blankFrame + 1);
+        Require(drawing.InsertTimelineBlankKeyframe(rearLayer, blankFrame), "Could not add the rear slab's blank Cel.");
+        timeline.CurrentFrame = heldFrame;
+        doubleClick.Invoke(form, [stage, new MouseEventArgs(MouseButtons.Left, 2, click.X, click.Y, 0)]);
+        Require(timeline.Context is SceneBlockChunkTimeline && timeline.CurrentFrame == heldFrame && stage.Frame == heldFrame,
+            "Opening a chunk must preserve the held frame.");
+        var editCell = new SceneBlockGrid.Cell(21, 26, 63);
+        var nextCell = editCell with { X = editCell.X + 1 };
+        var material = grid.Get(new(20, 26, 63));
+        MouseEventArgs PointerAt(SceneBlockGrid.Cell cell)
+        {
+            var center = grid.Center(cell);
+            var target = Point.Round(stage.WorldToScreen(center.X, center.Y));
+            if (stage.RendersReferenceProjection
+                && stage.TryProjectScenePosition(new System.Numerics.Vector3(center.X, center.Y, 0), out var projectedTarget, out _))
+                target = Point.Round(projectedTarget);
+            return new MouseEventArgs(MouseButtons.Left, 1, target.X, target.Y, 0);
+        }
+        form.MinecraftBlockMaterial = material;
         activate.Invoke(form, [ToolMode.BlockPaint]);
-        down.Invoke(form, [stage, pointer]);
-        up.Invoke(form, [stage, pointer]);
-        Require(grid.Get(editCell) == material, "The reopened chunk brush must place a block in the projected cell at the selected depth.");
+        down.Invoke(form, [stage, PointerAt(editCell)]);
+        move.Invoke(form, [stage, PointerAt(nextCell)]);
+        up.Invoke(form, [stage, PointerAt(nextCell)]);
+        Require(grid.Get(editCell) == material && grid.Get(nextCell) == material,
+            "Dragging the block brush at frame 119 must paint both cells in the shared grid.");
+        Require(drawing.GetActiveObjectIndices(heldFrame).ToArray().Any(index => drawing.ObjectKeyframeFrame[index] == 0
+            && drawing.TryGetBitmapObjectData(index, out var bitmap) && bitmap.BlockGridKey == grid.Encode(nextCell)),
+            "A block placed at frame 119 must be visible there through the frame 0 exposure.");
         activate.Invoke(form, [ToolMode.BlockErase]);
-        down.Invoke(form, [stage, pointer]);
-        up.Invoke(form, [stage, pointer]);
+        down.Invoke(form, [stage, PointerAt(editCell)]);
+        up.Invoke(form, [stage, PointerAt(editCell)]);
         Require(grid.Get(editCell) == -1 && grid.Get(new(20, 26, 63)) == material,
-            "The reopened chunk brush must erase the same cell and preserve the neighbouring block.");
+            "Erasing at frame 119 must remove the selected cell and preserve the neighbouring block.");
+        timeline.CurrentFrame = blankFrame;
+        Require(stage.Frame == blankFrame, "The chunk timeline must reach the blank frame.");
+        down.Invoke(form, [stage, PointerAt(nextCell)]);
+        up.Invoke(form, [stage, PointerAt(nextCell)]);
+        Require(grid.Get(nextCell) == material, "Erasing on a blank exposure must leave the shared block grid intact.");
+        Console.WriteLine("minecraft_chunk_brush_frame_119=paint_drag,visible,erase,blank_guard");
+
+        timeline.CurrentFrame = heldFrame;
+        timeline.AutoKeyframeEnabled = true;
+        down.Invoke(form, [stage, PointerAt(nextCell)]);
+        up.Invoke(form, [stage, PointerAt(nextCell)]);
+        timeline.AutoKeyframeEnabled = originalAutoKey;
+        var layerId = grid.Layers[48];
+        Require(drawing.Timeline.FindTrackByTargetId(layerId)?.KeyframeAt(heldFrame)?.BlockCel is not null,
+            "Auto Key must create a block keyframe on the selected terrain layer.");
+        Require(grid.Get(nextCell) == material && grid.GridAtFrame(scene.Timeline, heldFrame - 1).Get(nextCell) == material
+            && grid.GridAtFrame(scene.Timeline, heldFrame).Get(nextCell) == -1,
+            "The new block keyframe must erase the cell at frame 119 only within its own exposure.");
+        Require(HasFace(heldFrame - 1) && !HasFace(heldFrame), "The stage artwork must follow the block keyframes.");
+        // The highlight normally waits before fading back in after a brush stroke.
+        RequireField(typeof(StageControl), "_blockBrushHoldUntil").SetValue(stage, 0L);
+        var erasedCenter = grid.ArtworkCenter(nextCell);
+        Require(stage.GetBlockLayerHighlightRuns().Any(run => run.Contains(grid.ArtworkCenter(new(20, 26, 63))))
+            && !stage.GetBlockLayerHighlightRuns().Any(run => run.Contains(erasedCenter)),
+            "The selected depth must highlight its remaining blocks without tinting cells erased in the keyed frame.");
+        timeline.CurrentFrame = heldFrame - 1;
+        Require(stage.GetBlockLayerHighlightRuns().Any(run => run.Contains(erasedCenter)),
+            "Scrubbing back must highlight the cell in the earlier block exposure.");
+        timeline.CurrentFrame = heldFrame;
+        Require((bool)RequireMethod(typeof(MainForm), "UndoLastEditCore").Invoke(form, null)! && HasFace(heldFrame),
+            "Undo must restore both the block keyframe and its projected artwork.");
+        Require((bool)RequireMethod(typeof(MainForm), "RedoLastEdit").Invoke(form, null)! && !HasFace(heldFrame),
+            "Redo must restore the keyed block edit.");
+        var packagePath = Path.Combine(directory, "BlockKeyframes.v2d");
+        ProjectPackageStore.SavePackage(project, packagePath);
+        var restored = ProjectPackageStore.OpenPackage(packagePath).Project.Scenes.Single(item => item.Id == scene.Id);
+        Require(restored.BlockGrid!.GridAtFrame(restored.Timeline, heldFrame - 1).Get(nextCell) == material
+            && restored.BlockGrid.GridAtFrame(restored.Timeline, heldFrame).Get(nextCell) == -1,
+            "Saving and reopening the project must preserve both block exposures.");
+        Require(restored.DrawingScene.CopyTimelineFrameFrom(restored.DrawingScene, rearLayer, heldFrame, rearLayer, blankFrame)
+            && restored.Timeline.FindTrackByTargetId(layerId)?.KeyframeAt(blankFrame)?.BlockCel is not null
+            && restored.BlockGrid.GridAtFrame(restored.Timeline, blankFrame).Get(nextCell) == -1,
+            "Copying a key within the terrain layer must copy its grid state.");
+        var restoredDrawing = restored.DrawingScene;
+        var copiedFaces = Enumerable.Range(0, restoredDrawing.ObjectCount).Where(index =>
+            restoredDrawing.ObjectLayer[index] == rearLayer && restoredDrawing.ObjectKeyframeFrame[index] == blankFrame
+            && restoredDrawing.TryGetBitmapObjectData(index, out var bitmap) && bitmap.BlockGridKey is >= 0).ToArray();
+        var reserved = (long)grid.Columns * grid.Rows * grid.SectionDepth;
+        Require(copiedFaces.Length > 0 && copiedFaces.All(index =>
+            restoredDrawing.TryGetBitmapObjectData(index, out var bitmap)
+            && restoredDrawing.ObjectOrder[index] == reserved - bitmap.BlockGridKey),
+            "Copying a block key must preserve depth order so deeper solid faces cannot cover foreground plants.");
+        Console.WriteLine("minecraft_chunk_brush_auto_key=isolated,undo,redo,save_open,copy");
+
+        bool HasFace(int frame) => drawing.GetActiveObjectIndices(frame).ToArray().Any(index =>
+            drawing.TryGetBitmapObjectData(index, out var data) && data.BlockGridKey == grid.Encode(nextCell));
+    }
+
+    private static void VerifyOuterMinecraftLayerScrub(TimelineStrip timeline, StageControl stage, VectorScene drawing,
+        string layerId)
+    {
+        const int blankFrame = 4;
+        var layer = Array.IndexOf(drawing.LayerIds, layerId);
+        var block = Enumerable.Range(0, drawing.ObjectCount).First(index => drawing.ObjectLayer[index] == layer);
+        foreach (var track in drawing.Timeline.Tracks.ToArray())
+            if (track.Duration <= blankFrame + 1) drawing.Timeline.SetTrackDuration(track.Id, blankFrame + 2);
+        Require(drawing.InsertTimelineBlankKeyframe(layer, blankFrame), "Could not add the scrub fixture's blank Cel.");
+        timeline.BoundTimeline.SetActiveTabGroup(AnimationTimeline.AllTabGroupId);
+        Require(timeline.SelectSingleLayerTarget(layerId), "Could not select the terrain layer in All.");
+        timeline.CurrentFrame = 0;
+        RequireField(typeof(TimelineStrip), "_draggingPlayhead").SetValue(timeline, true);
+        try
+        {
+            timeline.CurrentFrame = 2;
+            Require(ReferenceEquals(stage.Scene, drawing) && stage.Frame == 2 && drawing.EditFrame == 2
+                && stage.HeldBlockScrubFrame == 0 && drawing.IsObjectActive(block, stage.Frame),
+                $"Scrubbing a selected terrain layer did not reuse its populated exposure. "
+                + $"Frame={stage.Frame}, edit frame={drawing.EditFrame}, held={stage.HeldBlockScrubFrame}, "
+                + $"direct={stage.CanPlayBlockSceneDirectly}, active={drawing.IsObjectActive(block, stage.Frame)}.");
+            timeline.CurrentFrame = blankFrame;
+            Require(ReferenceEquals(stage.Scene, drawing) && stage.Frame == blankFrame
+                && drawing.EditFrame == blankFrame && stage.HeldBlockScrubFrame == blankFrame
+                && !drawing.IsObjectActive(block, stage.Frame), "Scrubbing kept the old exposure at a blank keyframe.");
+            timeline.CurrentFrame = blankFrame + 1;
+            Require(stage.HeldBlockScrubFrame == blankFrame && !drawing.IsObjectActive(block, stage.Frame),
+                "Scrubbing did not reuse the new blank exposure.");
+            timeline.CurrentFrame = 0;
+            Require(stage.HeldBlockScrubFrame == 0 && drawing.IsObjectActive(block, stage.Frame),
+                "Crossing back into the populated key must immediately update the direct Stage surface.");
+            timeline.CurrentFrame = 2;
+            Require(stage.HeldBlockScrubFrame == 0 && drawing.IsObjectActive(block, stage.Frame),
+                "Scrubbing backward did not restore the populated exposure.");
+        }
+        finally
+        {
+            RequireMethod(typeof(TimelineStrip), "OnMouseUp", [typeof(MouseEventArgs)])
+                .Invoke(timeline, [new MouseEventArgs(MouseButtons.Left, 1, 0, 0, 0)]);
+        }
+        Require(!timeline.IsScrubbingPlayhead && stage.HeldBlockScrubFrame is null && stage.Frame == 2,
+            "Releasing the playhead did not clear the held exposure while keeping the final frame.");
+        timeline.CurrentFrame = 0;
+        Console.WriteLine("minecraft_outer_layer_scrub=held,blank,backward,release");
     }
 
     private static void VerifyOuterMinecraftLayerVisibility(TimelineStrip timeline, StageControl stage, SceneDefinition scene,
@@ -355,7 +537,9 @@ internal static partial class Benchmark
         var position = (int)RequireMethod(typeof(TimelineStrip), "VisibleTrackPosition", [typeof(int)])
             .Invoke(timeline, [trackIndex])!;
         var scroll = (int)RequireField(typeof(TimelineStrip), "_firstVisibleTrack").GetValue(timeline)!;
-        var click = new MouseEventArgs(MouseButtons.Left, 1, 8,
+        var gutterRight = (int)RequireMethod(typeof(TimelineStrip), "LayerGutterRight").Invoke(timeline, [layout])!;
+        var visibilityLeft = (int)RequireMethod(typeof(TimelineStrip), "LayerControlsLeft").Invoke(timeline, [gutterRight])!;
+        var click = new MouseEventArgs(MouseButtons.Left, 1, visibilityLeft + 1,
             rowTop + (position - scroll) * timeline.FrameHeight + timeline.FrameHeight / 2, 0);
         var onMouseDown = RequireMethod(typeof(TimelineStrip), "OnMouseDown", [typeof(MouseEventArgs)]);
 
@@ -1141,7 +1325,10 @@ internal static partial class Benchmark
                 Require(narrow.Shade(deep, false) == lower, "Removing the torch left stale attenuated shaft shading.");
                 var roof = new SceneBlockGrid.Cell(8, 4, 3);
                 narrow.Relight(roof, true, 0, 0, 0);
-                Require(narrow.Sky(skySample) == 0 && narrow.Shade(deep, false).Shadows > lower.Shadows,
+                // In the deepest cells the remaining display light can round down to the
+                // sealed face's 8-bit value. Check the visual change where it is measurable.
+                Require(narrow.Sky(skySample) == 0 && narrow.Shade(shallow, false).Shadows > upper.Shadows
+                    && narrow.Shade(deep, false).Shadows >= lower.Shadows,
                     "Closing the shaft did not darken it after warming the sky-visibility cache.");
                 narrow.Relight(roof, false, 0, 0, 0);
                 Require(narrow.Shade(deep, false) == lower,

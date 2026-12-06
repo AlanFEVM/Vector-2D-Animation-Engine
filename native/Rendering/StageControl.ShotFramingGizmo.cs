@@ -143,8 +143,16 @@ internal sealed partial class StageControl
     private SceneShotSettings _shotFramingSettings = SceneShotSettings.Default;
     private string _shotFramingLabel = "";
     private bool _shotFramingVisible;
+    private string _shotFramingAlignmentLayerId = "";
     private ShotFramingHandleHit _shotFramingHoveredHandle = ShotFramingHandleHit.None;
     private ShotFramingHandleHit _shotFramingActiveHandle = ShotFramingHandleHit.None;
+
+    internal void SetShotFramingAlignmentLayer(string layerId)
+    {
+        if (_shotFramingAlignmentLayerId == layerId) return;
+        _shotFramingAlignmentLayerId = layerId;
+        InvalidateOverlay();
+    }
 
     internal readonly record struct ShotProjectionView(
         VectorScene Scene, float StageWidth, float StageHeight, Size Size, int Dpi, bool Reference,
@@ -298,8 +306,31 @@ internal sealed partial class StageControl
     /// <summary>Screen geometry of the framed viewport; false when the frame cannot be projected.</summary>
     internal bool TryGetShotFramingGizmoGeometry(out ShotFramingGizmoGeometry geometry)
     {
-        return TryResolveShotFramingGeometry(_shotFramingSettings, out geometry);
+        return TryResolveAlignedShotFramingGeometry(_shotFramingSettings, out geometry);
     }
+
+    private bool TryResolveAlignedShotFramingGeometry(SceneShotSettings settings,
+        out ShotFramingGizmoGeometry geometry, int editFrame = -1)
+    {
+        if (ResolveShotFramingAlignmentLayer(settings) is not { } layer || _referenceSceneDefinition is not { } scene
+            || _shotFrameDisplays.FirstOrDefault(frame => frame.Selected).Id is not { Length: > 0 } shotId)
+            return TryResolveShotFramingGeometry(settings, out geometry);
+
+        var anchor = scene.ResolveShotParallaxAnchor(shotId, Frame, out var anchorFrame);
+        if (editFrame == anchorFrame) anchor = settings;
+        var transform = settings.Parallax.ResolveTransform(settings, layer.ParallaxDepth, anchor);
+        // The monitor projects transformed artwork. Inverting that same transform on the frame
+        // marks the region of the original artwork visible through the camera at this depth.
+        if (!Matrix4x4.Invert(transform, out var inverse))
+            return TryResolveShotFramingGeometry(settings, out geometry);
+        return BuildShotFramingGeometry(settings, out geometry, inverse);
+    }
+
+    private SceneLayerDefinition? ResolveShotFramingAlignmentLayer(SceneShotSettings settings) =>
+        ShotPreviewMode == ShotWorkspacePreviewMode.ObserveCamera && UsesPlanarShotCapture(settings)
+            && settings.Parallax is { Enabled: true, Strength: > 0 } && _shotFramingAlignmentLayerId.Length > 0
+            && _referenceSceneDefinition?.FindLayer(_shotFramingAlignmentLayerId) is
+                { Kind: SceneLayerKind.Content, ParallaxEnabled: true } layer ? layer : null;
 
     /// <summary>Builds the Blender-like camera object shown on the Stage.</summary>
     internal bool TryGetShotCameraWireframeGeometry(out ShotCameraWireframeGeometry geometry)
@@ -1113,7 +1144,8 @@ internal sealed partial class StageControl
         return valid;
     }
 
-    private bool BuildShotFramingGeometry(SceneShotSettings settings, out ShotFramingGizmoGeometry geometry)
+    private bool BuildShotFramingGeometry(SceneShotSettings settings, out ShotFramingGizmoGeometry geometry,
+        Matrix4x4? inverseParallax = null)
     {
         geometry = default;
         var scene = Scene;
@@ -1123,6 +1155,9 @@ internal sealed partial class StageControl
         // framing would discard X/Y rotation and Z depth, which is exactly what made the shot preview
         // disagree with the Stage.
         var worldCorners = settings.Normalized().ResolveWorldFrameCorners(CanvasWorldWidth, CanvasWorldHeight);
+        if (inverseParallax is { } inverse)
+            for (var index = 0; index < worldCorners.Length; index++)
+                worldCorners[index] = Vector3.Transform(worldCorners[index], inverse);
         var projected = new PointF[worldCorners.Length];
         for (var index = 0; index < worldCorners.Length; index++)
         {
@@ -1635,7 +1670,8 @@ internal sealed partial class StageControl
         Point screen,
         Point startScreen,
         PointF startHandleScreen,
-        PointF startCenterScreen)
+        PointF startCenterScreen,
+        int editFrame = -1)
     {
         start = start.Normalized();
         if (handle == ShotFramingHandleKind.None) return start;
@@ -1652,7 +1688,7 @@ internal sealed partial class StageControl
                 var movedCenter = new Vector2(
                     startCenterScreen.X + travel.X,
                     startCenterScreen.Y + travel.Y);
-                return TryResolveShotFramingFromScreenCenter(start, movedCenter, start.Zoom)
+                return TryResolveShotFramingFromScreenCenter(start, movedCenter, start.Zoom, editFrame)
                     ?? start;
             }
             case ShotFramingHandleKind.Rotate:
@@ -1721,7 +1757,7 @@ internal sealed partial class StageControl
             SceneShotSettings.MaximumZoom);
         // The framed centre is the transform focus, so it stays exactly where it is. Only the edge the
         // operator grabbed moves, which is what makes the handle track the pointer.
-        return TryResolveShotFramingFromScreenCenter(start, center, zoom) ?? start;
+        return TryResolveShotFramingFromScreenCenter(start, center, zoom, editFrame) ?? start;
     }
 
     /// <summary>
@@ -1742,15 +1778,16 @@ internal sealed partial class StageControl
     private SceneShotSettings? TryResolveShotFramingFromScreenCenter(
         SceneShotSettings start,
         Vector2 centerScreen,
-        float zoom)
+        float zoom, int editFrame)
     {
         var scene = Scene;
         if (scene is null) return null;
 
+        var alignLayer = ResolveShotFramingAlignmentLayer(start) is not null;
         var candidate = WithPreviewFraming(start, start.X, start.Y, zoom, start.RotationDegrees);
         for (var iteration = 0; iteration < 8; iteration++)
         {
-            if (!TryResolveShotFramingGeometry(candidate, out var geometry)) return null;
+            if (!TryResolveAlignedShotFramingGeometry(candidate, out var geometry, editFrame)) return null;
             var dx = geometry.Center.X - centerScreen.X;
             var dy = geometry.Center.Y - centerScreen.Y;
             if (MathF.Abs(dx) < 0.05f && MathF.Abs(dy) < 0.05f) return candidate;
@@ -1762,36 +1799,34 @@ internal sealed partial class StageControl
                 CanvasWorldWidth,
                 CanvasWorldHeight);
             if (localCorners.Length < 4) return null;
-            var frameCenterSettings = new Vector2(candidate.X, candidate.Y);
-            if (!TryProjectShotPointToScreen(
-                    new Vector3(frameCenterSettings.X, frameCenterSettings.Y, 0f),
-                    out var projectedCenter))
-            {
+            var projectedCenter = geometry.Center;
+            if (!alignLayer && !TryProjectShotPointToScreen(new Vector3(candidate.X, candidate.Y, 0), out projectedCenter))
                 return null;
-            }
 
-            // Perturb the settings centre by one unit to learn the local scale, then apply the residual.
+            // A larger probe retains precision at low Stage zoom and weak far-layer response.
+            var probeDistance = alignLayer ? 64f : 1f;
             var probe = WithPreviewFraming(
                 candidate,
-                candidate.X + 1f,
+                candidate.X + probeDistance,
                 candidate.Y,
                 candidate.Zoom,
                 candidate.RotationDegrees);
-            if (!TryResolveShotFramingGeometry(probe, out var probeGeometry)) return null;
-            var perUnitX = probeGeometry.Center.X - projectedCenter.X;
-            var perUnitY = probeGeometry.Center.Y - projectedCenter.Y;
+            if (!TryResolveAlignedShotFramingGeometry(probe, out var probeGeometry, editFrame)) return null;
+            var perUnitX = (probeGeometry.Center.X - projectedCenter.X) / probeDistance;
+            var perUnitY = (probeGeometry.Center.Y - projectedCenter.Y) / probeDistance;
             var probeY = WithPreviewFraming(
                 candidate,
                 candidate.X,
-                candidate.Y + 1f,
+                candidate.Y + probeDistance,
                 candidate.Zoom,
                 candidate.RotationDegrees);
-            if (!TryResolveShotFramingGeometry(probeY, out var probeYGeometry)) return null;
-            var perUnitXy = probeYGeometry.Center.X - projectedCenter.X;
-            var perUnitYy = probeYGeometry.Center.Y - projectedCenter.Y;
+            if (!TryResolveAlignedShotFramingGeometry(probeY, out var probeYGeometry, editFrame)) return null;
+            var perUnitXy = (probeYGeometry.Center.X - projectedCenter.X) / probeDistance;
+            var perUnitYy = (probeYGeometry.Center.Y - projectedCenter.Y) / probeDistance;
             var determinant = perUnitX * perUnitYy - perUnitXy * perUnitY;
             if (!float.IsFinite(determinant) || MathF.Abs(determinant) < 1e-6f)
             {
+                if (alignLayer) return candidate;
                 // The projection is degenerate; fall back to an axis-aligned correction.
                 candidate = WithPreviewFraming(
                     candidate,

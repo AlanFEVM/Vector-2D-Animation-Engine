@@ -29,7 +29,7 @@ internal sealed partial class MainForm : Form
 
         if (e.Kind == StageControl.PenPointerEventKind.Down)
         {
-            var supportsPenInput = _tool is ToolMode.Brush or ToolMode.PressureBrush;
+            var supportsPenInput = _tool is ToolMode.Pencil or ToolMode.Brush or ToolMode.PressureBrush;
             if (supportsPenInput) EnsureSceneDrawingSurface();
             EndTransientViewNavigation(restoreFeedback: false);
             if (!supportsPenInput
@@ -112,7 +112,8 @@ internal sealed partial class MainForm : Form
         _additiveSelection = false;
         _pendingClickSelection = DrawingElementHit.None;
         BeginFreehandStroke(screen, _startWorld.Value, pressure);
-        _stage.SetBrushTipCursor(screen, ActiveBrushShape(), ActiveStrokeUnits(), eraser: false);
+        if (IsBrushTool(_tool))
+            _stage.SetBrushTipCursor(screen, ActiveBrushShape(), ActiveStrokeUnits(), eraser: false);
     }
 
     private void AppendTabletPressureSamples(
@@ -132,7 +133,8 @@ internal sealed partial class MainForm : Form
 
             if (_freehandPressureBrush && !float.IsFinite(_tabletPressureLastValue)) continue;
             _lastMouse = sample.Location;
-            _stage.SetBrushTipCursor(sample.Location, ActiveBrushShape(), ActiveStrokeUnits(), eraser: false);
+            if (IsBrushTool(_tool))
+                _stage.SetBrushTipCursor(sample.Location, ActiveBrushShape(), ActiveStrokeUnits(), eraser: false);
             AppendFreehandSample(
                 sample.Location,
                 tabletPressure: _tabletPressureLastValue,
@@ -215,6 +217,7 @@ internal sealed partial class MainForm : Form
         var extensionHandled = false;
         if (!canvasNavigation) HandleNativeExtensionStageClick(e, ref extensionHandled);
         if (extensionHandled) return;
+        if (!canvasNavigation && TrySelectBlockSceneLayerChunk(e)) return;
 
         if (IsLassoTool(_tool) && BeginLassoPointer(e)) return;
 

@@ -2,10 +2,11 @@ namespace VectorAnimationEngine;
 
 // Tool defaults, independent of the ordinary brush's imported/traditional tip.
 internal readonly record struct PressureBrushOptions(
-    int Stabilizer = 0, int Smoothing = 100, int Roundness = 100,
+    int Stabilizer = PressureBrushOptions.DefaultStabilizer, int Smoothing = 100, int Roundness = 100,
     int Angle = 90, int Taper = 0, int Velocity = 0, int Pressure = 100)
 {
-    public static PressureBrushOptions Default => new(0, 100, 100, 90, 0, 0, 100);
+    public const int DefaultStabilizer = 12;
+    public static PressureBrushOptions Default => new(DefaultStabilizer, 100, 100, 90, 0, 0, 100);
 
     public PressureBrushOptions Clamped() => new(
         Math.Clamp(Stabilizer, 0, 100), Math.Clamp(Smoothing, 0, 100),

@@ -427,6 +427,7 @@ internal static partial class Benchmark
         RunTimelineTweenComplexTopologyRegression();
         RunTimelineTweenCurveRegression();
         RunInterruptedTimelineTweenRegression();
+        RunClassicTweenTimelineEditingRegression();
     }
 
     private static void RunInterruptedTimelineTweenRegression()
@@ -446,9 +447,9 @@ internal static partial class Benchmark
                 && empty.EvaluateInterruptedTween(4) is { StartFrame: 4, EndFrame: 8, IsEmptyPlaceholder: true },
                 "Insert Keyframe must split a blank placeholder into adjacent solid arrows.");
             AssertTimeline(empty.InsertKeyframe(6, TimelineKeyframeKind.Blank)
-                && empty.EvaluateInterruptedTween(5) is { StartFrame: 4, EndFrame: 6, IsEmptyPlaceholder: false }
-                && empty.EvaluateInterruptedTween(7) is null,
-                "Insert Blank Keyframe must retain a dashed placeholder arrow up to the new key.");
+                && empty.EvaluateInterruptedTween(5) is { StartFrame: 4, IsEmptyPlaceholder: false } interrupted
+                && interrupted.EndFrame == (kind == TimelineTweenKind.Classic ? 8 : 6),
+                "Insert Blank Keyframe must dash the affected placeholder arrow.");
 
             var populated = new AnimationTimelineTrack("populated", "layer", 12,
                 [new(0, TimelineKeyframeKind.Populated), new(4, TimelineKeyframeKind.Populated),
@@ -488,6 +489,107 @@ internal static partial class Benchmark
         AssertTimeline(plainTrack.InsertKeyframe(4, TimelineKeyframeKind.Blank)
             && plainTrack.EvaluateInterruptedTween(3) is null,
             "Ordinary blank keys must not be displayed as interrupted tweens.");
+    }
+
+    private static void RunClassicTweenTimelineEditingRegression()
+    {
+        using var form = new MainForm();
+        var tabs = (WorkspaceTabs)RequireField(typeof(MainForm), "_workspaceTabs").GetValue(form)!;
+        tabs.SelectedView = WorkspaceView.BasicDrawing;
+        Application.DoEvents();
+        var strip = (TimelineStrip)RequireField(typeof(MainForm), "_timeline").GetValue(form)!;
+        var drawing = ((DrawingObjectDefinition)strip.Context).Scene;
+        drawing.CreateEmpty(layers: 1);
+        var trackId = drawing.Timeline.FindTrackByTargetId(drawing.LayerIds[0])!.Id;
+        drawing.Timeline.SetTrackDuration(trackId, 14);
+        drawing.AddObject(0, PointF.Empty, new SizeF(20, 20), 0, 0, Color.Teal, 6, ShapeKind.Rectangle);
+        AssertTimeline(drawing.InsertTimelineKeyframe(0, 8), "Could not set the classic tween endpoint.");
+        TweenCurveAnchor[] curve = [new(0, 0), new(0.5f, 0.25f), new(1, 1)];
+        AssertTimeline(drawing.TryCreateTimelineTween(0, 0, 8, TimelineTweenKind.Classic, out _)
+            && drawing.ReplaceTimelineTweenCurve(0, 0, 8, curve), "Could not set up a curved classic tween.");
+        strip.RefreshTimeline();
+
+        var transform = RequireMethod(typeof(MainForm), "TransformTimelineFrames");
+        var undo = RequireMethod(typeof(MainForm), "UndoLastEdit");
+        var redo = RequireMethod(typeof(MainForm), "RedoLastEdit");
+        var edit = RequireMethod(typeof(MainForm), "ExecuteTimelineEdit");
+        var insertBlank = Enum.Parse(edit.GetParameters()[0].ParameterType, "InsertBlankKeyframe");
+        AnimationTimelineTrack Track() => drawing.Timeline.FindTrack(trackId)!;
+        bool Move(IEnumerable<int> sources, int offset)
+        {
+            var cells = sources.Select(frame => new TimelineFrameCell(trackId, frame)).ToArray();
+            strip.SelectFrameCells(cells, cells[0]);
+            var pairs = cells.Select(cell => new TimelineFrameTransformCell(cell, cell with { Frame = cell.Frame + offset })).ToArray();
+            return transform.Invoke(form, [new TimelineFrameTransformRequestedEventArgs(TimelineFrameTransformMode.Move, pairs)]) is true;
+        }
+        int[] VisibleKeys() => Track().Keyframes.Where(key =>
+            TimelineStrip.ShouldDisplayKeyframeMarker(Track(), Track().EvaluateExposure(key.Frame), key.Frame))
+            .Select(key => key.Frame).ToArray();
+
+        AssertTimeline(Move([8], 2) && Track().EvaluateTween(6) is { StartFrame: 0, EndFrame: 10 } extended
+            && extended.CurveEquals(curve) && VisibleKeys().SequenceEqual([0, 10]),
+            "Dragging a tween endpoint must retime its samples and preserve its easing and visible keys.");
+        AssertTimeline(undo.Invoke(form, null) is true && Move(Enumerable.Range(0, 9), 2)
+            && Track().EvaluateTween(6) is { StartFrame: 2, EndFrame: 10 } moved && moved.CurveEquals(curve)
+            && VisibleKeys().SequenceEqual([0, 2, 10]),
+            "Moving a whole tween must preserve the arrow and avoid baking visible keys.");
+        AssertTimeline(undo.Invoke(form, null) is true, "Could not undo a whole tween move.");
+        AssertTimeline(edit.Invoke(form, [insertBlank, new TimelineFrameCell[] { new(trackId, 4) }, false]) is true
+            && Track().EvaluateInterruptedTween(2) is { StartFrame: 0, EndFrame: 8, IsEmptyPlaceholder: false }
+            && Track().EvaluateInterruptedTween(6) is { StartFrame: 0, EndFrame: 8, IsEmptyPlaceholder: false }
+            && Track().EvaluateTween(2) is null && Track().EvaluateExposure(4) is { IsKeyframe: true, HasContent: false }
+            && !Track().EvaluateExposure(6).HasContent && VisibleKeys().SequenceEqual([0, 4, 8])
+            && drawing.ObjectCount == 2,
+            "F7 must preserve both halves of the dashed arrow, show the blank key and clear generated Cels.");
+        var captureDirectory = Environment.GetEnvironmentVariable("VECTOR_BENCH_TIMELINE_CAPTURE_DIRECTORY");
+        if (!string.IsNullOrWhiteSpace(captureDirectory))
+        {
+            using var host = new Form
+            {
+                ShowInTaskbar = false,
+                StartPosition = FormStartPosition.Manual,
+                Location = new Point(-32000, -32000),
+                ClientSize = new Size(740, 180)
+            };
+            using var preview = new TimelineStrip(drawing) { Dock = DockStyle.Fill, FrameWidth = 28 };
+            host.Controls.Add(preview);
+            host.Show();
+            preview.CurrentFrame = 0;
+            preview.CurrentFrame = 11;
+            Application.DoEvents();
+            using var bitmap = new Bitmap(preview.Width, preview.Height);
+            preview.DrawToBitmap(bitmap, preview.ClientRectangle);
+            Directory.CreateDirectory(captureDirectory);
+            bitmap.Save(Path.Combine(captureDirectory, "classic-tween-blank.png"));
+        }
+        AssertTimeline(Move([4], 1) && VisibleKeys().SequenceEqual([0, 5, 8])
+            && Track().EvaluateInterruptedTween(6) is { StartFrame: 0, EndFrame: 8, IsEmptyPlaceholder: false }
+            && undo.Invoke(form, null) is true && VisibleKeys().SequenceEqual([0, 4, 8])
+            && redo.Invoke(form, null) is true && VisibleKeys().SequenceEqual([0, 5, 8])
+            && Track().EvaluateInterruptedTween(6) is { StartFrame: 0, EndFrame: 8, IsEmptyPlaceholder: false },
+            "Moving the blank key inside a dashed tween must preserve the display through undo and redo.");
+
+        AssertTimeline(undo.Invoke(form, null) is true && undo.Invoke(form, null) is true,
+            "Could not restore the populated tween before clearing its endpoint.");
+        var clearKeyframe = Enum.Parse(edit.GetParameters()[0].ParameterType, "ClearKeyframe");
+        AssertTimeline(edit.Invoke(form, [clearKeyframe, new TimelineFrameCell[] { new(trackId, 8) }, false]) is true
+            && Track().EvaluateTween(4) is null && VisibleKeys().SequenceEqual([0])
+            && Track().EvaluateInterruptedTween(13) is
+                { StartFrame: 0, EndFrame: 13, ClearedEndpoint: ClearedTweenEndpoint.End }
+            && drawing.ObjectCount == 1,
+            "Clearing the only destination key must remove generated Cels and extend the dashed arrow to the track end.");
+        AssertTimeline(undo.Invoke(form, null) is true && Track().EvaluateTween(4) is { EndFrame: 8 }
+            && redo.Invoke(form, null) is true && Track().EvaluateInterruptedTween(13) is { EndFrame: 13 },
+            "Undo and redo must restore the active and dashed spans respectively.");
+
+        var earlierKey = new AnimationTimelineTrack("earlier", "layer", 16, [new(0, TimelineKeyframeKind.Blank),
+            new(3, TimelineKeyframeKind.Populated), new(10, TimelineKeyframeKind.Populated)]);
+        AssertTimeline(earlierKey.TryAddDisplayTween(new TimelineTween(6, 10, TimelineTweenKind.Shape)
+            { ClearedEndpoint = ClearedTweenEndpoint.Start })
+            && earlierKey.EvaluateInterruptedTween(4) is { StartFrame: 3, EndFrame: 10 }
+            && earlierKey.ClearKeyframe(3) && earlierKey.EvaluateInterruptedTween(1) is { StartFrame: 0, EndFrame: 10 },
+            "A cleared start must track the previous keyframe up to frame zero.");
+        Console.WriteLine("classic_tween_timeline_editing_regression=pass");
     }
 
     private static void RunTimelineTweenDeletionRegression()

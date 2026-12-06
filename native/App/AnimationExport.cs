@@ -1,0 +1,271 @@
+using System.Buffers;
+using System.Diagnostics;
+using System.Drawing.Imaging;
+using System.Globalization;
+using System.Runtime.InteropServices;
+
+namespace VectorAnimationEngine;
+
+internal enum AnimationExportFormat { Mp4, WebM, WebP, PngSequence }
+
+internal readonly record struct AnimationExportSettings(
+    AnimationExportFormat Format, Size Size, int FirstFrame, int LastFrame, decimal Fps,
+    bool IncludeBackground, int Quality, string? EncoderPath, string? CameraId, decimal TimelineFps)
+{
+    public const int MaximumDimension = 4096;
+    public int FrameCount
+    {
+        get
+        {
+            var timelineFrames = LastFrame - FirstFrame + 1;
+            if (IsSequence || timelineFrames <= 0) return timelineFrames;
+            return Math.Max(1, (int)Math.Round(timelineFrames * Fps / TimelineFps, MidpointRounding.AwayFromZero));
+        }
+    }
+
+    public (int Frame, double SecondsIntoFrame) GetTimelineSample(int outputIndex)
+    {
+        if (IsSequence) return (FirstFrame + outputIndex, 0);
+
+        var timelinePosition = outputIndex * TimelineFps / Fps;
+        var frameOffset = (int)timelinePosition;
+        return (FirstFrame + frameOffset, (double)((timelinePosition - frameOffset) / TimelineFps));
+    }
+
+    public bool IsSequence => Format == AnimationExportFormat.PngSequence;
+    public bool SupportsAlpha => Format is AnimationExportFormat.WebP or AnimationExportFormat.PngSequence;
+
+    public string Extension => Format switch
+    {
+        AnimationExportFormat.Mp4 => "mp4",
+        AnimationExportFormat.WebM => "webm",
+        AnimationExportFormat.WebP => "webp",
+        _ => "png"
+    };
+}
+
+internal static class AnimationExport
+{
+    internal const int LosslessQuality = 3;
+
+    private static int EncoderQuality(AnimationExportFormat format, int preset) => format switch
+    {
+        AnimationExportFormat.Mp4 => 22 - preset * 4,
+        AnimationExportFormat.WebM => 35 - preset * 9,
+        AnimationExportFormat.WebP => 65 + preset * 15,
+        _ => throw new ArgumentOutOfRangeException(nameof(format))
+    };
+
+    internal static string? FindEncoder()
+    {
+        var directories = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator);
+        var localTools = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Vector2DAnimationEngine", "Tools");
+        foreach (var directory in directories.Prepend(localTools).Prepend(AppContext.BaseDirectory))
+        {
+            var path = directory.Trim().Trim('"');
+            if (!Path.IsPathFullyQualified(path)) continue;
+            var executable = Path.Combine(path, "ffmpeg.exe");
+            if (File.Exists(executable)) return executable;
+        }
+        return null;
+    }
+
+    // The export Stage and its GDI resources stay on the same thread for the entire job.
+    internal static Task<string> RunOnStaAsync(Func<string> export, CancellationToken cancellation)
+    {
+        var completion = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            WindowsFormsSynchronizationContext.AutoInstall = false;
+            try
+            {
+                cancellation.ThrowIfCancellationRequested();
+                completion.SetResult(export());
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+            {
+                completion.SetCanceled(cancellation);
+            }
+            catch (Exception exception) { completion.SetException(exception); }
+        }) { Name = "Animation export", IsBackground = true, Priority = ThreadPriority.BelowNormal };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        return completion.Task;
+    }
+
+    internal static string Write(AnimationExportSettings settings, string destination,
+        bool overwrite, Func<int, Bitmap> render, Action<int> progress, CancellationToken cancellation)
+    {
+        destination = Path.GetFullPath(destination);
+        var directory = Path.GetDirectoryName(destination)!;
+        // The last rename must stay on the destination volume. Keep partial output beside it.
+        var work = Path.Combine(directory, $".v2d-export-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(work);
+        try
+        {
+            if (settings.IsSequence)
+            {
+                for (var index = 0; index < settings.FrameCount; index++)
+                {
+                    cancellation.ThrowIfCancellationRequested();
+                    var frame = settings.FirstFrame + index;
+                    using var bitmap = render(index);
+                    var path = Path.Combine(work, $"frame_{frame:D6}.png");
+                    bitmap.Save(path, ImageFormat.Png);
+                    progress(index + 1);
+                }
+                cancellation.ThrowIfCancellationRequested();
+                Directory.Move(work, destination);
+                return destination;
+            }
+
+            var encoded = Path.Combine(work, $"animation.{settings.Extension}");
+            Encode(settings, encoded, render, progress, cancellation);
+            return PublishVideo(encoded, destination, overwrite, cancellation);
+        }
+        finally
+        {
+            try { if (Directory.Exists(work)) Directory.Delete(work, recursive: true); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                AppLog.Warn($"Could not clean up animation export directory {work}: {ex.Message}");
+            }
+        }
+    }
+
+    private static string PublishVideo(string encoded, string destination, bool overwrite, CancellationToken cancellation)
+    {
+        var directory = Path.GetDirectoryName(destination)!;
+        var name = Path.GetFileNameWithoutExtension(destination);
+        var extension = Path.GetExtension(destination);
+        var candidate = destination;
+        for (var suffix = 2; ; suffix++)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            try
+            {
+                File.Move(encoded, candidate, overwrite);
+                return candidate;
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+            {
+                // Windows may report a denied overwrite when a player holds the old file open.
+                // Publish the completed encode under a new name without replacing any sibling.
+                if (!File.Exists(candidate) && !Directory.Exists(candidate))
+                    throw new IOException(string.Format(UiLocalization.T("Could not save the exported video to {0}."), candidate), ex);
+
+                candidate = Path.Combine(directory, $"{name} ({suffix}){extension}");
+                overwrite = false;
+            }
+        }
+    }
+
+    private static void Encode(AnimationExportSettings settings, string path,
+        Func<int, Bitmap> render, Action<int> progress, CancellationToken cancellation)
+    {
+        var startInfo = new ProcessStartInfo(settings.EncoderPath!)
+        {
+            UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardInput = true, RedirectStandardError = true
+        };
+        var rawFrames = settings.Format == AnimationExportFormat.Mp4;
+        var fps = settings.Fps.ToString(CultureInfo.InvariantCulture);
+        string[] input = rawFrames
+            ? ["-f", "rawvideo", "-pixel_format", "bgra", "-video_size", $"{settings.Size.Width}x{settings.Size.Height}", "-framerate", fps]
+            : ["-f", "image2pipe", "-framerate", fps, "-c:v", "png"];
+        var quality = EncoderQuality(settings.Format, settings.Quality).ToString(CultureInfo.InvariantCulture);
+        string[] output = settings.Format switch
+        {
+            AnimationExportFormat.Mp4 => ["-c:v", "libx264", "-preset", "medium", "-crf", quality,
+                "-vf", "scale=out_color_matrix=bt709:out_range=tv:flags=area+accurate_rnd+full_chroma_int,format=yuv420p,"
+                    + "setparams=range=limited:color_primaries=bt709:color_trc=iec61966-2-1:colorspace=bt709",
+                "-profile:v", "high", "-tag:v", "avc1", "-movflags", "+faststart"],
+            AnimationExportFormat.WebM => ["-c:v", "libvpx-vp9", "-b:v", "0", "-crf", quality,
+                "-pix_fmt", "yuv420p"],
+            AnimationExportFormat.WebP when settings.Quality == LosslessQuality =>
+                ["-c:v", "libwebp_anim", "-lossless", "1", "-pix_fmt", "bgra", "-loop", "0"],
+            _ => ["-c:v", "libwebp_anim", "-quality", quality, "-loop", "0"]
+        };
+        string[] common = ["-hide_banner", "-loglevel", "error", "-nostdin"];
+        foreach (var arg in common.Concat(input).Concat(["-i", "pipe:0", "-an"]).Concat(output).Append(path))
+            startInfo.ArgumentList.Add(arg);
+        cancellation.ThrowIfCancellationRequested();
+        using var process = Process.Start(startInfo) ?? throw new IOException("Could not start FFmpeg.");
+        using var stopEncoder = cancellation.Register(() => StopEncoder(process));
+        var errors = process.StandardError.ReadToEndAsync();
+        try
+        {
+            var stream = process.StandardInput.BaseStream;
+            using var png = new MemoryStream();
+            for (var index = 0; index < settings.FrameCount; index++)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                if (process.HasExited) throw new IOException("FFmpeg stopped before receiving all frames.");
+                using var bitmap = render(index);
+                if (rawFrames) WriteOpaqueFrame(stream, bitmap);
+                else
+                {
+                    png.SetLength(0);
+                    bitmap.Save(png, ImageFormat.Png);
+                    png.WriteTo(stream);
+                }
+                progress(index + 1);
+            }
+            stream.Close();
+            process.WaitForExit();
+            cancellation.ThrowIfCancellationRequested();
+            if (process.ExitCode != 0 || !File.Exists(path) || new FileInfo(path).Length == 0)
+                throw new IOException("FFmpeg did not produce an animation.");
+        }
+        catch (IOException ex)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            // A broken pipe can reach us before the process has finished reporting the error.
+            process.StandardInput.BaseStream.Close();
+            process.WaitForExit();
+            cancellation.ThrowIfCancellationRequested();
+            var details = errors.GetAwaiter().GetResult().Trim();
+            if (details.Length > 0) throw new IOException(details, ex);
+            throw;
+        }
+        finally
+        {
+            StopEncoder(process);
+            process.WaitForExit();
+            errors.GetAwaiter().GetResult();
+        }
+    }
+
+    private static void WriteOpaqueFrame(Stream stream, Bitmap frame)
+    {
+        // MP4 frames are already composited onto an opaque matte.
+        var rowBytes = frame.Width * 4;
+        var length = rowBytes * frame.Height;
+        var buffer = ArrayPool<byte>.Shared.Rent(length);
+        try
+        {
+            var bits = frame.LockBits(new Rectangle(Point.Empty, frame.Size), ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
+            try
+            {
+                if (bits.Stride == rowBytes) Marshal.Copy(bits.Scan0, buffer, 0, length);
+                else
+                    for (var row = 0; row < frame.Height; row++)
+                        Marshal.Copy(IntPtr.Add(bits.Scan0, row * bits.Stride), buffer, row * rowBytes, rowBytes);
+            }
+            finally { frame.UnlockBits(bits); }
+            stream.Write(buffer, 0, length);
+        }
+        finally { ArrayPool<byte>.Shared.Return(buffer); }
+    }
+
+    private static void StopEncoder(Process process)
+    {
+        try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
+        catch (InvalidOperationException) { }
+        catch (System.ComponentModel.Win32Exception ex)
+        {
+            AppLog.Warn($"Could not stop the animation encoder: {ex.Message}");
+        }
+    }
+}

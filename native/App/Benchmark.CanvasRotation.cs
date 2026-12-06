@@ -4,6 +4,13 @@ internal static partial class Benchmark
 {
     private static void RunCanvasRotationShortcutRegression()
     {
+        var previous = SetResizeCaptureDpiContext(new IntPtr(-4));
+        try { CheckCanvasRotationShortcut(); }
+        finally { if (previous != IntPtr.Zero) SetResizeCaptureDpiContext(previous); }
+    }
+
+    private static void CheckCanvasRotationShortcut()
+    {
         using var form = CreateOffscreenSnapPointForm();
         var stage = (StageControl)RequireField(typeof(MainForm), "_stage").GetValue(form)!;
         var scene = (VectorScene)RequireField(typeof(MainForm), "_scene").GetValue(form)!;

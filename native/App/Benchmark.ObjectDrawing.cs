@@ -12,7 +12,7 @@ internal static partial class Benchmark
         };
         var tabs = (WorkspaceTabs)RequireField(typeof(MainForm), "_workspaceTabs").GetValue(form)!;
         tabs.SelectedView = WorkspaceView.BasicDrawing;
-        RequireMethod(typeof(MainForm), "SwitchDrawingScope").Invoke(form, [true]);
+        RequireMethod(typeof(MainForm), "SwitchDrawingScope").Invoke(form, [true, false]);
         var host = (DrawingObjectDefinition)RequireMethod(typeof(MainForm), "ActiveDrawingObject").Invoke(form, null)!;
         var project = (VectorProject)RequireField(typeof(MainForm), "_project").GetValue(form)!;
         var drawing = host.Scene;
@@ -141,7 +141,7 @@ internal static partial class Benchmark
             AssertTimeline(undo.Invoke(form, null) is true && undo.Invoke(form, null) is true,
                 "Object Drawing stacking fixture could not undo its two gestures.");
 
-            RequireMethod(typeof(MainForm), "SwitchDrawingScope").Invoke(form, [false]);
+            RequireMethod(typeof(MainForm), "SwitchDrawingScope").Invoke(form, [false, false]);
             AssertTimeline(!(bool)RequireProperty(typeof(MainForm), "ObjectDrawingActive").GetValue(form)!,
                 "Open scope unexpectedly enabled nested Object Drawing.");
             var button = (Button)RequireField(typeof(MainForm), "_objectDrawingButton").GetValue(form)!;

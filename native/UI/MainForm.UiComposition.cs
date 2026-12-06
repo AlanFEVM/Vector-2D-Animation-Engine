@@ -64,10 +64,13 @@ internal sealed partial class MainForm
         ShowWorkspace(WorkspaceView.BasicDrawing);
     }
 
-    private void PlaceDrawingObjectInstancePanel()
+    private bool PlaceDrawingObjectInstancePanel(bool showOnAppearancePage)
     {
-        UiComposition.MountVertical(_basicInspectorPage.Content, [new(_drawingObjectInstancePanel)]);
-        ArrangeBasicDrawingInspectorPanels();
+        var content = showOnAppearancePage ? _colorInspectorPage.Content : _basicInspectorPage.Content;
+        if (ReferenceEquals(_drawingObjectInstancePanel.Parent, content)) return false;
+        if (!UiComposition.MountVertical(content, [new(_drawingObjectInstancePanel)])) return false;
+        if (!showOnAppearancePage) ArrangeBasicDrawingInspectorPanels();
+        return true;
     }
 
     private bool PlaceDrawingParameterPanels()

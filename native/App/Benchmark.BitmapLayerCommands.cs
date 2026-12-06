@@ -92,6 +92,77 @@ internal static partial class Benchmark
             Console.WriteLine("bitmap_layer_commands=point_pixels,zoom_pan,preview_reuse,settled_rebuild,device_reset");
             VerifyBlockTileSeams();
             VerifyBlockTileNavigation();
+            VerifyBlockShotMultiplyFolder();
+
+            void VerifyBlockShotMultiplyFolder()
+            {
+                Environment.SetEnvironmentVariable("VECTOR_DISABLE_BLOCK_TILE_CACHE", null);
+                var definition = new SceneDefinition(initialFrameCount: 2);
+                var scene = definition.DrawingScene;
+                scene.CreateEmpty(2, 2);
+                var grid = new SceneBlockGrid(new()
+                {
+                    Columns = 8, Rows = 8, CellPixels = 16,
+                    Layers = new() { [0] = scene.LayerIds[1] }, Palette = [new("stone", "stone", true)]
+                });
+                definition.BlockGrid = grid;
+                var stone = Color.FromArgb(255, 96, 144, 192);
+                using var texture = new Bitmap(16, 16);
+                using (var graphics = Graphics.FromImage(texture)) graphics.Clear(stone);
+                var texturePath = Path.Combine(root, "multiply-block.png");
+                texture.Save(texturePath, System.Drawing.Imaging.ImageFormat.Png);
+                var raster = BitmapImageRasterizer.Decode(texturePath,
+                    BitmapImageImportSettings.Default with { FilterMode = ImageFilterMode.Point });
+                stage.BitmapImageResolver = _ => raster;
+                stage.BitmapImageKeyResolver = _ => raster.Key;
+                for (var y = 0; y < 8; y++)
+                    for (var x = 0; x < 8; x++)
+                        scene.AddBitmapObject(1, grid.Center(new(x, y, 0)), new BitmapObjectData
+                        {
+                            ImageAssetId = "stone", PlacedSize = new(grid.CellSize, grid.CellSize), BlockGridKey = y * 8 + x
+                        });
+                scene.ActiveLayer = 0;
+                var folder = scene.AddFolderLayer("Multiply group");
+                AssertTimeline(scene.SetLayerBlendMode(folder, LayerBlendMode.Multiply), "Could not configure the Multiply folder.");
+                var fill = Color.FromArgb(255, 128, 160, 224);
+                var top = Color.FromArgb(128, 192, 64, 128);
+                scene.AddObject(folder + 1, PointF.Empty, new SizeF(2000, 1200), 0, 0, fill, 1, ShapeKind.Rectangle, 4);
+                scene.AddObject(folder + 1, PointF.Empty, new SizeF(800, 800), 0, 0, top, 1, ShapeKind.Rectangle, 4);
+                var settings = SceneShotSettings.Default with
+                {
+                    Kind = SceneShotCameraKind.TwoD, Projection = CameraProjection.Orthographic,
+                    AspectRatio = SceneShotAspectRatio.Landscape16To9, OrthographicSize = 2400
+                };
+                stage.BindScene(scene);
+                stage.ConfigureReferenceView(definition);
+                stage.SetSceneCompositionResult(new SceneCompositionResult(), scene, requestPaint: false);
+                stage.SetShotFramingGizmo(settings, "Multiply terrain camera");
+                stage.SetShotWorkspacePreviewMode(ShotWorkspacePreviewMode.CameraView);
+                stage.Invalidate(); PaintStage(stage);
+                AssertTimeline(stage.LastFrameUsedDirect2D && stage.LastStats.TileDraws > 0,
+                    $"Multiply folder bypassed batched terrain (Direct2D={stage.LastFrameUsedDirect2D}, "
+                    + $"tiles={stage.LastStats.TileDraws}, shot={stage.ShotWorkspacePreviewActive}, "
+                    + $"projected={stage.RendersReferenceProjection}, retained={stage.CanRetainReferenceNavigation}, "
+                    + $"layer={scene.ObjectLayer[0]}, folder={folder}, objects={stage.LastStats.DrawnObjects}).");
+                AssertTimeline(renderer.TryCapturePlanarShotPreview(stage, settings, new Size(320, 180), null, out var preview)
+                    && preview is not null, "Could not capture the terrain and isolated Multiply folder.");
+                using (preview)
+                {
+                    var group = LayerBlendCompositor.CompositeColorForRegression(fill, top, LayerBlendMode.Normal);
+                    var expected = LayerBlendCompositor.CompositeColorForRegression(stone, group, LayerBlendMode.Multiply);
+                    var actual = preview!.GetPixel(160, 90);
+                    AssertTimeline(actual.A == expected.A && Math.Abs(actual.R - expected.R) <= 1
+                        && Math.Abs(actual.G - expected.G) <= 1 && Math.Abs(actual.B - expected.B) <= 1,
+                        $"Camera changed the Multiply folder's overlap. Expected {expected}, got {actual}.");
+                    AssertTimeline(preview.GetPixel(239, 90).ToArgb() == stone.ToArgb(),
+                        "Multiply altered an uncovered terrain pixel.");
+                }
+                AssertTimeline(scene.SetLayerBlendMode(folder, LayerBlendMode.Screen), "Could not configure the fallback fixture.");
+                stage.Invalidate(); PaintStage(stage);
+                AssertTimeline(!stage.LastFrameUsedDirect2D && stage.LastStats.DrawnObjects > 0,
+                    "An unsupported folder blend did not fall back to software composition.");
+                Console.WriteLine("block_camera_multiply_folder=ok,group_overlap=ok,terrain_pixel=ok,software_fallback=ok");
+            }
 
             void VerifyBlockTileSeams()
             {
@@ -230,21 +301,24 @@ internal static partial class Benchmark
                     AssertTimeline(stage.LayerContentHighlightVisible, "Pan settlement did not restore the layer highlight.");
                     stage.ClearLayerContentHighlight();
 
+                    VerifyBlockShotPreview();
+
+                    var buildsBeforeRelight = renderer.BlockTileCacheBuilds;
                     var beforeRelightUploads = renderer.BlockTileBitmapUploads;
                     grid.UpdateBlockLighting([(0, 0x70707070u, 0u)]);
                     PaintStage(stage);
-                    AssertTimeline(renderer.BlockTileCacheBuilds == startingBuilds + 2
+                    AssertTimeline(renderer.BlockTileCacheBuilds == buildsBeforeRelight + 1
                         && renderer.BlockTileBitmapUploads == beforeRelightUploads + 1,
                         "Relighting one chunk must rebuild only its bitmap.");
                     var beforePathChangeDraws = renderer.BlockTileCacheDraws;
                     stage.BitmapImageKeyResolver = _ => null;
                     PaintStage(stage);
-                    AssertTimeline(renderer.BlockTileCacheBuilds == startingBuilds + 2
+                    AssertTimeline(renderer.BlockTileCacheBuilds == buildsBeforeRelight + 1
                         && renderer.BlockTileCacheDraws == beforePathChangeDraws + 1,
                         "Cold path stamps with unchanged image bytes discarded the block chunks.");
                     opaque = new BitmapImageRaster(new("changed-block-navigation", 16, 16));
                     PaintStage(stage);
-                    AssertTimeline(renderer.BlockTileCacheBuilds == startingBuilds + 3, "A changed source did not update the block chunks.");
+                    AssertTimeline(renderer.BlockTileCacheBuilds == buildsBeforeRelight + 2, "A changed source did not update the block chunks.");
 
                     AssertTimeline(grid.InsertTimelineBlankKeyframe(0, 4), "Could not add the terrain playback fixture's blank Cel.");
                     stage.SetReference3DPlaybackActive(active: true);
@@ -297,6 +371,83 @@ internal static partial class Benchmark
                     Environment.SetEnvironmentVariable("VECTOR_DISABLE_BLOCK_TILE_CACHE", previousChunks);
                 }
                 Console.WriteLine("block_tile_navigation=point_pixels,alpha,painter_order,camera_reuse,relight,asset_change,playback_exposures,off_grid,device_reset");
+
+                void VerifyBlockShotPreview()
+                {
+                    var shot = SceneShotSettings.Default with
+                    {
+                        Kind = SceneShotCameraKind.TwoD,
+                        AspectRatio = SceneShotAspectRatio.Landscape16To9,
+                        Projection = CameraProjection.Orthographic,
+                        OrthographicSize = 6400
+                    };
+                    var buildsBeforeCapture = renderer.BlockTileCacheBuilds;
+                    var drawsBeforeCapture = renderer.BlockTileCacheDraws;
+                    var viewport = stage.CaptureViewState();
+                    var size = new Size(320, 180);
+                    var expectedStone = Color.FromArgb(255, 45, 62, 79);
+                    var originalKeyResolver = stage.BitmapImageKeyResolver!;
+                    var stagePaintRequested = false;
+                    var stagePaintsBeforeCapture = stage.RenderedFrameCount;
+                    stage.BitmapImageKeyResolver = asset =>
+                    {
+                        if (!stagePaintRequested)
+                        {
+                            stagePaintRequested = true;
+                            stage.Refresh();
+                        }
+                        return originalKeyResolver(asset);
+                    };
+                    try
+                    {
+                        foreach (var settings in new[] { shot, shot with { X = 800, OrthographicSize = 5600 } })
+                        {
+                            AssertTimeline(stage.TryCaptureShotPreview(settings, size, out var bitmap),
+                                "Could not capture the terrain through the 2D camera.");
+                            using (bitmap)
+                                AssertTimeline(bitmap?.GetPixel(170, 96).ToArgb() == expectedStone.ToArgb(),
+                                    "The terrain camera capture changed the stone color inside the frame.");
+                        }
+                    }
+                    finally { stage.BitmapImageKeyResolver = originalKeyResolver; }
+                    AssertTimeline(stagePaintRequested && stage.RenderedFrameCount == stagePaintsBeforeCapture,
+                        "The Stage rendered while the camera monitor owned its renderer.");
+                    stage.Update();
+                    AssertTimeline(stage.RenderedFrameCount > stagePaintsBeforeCapture && stage.LastFrameUsedDirect2D,
+                        "The deferred Stage paint did not run after the camera capture.");
+                    AssertTimeline(stage.CaptureViewState() == viewport
+                        && renderer.BlockTileCacheBuilds == buildsBeforeCapture + 1
+                        && renderer.BlockTileCacheDraws >= drawsBeforeCapture + 2,
+                        "Camera pan/zoom rebuilt terrain chunks or changed the editor viewport.");
+
+                    stage.SetShotFramingGizmo(shot, "Terrain camera");
+                    try
+                    {
+                        foreach (var mode in new[] { ShotWorkspacePreviewMode.LockCamera, ShotWorkspacePreviewMode.CameraView })
+                        {
+                            stage.SetShotWorkspacePreviewMode(mode);
+                            PaintStage(stage);
+                            AssertTimeline(stage.LastFrameUsedDirect2D && renderer.DrewBlockTilesThisFrame
+                                && stage.LastStats.TileDraws > 0, $"{mode} did not draw terrain in chunks.");
+                        }
+                        var originalSize = host.ClientSize;
+                        try
+                        {
+                            host.ClientSize = new Size(originalSize.Width + 96, originalSize.Height + 48);
+                            PaintStage(stage);
+                            AssertTimeline(stage.LastFrameUsedDirect2D && stage.LastStats.TileDraws > 0,
+                                "Resizing the camera view lost the terrain batch.");
+                        }
+                        finally { host.ClientSize = originalSize; }
+                    }
+                    finally
+                    {
+                        stage.SetShotWorkspacePreviewMode(ShotWorkspacePreviewMode.ObserveCamera);
+                        stage.ClearShotFramingGizmo();
+                    }
+                    AssertTimeline(renderer.BlockTileCacheBuilds == buildsBeforeCapture + 1,
+                        "Switching camera preview modes or resizing discarded the terrain chunks.");
+                }
 
                 void PixelAgrees(byte[] expected, byte[] actual, PointF sample)
                 {

@@ -18,6 +18,8 @@ internal enum TimelineKeyframeKind : byte
 internal readonly record struct TimelineKeyframe(int Frame, TimelineKeyframeKind Kind)
 {
     public bool HasContent => Kind == TimelineKeyframeKind.Populated;
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public SceneBlockCel? BlockCel { get; init; }
 }
 
 internal readonly record struct TimelineExposure(
@@ -80,6 +82,18 @@ internal sealed class AnimationTimelineTrack
     public int Duration { get; private set; }
     public IReadOnlyList<TimelineKeyframe> Keyframes => _keyframes;
     public IReadOnlyList<TimelineTween> Tweens => _tweens;
+
+    internal TimelineKeyframe? KeyframeAt(int frame)
+    {
+        var index = LowerBound(frame);
+        return index < _keyframes.Count && _keyframes[index].Frame == frame ? _keyframes[index] : null;
+    }
+
+    internal void SetBlockCel(int frame, SceneBlockCel? cel)
+    {
+        var index = LowerBound(frame);
+        _keyframes[index] = _keyframes[index] with { BlockCel = cel };
+    }
     public IReadOnlyList<TimelineTween> InterruptedTweens => _interruptedTweens;
 
     public TimelineExposure EvaluateExposure(int frame)
@@ -113,6 +127,7 @@ internal sealed class AnimationTimelineTrack
         Duration += count;
         AdjustTweensAfterInsert(_tweens, frame, count);
         AdjustTweensAfterInsert(_interruptedTweens, frame, count);
+        RefreshClearedEndpointTweens();
         return true;
     }
 
@@ -129,6 +144,7 @@ internal sealed class AnimationTimelineTrack
         var preserveRemovedSource = continuation.SourceKeyframeFrame >= frame
             && continuation.SourceKeyframeFrame < removeEnd
             && continuation.SourceKind is not null;
+        var preservedKey = preserveRemovedSource ? KeyframeAt(continuation.SourceKeyframeFrame) : null;
         for (var i = _keyframes.Count - 1; i >= 0; i--)
         {
             var keyframe = _keyframes[i];
@@ -151,7 +167,7 @@ internal sealed class AnimationTimelineTrack
             var index = LowerBound(frame);
             if (index >= _keyframes.Count || _keyframes[index].Frame != frame)
             {
-                _keyframes.Insert(index, new TimelineKeyframe(frame, continuation.SourceKind!.Value));
+                _keyframes.Insert(index, preservedKey!.Value with { Frame = frame });
             }
         }
 
@@ -187,6 +203,7 @@ internal sealed class AnimationTimelineTrack
         UpdateInterruptedTweensForKeyframe(frame, kind);
         _keyframes.Insert(index, new TimelineKeyframe(frame, kind));
         PruneTweensCrossing(frame);
+        RefreshClearedEndpointTweens();
         return true;
     }
 
@@ -352,9 +369,43 @@ internal sealed class AnimationTimelineTrack
     {
         if (kind is not (TimelineTweenKind.Classic or TimelineTweenKind.Shape)
             || !CanCreateEmptyTween(startFrame, endFrame)) return false;
-        _interruptedTweens.Add(new TimelineTween(startFrame, endFrame, kind) { IsEmptyPlaceholder = true });
+        return TryAddDisplayTween(new TimelineTween(startFrame, endFrame, kind) { IsEmptyPlaceholder = true });
+    }
+
+    internal bool TryAddDisplayTween(TimelineTween tween)
+    {
+        tween = ResolveClearedEndpointTween(tween);
+        if (!IsInterruptedTweenValid(tween)
+            || _tweens.Any(Overlaps)
+            || _interruptedTweens.Any(Overlaps)) return false;
+        _interruptedTweens.Add(tween);
         _interruptedTweens.Sort(static (left, right) => left.StartFrame.CompareTo(right.StartFrame));
         return true;
+
+        bool Overlaps(TimelineTween existing) => tween.StartFrame < existing.EndFrame && tween.EndFrame > existing.StartFrame;
+    }
+
+    private TimelineTween ResolveClearedEndpointTween(TimelineTween tween)
+    {
+        switch (tween.ClearedEndpoint)
+        {
+            case ClearedTweenEndpoint.Start:
+                var previous = LowerBound(tween.EndFrame) - 1;
+                return tween with { StartFrame = previous >= 0 ? _keyframes[previous].Frame : 0 };
+            case ClearedTweenEndpoint.End:
+                var next = LowerBound(tween.StartFrame + 1);
+                return tween with { EndFrame = next < _keyframes.Count ? _keyframes[next].Frame : Duration - 1 };
+            default:
+                return tween;
+        }
+    }
+
+    private void RefreshClearedEndpointTweens()
+    {
+        if (!_interruptedTweens.Any(tween => tween.ClearedEndpoint != ClearedTweenEndpoint.None)) return;
+        var interrupted = _interruptedTweens.ToArray();
+        _interruptedTweens.Clear();
+        foreach (var tween in interrupted) TryAddDisplayTween(tween);
     }
 
     internal bool TrySplitTweenAtKeyframe(int frame)
@@ -540,17 +591,24 @@ internal sealed class AnimationTimelineTrack
     {
         _tweens.RemoveAll(tween =>
             ValidateTweenEndpoints(tween.StartFrame, tween.EndFrame) != TimelineTweenValidationError.None);
+        RefreshClearedEndpointTweens();
         _interruptedTweens.RemoveAll(tween => !IsInterruptedTweenValid(tween));
     }
 
     private void UpdateInterruptedTweensForKeyframe(int frame, TimelineKeyframeKind kind)
     {
         var display = EvaluateInterruptedTween(frame);
-        _interruptedTweens.RemoveAll(item => item.StartFrame < frame && frame < item.EndFrame);
+        _interruptedTweens.RemoveAll(item => item.ClearedEndpoint == ClearedTweenEndpoint.None
+            && item.StartFrame < frame && frame < item.EndFrame
+            && (kind != TimelineKeyframeKind.Blank || item.Kind != TimelineTweenKind.Classic || item.IsEmptyPlaceholder));
         if (kind == TimelineKeyframeKind.Blank && display is { IsEmptyPlaceholder: true } empty
             && empty.StartFrame < frame && frame < empty.EndFrame)
         {
-            _interruptedTweens.Add(empty with { EndFrame = frame, IsEmptyPlaceholder = false });
+            _interruptedTweens.Add(empty with
+            {
+                EndFrame = empty.Kind == TimelineTweenKind.Classic ? empty.EndFrame : frame,
+                IsEmptyPlaceholder = false
+            });
             _interruptedTweens.Sort(static (left, right) => left.StartFrame.CompareTo(right.StartFrame));
         }
         if (kind != TimelineKeyframeKind.Blank || EvaluateTween(frame) is not { } tween
@@ -566,8 +624,28 @@ internal sealed class AnimationTimelineTrack
         if (!tween.IsValid || tween.EndFrame >= Duration) return false;
         var start = EvaluateExposure(tween.StartFrame);
         var end = EvaluateExposure(tween.EndFrame);
-        return start is { IsKeyframe: true } && end is { IsKeyframe: true, SourceKind: TimelineKeyframeKind.Blank }
-            && (!tween.IsEmptyPlaceholder || (!start.HasContent && start.EndFrame == tween.EndFrame - 1));
+        if (tween.ClearedEndpoint != ClearedTweenEndpoint.None)
+        {
+            var hasAnchor = tween.ClearedEndpoint switch
+            {
+                ClearedTweenEndpoint.Start => end.IsKeyframe,
+                ClearedTweenEndpoint.End => start.IsKeyframe,
+                _ => false
+            };
+            return !tween.IsEmptyPlaceholder && hasAnchor && tween == ResolveClearedEndpointTween(tween);
+        }
+        if (!start.IsKeyframe || !end.IsKeyframe) return false;
+        if (tween.IsEmptyPlaceholder)
+            return !start.HasContent && !end.HasContent && start.EndFrame == tween.EndFrame - 1;
+        // Older interrupted spans may end at the inserted blank key itself.
+        if (!end.HasContent) return true;
+        if (tween.Kind != TimelineTweenKind.Classic || !start.HasContent || start.EndFrame >= tween.EndFrame - 1)
+            return false;
+        for (var index = LowerBound(start.EndFrame + 1); _keyframes[index].Frame < tween.EndFrame; index++)
+        {
+            if (_keyframes[index].HasContent) return false;
+        }
+        return true;
     }
 
     private TimelineTweenValidationError ValidateTweenEndpoints(int startFrame, int endFrame)
@@ -738,6 +816,13 @@ internal sealed partial class AnimationTimeline
         return InsertKeyframe(trackId, frame, TimelineKeyframeKind.Populated);
     }
 
+    internal void SetBlockCel(AnimationTimelineTrack track, int frame, SceneBlockCel? cel)
+    {
+        track.InsertKeyframe(frame, TimelineKeyframeKind.Populated);
+        track.SetBlockCel(frame, cel);
+        OnChanged();
+    }
+
     public bool InsertBlankKeyframe(string trackId, int frame)
     {
         return InsertKeyframe(trackId, frame, TimelineKeyframeKind.Blank);
@@ -900,6 +985,13 @@ internal sealed partial class AnimationTimeline
     internal bool RemoveDisplayTween(string trackId, int startFrame, int endFrame)
     {
         if (FindTrack(trackId)?.RemoveDisplayTween(startFrame, endFrame) != true) return false;
+        OnChanged();
+        return true;
+    }
+
+    internal bool TryAddDisplayTween(string trackId, TimelineTween tween)
+    {
+        if (FindTrack(trackId)?.TryAddDisplayTween(tween) != true) return false;
         OnChanged();
         return true;
     }

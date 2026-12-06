@@ -45,10 +45,11 @@ internal sealed partial class StageControl
             ?? sourceContours.ToArray();
         var cacheKey = (
             Scene,
+            _sceneCompositionResult,
             objectIndex,
             usePrimaryContourQuad,
             sourceContourArray);
-        if (_reference3DProjectiveMeshCache.TryGetValue(cacheKey, out var cached))
+        if (_reference3DProjectedGeometry.Meshes.TryGetValue(cacheKey, out var cached))
         {
             triangles = cached;
             return cached.Length > 0;
@@ -217,7 +218,7 @@ internal sealed partial class StageControl
 
         if (!AppendCell(0, 0, gridSize, gridSize, 0) || result.Count == 0) return false;
         triangles = result.ToArray();
-        _reference3DProjectiveMeshCache[cacheKey] = triangles;
+        _reference3DProjectedGeometry.Meshes[cacheKey] = triangles;
         return true;
     }
 

@@ -12,27 +12,7 @@ internal sealed partial class MainForm
     private bool PrepareSceneFrameCompositionCache(SceneDefinition? definition, bool preserveWorkspaceFrames)
     {
         var enabled = !_playing && IsSceneCompositionContext();
-        var sourcesUnchanged = _sceneCompositionCacheValid
-            && ReferenceEquals(definition, _sceneCompositionCacheScene)
-            && _sceneCompositionCacheFps == _playbackSettings.Fps
-            && !_sceneInstancePreviewDirty
-            && _sceneCompositionSourceRevisions.Length == _drawingObjects.Count;
-        if (sourcesUnchanged)
-        {
-            for (var index = 0; index < _drawingObjects.Count; index++)
-            {
-                var source = _drawingObjects[index].Scene;
-                var previous = _sceneCompositionSourceRevisions[index];
-                if (!ReferenceEquals(source, previous.Scene)
-                    || source.GeometryRevision != previous.GeometryRevision
-                    || source.SummaryRevision != previous.SummaryRevision)
-                {
-                    sourcesUnchanged = false;
-                    break;
-                }
-            }
-        }
-        if (!enabled || !preserveWorkspaceFrames || !sourcesUnchanged)
+        if (!enabled || !preserveWorkspaceFrames || !SceneCompositionSourcesMatch(definition))
         {
             _sceneFrameCompositions.Clear();
             ClearPreparedWorkspaceFrames();

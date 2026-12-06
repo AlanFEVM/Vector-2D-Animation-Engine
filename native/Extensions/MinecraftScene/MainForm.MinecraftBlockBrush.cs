@@ -24,6 +24,17 @@ internal sealed partial class MainForm
 
     private MinecraftBlockBrush? _minecraftBlockBrush;
     private bool _minecraftBlockBrushPointerActive;
+    private (SceneDefinition Scene, int Frame, long Revision, SceneBlockGrid Grid)? _minecraftFrameGrid;
+
+    private SceneBlockGrid MinecraftGridAtPlayhead(SceneDefinition scene, SceneBlockGrid grid)
+    {
+        var revision = scene.DrawingScene.ActiveContentRevision;
+        if (_minecraftFrameGrid is { } cached && ReferenceEquals(cached.Scene, scene)
+            && cached.Frame == _frame && cached.Revision == revision) return cached.Grid;
+        var resolved = grid.GridAtFrame(scene.Timeline, _frame);
+        _minecraftFrameGrid = (scene, _frame, revision, resolved);
+        return resolved;
+    }
     private int _minecraftBlockBrushTraceCount;
     private int _minecraftBlockMaterial = -1;
     private MinecraftBlockPalette? _nativeBlockPalette;
@@ -102,16 +113,24 @@ internal sealed partial class MainForm
             return;
         }
         handled = true;
-        if (!TryGetMinecraftCell(e.Location, editor.Grid, out var x, out var y, out _)
+        var (_, depth) = MinecraftActiveLayer(editor.Scene);
+        depth = _minecraftBlockBrush?.Depth ?? depth;
+        if (_playing || !IsScene2DFrontView() || !editor.Grid.Layers.TryGetValue(depth, out var layerId)
+            || !IsMinecraftGridExposure(editor.Scene, layerId))
+        {
+            CommitMinecraftBlockBrush();
+            ClearMinecraftBlockBrushCursor();
+            return;
+        }
+        if (!TryGetMinecraftCell(e.Location, editor.Grid, depth, out var x, out var y, out _)
             || SceneBlockChunk.FromCell(x, y, editor.Chunk.Z * SceneBlockChunk.CellCount) != editor.Chunk)
         {
             ClearMinecraftBlockBrushCursor();
             return;
         }
-        var (_, depth) = MinecraftActiveLayer(editor.Scene);
         // A hidden depth cannot be painted, so the square (and the hidden pointer it stands for) only
         // appears where a press would actually land.
-        var target = editor.Grid.Layers.ContainsKey(depth) && !editor.IsDepthHidden(depth)
+        var target = !editor.IsDepthHidden(depth)
             ? new SceneBlockGrid.Cell(x, y, depth)
             : (SceneBlockGrid.Cell?)null;
         _stage.SetBlockBrushCursor(editor.Grid, target, _tool == ToolMode.BlockErase);
@@ -124,7 +143,6 @@ internal sealed partial class MainForm
             CommitMinecraftBlockBrush();
             return;
         }
-        if (_frame != 0 || !IsScene2DFrontView()) { CommitMinecraftBlockBrush(); return; }
         if ((_minecraftBlockBrushTraceCount++ % 10) == 0)
             StageControl.BrushTrace(
                 $"move cell={x},{y} pending={brush.Pending.Count} preview={_stage.BlockBrushPreviewCount}");
@@ -345,6 +363,13 @@ internal sealed partial class MainForm
             _stage.ClearBlockBrushPreview();
             return;
         }
+        var track = brush.Scene.Timeline.FindTrackByTargetId(brush.Grid.Layers[brush.Depth]);
+        var owner = track?.EvaluateExposure(_frame).SourceKeyframeFrame ?? -1;
+        if (track?.KeyframeAt(owner)?.BlockCel is not null || _timeline.AutoKeyframeEnabled && _frame > 0)
+        {
+            CommitKeyframedMinecraftStroke(brush, _timeline.AutoKeyframeEnabled ? _frame : owner);
+            return;
+        }
         var pending = new List<MinecraftBlockEditing.CellEdit>(brush.Pending);
         brush.Pending.Clear();
         StageControl.BrushTrace($"commit cells={pending.Count} material={brush.Material} depth={brush.Depth}");
@@ -357,6 +382,36 @@ internal sealed partial class MainForm
             Depth = brush.Depth
         };
         AdvanceMinecraftBlockBrushCommit();
+    }
+
+    private void CommitKeyframedMinecraftStroke(MinecraftBlockBrush brush, int frame)
+    {
+        _stage.ClearBlockBrushPreview();
+        var scene = brush.Scene;
+        var drawing = scene.DrawingScene;
+        var before = drawing.CreateSnapshot();
+        try
+        {
+            var source = frame == _frame ? brush.Grid : scene.BlockGrid!.GridAtFrame(scene.Timeline, frame);
+            MinecraftBlockEditing.ApplyKeyframedStroke(_project, scene, source, frame, brush.Depth,
+                brush.Pending.Select(edit => new MinecraftBlockEditing.CellEdit(edit.Cell, brush.Material, brush.CutFace)).ToArray());
+        }
+        catch (InvalidOperationException error)
+        {
+            Restore(before);
+            if (_extensionInspectorPage is MinecraftSceneExtensionPanel panel) panel.ReportBlockEdit(error.Message);
+            return;
+        }
+        var after = drawing.CreateSnapshot();
+        RefreshMinecraftBlockEdit(scene);
+        PushPanelHistory(new(_project, () => Restore(before), () => Restore(after)));
+        ReportMinecraftBlockBrushProgress(brush.Pending.Count, brush.Material, brush.Depth);
+
+        void Restore(VectorSceneSnapshot snapshot)
+        {
+            drawing.RestoreSnapshot(snapshot);
+            RefreshMinecraftBlockEdit(scene);
+        }
     }
 
     private void AdvanceMinecraftBlockBrushCommit()

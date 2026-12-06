@@ -40,6 +40,19 @@ internal sealed partial class StageControl
             GraphicsUnit.Pixel, attributes);
     }
 
+    private static void DrawPointSampledBitmap(Graphics target, BitmapImageRaster raster, Bitmap bitmap,
+        PointF[] destination, float opacity)
+    {
+        target.PixelOffsetMode = PixelOffsetMode.Half;
+        target.InterpolationMode = InterpolationMode.NearestNeighbor;
+        using var attributes = new ImageAttributes();
+        attributes.SetWrapMode(WrapMode.TileFlipXY);
+        if (opacity < .999f)
+            attributes.SetColorMatrix(new ColorMatrix { Matrix33 = opacity });
+        target.DrawImage(bitmap, destination, new RectangleF(0, 0, raster.PixelWidth, raster.PixelHeight),
+            GraphicsUnit.Pixel, attributes);
+    }
+
     internal bool SceneRequiresSoftwareDistortion(VectorScene? scene, bool gpuBitmaps = false)
     {
         if (scene is null) return false;
@@ -121,19 +134,25 @@ internal sealed partial class StageControl
             || !TryDecodeBitmapImage(data, out var raster)) return true;
         raster = BitmapImageRasterizer.ApplyObjectClip(raster, data);
         using var bitmap = raster.AcquireBitmap();
-        using var attributes = new ImageAttributes();
-        attributes.SetWrapMode(WrapMode.Clamp);
-        attributes.SetColorMatrix(new ColorMatrix { Matrix33 = Color.FromArgb(scene.Argb[index]).A / 255f });
+        var sampling = BitmapImageSampling(data.ImageAssetId);
+        var opacity = Color.FromArgb(scene.Argb[index]).A / 255f;
         var saved = target.Save();
         try
         {
-            if (TrySnapBlockBitmapFrame(data, frame, BitmapImageSampling(data.ImageAssetId), out var snapped))
+            if (TrySnapBlockBitmapFrame(data, frame, sampling, out var snapped))
             {
-                DrawSnappedBlockBitmap(target, raster, bitmap.Bitmap, snapped, Color.FromArgb(scene.Argb[index]).A / 255f);
+                DrawSnappedBlockBitmap(target, raster, bitmap.Bitmap, snapped, opacity);
                 return true;
             }
-            target.InterpolationMode = BitmapImageSampling(data.ImageAssetId) == BitmapSampling.Point
-                ? InterpolationMode.NearestNeighbor : InterpolationMode.HighQualityBicubic;
+            if (sampling == BitmapSampling.Point)
+            {
+                DrawPointSampledBitmap(target, raster, bitmap.Bitmap, [frame.TopLeft, frame.TopRight, frame.BottomLeft], opacity);
+                return true;
+            }
+            target.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            using var attributes = new ImageAttributes();
+            attributes.SetWrapMode(WrapMode.Clamp);
+            attributes.SetColorMatrix(new ColorMatrix { Matrix33 = opacity });
             target.DrawImage(bitmap.Bitmap, new[] { frame.TopLeft, frame.TopRight, frame.BottomLeft },
                 new RectangleF(0, 0, raster.PixelWidth, raster.PixelHeight), GraphicsUnit.Pixel, attributes);
         }

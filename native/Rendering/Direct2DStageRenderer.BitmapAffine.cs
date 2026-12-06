@@ -18,7 +18,7 @@ internal sealed partial class Direct2DStageRenderer
     // A bitmap-only layer has no stroke pass. Keep its target transform scoped
     // to the layer rather than querying/restoring COM state around every image.
     private bool TryDrawAffineBitmapLayer(StageControl stage, VectorScene scene,
-        IReadOnlyList<int> objects, int start, bool allowGpuWarp = false)
+        IReadOnlyList<int> objects, int start, bool allowGpuWarp = false, bool batchMoveFeedback = false)
     {
         if (Environment.GetEnvironmentVariable("VECTOR_DISABLE_BITMAP_LAYER") == "1"
             || start != 0 || objects.Count == 0 || stage.UsesReferenceProjection
@@ -31,7 +31,7 @@ internal sealed partial class Direct2DStageRenderer
             if (scene.ShapeKind[index] != ShapeKind.Bitmap) return false;
             // Selected objects have no occluder fading. Unselected artwork still
             // needs the ordinary masked pass while movement feedback is active.
-            if (ReferenceEquals(scene, stage.Scene) && stage.SelectionMoveFeedbackActive
+            if (!batchMoveFeedback && ReferenceEquals(scene, stage.Scene) && stage.SelectionMoveFeedbackActive
                 && !stage.SelectionMoveOrigins.ContainsKey(index)) return false;
             if (!stage.TryGetBitmapAffineScreenFrame(scene, index, out var frame))
             {
@@ -62,7 +62,15 @@ internal sealed partial class Direct2DStageRenderer
         try
         {
             var coverageStarted = System.Diagnostics.Stopwatch.GetTimestamp();
-            FindCoveredBitmaps(stage, scene);
+            // Block tiles are small images. During chunk movement, drawing all
+            // of them costs less than testing every tile against every previous
+            // opaque rectangle. Preserve painter order and normal alpha blending.
+            if (stage.SelectionMoveFeedbackActive && stage.UsesOnlyBlockChunkBoxes)
+            {
+                _coveredBitmaps.Clear();
+                _exposedBitmapRegions.Clear();
+            }
+            else FindCoveredBitmaps(stage, scene);
             DiagnosticBitmapCoverageMilliseconds = System.Diagnostics.Stopwatch.GetElapsedTime(coverageStarted).TotalMilliseconds;
             PrepareBitmapRegionRetention(stage, scene);
             foreach (var (index, frame, warps) in _affineBitmapLayer)

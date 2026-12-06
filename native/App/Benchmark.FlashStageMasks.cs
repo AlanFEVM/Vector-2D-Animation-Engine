@@ -45,7 +45,7 @@ internal static partial class Benchmark
             var requiresSoftware = typeof(Direct2DStageRenderer).GetMethod("RequiresSoftwareLayerCompositing",
                 System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)
                 ?? throw new InvalidOperationException("Missing software layer compositing route.");
-            AssertTimeline(requiresSoftware.Invoke(null, [stage]) is true,
+            AssertTimeline(requiresSoftware.Invoke(null, [stage, false]) is true,
                 "Projected filter groups bypassed their existing GDI compositing route.");
         }
         Console.WriteLine("flash_stage_projected_mask_parent_filter_inner_clip_leaf_filter_boundary=ok");
@@ -345,14 +345,14 @@ internal static partial class Benchmark
                 }
                 var draw = typeof(Direct2DStageRenderer).GetMethod(referenceProjection ? "DrawReference3DCurrentScene"
                     : scene is null ? "DrawObjects" : "DrawScene", PrivateInstanceFlags,
-                    null, referenceProjection ? [typeof(StageControl)] : scene is null ? [typeof(StageControl), typeof(int)]
+                    null, referenceProjection ? [typeof(StageControl), typeof(IReadOnlyList<int>)] : scene is null ? [typeof(StageControl), typeof(int)]
                         : [typeof(StageControl), typeof(int), typeof(bool)], null)
                     ?? throw new InvalidOperationException("Missing Direct2D Stage object rendering entry point.");
                 var editableScene = stage.Scene;
                 try
                 {
                     if (scene is not null) stage.Scene = scene;
-                    draw.Invoke(renderer, referenceProjection ? [stage]
+                    draw.Invoke(renderer, referenceProjection ? [stage, null]
                         : scene is null ? [stage, int.MaxValue] : [stage, int.MaxValue, false]);
                 }
                 finally { stage.Scene = editableScene; }

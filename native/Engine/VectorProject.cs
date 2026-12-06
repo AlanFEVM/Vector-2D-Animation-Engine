@@ -1331,12 +1331,27 @@ internal sealed partial class VectorProject
         {
             project._scenes[index].Timeline.RestoreSnapshot(sceneSnapshots[index].Timeline);
             project._scenes[index].SynchronizeTimelineTracks();
+            ValidateRestoredBlockCels(project._scenes[index]);
+            if (project._scenes[index].BlockGrid is { } blockGrid)
+                project._scenes[index].DrawingScene.RestoreKeyedBlockPaintOrder(blockGrid);
             ValidateRestoredSceneLightTimeline(project._scenes[index]);
             ValidateRestoredSceneShotTimeline(project._scenes[index]);
         }
 
         project.ValidateSvgAssetReferences();
         return project;
+    }
+
+    private static void ValidateRestoredBlockCels(SceneDefinition scene)
+    {
+        foreach (var track in scene.Timeline.Tracks)
+        foreach (var key in track.Keyframes)
+        {
+            if (key.BlockCel is not { } cel) continue;
+            if (scene.BlockGrid is not { } grid || !key.HasContent)
+                throw new InvalidDataException("A block keyframe requires a scene block layer.");
+            grid.ValidateCel(track.TargetId, cel);
+        }
     }
 
     private static DrawingObjectSnapPointDefinition[] CreateRestartSnapPoints(

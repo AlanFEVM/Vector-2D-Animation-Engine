@@ -3,9 +3,10 @@ namespace VectorAnimationEngine;
 internal sealed partial class MainForm
 {
     // Implemented by engine-owned code only; no external code or files are loaded here.
-    partial void AddNativeExtensionCommands(Action<string, Action> addCommand);
+    partial void AddNativeExtensionCommands(ToolStripMenuItem extensions);
     partial void CreateNativeExtensionInspector(ref Control? panel);
     partial void RefreshNativeExtensionInspector();
+    partial void RefreshNativeExtensionChunkOutline();
     partial void HandleNativeExtensionStageClick(MouseEventArgs e, ref bool handled);
     partial void HandleNativeExtensionStageDoubleClick(MouseEventArgs e, ref bool handled);
     partial void OpenNativeExtensionChunk(SceneDefinition scene, SceneBlockChunk chunk);
@@ -43,7 +44,7 @@ internal sealed partial class MainForm
     {
         using var dialog = new Form
         {
-            Text = UiLocalization.T("Import Extension..."),
+            Text = UiLocalization.T("Import Extension…"),
             StartPosition = FormStartPosition.CenterParent,
             FormBorderStyle = FormBorderStyle.FixedDialog,
             MinimizeBox = false,

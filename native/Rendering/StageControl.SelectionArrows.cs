@@ -70,6 +70,7 @@ internal sealed partial class StageControl
 
     internal bool ObjectArrowUsesBounds(int objectIndex) => Scene.ShapeKind[objectIndex]
         is ShapeKind.ImportedSvg or ShapeKind.Text
+        || IsBlockChunkSelectionMember(objectIndex)
         || Scene.ShapeKind[objectIndex] == ShapeKind.Bitmap
             && (!Scene.TryGetBitmapObjectData(objectIndex, out var bitmap) || !bitmap.IsBrokenApart)
         || Scene.ShapeKind[objectIndex] == ShapeKind.MixingStroke && !Scene.TryGetMixingBrushLocalRegion(objectIndex, out _)
@@ -138,7 +139,7 @@ internal sealed partial class StageControl
     {
         // A selection made entirely of imported component boxes never clips individual paths.
         // Avoid scanning their geometry to prepare an occluder batch that no outline will use.
-        if (UsesOnlyImportedComponentBoxes)
+        if (UsesOnlyImportedComponentBoxes || UsesOnlyBlockChunkBoxes)
         {
             Scene.ClearSelectionOccluderCandidates();
             return;
@@ -149,8 +150,12 @@ internal sealed partial class StageControl
 
     private void PrepareObjectArrowSelection()
     {
+        // The small-scene coverage sweep is in world coordinates. Large scenes
+        // query nearby occluders with a zoom-dependent padding instead.
+        var occlusion = Scene.ObjectCount <= LocalHighlightOcclusionThreshold
+            ? SelectionOcclusionState : HighlightOcclusionState;
         var key = (Scene, Scene.GeometryRevision, Scene.SummaryRevision, Scene.ActiveContentRevision,
-            SelectionRenderRevision, Frame, GetReference3DWorkspaceFrameLayerRenderState(Scene, Frame), HighlightOcclusionState);
+            SelectionRenderRevision, Frame, GetReference3DWorkspaceFrameLayerRenderState(Scene, Frame), occlusion);
         if (_objectArrowFillKey != key || HasDistortPreview)
         {
             _objectArrowFillContours.Clear();
@@ -248,7 +253,7 @@ internal sealed partial class StageControl
 
     internal ObjectArrowStippleMask GetObjectArrowStippleMask()
     {
-        if (SelectedObjects.Count == 0 || UsesOnlyImportedComponentBoxes)
+        if (SelectedObjects.Count == 0 || UsesOnlyImportedComponentBoxes || UsesOnlyBlockChunkBoxes)
             return new([], PointF.Empty);
         PrepareObjectArrowSelection();
         if (_objectArrowStippleMask is { } cached
@@ -309,6 +314,12 @@ internal sealed partial class StageControl
 
     internal PointF[][] GetObjectArrowSelectionContours(int objectIndex)
     {
+        if (TryGetBlockChunkSelectionGroup(objectIndex, out var group))
+        {
+            EnsureBlockChunkSelectionBoxes();
+            return _blockChunkSelectionBoxes.TryGetValue(group, out var box) && box.Representative == objectIndex
+                ? BoundsSelectionContour(box.Bounds) : [];
+        }
         if (TryGetTranslatedBitmapMoveOutline(objectIndex, out var translated)) return translated;
         if (Scene.GetImportedComponent(objectIndex) > 0 && !SelectionArrows.SymbolSelectionUsesPaths)
         {
@@ -350,10 +361,10 @@ internal sealed partial class StageControl
         return initialized;
     }
 
-    internal string ObjectArrowSelectionLabel => DrawingObjectSelectionVisible
+    internal string ObjectArrowSelectionLabel => GetBlockChunkSelectionLabel() ?? (DrawingObjectSelectionVisible
         ? UiLocalization.T("Symbol selection")
         : SelectedObjects.Count == 1 ? UiLocalization.T("Object selection")
-        : string.Format(UiLocalization.T("{0} selected objects"), SelectedObjects.Count);
+        : string.Format(UiLocalization.T("{0} selected objects"), SelectedObjects.Count));
 
     internal static (PointF Start, PointF Corner, PointF End)[] ObjectArrowCornerMarks(RectangleF bounds, float dpiScale)
     {

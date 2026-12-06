@@ -129,13 +129,16 @@ internal sealed partial class MainForm
             return;
         }
 
-        if (sceneDefinition.BlockGrid is { } grid && grid.Layers.Values.Contains(layer.Id, StringComparer.Ordinal))
+        var layerEditing = IsBlockSceneLayerEditing();
+        if (!layerEditing && sceneDefinition.BlockGrid is { } grid && grid.Layers.Values.Contains(layer.Id, StringComparer.Ordinal)
+            && grid.TrySynchronizeArtworkOffsets(sceneDefinition.DrawingScene, _project))
         {
             _stage.SetBlockLayerHighlight(grid, layer.Id, null, null, color);
             return;
         }
 
-        if (IsSceneDrawingContext())
+        var drawing = IsSceneDrawingContext();
+        if (drawing && !layerEditing)
         {
             var sourceLayer = Array.IndexOf(_scene.LayerIds, layer.Id);
             if (sourceLayer >= 0) _stage.SetLayerContentHighlightLayer(sourceLayer, color);
@@ -164,7 +167,15 @@ internal sealed partial class MainForm
             }
 
             highlighted.Add(objectIndex);
-            if (highlighted.Count >= MaxSceneLayerContentHighlightObjects) break;
+            if (!layerEditing && highlighted.Count >= MaxSceneLayerContentHighlightObjects) break;
+        }
+
+        if (drawing)
+        {
+            var sourceLayer = Array.IndexOf(_scene.LayerIds, layer.Id);
+            _stage.SetLayerContentHighlightLayer(sourceLayer, color, includeAll: true, underlayObjects: highlighted,
+                blockGrid: sceneDefinition.BlockGrid);
+            return;
         }
 
         if (highlighted.Count == 0)
@@ -172,6 +183,6 @@ internal sealed partial class MainForm
             _stage.ClearLayerContentHighlight();
             return;
         }
-        _stage.SetLayerContentHighlightObjects(highlighted, color);
+        _stage.SetLayerContentHighlightObjects(highlighted, color, includeAll: layerEditing);
     }
 }

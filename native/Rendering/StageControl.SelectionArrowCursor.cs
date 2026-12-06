@@ -28,14 +28,20 @@ internal sealed partial class StageControl
         var key = (whiteArrow, feedback);
         if (!_selectionArrowCursors.TryGetValue(key, out var entry))
         {
-            using var bitmap = CreateSelectionArrowCursorBitmap(whiteArrow, feedback, DeviceDpi);
-            var scale = bitmap.Width / 32f;
-            var hotspot = new Point((int)MathF.Round(4f * scale), (int)MathF.Round(2f * scale));
-            var cursor = CreateSystemCursor(bitmap, hotspot, out var handle);
-            entry = (cursor, handle);
+            entry = CreateSelectionArrowCursor(whiteArrow, feedback, DeviceDpi);
             _selectionArrowCursors.Add(key, entry);
         }
         return entry.Cursor;
+    }
+
+    internal static (Cursor Cursor, FillCursorHandle Handle) CreateSelectionArrowCursor(
+        bool whiteArrow, SelectionArrowCursorFeedback feedback, int dpi)
+    {
+        using var bitmap = CreateSelectionArrowCursorBitmap(whiteArrow, feedback, dpi);
+        var scale = bitmap.Width / 32f;
+        var hotspot = new Point((int)MathF.Round(4f * scale), (int)MathF.Round(2f * scale));
+        var cursor = CreateSystemCursor(bitmap, hotspot, out var handle);
+        return (cursor, handle);
     }
 
     internal static Bitmap CreateSelectionArrowCursorBitmap(

@@ -21,12 +21,14 @@ internal sealed partial class MainForm
         _objectAppearancePanel.InteractionCanceled += (_, _) => CancelMaterialContinuousEdit();
         _objectAppearancePanel.MoreRequested += (_, _) =>
             RevealInspectorCategory(InspectorCategory.Color, "explicit object appearance navigation");
-        _materialEditor.PaintPreviewChanged += (_, _) => UpdateShapeToolPaintPreview();
-        _toolContextPanel.ShapeColorRequested += (strokeTarget, anchor) =>
+        _materialEditor.PaintPreviewChanged += (_, _) => UpdateDrawingToolPaintPreview();
+        _toolContextPanel.PaintColorRequested += (strokeTarget, anchor) =>
         {
-            if (_inspectorCategory != InspectorCategory.Tools || !IsShapeTool(_tool) || !CanActivateTool(_tool)
+            var hasSwatch = strokeTarget ? ToolContextPanel.ShowsStrokeSwatch(_tool) : ToolContextPanel.ShowsFillSwatch(_tool);
+            if (_inspectorCategory != InspectorCategory.Tools || !hasSwatch || !CanActivateTool(_tool)
                 || _drawingToolPaint is not null) return;
-            _materialEditor.OpenSelectionPalette(anchor, strokeTarget, allowGradients: !strokeTarget);
+            _materialEditor.OpenSelectionPalette(anchor, strokeTarget,
+                allowGradients: ToolContextPanel.SupportsSwatchGradients(_tool, strokeTarget));
         };
         _toolContextPanel.OptionChanged += (kind, value) =>
         {
@@ -47,9 +49,13 @@ internal sealed partial class MainForm
         };
         _toolContextPanel.RelatedPageRequested += (_, _) =>
         {
-            if (IsShapeTool(_tool)) _inspectorToolContextActive = true;
+            var fill = ToolContextPanel.ShowsFillSwatch(_tool);
+            var stroke = ToolContextPanel.ShowsStrokeSwatch(_tool);
+            if (fill || stroke) _inspectorToolContextActive = true;
             RevealInspectorCategory(ToolContextPanel.UsesObjectPage(_tool) ? InspectorCategory.None : InspectorCategory.Color,
                 "explicit tool panel navigation");
+            if (_inspectorCategory == InspectorCategory.Color && _drawingToolPaint is null && fill != stroke)
+                _materialEditor.SetGradientPreviewTarget(strokeTarget: stroke);
         };
         _toolContextPanel.ZoomRequested += ZoomActiveView;
         _toolContextPanel.SelectionArrowRequested += ActivateTool;
@@ -71,10 +77,10 @@ internal sealed partial class MainForm
         _objectGeometryPanel.Visible = show;
         if (!show) return;
         var source = instances.Count > 0 ? string.Join(" / ", instances.Select(instance => instance.Name))
-            : selection.Length == 1 && _scene.TryGetImportedSvgName(selection[0], out var svgName)
+            : _stage.GetBlockChunkSelectionLabel() ?? (selection.Length == 1 && _scene.TryGetImportedSvgName(selection[0], out var svgName)
             ? svgName
             : string.Join(" / ", selection.Select(index => _scene.ShapeKind[index]).Distinct()
-                .Select(kind => UiLocalization.T(kind.ToString())));
+                .Select(kind => UiLocalization.T(kind.ToString()))));
         var token = $"{System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(_scene)}:{_frame}:"
             + (instances.Count > 0 ? string.Join(",", instances.Select(instance => instance.Id)) : string.Join(",", selection));
         _objectGeometryPanel.SetGeometry(geometry, source, appearanceAvailable: false,

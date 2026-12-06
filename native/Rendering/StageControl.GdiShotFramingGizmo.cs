@@ -536,6 +536,11 @@ internal sealed partial class StageControl
         finally
         {
             _shotPreviewCaptureInProgress = nestedCapture;
+            if (!nestedCapture && _stagePaintDeferredByShotCapture)
+            {
+                _stagePaintDeferredByShotCapture = false;
+                Invalidate();
+            }
             if (!CacheBitmapLookups) ClearBitmapLookups();
         }
     }

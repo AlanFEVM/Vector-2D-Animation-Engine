@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace VectorAnimationEngine;
 
 /// <summary>
@@ -31,6 +33,13 @@ internal enum TimelineTweenValidationError : byte
 /// </summary>
 internal readonly record struct TweenCurveAnchor(float Time, float Value);
 
+internal enum ClearedTweenEndpoint : byte
+{
+    None,
+    Start,
+    End
+}
+
 /// <summary>
 /// An inclusive frame interval on which the target is interpolated.
 /// Start and end are populated keyframes; the scene may materialize
@@ -41,6 +50,8 @@ internal readonly record struct TimelineTween(int StartFrame, int EndFrame, Time
     internal const int MaxCurveAnchorCount = 64;
 
     public bool IsEmptyPlaceholder { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public ClearedTweenEndpoint ClearedEndpoint { get; init; }
 
     private static readonly TweenCurveAnchor[] LinearCurveAnchors =
     [

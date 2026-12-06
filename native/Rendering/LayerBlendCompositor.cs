@@ -430,7 +430,7 @@ internal sealed class LayerBlendCompositor : IDisposable
             && scene.LayerVisible[layer];
     }
 
-    private static IReadOnlyList<int>[] BuildLayerTree(VectorScene scene)
+    internal static IReadOnlyList<int>[] BuildLayerTree(VectorScene scene)
     {
         var root = scene.LayerCount;
         var children = new List<int>[scene.LayerCount + 1];

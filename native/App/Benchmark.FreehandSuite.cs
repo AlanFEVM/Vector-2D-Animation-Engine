@@ -605,6 +605,13 @@ internal static partial class Benchmark
         };
         var project = projectField.GetValue(form) as VectorProject
             ?? throw new InvalidOperationException("Convert-to-symbol shortcut regression did not obtain the project.");
+        form.Show();
+        form.Activate();
+        Application.DoEvents();
+        ((WorkspaceTabs)RequireField(typeof(MainForm), "_workspaceTabs").GetValue(form)!).SelectedView = WorkspaceView.BasicDrawing;
+        RequireMethod(typeof(MainForm), "SwitchDrawingScope").Invoke(form, [true, false]);
+        var source = project.DrawingObjects.Single(item => item.IsLibrarySymbol);
+        var initialObjectCount = project.DrawingObjects.Count;
         var scene = sceneField.GetValue(form) as VectorScene
             ?? throw new InvalidOperationException("Convert-to-symbol shortcut regression did not obtain the drawing scene.");
         scene.CreateEmpty(1, 8);
@@ -629,9 +636,7 @@ internal static partial class Benchmark
             8,
             ShapeKind.Ellipse);
         setSelection.Invoke(form, [new[] { first, second }, false, false, true]);
-        form.Show();
-        form.Activate();
-        Application.DoEvents();
+        ((StageControl)RequireField(typeof(MainForm), "_stage").GetValue(form)!).Focus();
 
         object[] arguments =
         [
@@ -667,19 +672,21 @@ internal static partial class Benchmark
         if (namingDialogFailure is not null)
             throw new InvalidOperationException("The F8 symbol naming dialog failed.", namingDialogFailure);
         if (!converted || !namingDialogVisited
-            || project.DrawingObjects.Count != 2
-            || project.DrawingObjects[1].Name != "Converted shortcut symbol"
-            || project.DrawingObjects[0].Scene.ObjectCount != 0
-            || project.DrawingObjects[0].Instances.Count != 1
-            || project.DrawingObjects[1].Scene.ObjectCount != 2)
+            || project.DrawingObjects.Count != initialObjectCount + 1
+            || project.DrawingObjects[^1].Name != "Converted shortcut symbol"
+            || source.Scene.ObjectCount != 0
+            || source.Instances.Count != 1
+            || project.DrawingObjects[^1].Scene.ObjectCount != 2)
         {
             throw new InvalidOperationException(
-                "F8 did not convert the selected drawing objects into a nested symbol in the current symbol.");
+                $"F8 conversion failed (handled={converted}, namingDialog={namingDialogVisited}, "
+                + $"symbols={project.DrawingObjects.Count}/{initialObjectCount + 1}, "
+                + $"lastName={project.DrawingObjects[^1].Name}, lastShapes={project.DrawingObjects[^1].Scene.ObjectCount}, "
+                + $"sourceShapes={source.Scene.ObjectCount}, sourceInstances={source.Instances.Count}).");
         }
         if (undoLastEdit.Invoke(form, null) is not true
-            || project.DrawingObjects.Count != 1
-            || project.DrawingObjects[0].Scene.ObjectCount != 2
-            || project.DrawingObjects[0].Instances.Count != 0)
+            || project.DrawingObjects.Count != initialObjectCount
+            || project.DrawingObjects.SingleOrDefault(item => item.Id == source.Id) is not { Scene.ObjectCount: 2, Instances.Count: 0 })
         {
             throw new InvalidOperationException(
                 "Undo did not remove the converted symbol and restore its source drawing objects.");

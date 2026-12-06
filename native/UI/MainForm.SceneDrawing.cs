@@ -33,6 +33,19 @@ internal sealed partial class MainForm
             scene.Timeline.RestoreSnapshot(timeline);
             return false;
         }
+        // Commit the selection cuts and keep the original geometry for Undo.
+        if (_marqueeMaterializationSession is { } marquee && ReferenceEquals(marquee.Scene, _scene))
+        {
+            _marqueeMaterializationSession = null;
+            var beforeSelection = marquee.Snapshot;
+            if (_undoStack.TryPeek(out var selectionUndo) && ReferenceEquals(selectionUndo.Snapshot, beforeSelection))
+            {
+                _undoStack.Pop();
+                _undoSequenceByEntry.Remove(selectionUndo);
+                beforeSelection = ResolveUndoSnapshotAndConsumeMarqueeHistory(selectionUndo);
+            }
+            layers = layers with { DrawingScene = beforeSelection };
+        }
         PushSceneTimelineUndo(scene, timeline, layers, instanceSnapshot, playheadFrame: _frame);
         ClearSelection();
         _timeline.RefreshTimeline();

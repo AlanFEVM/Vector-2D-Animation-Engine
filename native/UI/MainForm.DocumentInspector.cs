@@ -22,6 +22,7 @@ internal sealed partial class MainForm
         _documentInspectorPage.Content.Controls.Add(_documentInfoPanel);
         _inspectorHost.Controls.Add(_documentInspectorPage);
         _documentInfoPanel.RenameCommitted += (_, name) => ApplyDocumentInfoRename(name);
+        _documentInfoPanel.LayerEditingChanged += (_, editLayers) => ChangeBlockSceneEditingMode(editLayers);
         InitializeEnterPlaybackView();
         _documentInfoPanel.LayerPanel.BlendModeChanged += (_, e) => ApplySelectedLayerBlendMode(e.BlendMode);
         InitializeCanvasWorkspace();
@@ -36,6 +37,9 @@ internal sealed partial class MainForm
         if (!visible) return;
 
         var scene = ActiveScene();
+        var showLayerEditing = IsSceneCompositionContext() && scene?.BlockGrid is not null;
+        _documentInfoPanel.SetLayerEditingMode(showLayerEditing, IsBlockSceneLayerEditing(),
+            showLayerEditing && !_playing && !IsShotDirectorContext() && IsScene2DFrontView());
         var sceneSummary = scene is null
             ? "-"
             : $"{scene.Name} · "

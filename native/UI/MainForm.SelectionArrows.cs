@@ -33,6 +33,9 @@ internal sealed partial class MainForm
     private bool TryGetObjectArrowMoveTarget(Point screen, out int objectIndex)
     {
         objectIndex = -1;
+        if (IsSelectionArrow(_tool) && !IsShiftPressed() && !IsAltPressed() && !IsControlPressed()
+            && BlockSceneSelectionGrid() is not null
+            && _stage.TryHitSelectedBlockChunk(_stage.ScreenToWorld(screen), out objectIndex)) return true;
         if (!UsesObjectSelection || _selectionArrowGeometryFeedback
             || !IsEditableDrawingContext() || IsSceneReferenceView()
             || _selectedObjects.Count == 0) return false;
@@ -77,6 +80,12 @@ internal sealed partial class MainForm
     {
         if (eventArgs.Button != MouseButtons.Left
             || !TryGetObjectArrowMoveTarget(eventArgs.Location, out var objectIndex)) return false;
+        BeginObjectArrowSelectionMove(eventArgs, objectIndex);
+        return true;
+    }
+
+    private void BeginObjectArrowSelectionMove(MouseEventArgs eventArgs, int objectIndex, bool syncTimelineLayer = true)
+    {
         _stage.Capture = true;
         _lastMouse = eventArgs.Location;
         _startScreen = eventArgs.Location;
@@ -92,10 +101,9 @@ internal sealed partial class MainForm
         _selectedElement = _selectedElements.FirstOrDefault(
             selected => selected.Key.ObjectIndex == objectIndex, DrawingElementHit.None);
         _stage.ClearHoveredLineElement();
-        SyncSelectionToStage(deferPresentation: true);
+        SyncSelectionToStage(deferPresentation: true, syncTimelineLayer: syncTimelineLayer);
         CaptureEditStart(objectIndex);
         UpdateInteractionCursor(eventArgs.Location);
-        return true;
     }
 
     private void RefreshSelectionArrowPresentation()

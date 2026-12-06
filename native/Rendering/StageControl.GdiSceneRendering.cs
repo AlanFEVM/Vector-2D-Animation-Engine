@@ -1536,6 +1536,8 @@ internal sealed partial class StageControl : Control
         raster = BitmapImageRasterizer.ApplyObjectClip(raster, data);
 
         using var bitmap = raster.AcquireBitmap();
+        var sampling = BitmapImageSampling(data.ImageAssetId);
+        var opacity = Color.FromArgb(scene.Argb[objectIndex]).A / 255f;
         var state = graphics.Save();
         try
         {
@@ -1543,14 +1545,11 @@ internal sealed partial class StageControl : Control
                 && TrySnapBlockBitmapFrame(data,
                     new(new(screenCenter.X - screenWidth * .5f, screenCenter.Y - screenHeight * .5f),
                         new(screenWidth, 0), new(0, screenHeight)),
-                    BitmapImageSampling(data.ImageAssetId), out var snapped))
+                    sampling, out var snapped))
             {
-                DrawSnappedBlockBitmap(graphics, raster, bitmap.Bitmap, snapped, Color.FromArgb(scene.Argb[objectIndex]).A / 255f);
+                DrawSnappedBlockBitmap(graphics, raster, bitmap.Bitmap, snapped, opacity);
                 return;
             }
-            graphics.InterpolationMode = BitmapImageSampling(data.ImageAssetId) == BitmapSampling.Point
-                ? InterpolationMode.NearestNeighbor
-                : InterpolationMode.HighQualityBicubic;
             graphics.TranslateTransform(screenCenter.X, screenCenter.Y);
             graphics.RotateTransform((scene.Angle[objectIndex] + PlanarCanvasRotation) * 57.29578f);
             var destination = new RectangleF(
@@ -1558,7 +1557,14 @@ internal sealed partial class StageControl : Control
                 -screenHeight * 0.5f,
                 screenWidth,
                 screenHeight);
-            var opacity = Color.FromArgb(scene.Argb[objectIndex]).A / 255f;
+            if (sampling == BitmapSampling.Point)
+            {
+                DrawPointSampledBitmap(graphics, raster, bitmap.Bitmap,
+                    [new(destination.Left, destination.Top), new(destination.Right, destination.Top),
+                        new(destination.Left, destination.Bottom)], opacity);
+                return;
+            }
+            graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
             if (opacity >= 0.999f)
             {
                 graphics.DrawImage(bitmap.Bitmap, destination);

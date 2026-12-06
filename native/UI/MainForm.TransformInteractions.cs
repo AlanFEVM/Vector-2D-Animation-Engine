@@ -755,7 +755,11 @@ internal sealed partial class MainForm : Form
             && (_activeTransformHandle != TransformHandleKind.None || _distortVisualHandleActive)
             && e.Button == MouseButtons.Left)
         {
-            if (PointerDragExceeded(e.Location)) QueueDrawingTransformPointer(world);
+            if (PointerDragExceeded(e.Location))
+            {
+                if (IsMovingBlockSceneLayer() && _spatialTransformEditSession is not null) MoveSelectedSceneInstance(world);
+                else QueueDrawingTransformPointer(world);
+            }
             return;
         }
 
@@ -789,6 +793,27 @@ internal sealed partial class MainForm : Form
             var delta = ResolveSceneSnapDelta(rawDelta, correction => new Vector3(correction.X, correction.Y, 0));
             if (!IsScene3DView() && (ModifierKeys & Keys.Shift) != 0)
                 delta = Math.Abs(rawDelta.X) >= Math.Abs(rawDelta.Y) ? new Vector3(delta.X, 0, 0) : new Vector3(0, delta.Y, 0);
+            if (IsMovingBlockSceneLayer() && (_drawingTransformSession is not null || delta.X != 0 || delta.Y != 0))
+            {
+                if (_drawingTransformSession is null)
+                {
+                    spatialSession.DrawingLayers = spatialSession.Scene.CreateLayerSnapshot();
+                    MaterializeAutomaticKeyframesForCanvasEdit(DrawingMotionEditTargets());
+                    _drawingTransformSession = _scene.BeginTransformSession(_scene.ExpandMotionTransformObjects(_selectedObjects, _frame));
+                }
+                if (_scene.ApplyTranslationSessionForPreview(_drawingTransformSession, delta.X, delta.Y))
+                {
+                    _geometryDirty = true;
+                    InvalidatePointerTopologyQueries();
+                }
+                if (_tool == ToolMode.Distort)
+                {
+                    _distortCurrentEnvelope = _distortStartEnvelope.WithHandle(TransformHandleKind.Move,
+                        _drawingTransformStartPointer, new PointF(_drawingTransformStartPointer.X + delta.X,
+                            _drawingTransformStartPointer.Y + delta.Y));
+                    _stage.SetDistortOverlay(true, _distortCurrentEnvelope, ProjectedSceneTransformOverlay());
+                }
+            }
             var changed = false;
             foreach (var instance in instances)
             {
@@ -1246,7 +1271,7 @@ internal sealed partial class MainForm : Form
                 var hit = _scene.HitTestElement(world, _frame, SelectionToleranceWorld());
                 var hasSelectableTarget = hit.IsValid
                     && _scene.IsObjectSelectable(hit.Key.ObjectIndex, _frame);
-                if (!IsSceneCompositionContext() && hasSelectableTarget)
+                if ((!IsSceneCompositionContext() || IsSceneDrawingContext()) && hasSelectableTarget)
                 {
                     if (_scene.TryGetMixingBrushLocalRegion(hit.Key.ObjectIndex, out _)) SetSelection(hit, deferPresentation: true);
                     else SetSelection(hit.Key.ObjectIndex, deferPresentation: true);
@@ -1351,6 +1376,16 @@ internal sealed partial class MainForm : Form
         }
 
         _drawingTransformStartPointer = _stage.TransformOverlayScreenToWorld(e.Location);
+        if (IsMovingBlockSceneLayer())
+        {
+            _drawingTransformStartBounds = _stage.DistortFrame.Bounds;
+            _drawingTransformStartFocus = _transformFocus;
+            if (SelectedSceneInstance() is not null)
+            {
+                _sceneSnapMoveStartPointer = _drawingTransformStartPointer;
+                BeginSceneInstanceTransformPreview();
+            }
+        }
         _drawingTransformSession = null;
         _geometryDirty = false;
         _pointerTopologyQueriesInvalidated = false;
@@ -2663,6 +2698,12 @@ internal sealed partial class MainForm : Form
             QueueMoveSelectedFromPointer(_stage.ScreenToWorld(e.Location));
         }
 
+        if (e.Button == MouseButtons.Left && IsMovingBlockSceneLayer()
+            && _spatialTransformEditSession is not null && PointerDragExceeded(e.Location))
+        {
+            MoveSelectedSceneInstance(_stage.TransformOverlayScreenToWorld(e.Location));
+        }
+
         if (e.Button == MouseButtons.Left
             && (_tool is ToolMode.Transform or ToolMode.Distort)
             && SelectedSceneInstance() is null
@@ -2780,7 +2821,7 @@ internal sealed partial class MainForm : Form
 
         if (_freehandDrawing)
         {
-            AppendFreehandSample(e.Location, force: true);
+            AppendFreehandSample(e.Location, force: true, updatePreview: _pencilStroke is null);
             CommitFreehandStroke();
             FinishPointerInteraction();
             return;
@@ -3301,6 +3342,8 @@ internal sealed partial class MainForm : Form
                 RebuildOnionSkinPreview();
             }
             _geometryDirty = false;
+            if (IsBlockSceneLayerEditing() && ActiveScene() is { BlockGrid: { } grid } blockScene)
+                grid.TrySynchronizeArtworkOffsets(blockScene.DrawingScene, _project);
             UpdateInspector();
             ConsumeDeferredPresentationRefresh(DeferredPresentationRefresh.Inspector);
         }
@@ -3351,6 +3394,13 @@ internal sealed partial class MainForm : Form
                 CanPlaceImage(),
                 imageAsset.Id,
                 () => BuildImageDropPreviewScene(imageAsset, imagePath));
+            return;
+        }
+        if (TryResolveDroppedImageFiles(e.Data, out _))
+        {
+            ClearDrawingObjectDragPreview();
+            ClearImportedObjectDragPreview();
+            e.Effect = CanPlaceImage() ? DragDropEffects.Copy : DragDropEffects.None;
             return;
         }
         if (TryResolveDroppedImageFile(e.Data, out var imageFilePath, out var imageFileAsset))
@@ -3580,7 +3630,7 @@ internal sealed partial class MainForm : Form
     {
         if (!_freehandDrawing) return;
         _pendingFreehandPreview = true;
-        if (_freehandPressureBrush || _tool == ToolMode.Brush)
+        if (_freehandPressureBrush || _tool is ToolMode.Brush or ToolMode.Pencil)
         {
             ApplyPendingFreehandPreview();
             if (_pendingFreehandPreview) _lineDragPreviewTimer.Start();
@@ -3850,7 +3900,7 @@ internal sealed partial class MainForm : Form
             || _pendingSceneLightGizmoScreen is not null
             || _pendingSpatialTransformScreen is not null
             || _pendingHoverScreen is not null
-            || (_pendingFreehandPreview && (includeThrottledFreehand || !IsBrushPreviewThrottled()));
+            || (_pendingFreehandPreview && (includeThrottledFreehand || !IsFreehandPreviewThrottled()));
     }
 
     private bool ApplyPendingFillEdgeBezierPreview()
@@ -3865,7 +3915,7 @@ internal sealed partial class MainForm : Form
     {
         if (_pendingDrawingTransformWorld is not { } world) return false;
         _pendingDrawingTransformWorld = null;
-        if (_tool == ToolMode.Distort) ApplyDistortFromPointer(world);
+        if (_tool == ToolMode.Distort && !IsMovingBlockSceneLayer()) ApplyDistortFromPointer(world);
         else ApplyTransformFromPointer(world);
         return true;
     }
@@ -3884,7 +3934,7 @@ internal sealed partial class MainForm : Form
     {
         if (!_pendingFreehandPreview) return false;
         // Leave the latest samples queued for the timer when this frame is too early.
-        if (IsBrushPreviewThrottled()) return true;
+        if (IsFreehandPreviewThrottled()) return true;
         _pendingFreehandPreview = false;
         if (!_freehandDrawing) return false;
         UpdateFreehandPreview();
@@ -3947,6 +3997,14 @@ internal sealed partial class MainForm : Form
             ClearDrawingObjectDragPreview();
             ClearImportedObjectDragPreview();
             PlaceImageAsset(imageAsset.Id, dropPosition);
+            return;
+        }
+        if (TryResolveDroppedImageFiles(e.Data, out var imageFiles))
+        {
+            var dropPosition = DragEventWorldPosition(e);
+            ClearDrawingObjectDragPreview();
+            ClearImportedObjectDragPreview();
+            ImportImageAssetsFromFiles(imageFiles, dropPosition);
             return;
         }
         if (TryResolveDroppedImageFile(e.Data, out var imageFile, out var knownImageAsset))

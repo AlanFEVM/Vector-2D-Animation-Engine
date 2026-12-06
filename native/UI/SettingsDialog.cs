@@ -1,4 +1,4 @@
-﻿namespace VectorAnimationEngine;
+namespace VectorAnimationEngine;
 
 internal sealed partial class SettingsDialog : ModernDialogForm
 {
@@ -30,6 +30,8 @@ internal sealed partial class SettingsDialog : ModernDialogForm
     internal void SetSelectionSettings(SelectionArrowSettings settings) => _selectionPreferences.Bind(settings);
     public ToolbarPosition SelectedToolbarPosition => _operationPreferences.SelectedToolbarPosition;
     private readonly ModernToggleSwitch _ornateSelectionHighlight = new() { Text = "Ornate highlight", Dock = DockStyle.Fill, AutoSize = true, ForeColor = Theme.Text };
+    private readonly Button _solidMarqueeBorder = new SegmentedButton { Text = "Solid line" };
+    private readonly Button _dashedMarqueeBorder = new SegmentedButton { Text = "Dashed line" };
     private readonly Button _squareCorners = new SegmentedButton { Text = "Square corners" };
     private readonly Button _subtleRoundedCorners = new SegmentedButton { Text = "Rounded corners" };
     private WindowCornerStyle _selectedWindowCornerStyle;
@@ -129,7 +131,7 @@ internal sealed partial class SettingsDialog : ModernDialogForm
         WindowCornerStyle windowCornerStyle = WindowCornerStyle.Square,
         bool experimental3DEnabled = false,
         ToolbarPosition toolbarPosition = ToolbarPosition.Left)
-        : base("Settings", new Size(900, 700))
+        : base("Settings", SettingsDialogSize)
     {
         _shortcutProfiles = new ShortcutProfileEditorPanel(activeShortcutProfileId, customShortcutProfiles)
         {
@@ -222,6 +224,14 @@ internal sealed partial class SettingsDialog : ModernDialogForm
     public int SelectedAccentSaturationPercent => _highlightColorAdjustment.Channels.Saturation;
     public int SelectedAccentBrightnessPercent => _highlightColorAdjustment.Channels.Brightness;
     public bool SimpleSelectionHighlightEnabled => !_ornateSelectionHighlight.Checked;
+    public bool MarqueeBorderDashed { get; private set; }
+
+    internal void SetMarqueeBorder(bool dashed)
+    {
+        MarqueeBorderDashed = dashed;
+        Theme.StyleSegmentedButton(_solidMarqueeBorder, !dashed);
+        Theme.StyleSegmentedButton(_dashedMarqueeBorder, dashed);
+    }
     public bool Experimental3DEnabled => _experimental3D.Checked;
     public WindowCornerStyle SelectedWindowCornerStyle => _selectedWindowCornerStyle;
     public bool FreeTransformShiftProportionalEnabled => _operationPreferences.FreeTransformShiftProportionalEnabled;
@@ -302,13 +312,29 @@ internal sealed partial class SettingsDialog : ModernDialogForm
 
     private Control BuildEditingPage()
     {
-        var content = SettingsPageLayout.CreateContent(28, 120, 40, 36, 348);
+        var content = SettingsPageLayout.CreateContent(28, 120, 40, 36, 40, 348);
         SettingsPageLayout.AddHeading(content, 0, "Operation preferences");
         content.Controls.Add(_operationPreferences, 0, 1);
 
         SettingsPageLayout.AddHeading(content, 2, "Selection and editing");
         content.Controls.Add(_ornateSelectionHighlight, 0, 3);
-        content.Controls.Add(_selectionPreferences, 0, 4);
+        var borderRow = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            Margin = Padding.Empty,
+            ColumnCount = 2,
+            RowCount = 1
+        };
+        borderRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 48));
+        borderRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 52));
+        borderRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        borderRow.Controls.Add(InspectorModuleStyle.CreateFieldLabel("Marquee border"), 0, 0);
+        borderRow.Controls.Add(SettingsPageLayout.CreateChoiceField(_solidMarqueeBorder, _dashedMarqueeBorder), 1, 0);
+        content.Controls.Add(borderRow, 0, 4);
+        _solidMarqueeBorder.Click += (_, _) => SetMarqueeBorder(dashed: false);
+        _dashedMarqueeBorder.Click += (_, _) => SetMarqueeBorder(dashed: true);
+        SetMarqueeBorder(dashed: true);
+        content.Controls.Add(_selectionPreferences, 0, 5);
 
         return CreateSettingsScroll("Editing", content);
     }

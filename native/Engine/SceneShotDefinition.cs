@@ -404,6 +404,9 @@ internal sealed class SceneShotDefinition
     internal const int MaximumDurationFrames = 100_000;
     internal const int MaximumNameLength = 80;
     internal const int MaximumDetailLength = 512;
+    internal const decimal DefaultPlaybackFps = 60m;
+    internal const decimal MinimumPlaybackFps = 1m;
+    internal const decimal MaximumPlaybackFps = 120m;
 
     internal static readonly int DefaultColorArgb = Color.FromArgb(255, 244, 152, 62).ToArgb();
 
@@ -428,9 +431,18 @@ internal sealed class SceneShotDefinition
     public List<string> LayerIds { get; } = [];
 
     public SceneShotSettings Settings { get; private set; } = SceneShotSettings.Default;
+    public decimal PlaybackFps { get; internal set; } = DefaultPlaybackFps;
     public SceneShotMicroMotionSettings MicroMotion { get; internal set; } = new();
+    internal string FramingAlignmentLayerId { get; set; } = "";
 
     public IReadOnlyList<SceneShotStateKeyframe> StateKeyframes => _stateKeyframeView;
+
+    internal double SamplePlaybackTime(double seconds)
+    {
+        var fps = (double)PlaybackFps;
+        // Treat a floating-point result just below a sample boundary as that boundary.
+        return Math.Floor(seconds * fps + 1e-9) / fps;
+    }
 
     public SceneShotSettings EvaluateSettings(int frame)
     {
@@ -528,6 +540,7 @@ internal sealed class SceneShotDefinition
         DurationFrames = source.DurationFrames;
         ColorArgb = source.ColorArgb;
         Settings = source.Settings;
+        PlaybackFps = source.PlaybackFps;
         MicroMotion = source.MicroMotion;
         LayerIds.Clear();
         RestoreStateKeyframes(source.StateKeyframes);
@@ -543,6 +556,7 @@ internal sealed class SceneShotDefinition
             DurationFrames = DurationFrames,
             ColorArgb = ColorArgb,
             Settings = Settings,
+            PlaybackFps = PlaybackFps,
             MicroMotion = MicroMotion
         };
         clone.RestoreStateKeyframes(StateKeyframes);
@@ -584,6 +598,8 @@ internal sealed class SceneShotSnapshot
     // Read-compatible with the former shot-layer model. New snapshots always write an empty array.
     public string[] LayerIds { get; init; } = [];
     public SceneShotSettings Settings { get; init; } = SceneShotSettings.Default;
+    public decimal PlaybackFps { get; init; } = SceneShotDefinition.DefaultPlaybackFps;
     public SceneShotMicroMotionSettings MicroMotion { get; init; } = new();
+    public string FramingAlignmentLayerId { get; init; } = "";
     public SceneShotStateKeyframe[] StateKeyframes { get; init; } = [];
 }

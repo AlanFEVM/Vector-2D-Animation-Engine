@@ -21,9 +21,15 @@ internal sealed partial class StageControl
     private LayerContentHighlightCacheKey _layerContentHighlightCacheKey;
     private bool _layerContentHighlightCacheValid;
     private bool _layerContentHighlightUsesObjectSnapshot;
+    private bool _layerContentHighlightIncludesAll;
     private int _layerContentHighlightLayer = -1;
     private int[] _layerContentHighlightObjectSnapshot = [];
     private VectorScene? _layerContentHighlightScene;
+    private SceneBlockGrid? _layerHighlightBlockGrid;
+    private readonly Dictionary<SceneBlockChunk, (RectangleF Bounds, List<int> Objects)> _layerHighlightChunks = [];
+    private (VectorScene Scene, int Frame, long Geometry, long Content)? _layerHighlightUnderlayKey;
+    private int[] _layerHighlightUnderlayObjects = [];
+    internal PointF[][] LayerHighlightUnderlayContours { get; private set; } = [];
     private Color _layerContentHighlightColor = Color.Empty;
     private long _layerContentHighlightRevision;
 
@@ -31,6 +37,10 @@ internal sealed partial class StageControl
     internal Color LayerContentHighlightColor => _layerContentHighlightColor;
 
     internal bool LayerContentHighlightVisible =>
+        (_layerHighlightBlockGrid is null || SelectedObjects.Count == 0 && !DrawingObjectSelectionVisible)
+        && LayerContentHighlightAvailable;
+
+    private bool LayerContentHighlightAvailable =>
         _layerContentHighlightScene is not null
         && ReferenceEquals(_layerContentHighlightScene, Scene)
         && _layerContentHighlightColor.A > 0
@@ -39,14 +49,13 @@ internal sealed partial class StageControl
         && DragPreviewScene is null
         && !SelectionDragPreviewActive
         && !HasDistortPreview
-        && !TransformMode
-        && !DistortMode
+        && (!TransformMode && !DistortMode || _layerHighlightBlockGrid is not null && !SelectionMoveFeedbackActive)
         && HasLayerContentHighlightForView();
 
     private bool HasLayerContentHighlightForView()
     {
         var objects = LayerContentHighlightObjects;
-        if (objects.Count == 0) return false;
+        if (objects.Count == 0 && LayerHighlightUnderlayContours.Length == 0 && _layerHighlightChunks.Count == 0) return false;
         return !NavigationPreviewEnabled || !PlanarNavigationHighlightPreviewActive || !HasDenseBitmapLayerHighlight();
     }
 
@@ -76,7 +85,8 @@ internal sealed partial class StageControl
     /// without changing the stage selection. The list is rebuilt lazily from the scene revisions so
     /// drawing, layer visibility and frame changes stay in sync.
     /// </summary>
-    internal void SetLayerContentHighlightLayer(int layer, Color color)
+    internal void SetLayerContentHighlightLayer(int layer, Color color, bool includeAll = false,
+        IReadOnlyList<int>? underlayObjects = null, SceneBlockGrid? blockGrid = null)
     {
         ClearBlockLayerHighlight();
         if ((uint)layer >= Scene.LayerCount)
@@ -86,7 +96,11 @@ internal sealed partial class StageControl
         }
 
         var nextColor = Color.FromArgb(255, color);
+        var underlayChanged = UpdateLayerHighlightUnderlay(underlayObjects);
         if (!_layerContentHighlightUsesObjectSnapshot
+            && !underlayChanged
+            && ReferenceEquals(_layerHighlightBlockGrid, blockGrid)
+            && _layerContentHighlightIncludesAll == includeAll
             && _layerContentHighlightLayer == layer
             && _layerContentHighlightColor.ToArgb() == nextColor.ToArgb()
             && ReferenceEquals(_layerContentHighlightScene, Scene))
@@ -95,6 +109,8 @@ internal sealed partial class StageControl
         }
 
         _layerContentHighlightUsesObjectSnapshot = false;
+        _layerHighlightBlockGrid = blockGrid;
+        _layerContentHighlightIncludesAll = includeAll;
         _layerContentHighlightLayer = layer;
         _layerContentHighlightObjectSnapshot = [];
         _layerContentHighlightScene = Scene;
@@ -106,24 +122,18 @@ internal sealed partial class StageControl
     /// Highlights an explicit set of composition objects. Scene layers own flattened composition
     /// objects rather than a drawing layer index, so the host supplies their indices.
     /// </summary>
-    internal void SetLayerContentHighlightObjects(IReadOnlyList<int> objectIndices, Color color)
+    internal void SetLayerContentHighlightObjects(IReadOnlyList<int> objectIndices, Color color, bool includeAll = false)
     {
         ClearBlockLayerHighlight();
         ArgumentNullException.ThrowIfNull(objectIndices);
 
-        var next = new int[Math.Min(objectIndices.Count, MaxLayerContentHighlightObjects)];
-        var count = 0;
-        foreach (var index in objectIndices)
-        {
-            if ((uint)index >= Scene.ObjectCount || Array.IndexOf(next, index, 0, count) >= 0) continue;
-            next[count++] = index;
-            if (count >= next.Length) break;
-        }
-
-        if (count != next.Length) Array.Resize(ref next, count);
+        var next = objectIndices.Where(index => (uint)index < Scene.ObjectCount)
+            .Distinct().Take(includeAll ? objectIndices.Count : MaxLayerContentHighlightObjects).ToArray();
 
         var nextColor = Color.FromArgb(255, color);
+        var underlayChanged = UpdateLayerHighlightUnderlay(null);
         if (_layerContentHighlightUsesObjectSnapshot
+            && !underlayChanged
             && _layerContentHighlightColor.ToArgb() == nextColor.ToArgb()
             && ReferenceEquals(_layerContentHighlightScene, Scene)
             && _layerContentHighlightObjectSnapshot.AsSpan().SequenceEqual(next))
@@ -132,6 +142,8 @@ internal sealed partial class StageControl
         }
 
         _layerContentHighlightUsesObjectSnapshot = true;
+        _layerHighlightBlockGrid = null;
+        _layerHighlightChunks.Clear();
         _layerContentHighlightLayer = -1;
         _layerContentHighlightObjectSnapshot = next;
         _layerContentHighlightScene = Scene;
@@ -145,13 +157,63 @@ internal sealed partial class StageControl
         if (_layerContentHighlightScene is null && _layerContentHighlightColor.IsEmpty) return;
 
         _layerContentHighlightUsesObjectSnapshot = false;
+        _layerHighlightBlockGrid = null;
+        _layerHighlightChunks.Clear();
+        _layerContentHighlightIncludesAll = false;
         _layerContentHighlightLayer = -1;
         _layerContentHighlightObjectSnapshot = [];
         _layerContentHighlightScene = null;
         _layerContentHighlightColor = Color.Empty;
+        UpdateLayerHighlightUnderlay(null);
         _layerContentHighlightObjects.Clear();
         _layerContentHighlightCacheValid = false;
         BumpLayerContentHighlightRevision();
+    }
+
+    internal IEnumerable<RectangleF> LayerHighlightChunkBounds => _layerHighlightChunks.Values.Select(chunk => chunk.Bounds);
+
+    internal IReadOnlyList<int> HitTestLayerHighlightChunk(PointF world, int objectIndex)
+    {
+        // A concrete selection hides the layer outlines, but the other chunks
+        // must still be available to click and Shift-select.
+        if (_layerHighlightBlockGrid is not { } grid || !LayerContentHighlightAvailable
+            || Scene.IsLayerEffectivelyLocked(_layerContentHighlightLayer)) return [];
+        if ((uint)objectIndex < Scene.ObjectCount && IsLayerContentHighlightObject(objectIndex))
+        {
+            return SceneBlockChunk.TryFromArtwork(grid, Scene, objectIndex, out var chunk)
+                && _layerHighlightChunks.TryGetValue(chunk, out var hit) ? hit.Objects : [];
+        }
+
+        foreach (var chunk in _layerHighlightChunks.Values)
+            if (chunk.Bounds.Contains(world)) return chunk.Objects;
+        return [];
+    }
+
+    internal PointF[] LayerHighlightChunkScreenCorners(RectangleF bounds) =>
+    [
+        WorldToScreen(bounds.Left, bounds.Top), WorldToScreen(bounds.Right, bounds.Top),
+        WorldToScreen(bounds.Right, bounds.Bottom), WorldToScreen(bounds.Left, bounds.Bottom)
+    ];
+
+    private bool UpdateLayerHighlightUnderlay(IReadOnlyList<int>? objects)
+    {
+        if (UnderlayScene is not { } underlay || objects is not { Count: > 0 })
+        {
+            if (_layerHighlightUnderlayKey is null) return false;
+            _layerHighlightUnderlayKey = null;
+            _layerHighlightUnderlayObjects = [];
+            LayerHighlightUnderlayContours = [];
+            return true;
+        }
+
+        var key = (underlay, Frame, underlay.GeometryRevision, underlay.ActiveContentRevision);
+        if (_layerHighlightUnderlayKey == key && objects.SequenceEqual(_layerHighlightUnderlayObjects)) return false;
+        _layerHighlightUnderlayKey = key;
+        _layerHighlightUnderlayObjects = objects.ToArray();
+        LayerHighlightUnderlayContours = _layerHighlightUnderlayObjects
+            .Where(index => underlay.IsObjectActive(index, Frame) && underlay.ShouldRenderLayerContent(underlay.ObjectLayer[index]))
+            .SelectMany(index => GetObjectBoundaryContoursForRendering(underlay, index)).ToArray();
+        return true;
     }
 
     internal PointF[][] GetLayerContentHighlightWorldContours(int objectIndex)
@@ -198,6 +260,7 @@ internal sealed partial class StageControl
             || (uint)_layerContentHighlightLayer >= Scene.LayerCount)
         {
             _layerContentHighlightObjects.Clear();
+            _layerHighlightChunks.Clear();
             _layerContentHighlightCacheValid = false;
             return;
         }
@@ -214,6 +277,7 @@ internal sealed partial class StageControl
         if (_layerContentHighlightCacheValid && key == _layerContentHighlightCacheKey) return;
 
         _layerContentHighlightObjects.Clear();
+        _layerHighlightChunks.Clear();
         var activeObjects = Scene.GetActiveObjectIndices(Frame);
         foreach (var objectIndex in activeObjects)
         {
@@ -225,8 +289,18 @@ internal sealed partial class StageControl
                 continue;
             }
 
+            if (_layerHighlightBlockGrid is { } grid && SceneBlockChunk.TryFromArtwork(grid, Scene, objectIndex, out var chunk))
+            {
+                var bounds = Scene.GetObjectWorldBounds(objectIndex);
+                if (!_layerHighlightChunks.TryGetValue(chunk, out var artwork)) artwork = (bounds, []);
+                else artwork.Bounds = RectangleF.Union(artwork.Bounds, bounds);
+                artwork.Objects.Add(objectIndex);
+                _layerHighlightChunks[chunk] = artwork;
+                continue;
+            }
+
             _layerContentHighlightObjects.Add(objectIndex);
-            if (_layerContentHighlightObjects.Count >= MaxLayerContentHighlightObjects) break;
+            if (!_layerContentHighlightIncludesAll && _layerContentHighlightObjects.Count >= MaxLayerContentHighlightObjects) break;
         }
 
         _layerContentHighlightCacheKey = key;
@@ -267,6 +341,10 @@ internal sealed partial class StageControl
 
                 DrawLayerContentHighlightObject(g, objectIndex, glowPen, linePen);
             }
+            foreach (var contour in LayerHighlightUnderlayContours)
+                DrawLayerContentHighlightPolyline(g, contour.Select(WorldToScreen).ToArray(), contour.Length > 2, glowPen, linePen);
+            foreach (var bounds in LayerHighlightChunkBounds)
+                DrawLayerContentHighlightPolyline(g, LayerHighlightChunkScreenCorners(bounds), true, glowPen, linePen);
         }
         finally
         {

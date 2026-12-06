@@ -17,6 +17,7 @@ internal sealed partial class MainForm
 
     private bool _applyingResponsiveWorkbenchLayout;
     private bool _resolutionRefreshQueued;
+    private bool _resizingWorkbenchWindow;
     private int _responsiveLayoutDpi = ResponsiveReferenceDpi;
     private string _responsiveScreenDeviceName = "";
     private Rectangle _responsiveScreenWorkingArea;
@@ -127,7 +128,16 @@ internal sealed partial class MainForm
                 DeviceDpi,
                 ClientSize,
                 Math.Max(_timelinePanelMinimumSize.Height, _timelinePanelPreferredHeight));
-            MinimumSize = metrics.MinimumSize;
+            if (MinimumSize != metrics.MinimumSize) MinimumSize = metrics.MinimumSize;
+            if (!_workspacePanelAnimationTimer.Enabled && !_vaultDrawerTimer.Enabled
+                && _inspectorPanelExpandedWidth == metrics.InspectorWidth
+                && _vaultDrawerExpandedWidth == metrics.VaultWidth
+                && _timelinePanelExpandedHeight == metrics.TimelineHeight)
+            {
+                // Docking already resized the children. Repeating the drawer and inspector
+                // layout on every window-resize message repaints the same layout again.
+                return;
+            }
             ApplyResponsiveWorkbenchLayoutCore(metrics);
         }
         finally
@@ -141,6 +151,19 @@ internal sealed partial class MainForm
         base.OnDpiChanged(e);
         SynchronizeResponsiveDpiMetrics(e.DeviceDpiNew);
         QueueResolutionAwareLayoutRefresh();
+    }
+
+    protected override void OnResizeBegin(EventArgs e)
+    {
+        _resizingWorkbenchWindow = true;
+        base.OnResizeBegin(e);
+    }
+
+    protected override void OnResizeEnd(EventArgs e)
+    {
+        _resizingWorkbenchWindow = false;
+        base.OnResizeEnd(e);
+        RefreshShotPreview();
     }
 
     protected override void OnLocationChanged(EventArgs e)
@@ -269,10 +292,13 @@ internal sealed partial class MainForm
             // Measure once more after layout so the final category is visible when space allows.
             for (var pass = 0; pass < 2; pass++)
             {
-                var menuWidth = _menuBar.Padding.Horizontal + gap + _menuBar.Items.Cast<ToolStripItem>()
+                var menuWidth = _menuBar.Padding.Horizontal + _menuBar.Items.Cast<ToolStripItem>()
+                    .Where(item => item.Available)
                     .Sum(item => item.GetPreferredSize(Size.Empty).Width + item.Margin.Horizontal);
+                var availableWidth = Math.Max(1, contentRight - gap);
+                _menuBar.CanOverflow = menuWidth > availableWidth;
                 _menuBar.SetBounds(gap, Math.Max(0, (_topBar.Height - _menuBar.Height) / 2),
-                    Math.Max(1, Math.Min(menuWidth, contentRight - gap)), _menuBar.Height);
+                    Math.Min(menuWidth, availableWidth), _menuBar.Height);
                 _menuBar.PerformLayout();
             }
             var titleLeft = _menuBar.Right + gap;

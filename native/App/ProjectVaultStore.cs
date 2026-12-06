@@ -1682,7 +1682,9 @@ internal static class ProjectVaultStore
                 || (shot.Detail?.Length ?? 0) > SceneShotDefinition.MaximumDetailLength
                 || shot.StateKeyframes is null
                 || !shot.Settings.IsValid
+                || shot.PlaybackFps is < SceneShotDefinition.MinimumPlaybackFps or > SceneShotDefinition.MaximumPlaybackFps
                 || !shot.MicroMotion.IsValid
+                || shot.FramingAlignmentLayerId is { Length: > 0 } alignmentLayerId && !IsSafeStableId(alignmentLayerId)
                 || shot.DurationFrames < SceneShotDefinition.MinimumDurationFrames
                 || shot.DurationFrames > SceneShotDefinition.MaximumDurationFrames)
             {

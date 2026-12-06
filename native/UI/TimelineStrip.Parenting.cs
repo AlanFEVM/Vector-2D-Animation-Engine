@@ -130,7 +130,7 @@ internal sealed partial class TimelineStrip
             var node = MotionParentNode(index, layout);
             if (node.Y < layout.RowTop || node.Y >= layout.RowBottom) continue;
             var rowTop = node.Y - _rowHeight / 2f;
-            if (!UsesAllTabGroupCollapse && (index == GetActiveTrackIndex() || index == active))
+            if (index == GetActiveTrackIndex() || index == active)
             {
                 using var selected = new SolidBrush(Color.FromArgb(40, Theme.Accent));
                 graphics.FillRectangle(selected, bounds.Left + 1, rowTop, Math.Max(0, bounds.Width - 2), _rowHeight);
@@ -306,7 +306,7 @@ internal sealed partial class TimelineStrip
         }
         if (MotionParentingColumnWidth > 0 && MotionParentColumnBounds(layout).Contains(point))
         {
-            Cursor = Enabled ? Cursors.Hand : Cursors.Default;
+            Cursor = Enabled ? Cursors.Hand : BlackArrowCursor;
             _motionParentHoverTrackId = TryGetTrackIndex(point, layout, out var track)
                 ? _timeline.Tracks[track].Id : null;
             SetLayerControlToolTip("");
@@ -339,7 +339,7 @@ internal sealed partial class TimelineStrip
         if (_motionParentDragTrackId is null) return;
         _motionParentDragTrackId = null;
         if (Capture) Capture = false;
-        Cursor = Cursors.Default;
+        Cursor = BlackArrowCursor;
         Invalidate();
     }
 

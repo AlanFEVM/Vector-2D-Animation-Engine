@@ -19,8 +19,8 @@ internal sealed class SceneCanvasDialog : ModernDialogForm
     private readonly ComboBox _background = Selector("Background");
     private readonly ComboBox _projectImage = Selector("Project image");
     private readonly ComboBox _imageFit = Selector("Image fit");
-    private readonly CheckBox _lockAspect = Toggle("Lock aspect ratio");
-    private readonly CheckBox _dimOutside = Toggle("Dim outside canvas");
+    private readonly ModernToggleSwitch _lockAspect = Toggle("Lock aspect ratio");
+    private readonly ModernToggleSwitch _dimOutside = Toggle("Dim outside canvas");
     private readonly CanvasContentButton _colorButton = ActionButton("Choose color…");
     private readonly Button _externalButton = ActionButton("Choose external image…");
     private readonly Button _centerButton = ActionButton("Center image");
@@ -61,7 +61,7 @@ internal sealed class SceneCanvasDialog : ModernDialogForm
         SceneCanvasSettings? settings,
         IReadOnlyList<ImageAssetDefinition> images,
         Func<ImageAssetDefinition, string?> resolveImagePath)
-        : base("Canvas Background", new Size(900, 680))
+        : base("Canvas Background", SettingsDialogSize)
     {
         ArgumentNullException.ThrowIfNull(images);
         ArgumentNullException.ThrowIfNull(resolveImagePath);
@@ -97,6 +97,7 @@ internal sealed class SceneCanvasDialog : ModernDialogForm
         CancelButton = cancel;
         BindSettings();
         WireEvents();
+        AutoScaleDimensions = new SizeF(96, 96);
         UiLocalization.Watch(this);
         LoadSelectedImage();
         UpdateDraft();
@@ -107,39 +108,54 @@ internal sealed class SceneCanvasDialog : ModernDialogForm
 
     private void BuildUi()
     {
-        DialogContent.Padding = new Padding(16, 12, 16, 12);
+        DialogContent.Padding = Padding.Empty;
         var columns = new TableLayoutPanel
         {
             Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1,
             Margin = Padding.Empty, BackColor = Theme.Panel
         };
-        columns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 32));
-        columns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 68));
+        columns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40));
+        columns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 60));
         columns.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         DialogContent.Controls.Add(columns);
 
         var left = new TableLayoutPanel
         {
             Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5,
-            Margin = new Padding(0, 0, 16, 0), BackColor = Theme.Panel
+            Margin = Padding.Empty, Padding = new Padding(18, 14, 19, 14), BackColor = Theme.Top
         };
         left.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        left.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));
-        left.RowStyles.Add(new RowStyle(SizeType.Absolute, 288));
-        left.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));
+        left.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
         left.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         left.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));
+        left.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
+        left.RowStyles.Add(new RowStyle(SizeType.Absolute, 176));
+        left.Paint += (_, e) =>
+        {
+            using var border = new Pen(Theme.Border);
+            e.Graphics.DrawLine(border, left.Width - 1, 0, left.Width - 1, left.Height);
+        };
         columns.Controls.Add(left, 0, 0);
-        left.Controls.Add(Heading("Canvas presets"), 0, 0);
+        left.Controls.Add(Heading("Preview"), 0, 0);
+        _preview.Dock = DockStyle.Fill;
+        _preview.Margin = Padding.Empty;
+        _preview.AccessibleName = "Canvas background preview";
+        _preview.Paint += PaintPreview;
+        left.Controls.Add(_preview, 0, 1);
+        _previewSummary.BackColor = Theme.Top;
+        _previewSummary.TextAlign = ContentAlignment.MiddleCenter;
+        _previewSummary.AccessibleName = "Canvas preview dimensions";
+        left.Controls.Add(_previewSummary, 0, 2);
+        left.Controls.Add(Heading("Canvas presets"), 0, 3);
         var presets = new TableLayoutPanel
         {
-            Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 3,
-            Margin = Padding.Empty, BackColor = Theme.Panel
+            Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 2,
+            Margin = Padding.Empty, BackColor = Theme.Top
         };
-        presets.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        presets.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
         for (var row = 0; row < 3; row++)
-            presets.RowStyles.Add(new RowStyle(SizeType.Percent, 100f / 3));
+            presets.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / 3));
+        presets.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+        presets.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
         string[] names = ["Standard", "HD", "Full HD", "4K", "Portrait", "Square"];
         Size[] sizes = [new(640, 480), new(1280, 720), new(1920, 1080),
             new(3840, 2160), new(1080, 1920), new(1080, 1080)];
@@ -150,33 +166,19 @@ internal sealed class SceneCanvasDialog : ModernDialogForm
             var button = ActionButton("");
             button.AccessibleName = name;
             button.AccessibleDescription = $"{size.Width} × {size.Height} px";
-            button.Margin = new Padding(index % 2 == 0 ? 0 : 4, 0, index % 2 == 0 ? 4 : 0, 8);
+            var column = index % 3;
+            button.Margin = new Padding(column == 0 ? 0 : 4, 0, column == 2 ? 0 : 4, 8);
             button.ContentPaint += (_, e) => PaintPresetCard(button, size, name, e);
             button.Click += (_, _) => SetCanvasSize(size.Width, size.Height);
-            presets.Controls.Add(button, index % 2, index / 2);
+            presets.Controls.Add(button, column, index / 3);
             _presets.Add((button, size));
         }
-        left.Controls.Add(presets, 0, 1);
-        left.Controls.Add(Heading("Preview"), 0, 2);
-        _preview.Dock = DockStyle.Fill;
-        _preview.Margin = Padding.Empty;
-        _preview.AccessibleName = "Canvas background preview";
-        _preview.Paint += PaintPreview;
-        left.Controls.Add(_preview, 0, 3);
-        _previewSummary.TextAlign = ContentAlignment.MiddleCenter;
-        _previewSummary.AccessibleName = "Canvas preview dimensions";
-        left.Controls.Add(_previewSummary, 0, 4);
-        left.SizeChanged += (_, _) =>
-        {
-            var dpi = left.DeviceDpi / 96f;
-            var presetHeight = (left.Height < 490 * dpi ? 216 : 288) * dpi;
-            if (left.RowStyles[1].Height != presetHeight) left.RowStyles[1].Height = presetHeight;
-        };
+        left.Controls.Add(presets, 0, 4);
 
         var scroll = new ThemedScrollPanel
         {
             Dock = DockStyle.Fill, Margin = Padding.Empty,
-            ContentPadding = new Padding(0, 0, 8, 8), AccessibleName = "Canvas background settings"
+            ContentPadding = new Padding(24, 14, 24, 12), AccessibleName = "Canvas background settings"
         };
         columns.Controls.Add(scroll, 1, 0);
         var fields = new TableLayoutPanel
@@ -188,7 +190,7 @@ internal sealed class SceneCanvasDialog : ModernDialogForm
         fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 52));
         scroll.Content.Controls.Add(fields);
 
-        AddWideRow(fields, Heading("Canvas size"), 28);
+        AddWideRow(fields, Heading("Canvas size"), 34);
         AddRow(fields, "Width × height", Pair(_width, _height));
         var swap = ActionButton("Swap dimensions");
         swap.Click += (_, _) =>
@@ -238,7 +240,6 @@ internal sealed class SceneCanvasDialog : ModernDialogForm
         _toolTip.SetToolTip(_externalButton, UiLocalization.T("The image is imported only after you apply these settings."));
         _toolTip.SetToolTip(_displayWidth, UiLocalization.T("Edit either display dimension to scale the image uniformly."));
         _toolTip.SetToolTip(_displayHeight, UiLocalization.T("Edit either display dimension to scale the image uniformly."));
-        KeepFocusedEditorsVisible(fields, scroll);
     }
 
     private FlowLayoutPanel CreateQuickColors()
@@ -609,7 +610,7 @@ internal sealed class SceneCanvasDialog : ModernDialogForm
             _originalSize.Text = PixelSizeText(result.SourceSize.Width, result.SourceSize.Height);
         }
         catch (OperationCanceledException) { }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException
+        catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException
             or OutOfMemoryException or System.Runtime.InteropServices.ExternalException)
         {
             if (!IsDisposed && version == _imageLoadVersion)
@@ -750,15 +751,13 @@ internal sealed class SceneCanvasDialog : ModernDialogForm
     private void PaintPreview(object? sender, PaintEventArgs e)
     {
         var graphics = e.Graphics;
-        graphics.Clear(Theme.Stage);
+        graphics.Clear(Theme.Top);
+        using var surface = new SolidBrush(_draft.DimOutside ? Theme.Mix(Theme.Stage, Color.Black, 90f / 255f) : Theme.Stage);
+        using var frameBorder = new Pen(Theme.Border);
+        Theme.PaintUiSurface(graphics, surface, frameBorder, _preview.ClientRectangle);
         var inset = 12 * _preview.DeviceDpi / 96;
         var area = Rectangle.Inflate(_preview.ClientRectangle, -inset, -inset);
         if (area.Width <= 0 || area.Height <= 0 || _draft.Width <= 0 || _draft.Height <= 0) return;
-        if (_draft.DimOutside)
-        {
-            using var dim = new SolidBrush(Color.FromArgb(90, Color.Black));
-            graphics.FillRectangle(dim, _preview.ClientRectangle);
-        }
         var zoom = Math.Min(area.Width / (double)_draft.Width, area.Height / (double)_draft.Height) * 0.9;
         var canvas = new RectangleF((float)(area.Left + (area.Width - _draft.Width * zoom) / 2),
             (float)(area.Top + (area.Height - _draft.Height * zoom) / 2),
@@ -824,9 +823,14 @@ internal sealed class SceneCanvasDialog : ModernDialogForm
         var inset = (int)Math.Ceiling(4 * dpi);
         var titleHeight = TextRenderer.MeasureText(e.Graphics, UiLocalization.T(name), button.Font,
             Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Height;
-        using var dimensionFont = Theme.UiFont(9);
-        var dimensionHeight = TextRenderer.MeasureText(e.Graphics, "1920 × 1080", dimensionFont,
-            Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Height;
+        var dimensionText = $"{size.Width} × {size.Height}";
+        var textWidth = Math.Max(0, button.Width - inset * 2);
+        using var regularDimensionFont = Theme.UiFont(9);
+        var measured = TextRenderer.MeasureText(e.Graphics, dimensionText, regularDimensionFont,
+            Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+        using var compactDimensionFont = measured.Width > textWidth ? Theme.UiFont(8) : null;
+        var dimensionFont = compactDimensionFont ?? regularDimensionFont;
+        var dimensionHeight = dimensionFont.Height;
         var titleTop = compact
             ? Math.Max(inset, (button.Height - titleHeight - dimensionHeight - (int)Math.Ceiling(3 * dpi)) / 2)
             : (int)Math.Ceiling(33 * dpi);
@@ -838,8 +842,8 @@ internal sealed class SceneCanvasDialog : ModernDialogForm
                 | TextFormatFlags.PreserveGraphicsClipping | TextFormatFlags.PreserveGraphicsTranslateTransform);
         var dimensions = new Rectangle(inset, title.Bottom + (int)Math.Ceiling(3 * dpi),
             Math.Max(0, button.Width - inset * 2), Math.Max(0, button.Height - title.Bottom - (int)Math.Ceiling(7 * dpi)));
-        TextRenderer.DrawText(e.Graphics, $"{size.Width} × {size.Height}", dimensionFont, dimensions,
-            Theme.ReadableText(button.BackColor, Theme.Muted), TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter
+        TextRenderer.DrawText(e.Graphics, dimensionText, dimensionFont, dimensions,
+            Theme.ReadableText(button.BackColor, Theme.Muted), TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding
                 | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix
                 | TextFormatFlags.PreserveGraphicsClipping | TextFormatFlags.PreserveGraphicsTranslateTransform);
     }
@@ -909,28 +913,6 @@ internal sealed class SceneCanvasDialog : ModernDialogForm
     private static string PixelSizeText(double width, double height) =>
         $"{width.ToString("0.##", CultureInfo.CurrentCulture)} × {height.ToString("0.##", CultureInfo.CurrentCulture)} px";
 
-    private static void KeepFocusedEditorsVisible(Control parent, ThemedScrollPanel scroll)
-    {
-        foreach (Control child in parent.Controls)
-        {
-            if (child is ModernNumericUpDown or ComboBox or Button or CheckBox)
-            {
-                child.Enter += (_, _) =>
-                {
-                    for (var attempt = 0; attempt < 20; attempt++)
-                    {
-                        var top = scroll.PointToClient(child.PointToScreen(Point.Empty)).Y;
-                        if (top >= 0 && top + child.Height <= scroll.ClientSize.Height) break;
-                        var position = scroll.ScrollPosition;
-                        scroll.ScrollWheel(top < 0 ? 120 : -120);
-                        if (scroll.ScrollPosition == position) break;
-                    }
-                };
-            }
-            else KeepFocusedEditorsVisible(child, scroll);
-        }
-    }
-
     private static int FindChoice<T>(ComboBox box, T value) where T : struct, Enum
     {
         for (var index = 0; index < box.Items.Count; index++)
@@ -967,11 +949,10 @@ internal sealed class SceneCanvasDialog : ModernDialogForm
         return box;
     }
 
-    private static CheckBox Toggle(string text) => new()
+    private static ModernToggleSwitch Toggle(string text) => new()
     {
         Text = text, AccessibleName = text, Dock = DockStyle.Fill, AutoSize = false,
-        ForeColor = Theme.Text, BackColor = Theme.Panel, Margin = Padding.Empty,
-        FlatStyle = FlatStyle.Flat, UseVisualStyleBackColor = false
+        Margin = Padding.Empty
     };
 
     private static CanvasContentButton ActionButton(string text)
@@ -996,7 +977,8 @@ internal sealed class SceneCanvasDialog : ModernDialogForm
         var label = ValueLabel();
         label.Text = text;
         label.ForeColor = Theme.Text;
-        label.Font = Theme.UiFont(9.5f, FontStyle.Bold);
+        label.BackColor = Color.Transparent;
+        label.Font = Theme.UiFont(10.5f, FontStyle.Bold);
         return label;
     }
 

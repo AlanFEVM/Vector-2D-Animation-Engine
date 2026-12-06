@@ -2,10 +2,48 @@ namespace VectorAnimationEngine;
 
 internal sealed partial class MainForm
 {
-    partial void AddNativeExtensionCommands(Action<string, Action> addCommand)
+    private readonly bool _minecraftExtensionEnabled = MinecraftSectionImport.IsExtensionEnabled;
+
+    partial void AddNativeExtensionCommands(ToolStripMenuItem extensions)
     {
-        if (MinecraftSectionImport.IsAvailable(AppContext.BaseDirectory))
-            addCommand("Minecraft Scene...", OpenMinecraftSceneExtension);
+        var minecraft = new ToolStripMenuItem("Minecraft Scene") { DropDown = new AnimatedContextMenuStrip() };
+        var options = new ToolStripMenuItem("Extension Options…", null, (_, _) => OpenMinecraftSceneExtension());
+        var toggle = new ToolStripMenuItem("Close Extension", null, (_, _) =>
+            ChangeMinecraftExtension(() => MinecraftSectionImport.SetExtensionEnabled(!MinecraftSectionImport.IsExtensionEnabled)));
+        var remove = new ToolStripMenuItem("Remove from Engine", null, (_, _) =>
+        {
+            if (ModernMessageDialog.Show(this, UiLocalization.T("Remove the installed Minecraft Scene extension?"),
+                UiLocalization.T("Remove from Engine"), MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
+                MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            ChangeMinecraftExtension(MinecraftSectionImport.RemoveInstalledExtension);
+        });
+        minecraft.DropDownItems.AddRange([options, toggle, remove]);
+        extensions.DropDownItems.Add(minecraft);
+        extensions.DropDownOpening += (_, _) =>
+            minecraft.Available = MinecraftSectionImport.IsAvailable(AppContext.BaseDirectory);
+        minecraft.DropDownOpening += (_, _) =>
+        {
+            var enabled = MinecraftSectionImport.IsExtensionEnabled;
+            options.Enabled = enabled && _extensionInspectorPage is not null;
+            toggle.Text = enabled ? "Close Extension" : "Enable Extension";
+            remove.Enabled = MinecraftSectionImport.HasInstalledExtension;
+        };
+    }
+
+    private void ChangeMinecraftExtension(Action change)
+    {
+        var title = UiLocalization.T("Minecraft Scene");
+        try
+        {
+            change();
+            ModernMessageDialog.Show(this, UiLocalization.T("Restart the editor to apply the extension change."),
+                title, MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            ModernMessageDialog.Show(this, UiLocalization.T("Could not update the Minecraft Scene extension.")
+                + Environment.NewLine + exception.Message, title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
     }
 
     partial void InstallNativeExtensionPackage(string path, ref bool installed)
@@ -16,7 +54,7 @@ internal sealed partial class MainForm
 
     partial void CreateNativeExtensionInspector(ref Control? panel)
     {
-        if (!MinecraftSectionImport.IsAvailable(AppContext.BaseDirectory)) return;
+        if (!_minecraftExtensionEnabled || !MinecraftSectionImport.IsAvailable(AppContext.BaseDirectory)) return;
         var generator = new MinecraftSceneExtensionPanel();
         generator.RasterResolver = ResolveBitmapImageRaster;
         generator.GenerateRequested += plan => GenerateMinecraftScene(generator, plan);
@@ -71,7 +109,8 @@ internal sealed partial class MainForm
 
     partial void HandleNativeExtensionStageClick(MouseEventArgs e, ref bool handled)
     {
-        if (!IsSceneCompositionContext() || ActiveScene() is not { BlockGrid: { } grid } scene
+        if (!_minecraftExtensionEnabled || !IsSceneCompositionContext() || IsBlockSceneLayerEditing()
+            || ActiveScene() is not { BlockGrid: { } grid } scene
             || e.Button is not (MouseButtons.Left or MouseButtons.Right)) return;
         var editor = _minecraftChunkEditor;
         if (editor is null)
@@ -90,19 +129,23 @@ internal sealed partial class MainForm
         // Opening the inspector during a brush press can resize the Stage under the pointer.
         if (!blockBrush && (!_inspectorPanelOpen || _inspectorCategory != InspectorCategory.Extension)) OpenMinecraftSceneExtension();
         var (layer, depth) = MinecraftActiveLayer(scene);
-        if (_playing || _frame != 0 || !IsScene2DFrontView())
+        if (_playing || !IsScene2DFrontView())
         {
-            panel.ReportBlockEdit(UiLocalization.T("Block editing requires the front view at frame 0."));
+            panel.ReportBlockEdit(UiLocalization.T("Stop playback and switch to the front view to edit blocks."));
             return;
         }
 
-        if (!TryGetMinecraftCell(e.Location, grid, out var x, out var y, out var world)
+        if (!TryGetMinecraftCell(e.Location, grid, depth, out var x, out var y, out var world)
             || SceneBlockChunk.FromCell(x, y, editor.Chunk.Z * SceneBlockChunk.CellCount) != editor.Chunk) return;
+
+        grid = MinecraftGridAtPlayhead(scene, grid);
 
         if (e.Button == MouseButtons.Right)
         {
             var candidates = grid.Column(x, y, visibleOnly: false)
-                .Where(item => editor.Chunk.Contains(grid, item.Cell) && scene.FindLayer(grid.Layers[item.Cell.Depth]) is not null).ToArray();
+                .Where(item => editor.Chunk.Contains(grid, item.Cell)
+                    && scene.FindLayer(grid.Layers[item.Cell.Depth]) is not null
+                    && IsMinecraftGridExposure(scene, grid.Layers[item.Cell.Depth])).ToArray();
             if (candidates.Length == 0) return;
             var menu = new AnimatedContextMenuStrip();
             foreach (var (cell, material) in candidates)
@@ -123,7 +166,8 @@ internal sealed partial class MainForm
             foreach (var (cell, material) in grid.Column(x, y, visibleOnly: true, chunkDepth: editor.Chunk.Z))
             {
                 var layerIndex = Array.IndexOf(scene.DrawingScene.LayerIds, grid.Layers[cell.Depth]);
-                if (layerIndex < 0 || !scene.DrawingScene.IsLayerEffectivelyVisible(layerIndex)) continue;
+                if (layerIndex < 0 || !scene.DrawingScene.IsLayerEffectivelyVisible(layerIndex)
+                    || !IsMinecraftGridExposure(scene, grid.Layers[cell.Depth])) continue;
                 if (grid.Palette[material].AssetId is { } assetId && ResolveBitmapImageRaster(assetId) is { } raster)
                 {
                     var center = grid.Center(cell);
@@ -148,6 +192,11 @@ internal sealed partial class MainForm
             panel.ReportBlockEdit(UiLocalization.T("Select a visible, unlocked block layer in the timeline."));
             return;
         }
+        if (!IsMinecraftGridExposure(scene, grid.Layers[depth]))
+        {
+            panel.ReportBlockEdit(UiLocalization.T("Choose a frame that shows an editable block keyframe."));
+            return;
+        }
         if (editor.IsDepthHidden(depth))
         {
             panel.ReportBlockEdit(string.Format(UiLocalization.T("Depth {0} is hidden in this chunk."), depth));
@@ -163,6 +212,17 @@ internal sealed partial class MainForm
         if (!BeginMinecraftBlockBrush(scene, grid, editor, depth,
                 _tool == ToolMode.BlockErase ? -1 : _minecraftBlockMaterial)) return;
         PaintMinecraftBlockBrushLine(x, y);
+    }
+
+    // Legacy grids own the base Cel. Animated block Cels keep their own cell data.
+    private bool IsMinecraftGridExposure(SceneDefinition scene, string layerId)
+    {
+        if (_frame == 0) return true;
+        var track = scene.Timeline.FindTrackByTargetId(layerId);
+        if (track is null) return false;
+        var exposure = track.EvaluateExposure(_frame);
+        return exposure.HasContent && (exposure.SourceKeyframeFrame == 0
+            || track.KeyframeAt(exposure.SourceKeyframeFrame)?.BlockCel is not null);
     }
 
     private (SceneLayerDefinition? Layer, int Depth) MinecraftActiveLayer(SceneDefinition? scene)
@@ -201,6 +261,7 @@ internal sealed partial class MainForm
     /// </summary>
     private void RefreshMinecraftBlockEdit(SceneDefinition scene, bool composite = true)
     {
+        _minecraftFrameGrid = null;
         _minecraftChunkChanged = true;
         MarkProjectDirty();
         if (!ReferenceEquals(ActiveScene(), scene) || !IsSceneCompositionContext()) return;

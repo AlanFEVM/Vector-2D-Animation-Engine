@@ -921,7 +921,9 @@ internal sealed partial class MainForm : Form
         var fitBrushTrajectory = _tool is ToolMode.Brush or ToolMode.Eraser;
         _freehandSamples.Add(fitBrushTrajectory && _freehandBrushSmoothing > 0 ? world : VectorUnits.Quantize(world));
         _freehandPencilWorldPerPixel = _stage.ScreenLengthToWorld(1);
-        _freehandPencilPreviewSampleCount = 0;
+        _pencilStroke = _tool == ToolMode.Pencil
+            ? new FreehandStrokeProcessor.PencilStroke(_freehandPencilSmoothing, _freehandPencilWorldPerPixel)
+            : null;
         _freehandPencilPreviewUpdatedAt = 0;
         _freehandStartedTimestamp = Stopwatch.GetTimestamp();
         _freehandLastSampleTimestamp = _freehandStartedTimestamp;
@@ -978,9 +980,10 @@ internal sealed partial class MainForm : Form
         var dy = screen.Y - previousScreen.Y;
         var distancePixels = MathF.Sqrt(dx * dx + dy * dy);
         var fitBrushTrajectory = _tool is ToolMode.Brush or ToolMode.Eraser;
+        var usePointerKnots = fitBrushTrajectory || _pencilStroke is not null;
         if (!force && distancePixels < FreehandSampleSpacingPixels)
         {
-            if (fitBrushTrajectory) return;
+            if (usePointerKnots) return;
             UpdatePressureBrushHoldTime(sampleTimestamp);
             UpdateLatestTabletPressure(tabletPressure);
             if (updatePreview) QueueFreehandPreview();
@@ -988,10 +991,10 @@ internal sealed partial class MainForm : Form
         }
 
         var end = _stage.ScreenToWorld(screen);
-        if (fitBrushTrajectory)
+        if (usePointerKnots)
         {
-            // Keep the mouse event knots for the distance-based fit.
-            var point = _freehandBrushSmoothing > 0 ? end : VectorUnits.Quantize(end);
+            // Fitting uses the device knots directly without inserting points on each chord.
+            var point = fitBrushTrajectory && _freehandBrushSmoothing > 0 ? end : VectorUnits.Quantize(end);
             _freehandLastScreen = screen;
             if (_freehandSamples[^1] == point) return;
             _freehandSamples.Add(point);
@@ -1094,8 +1097,18 @@ internal sealed partial class MainForm : Form
     private long _brushTrajectoryPreviewUpdatedAt;
     private int _brushTrajectoryPreviewSampleCount;
 
+    private FreehandStrokeProcessor.PencilStroke? _pencilStroke;
+    private long _freehandPencilPreviewUpdatedAt;
+
     private void UpdateFreehandPreview()
     {
+        if (_pencilStroke is { } pencil)
+        {
+            if (!pencil.Update(_freehandSamples)) return;
+            _freehandPencilPreviewUpdatedAt = Stopwatch.GetTimestamp();
+            _stage.SetFreehandPreview(pencil.PreviewPoints, _freehandColor, _freehandStrokeUnits);
+            return;
+        }
         if (_freehandErasing)
         {
             UpdateEraserPreview();
@@ -1113,8 +1126,8 @@ internal sealed partial class MainForm : Form
             var sampleCount = _freehandPressureBrush ? _pressureBrushSamples.Count : _freehandSamples.Count;
             if (_brushTrajectoryPreviewSampleCount > 1 && sampleCount > _brushTrajectoryPreviewSampleCount
                 && Stopwatch.GetElapsedTime(_brushTrajectoryPreviewUpdatedAt, timestamp).TotalMilliseconds
-                    < (_tool == ToolMode.Brush ? RegularBrushPreviewIntervalMilliseconds
-                        : Math.Max(16, PencilPreviewMinimumIntervalMilliseconds(sampleCount)))) return;
+                    < (_tool == ToolMode.Brush ? FreehandPreviewFrameIntervalMilliseconds
+                        : Math.Max(16, LargeFreehandPreviewMinimumIntervalMilliseconds(sampleCount)))) return;
             _brushTrajectoryPreviewUpdatedAt = timestamp;
             _brushTrajectoryPreviewSampleCount = sampleCount;
         }
@@ -1151,30 +1164,6 @@ internal sealed partial class MainForm : Form
                 previewDiameters,
                 tipShape,
                 continuous: ActiveBrushContinuous());
-            return;
-        }
-
-        if (_tool == ToolMode.Pencil)
-        {
-            var now = Stopwatch.GetTimestamp();
-            var minimumInterval = PencilPreviewMinimumIntervalMilliseconds(_freehandSamples.Count);
-            if (_freehandPencilPreviewSampleCount > 0
-                && _freehandSamples.Count > _freehandPencilPreviewSampleCount
-                && Stopwatch.GetElapsedTime(_freehandPencilPreviewUpdatedAt, now).TotalMilliseconds < minimumInterval)
-            {
-                return;
-            }
-            var pencil = FreehandStrokeProcessor.ProcessPencil(
-                _freehandSamples,
-                _freehandPencilSmoothing,
-                _freehandPencilWorldPerPixel);
-            _freehandPencilPreviewSampleCount = _freehandSamples.Count;
-            _freehandPencilPreviewUpdatedAt = now;
-            _stage.SetFreehandPreview(
-                pencil.PreviewPoints,
-                _freehandColor,
-                _freehandStrokeUnits,
-                brushShape: tipShape);
             return;
         }
 
@@ -1477,12 +1466,10 @@ internal sealed partial class MainForm : Form
             return;
         }
 
-        if (_tool == ToolMode.Pencil)
+        if (_pencilStroke is { } pencilStroke)
         {
-            var pencil = FreehandStrokeProcessor.ProcessPencil(
-                _freehandSamples,
-                _freehandPencilSmoothing,
-                _freehandPencilWorldPerPixel);
+            pencilStroke.Update(_freehandSamples);
+            var pencil = pencilStroke.CreateResult();
             if (!pencil.HasGeometry)
             {
                 CancelFreehandStroke();
@@ -1706,7 +1693,7 @@ internal sealed partial class MainForm : Form
         _brushTrajectoryPreviewUpdatedAt = 0;
         _brushTrajectoryPreviewSampleCount = 0;
         _freehandPencilWorldPerPixel = 0;
-        _freehandPencilPreviewSampleCount = 0;
+        _pencilStroke = null;
         _freehandPencilPreviewUpdatedAt = 0;
         _tabletPressurePointerId = null;
         _tabletPressureLastValue = float.NaN;
@@ -1728,7 +1715,7 @@ internal sealed partial class MainForm : Form
         _stage.ClearFreehandPreview();
     }
 
-    internal static double PencilPreviewMinimumIntervalMilliseconds(int sampleCount)
+    private static double LargeFreehandPreviewMinimumIntervalMilliseconds(int sampleCount)
     {
         if (sampleCount <= 1024) return 0;
         return Math.Min(160, 16 + (sampleCount - 1024) / 32d);

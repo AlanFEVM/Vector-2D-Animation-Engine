@@ -128,6 +128,15 @@ internal sealed partial class SceneDefinition
         return true;
     }
 
+    internal bool UpdateShotPlaybackFps(string shotId, decimal fps)
+    {
+        if (fps is < SceneShotDefinition.MinimumPlaybackFps or > SceneShotDefinition.MaximumPlaybackFps
+            || FindShot(shotId) is not { } shot || shot.PlaybackFps == fps) return false;
+        shot.PlaybackFps = fps;
+        MarkShotsChanged();
+        return true;
+    }
+
     // Legacy sequence metadata is kept readable, but it no longer controls the camera timeline.
     public bool TrySetShotDuration(string? shotId, int durationFrames)
     {
@@ -188,7 +197,9 @@ internal sealed partial class SceneDefinition
                 ColorArgb = shot.ColorArgb,
                 LayerIds = [],
                 Settings = shot.Settings,
+                PlaybackFps = shot.PlaybackFps,
                 MicroMotion = shot.MicroMotion,
+                FramingAlignmentLayerId = shot.FramingAlignmentLayerId,
                 StateKeyframes = shot.StateKeyframes.ToArray()
             })
             .ToArray();
@@ -209,7 +220,10 @@ internal sealed partial class SceneDefinition
                     Detail = item.Detail,
                     DurationFrames = item.DurationFrames,
                     ColorArgb = item.ColorArgb,
-                    MicroMotion = item.MicroMotion.Normalized()
+                    PlaybackFps = Math.Clamp(item.PlaybackFps,
+                        SceneShotDefinition.MinimumPlaybackFps, SceneShotDefinition.MaximumPlaybackFps),
+                    MicroMotion = item.MicroMotion.Normalized(),
+                    FramingAlignmentLayerId = item.FramingAlignmentLayerId ?? ""
                 };
                 // Legacy LayerIds are intentionally not restored.
                 if (item.Settings.IsValid) shot.SetSettingsAtFrame(0, item.Settings);
@@ -219,6 +233,16 @@ internal sealed partial class SceneDefinition
         }
 
         NormalizeShots();
+    }
+
+    internal bool SetShotFramingAlignmentLayer(string shotId, string layerId)
+    {
+        if (FindShot(shotId) is not { } shot || shot.FramingAlignmentLayerId == layerId
+            || layerId.Length > 0 && FindLayer(layerId) is not { Kind: SceneLayerKind.Content, ParallaxEnabled: true })
+            return false;
+        shot.FramingAlignmentLayerId = layerId;
+        MarkShotsChanged();
+        return true;
     }
 
     internal static int ColorForShotOrdinal(int ordinal)
@@ -243,11 +267,21 @@ internal sealed partial class SceneDefinition
     internal AnimationTimelineTrack? FindShotTrack(string shotId)
     {
         if (FindShot(shotId) is null) return null;
+        if (_timeline.FindTrackByTargetId(shotId) is { TabGroupId: AnimationTimeline.ShotTabGroupId } track
+            && track.Keyframes.Count > 0 && track.Keyframes[0].Frame == 0) return track;
         SynchronizeTimelineTracks();
         return _timeline.FindTrackByTargetId(shotId);
     }
 
-    public bool TryEvaluateShotSettings(string shotId, int frame, out SceneShotSettings settings)
+    public bool TryEvaluateShotSettings(string shotId, int frame, out SceneShotSettings settings) =>
+        TryEvaluateShotSettings(shotId, frame, 0, 0, out settings);
+
+    internal bool TryEvaluateShotPlaybackSettings(
+        string shotId, int frame, double secondsIntoFrame, decimal timelineFps, out SceneShotSettings settings) =>
+        TryEvaluateShotSettings(shotId, frame, secondsIntoFrame, (double)timelineFps, out settings);
+
+    private bool TryEvaluateShotSettings(
+        string shotId, int frame, double secondsIntoFrame, double timelineFps, out SceneShotSettings settings)
     {
         settings = SceneShotSettings.Default;
         var shot = FindShot(shotId);
@@ -264,12 +298,26 @@ internal sealed partial class SceneDefinition
         if (!exposure.HasContent || exposure.SourceKeyframeFrame < 0) return false;
 
         var tween = track?.EvaluateTween(frame);
-        settings = tween is { Kind: TimelineTweenKind.Classic }
-            ? SceneShotSettings.Interpolate(
-                shot.EvaluateSettings(tween.Value.StartFrame),
-                shot.EvaluateSettings(tween.Value.EndFrame),
-                tween.Value.ProgressAt(frame))
-            : shot.EvaluateSettings(exposure.SourceKeyframeFrame);
+        if (tween is not { Kind: TimelineTweenKind.Classic } span)
+        {
+            settings = shot.EvaluateSettings(exposure.SourceKeyframeFrame);
+            return true;
+        }
+
+        float progress;
+        if (timelineFps > 0 && frame < span.EndFrame)
+        {
+            var elapsed = (frame - span.StartFrame) / timelineFps + secondsIntoFrame;
+            var sampled = shot.SamplePlaybackTime(elapsed);
+            var duration = (span.EndFrame - span.StartFrame) / timelineFps;
+            progress = span.ProgressAtNormalized((float)(sampled / duration));
+        }
+        else
+        {
+            progress = span.ProgressAt(frame);
+        }
+        settings = SceneShotSettings.Interpolate(
+            shot.EvaluateSettings(span.StartFrame), shot.EvaluateSettings(span.EndFrame), progress);
         return true;
     }
 

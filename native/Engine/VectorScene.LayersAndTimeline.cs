@@ -968,7 +968,9 @@ internal sealed partial class VectorScene
             .Where(index => source.ObjectLayer[index] == sourceLayer
                 && source.ObjectKeyframeFrame[index] == sourceExposure.SourceKeyframeFrame)
             .ToArray();
-        if (sourceObjects.Length == 0)
+        var blockCel = sourceTrack.TargetId == destinationTrack.TargetId
+            ? sourceTrack.KeyframeAt(sourceExposure.SourceKeyframeFrame)?.BlockCel : null;
+        if (sourceObjects.Length == 0 && blockCel is null)
         {
             return InsertTimelineBlankKeyframe(destinationLayer, destinationFrame);
         }
@@ -984,7 +986,9 @@ internal sealed partial class VectorScene
         {
             RemoveObjectsForKeyframe(destinationLayer, destinationFrame);
             Timeline.InsertKeyframe(destinationTrack.Id, destinationFrame);
-            CloneObjectsFrom(source, sourceObjects, destinationLayer, destinationFrame);
+            if (blockCel is not null || destinationTrack.KeyframeAt(destinationFrame)?.BlockCel is not null)
+                Timeline.SetBlockCel(destinationTrack, destinationFrame, blockCel);
+            CloneObjectsFrom(source, sourceObjects, destinationLayer, destinationFrame, preserveBlockOrder: blockCel is not null);
         }
         finally
         {
@@ -1336,6 +1340,8 @@ internal sealed partial class VectorScene
             ? Timeline.InsertKeyframe(track.Id, frame)
             : Timeline.InsertBlankKeyframe(track.Id, frame);
         if (!inserted) return false;
+        if (track.KeyframeAt(current.SourceKeyframeFrame)?.BlockCel is { } blockCel)
+            Timeline.SetBlockCel(track, frame, blockCel);
         CloneObjectsIntoKeyframe(sourceObjects, frame);
         RefreshLegacyExposureBounds(layer);
         return true;
@@ -1365,6 +1371,8 @@ internal sealed partial class VectorScene
             ? Timeline.InsertKeyframe(track.Id, frame)
             : Timeline.InsertBlankKeyframe(track.Id, frame);
         if (!inserted) return false;
+        if (track.KeyframeAt(current.SourceKeyframeFrame)?.BlockCel is { } blockCel)
+            Timeline.SetBlockCel(track, frame, blockCel);
 
         if (sourceObjects.Length > 0)
         {
@@ -1462,7 +1470,8 @@ internal sealed partial class VectorScene
         VectorScene source,
         IReadOnlyList<int> sourceObjects,
         int destinationLayer,
-        int keyframeFrame)
+        int keyframeFrame,
+        bool preserveBlockOrder)
     {
         EnsureObjectCapacity(ObjectCount + sourceObjects.Count);
         foreach (var sourceObject in sourceObjects)
@@ -1472,7 +1481,10 @@ internal sealed partial class VectorScene
             CopyObjectDataFrom(source, sourceObject, destination);
             ObjectLayer[destination] = (ushort)destinationLayer;
             ObjectKeyframeFrame[destination] = keyframeFrame;
-            ObjectOrder[destination] = ++_nextObjectOrder;
+            if (!preserveBlockOrder || !source.TryGetBitmapObjectData(sourceObject, out var bitmap) || bitmap.BlockGridKey is null)
+                ObjectOrder[destination] = ++_nextObjectOrder;
+            else
+                _nextObjectOrder = Math.Max(_nextObjectOrder, ObjectOrder[destination]);
             VirtualAtomCount += AtomCount[destination];
         }
 
@@ -1552,7 +1564,8 @@ internal sealed partial class VectorScene
     private bool HasExternalLayerKeyframeContent(int layer, int keyframeFrame)
     {
         return (uint)layer < LayerCount
-            && _externalLayerKeyframeContent?.Invoke(LayerIds[layer], keyframeFrame) == true;
+            && (Timeline.FindTrackByTargetId(LayerIds[layer])?.KeyframeAt(keyframeFrame)?.BlockCel is not null
+                || _externalLayerKeyframeContent?.Invoke(LayerIds[layer], keyframeFrame) == true);
     }
 
     private void RefreshLegacyExposureBounds(int layer)

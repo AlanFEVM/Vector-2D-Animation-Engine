@@ -3,6 +3,13 @@ using System.Globalization;
 namespace VectorAnimationEngine;
 
 internal sealed record CameraParallaxLayer(string Id, string Name, int ColorArgb, float Depth, bool Enabled);
+internal sealed class CameraParallaxSettingsEventArgs(string shotId, SceneShotParallaxSettings settings, float? cameraZ) : EventArgs
+{
+    public string ShotId { get; } = shotId;
+    public SceneShotParallaxSettings Settings { get; } = settings;
+    public float? CameraZ { get; } = cameraZ;
+}
+
 internal sealed class CameraParallaxLayerEventArgs(string layerId, float depth, bool enabled) : EventArgs
 {
     public string LayerId { get; } = layerId;
@@ -21,6 +28,7 @@ internal sealed class CameraParallaxPanel : UserControl
     private readonly ModernNumericUpDown _referenceZ = Number("Reference plane Z");
     private readonly Label _keepSizeCaption = InspectorModuleStyle.CreateFieldLabel("Keep size");
     private readonly ModernToggleSwitch _keepSize = new() { AccessibleName = "Keep size", AutoSize = false };
+    private readonly ComboBox _framingAlignment = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     private readonly Label _layerTitle = new() { Text = "Layer depth", AutoEllipsis = true };
     private readonly Label _layerDirection = new() { Text = "Near − / Far +", AutoEllipsis = true, TextAlign = ContentAlignment.MiddleRight };
     private readonly Label _layerScope = new() { Text = "Layer depths are shared by every camera in this scene." };
@@ -49,8 +57,14 @@ internal sealed class CameraParallaxPanel : UserControl
     internal event EventHandler? EditStarted;
     internal event EventHandler? EditCompleted;
     internal event EventHandler? EditCanceled;
-    internal event EventHandler<ShotDirectorFramingEventArgs>? SettingsChanged;
+    internal event EventHandler<CameraParallaxSettingsEventArgs>? SettingsChanged;
     internal event EventHandler<CameraParallaxLayerEventArgs>? LayerChanged;
+    internal event Action<string, string>? FramingAlignmentChanged;
+
+    private sealed record FramingAlignmentItem(string LayerId, string Label)
+    {
+        public override string ToString() => Label;
+    }
 
     public CameraParallaxPanel()
     {
@@ -101,6 +115,15 @@ internal sealed class CameraParallaxPanel : UserControl
         AddField(_strength, "Parallax strength");
         AddField(_cameraZ, "Camera Z");
         AddField(_referenceZ, "Reference plane Z");
+        InspectorModuleStyle.StyleField(_framingAlignment);
+        _framingAlignment.AccessibleName = "Framing alignment layer";
+        _help.SetToolTip(_framingAlignment, UiLocalization.T("Align the editable camera frame to the selected layer's view."));
+        AddFieldLabel(_framingAlignment, "Framing alignment layer");
+        _framingAlignment.SelectedIndexChanged += (_, _) =>
+        {
+            if (_updating || _cameraId.Length == 0 || _framingAlignment.SelectedItem is not FramingAlignmentItem item) return;
+            FramingAlignmentChanged?.Invoke(_cameraId, item.LayerId);
+        };
         AddField(_horizontal, "Horizontal response");
         AddField(_vertical, "Vertical response");
         _advanced.Click += (_, _) => PerformLayout();
@@ -119,7 +142,8 @@ internal sealed class CameraParallaxPanel : UserControl
         UiLocalization.Watch(this);
     }
 
-    internal void Bind(string cameraId, int frame, SceneShotSettings settings, CameraParallaxLayer[] layers)
+    internal void Bind(string cameraId, int frame, SceneShotSettings settings, CameraParallaxLayer[] layers,
+        string framingAlignmentLayerId = "")
     {
         if (_cameraId != cameraId || _frame != frame)
         {
@@ -130,8 +154,9 @@ internal sealed class CameraParallaxPanel : UserControl
         _cameraId = cameraId;
         _frame = frame;
         _settings = settings;
+        var updateLayers = !ReferenceEquals(_layerState, layers);
         _layerState = layers;
-        var layersChanged = !_rows.Select(row => row.Id).SequenceEqual(layers.Select(layer => layer.Id));
+        var rebuildRows = updateLayers && !_rows.Select(row => row.Id).SequenceEqual(layers.Select(layer => layer.Id));
         _updating = true;
         SuspendLayout();
         try
@@ -144,26 +169,40 @@ internal sealed class CameraParallaxPanel : UserControl
             _horizontal.Value = (decimal)settings.Parallax.HorizontalResponse * 100;
             _vertical.Value = (decimal)settings.Parallax.VerticalResponse * 100;
             _dolly.Checked = settings.Parallax.DollyScaling;
-            if (layersChanged)
+            if (updateLayers || _framingAlignment.Items.Count == 0)
+            {
+                _framingAlignment.Items.Clear();
+                _framingAlignment.Items.Add(new FramingAlignmentItem("", "Reference plane"));
+                _framingAlignment.Items.AddRange(layers.Where(layer => layer.Enabled)
+                    .Select(layer => new FramingAlignmentItem(layer.Id, layer.Name)).ToArray());
+            }
+            var selectedAlignment = _framingAlignment.Items.Cast<FramingAlignmentItem>()
+                .FirstOrDefault(item => item.LayerId == framingAlignmentLayerId);
+            _framingAlignment.SelectedItem = selectedAlignment ?? _framingAlignment.Items[0];
+            _framingAlignment.Enabled = settings.Parallax.Enabled && _framingAlignment.Items.Count > 1;
+            if (rebuildRows)
             {
                 foreach (var row in _rows) row.Container.Dispose();
                 _rows.Clear();
                 foreach (var layer in layers) AddLayerRow(layer);
             }
-            for (var index = 0; index < layers.Length; index++)
+            if (updateLayers)
             {
-                var layer = layers[index];
-                var row = _rows[index];
-                UiLocalization.SetDataText(row.Name, layer.Name);
-                _help.SetToolTip(row.Name, layer.Name);
-                _help.SetToolTip(row.Toggle, layer.Name);
-                row.Toggle.AccessibleName = layer.Name;
-                row.Toggle.ForeColor = Theme.Text;
-                row.Toggle.Checked = layer.Enabled;
-                row.Depth.Value = (decimal)layer.Depth;
-                row.Swatch.BackColor = Color.FromArgb(layer.ColorArgb);
+                for (var index = 0; index < layers.Length; index++)
+                {
+                    var layer = layers[index];
+                    var row = _rows[index];
+                    UiLocalization.SetDataText(row.Name, layer.Name);
+                    _help.SetToolTip(row.Name, layer.Name);
+                    _help.SetToolTip(row.Toggle, layer.Name);
+                    row.Toggle.AccessibleName = layer.Name;
+                    row.Toggle.ForeColor = Theme.Text;
+                    row.Toggle.Checked = layer.Enabled;
+                    row.Depth.Value = (decimal)layer.Depth;
+                    row.Swatch.BackColor = Color.FromArgb(layer.ColorArgb);
+                }
             }
-            _diagram.Bind(settings.Z, layers);
+            _diagram.Bind(settings.Kind == SceneShotCameraKind.TwoD ? cameraId : "", settings.Z, layers);
             UpdateMoveLabels();
         }
         finally
@@ -171,7 +210,7 @@ internal sealed class CameraParallaxPanel : UserControl
             ResumeLayout(false);
             _updating = false;
         }
-        if (layersChanged) PerformLayout();
+        if (rebuildRows) PerformLayout();
     }
 
     private void AddLayerRow(CameraParallaxLayer layer)
@@ -197,11 +236,16 @@ internal sealed class CameraParallaxPanel : UserControl
 
     private void AddField(ModernNumericUpDown editor, string name)
     {
+        AddFieldLabel(editor, name);
+        WireNumeric(editor, () => CommitSettings(editCameraZ: editor == _cameraZ));
+    }
+
+    private void AddFieldLabel(Control editor, string name)
+    {
         var label = InspectorModuleStyle.CreateFieldLabel(name);
         label.Dock = DockStyle.None;
         editor.Tag = label;
         Controls.AddRange([label, editor]);
-        WireNumeric(editor, () => CommitSettings());
     }
 
     private void WireNumeric(ModernNumericUpDown editor, Action changed)
@@ -222,7 +266,7 @@ internal sealed class CameraParallaxPanel : UserControl
         EditCompleted?.Invoke(this, EventArgs.Empty);
     }
 
-    private void CommitSettings(bool captureAnchor = false)
+    private void CommitSettings(bool captureAnchor = false, bool editCameraZ = false)
     {
         if (_cameraId.Length == 0) return;
         var parallax = _settings.Parallax with
@@ -231,16 +275,15 @@ internal sealed class CameraParallaxPanel : UserControl
             ReferenceZ = (float)_referenceZ.Value, KeepSize = _keepSize.Checked,
             HorizontalResponse = (float)_horizontal.Value / 100,
             VerticalResponse = (float)_vertical.Value / 100, DollyScaling = _dolly.Checked,
-            SizeAnchorZ = captureAnchor ? (float)_cameraZ.Value : _settings.Parallax.SizeAnchorZ
+            SizeAnchorZ = captureAnchor ? _settings.Z : _settings.Parallax.SizeAnchorZ
         };
         var requestedCameraZ = (float)_cameraZ.Value;
         var cameraZ = requestedCameraZ;
-        if (parallax.Enabled) cameraZ = Math.Max(-SceneShotSettings.MaximumPosition,
+        if (editCameraZ && parallax.Enabled) cameraZ = Math.Max(-SceneShotSettings.MaximumPosition,
             Math.Min(cameraZ, MinimumDepth(parallax.ReferenceZ) - SceneShotParallaxSettings.NearDistance));
-        if (captureAnchor) parallax = parallax with { SizeAnchorZ = cameraZ };
-        SettingsChanged?.Invoke(this, new ShotDirectorFramingEventArgs(_cameraId,
-            _settings with { Z = cameraZ, Parallax = parallax }));
-        ShowDepthConstraint(requestedCameraZ, cameraZ);
+        SettingsChanged?.Invoke(this, new CameraParallaxSettingsEventArgs(_cameraId, parallax,
+            editCameraZ ? cameraZ : null));
+        if (editCameraZ) ShowDepthConstraint(requestedCameraZ, cameraZ);
     }
 
     private float MinimumDepth(float referenceZ) => _layerState.Where(layer => layer.Enabled)
@@ -353,7 +396,7 @@ internal sealed class CameraParallaxPanel : UserControl
         }
         var cursorY = Scale(80);
         var tabIndex = 2;
-        void Field(ModernNumericUpDown editor)
+        void Field(Control editor)
         {
             if (editor.Tag is not Label label) return;
             var split = (int)Math.Floor(width * 0.48f);
@@ -366,6 +409,7 @@ internal sealed class CameraParallaxPanel : UserControl
         Field(_strength);
         Field(_cameraZ);
         Field(_referenceZ);
+        Field(_framingAlignment);
         Toggle(_keepSize, _keepSizeCaption, cursorY);
         _keepSize.TabIndex = tabIndex++;
         cursorY += Scale(48);

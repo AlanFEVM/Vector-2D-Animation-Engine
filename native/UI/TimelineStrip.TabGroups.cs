@@ -592,7 +592,7 @@ internal sealed partial class TimelineStrip
                 if (!after) break;
             }
         }
-        Cursor = _tabGroupDropIndex >= 0 ? Cursors.SizeAll : Cursors.No;
+        Cursor = _tabGroupDropIndex >= 0 ? BlackArrowMoveCursor : Cursors.No;
         Invalidate(TabGroupBarBounds());
     }
 
@@ -640,7 +640,7 @@ internal sealed partial class TimelineStrip
         _tabGroupDragWindowStart = 0;
         _tabGroupDragScrollTimer.Stop();
         Capture = false;
-        Cursor = Cursors.Default;
+        Cursor = BlackArrowCursor;
         Invalidate(TabGroupBarBounds());
     }
 

@@ -449,8 +449,9 @@ internal static partial class Benchmark
                                 new Point(button.Right - 2, button.Top + button.Height / 2)
                             })
                             {
-                                AssertTimeline(ReferenceEquals(strip.GetChildAtPoint(point), button),
-                                    $"The {button.Icon} icon is blocked at width {width} ({labels.Tag}), range mode {enabled}.");
+                                var hit = strip.GetChildAtPoint(point, GetChildAtPointSkip.Invisible);
+                                AssertTimeline(ReferenceEquals(hit, button),
+                                    $"The {button.Icon} icon is blocked at width {width} ({labels.Tag}), range mode {enabled}, hit {hit?.AccessibleName} {hit?.Bounds}.");
                             }
                         }
                     }

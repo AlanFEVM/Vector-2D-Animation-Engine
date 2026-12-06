@@ -53,6 +53,7 @@ internal sealed partial class Direct2DStageRenderer
         stage.Reference3DGpuOpticsEnabled = _gpuDevice is not null
             && _gpuDevice.Device.FeatureLevel >= Vortice.Direct3D.FeatureLevel.Level_11_0
             && stage.RendersReferenceProjection && stage.Reference3DPlaybackActive
+            && (!stage.CanPreviewPlanarShot || stage.UsesSceneOpticsProjection)
             && stage.UnderlayScene is null && stage.OnionSkinScene is null
             && stage.DragPreviewScene is null;
         if (!stage.Reference3DGpuOpticsEnabled) return;

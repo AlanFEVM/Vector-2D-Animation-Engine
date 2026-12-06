@@ -6,7 +6,9 @@ namespace VectorAnimationEngine;
 
 internal sealed partial class MainForm
 {
+    private const int WmShotPreviewTick = 0x8000 + 0x562;
     private ShotPreviewDisplayClock? _shotPreviewDisplayClock;
+    private int _shotPreviewClockGeneration;
     private ShotPreviewFrameKey? _shotPreviewFrameKey;
 
     private readonly record struct ShotPreviewFrameKey(
@@ -23,12 +25,14 @@ internal sealed partial class MainForm
         }
 
         var display = Screen.FromControl(_shotPreviewOverlay).DeviceName;
-        _shotPreviewDisplayClock ??= new ShotPreviewDisplayClock(this, display);
+        _shotPreviewDisplayClock ??= new ShotPreviewDisplayClock(this, Handle, ++_shotPreviewClockGeneration, display);
         _shotPreviewDisplayClock.DisplayName = display;
+        _stage.ExpandedShotPreviewVisible = _shotPreviewOverlay.Expanded && _shotPreviewOverlay.HasPreview;
     }
 
     private void StopShotPreviewScheduler()
     {
+        _stage.ExpandedShotPreviewVisible = false;
         _shotPreviewDisplayClock?.Dispose();
         _shotPreviewDisplayClock = null;
         _shotPreviewFrameKey = null;
@@ -43,20 +47,31 @@ internal sealed partial class MainForm
         private readonly MainForm _owner;
         private readonly CancellationTokenSource _cancellation = new();
         private readonly PlaybackUiTickGate _gate = new();
-        private readonly Action _callback;
+        private readonly IntPtr _window;
+        private readonly Action _tick;
         private readonly Task _worker;
         private string _displayName;
         private int _stopped;
         private bool _captureFailureLogged;
         private long _lastTickFinishedAt;
+        private long _earliestNextTickAt;
 
-        public ShotPreviewDisplayClock(MainForm owner, string displayName)
+        public ShotPreviewDisplayClock(MainForm owner, IntPtr window, int generation, string displayName)
         {
             _owner = owner;
+            _window = window;
+            Generation = generation;
             _displayName = displayName;
-            _callback = () => _gate.ExecuteReserved(Tick);
+            _tick = Capture;
             _worker = Task.Factory.StartNew(Run, CancellationToken.None,
                 TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        }
+
+        public int Generation { get; }
+
+        public void RunReservedTick()
+        {
+            if (_gate.IsReserved) _gate.ExecuteReserved(_tick);
         }
 
         public string DisplayName
@@ -65,10 +80,18 @@ internal sealed partial class MainForm
             set => Volatile.Write(ref _displayName, value);
         }
 
-        private void Tick()
+        public void Capture()
         {
+            var startedAt = Stopwatch.GetTimestamp();
             try { TickCore(); }
-            finally { Interlocked.Exchange(ref _lastTickFinishedAt, Stopwatch.GetTimestamp()); }
+            finally
+            {
+                var finishedAt = Stopwatch.GetTimestamp();
+                Interlocked.Exchange(ref _lastTickFinishedAt, finishedAt);
+                // A software capture can exceed the display interval. Allow input and
+                // the main Stage to paint before asking for another complete capture.
+                Interlocked.Exchange(ref _earliestNextTickAt, finishedAt + finishedAt - startedAt);
+            }
         }
 
         private void TickCore()
@@ -88,6 +111,7 @@ internal sealed partial class MainForm
                 _owner._shotPreviewFrameKey = null;
                 _owner._stage.ReleaseShotPreviewResources();
                 _owner._shotPreviewOverlay.SetPreview(null);
+                _owner._stage.ExpandedShotPreviewVisible = false;
             }
         }
 
@@ -135,13 +159,14 @@ internal sealed partial class MainForm
                     nextFallbackAt = Math.Max(nextFallbackAt + interval, now);
                     var afterUiTick = Interlocked.Read(ref _lastTickFinishedAt)
                         + Math.Max(1L, Stopwatch.Frequency / 1000);
-                    var nextPostAt = Math.Max(nextFallbackAt, afterUiTick);
+                    var nextPostAt = Math.Max(Math.Max(nextFallbackAt, afterUiTick),
+                        Interlocked.Read(ref _earliestNextTickAt));
                     var wait = (int)Math.Ceiling((nextPostAt - now) * 1000d / Stopwatch.Frequency);
                     if (wait > 0 && _cancellation.Token.WaitHandle.WaitOne(wait)) break;
 
                     if (_cancellation.IsCancellationRequested || !_gate.TryReserve()) continue;
-                    try { _owner.BeginInvoke(_callback); }
-                    catch (InvalidOperationException) { _gate.CancelReservation(); }
+                    if (!PostWorkbenchMessage(_window, WmShotPreviewTick, (IntPtr)Generation, IntPtr.Zero))
+                        _gate.CancelReservation();
                 }
             }
             finally { output?.Dispose(); }

@@ -94,7 +94,8 @@ internal sealed partial class MainForm
                 }
                 if (firstMove)
                 {
-                    if (UsesObjectSelection) _stage.BeginSelectionMoveFeedback(_selectedMoveStarts.Keys);
+                    if (UsesObjectSelection || _stage.UsesOnlyBlockChunkBoxes)
+                        _stage.BeginSelectionMoveFeedback(_selectedMoveStarts.Keys);
                     else _stage.SetSelectionFillDragFrontObjects(
                             _selectedObjects.Where(index => !_scene.HasStroke(index)),
                             invalidate: false);
@@ -111,7 +112,7 @@ internal sealed partial class MainForm
                 // the persisted source envelope, where inverse hit testing cannot find them.
                 var motionTargets = _scene.ExpandMotionTransformObjects(_selectedMoveStarts.Keys, _frame);
                 if (_drawingTransformSession is null
-                    && (motionTargets.Length > _selectedMoveStarts.Count
+                    && (_stage.UsesOnlyBlockChunkBoxes || motionTargets.Length > _selectedMoveStarts.Count
                         || _selectedMoveStarts.Keys.Any(index => _scene.TryGetObjectDistortionsView(index, out _))))
                 {
                     _drawingTransformSession = _scene.BeginTransformSession(motionTargets);

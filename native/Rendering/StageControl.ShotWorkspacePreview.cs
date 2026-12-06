@@ -1,5 +1,6 @@
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
+using System.Numerics;
 
 namespace VectorAnimationEngine;
 
@@ -23,9 +24,11 @@ internal sealed partial class StageControl
         if (ShotWorkspacePreviewActive) Invalidate();
     }
 
-    internal void SetShotPreviewTime(int frame, decimal fps)
+    internal void SetShotPreviewTime(int frame, decimal fps) =>
+        SetShotPreviewTime(fps > 0 ? Math.Max(0, frame) / (double)fps : 0);
+
+    internal void SetShotPreviewTime(double time)
     {
-        var time = fps > 0 ? Math.Max(0, frame) / (double)fps : 0;
         if (_shotPreviewTimeSeconds == time) return;
         _shotPreviewTimeSeconds = time;
         if (!ShotWorkspacePreviewActive || !_shotPreviewMicroMotion.Enabled) return;
@@ -43,6 +46,20 @@ internal sealed partial class StageControl
         settings.PinsPlanarRotation && CanRenderPlanarShotPreview;
     internal bool ShotWorkspacePreviewActive => CanPreviewPlanarShot
         && ShotPreviewMode != ShotWorkspacePreviewMode.ObserveCamera;
+
+    internal bool ExpandedShotPreviewVisible
+    {
+        get => _expandedShotPreviewVisible;
+        set
+        {
+            if (_expandedShotPreviewVisible == value) return;
+            _expandedShotPreviewVisible = value;
+            if (!value && PlaybackActive) Invalidate();
+        }
+    }
+
+    private bool _expandedShotPreviewVisible;
+    internal bool DeferStagePaintForShotPreview => PlaybackActive && ExpandedShotPreviewVisible && CanPreviewPlanarShot;
 
     internal void SetShotWorkspacePreviewMode(ShotWorkspacePreviewMode mode, bool reanchor = false)
     {
@@ -123,15 +140,18 @@ internal sealed partial class StageControl
         var state = graphics.Save();
         try
         {
-            return RenderPlanarShotScene(settings, destination, outputSize, clipToCamera, drawGrid, transform =>
+            return RenderPlanarShotScene(settings, destination, outputSize, clipToCamera, drawGrid, (transform, layerTransforms) =>
             {
+                using var parallax = BeginShotParallax(layerTransforms);
                 if (clipToCamera)
                 {
                     using var clip = new GraphicsPath();
                     clip.AddPolygon(destination);
                     graphics.SetClip(clip, CombineMode.Intersect);
                 }
-                if (!_renderingCanvasOutput || CanvasPresentation is null)
+                if (SolidShotBackgroundArgb is { } solidBackground)
+                    graphics.FillRectangle(BrushFor(solidBackground), 0, 0, outputSize.Width, outputSize.Height);
+                else if (!_renderingCanvasOutput || CanvasPresentation is null)
                     graphics.FillRectangle(BrushFor(BackColor.ToArgb()), 0, 0, outputSize.Width, outputSize.Height);
                 using var commands = new MemoryStream();
                 var device = graphics.GetHdc();
@@ -154,7 +174,7 @@ internal sealed partial class StageControl
                         sceneGraphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
                         BeginScenePassOrder();
                         if (drawGrid) DrawGrid(sceneGraphics);
-                        DrawCanvasBackgroundGdi(sceneGraphics);
+                        if (SolidShotBackgroundArgb is null) DrawCanvasBackgroundGdi(sceneGraphics);
                         stats = RendersReferenceProjection ? DrawReference3DScene(sceneGraphics)
                             : DrawGdiBase2D(sceneGraphics, backgroundAlreadyDrawn: true);
                     }
@@ -172,11 +192,11 @@ internal sealed partial class StageControl
     internal bool RenderingCanvasOutput => _renderingCanvasOutput;
 
     internal RenderStats RenderShotPreviewScene(SceneShotSettings settings, Size size,
-        SceneShotSettings? parallaxAnchor, Func<Matrix, RenderStats> render) => RenderPlanarShotScene(
+        SceneShotSettings? parallaxAnchor, Func<Matrix, IReadOnlyDictionary<string, Matrix4x4>?, RenderStats> render) => RenderPlanarShotScene(
             settings, RectangleCorners(new RectangleF(PointF.Empty, size)), size,
             clipToCamera: true, drawGrid: false, render, parallaxAnchor);
 
-    internal RenderStats RenderShotWorkspaceScene(Func<Matrix, RenderStats> render)
+    internal RenderStats RenderShotWorkspaceScene(Func<Matrix, IReadOnlyDictionary<string, Matrix4x4>?, RenderStats> render)
     {
         if (!TryGetShotWorkspaceFrame(out var corners)) return default;
         var fitted = ShotPreviewMode == ShotWorkspacePreviewMode.CameraView;
@@ -187,7 +207,7 @@ internal sealed partial class StageControl
 
     private RenderStats RenderPlanarShotScene(SceneShotSettings settings,
         PointF[] destination, Size outputSize, bool clipToCamera, bool drawGrid,
-        Func<Matrix, RenderStats> render, SceneShotSettings? parallaxAnchor = null)
+        Func<Matrix, IReadOnlyDictionary<string, Matrix4x4>?, RenderStats> render, SceneShotSettings? parallaxAnchor = null)
     {
         var world = settings.ResolveWorldFrameCorners(CanvasWorldWidth, CanvasWorldHeight);
         var source = new[]
@@ -221,9 +241,9 @@ internal sealed partial class StageControl
             var zoom = Zoom;
             var reference = CaptureCurrentReferenceCameraFrame();
             var referenceProjection = RendersReferenceProjection;
+            var projectedGeometry = _reference3DProjectedGeometry;
             var gpuOptics = Reference3DGpuOpticsEnabled;
             var renderingCanvasOutput = _renderingCanvasOutput;
-            using var parallax = BeginShotParallax(settings, parallaxAnchor);
             try
             {
                 _renderingCanvasOutput = clipToCamera && !drawGrid;
@@ -232,7 +252,10 @@ internal sealed partial class StageControl
                 Zoom = Math.Min(Width / VectorUnits.ToPixels(right - left), Height / VectorUnits.ToPixels(bottom - top));
                 if (referenceProjection)
                 {
-                    ClearShotPreviewProjectionCaches();
+                    // The Stage retains projected geometry during held exposures.
+                    // Camera captures must use their own screen-space geometry.
+                    _reference3DProjectedGeometry = new();
+                    _reference3DSortedLayerObjectsEpoch = -1;
                     ApplyReferenceCameraFrame(Ordinary2DReferenceCameraFrame(reference));
                 }
                 var projected = source.Select(WorldToScreen).ToArray();
@@ -243,7 +266,7 @@ internal sealed partial class StageControl
                 }
                 using (transform)
                 {
-                    return render(transform);
+                    return render(transform, ResolveShotParallaxLayers(settings, parallaxAnchor));
                 }
             }
             finally
@@ -254,20 +277,13 @@ internal sealed partial class StageControl
                 if (referenceProjection)
                 {
                     ApplyReferenceCameraFrame(reference);
-                    ClearShotPreviewProjectionCaches();
+                    _reference3DProjectedGeometry = projectedGeometry;
+                    _reference3DSortedLayerObjectsEpoch = -1;
                 }
                 Reference3DGpuOpticsEnabled = gpuOptics;
                 _renderingCanvasOutput = renderingCanvasOutput;
             }
         }
-    }
-
-    private void ClearShotPreviewProjectionCaches()
-    {
-        _reference3DProjectedContourCache.Clear();
-        _reference3DProjectedSolidCache.Clear();
-        _reference3DProjectiveMeshCache.Clear();
-        _reference3DSortedLayerObjectsEpoch = -1;
     }
 
     private RectangleF FitPlanarShotFrame(SceneShotSettings settings, RectangleF available)

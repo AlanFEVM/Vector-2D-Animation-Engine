@@ -40,7 +40,7 @@ internal sealed partial class Direct2DStageRenderer
         if (_target is not ID2D1DeviceContext context
             || stage.SelectionFeedbackSuppressed
             // 组件外框直接投影，避免视图变化时重录整张选择命令列表。
-            || stage.UsesObjectSelectionOverlay && stage.UsesOnlyImportedComponentBoxes && !bitmapMove
+            || stage.UsesObjectSelectionOverlay && (stage.UsesOnlyImportedComponentBoxes || stage.UsesOnlyBlockChunkBoxes) && !bitmapMove
             || stage.SelectedObjects.Count < 64 && !bitmapMove && !HasComplexSelection(stage)
             || stage.UsesReferenceProjection
             || stage.MarqueeVisible
@@ -60,7 +60,8 @@ internal sealed partial class Direct2DStageRenderer
             return false;
         }
 
-        var pulse = stage.UsesObjectSelectionOverlay ? 0 : stage.SelectionZoomPreviewActive && _selectionCommands is not null
+        var replayZoom = !stage.UsesObjectSelectionOverlay && stage.SelectionZoomPreviewActive && _selectionCommands is not null;
+        var pulse = stage.UsesObjectSelectionOverlay ? 0 : replayZoom
             ? _selectionCommandKey.Pulse
             : stage.SelectionHighlightPulse;
         var key = new SelectionCommandKey(stage, stage.Scene,
@@ -69,7 +70,7 @@ internal sealed partial class Direct2DStageRenderer
             stage.Frame, stage.ClientSize, pulse, stage.PlanarCanvasRotation,
             StageControl.GetReference3DWorkspaceFrameLayerRenderState(stage.Scene, stage.Frame),
             stage.UsesObjectSelectionOverlay ? Theme.Accent.ToArgb() : 0, stage.DeviceDpi,
-            stage.UsesObjectSelectionOverlay ? stage.Zoom : 0, stage.SelectionArrows, bitmapMove, stage.HighlightOcclusionState);
+            replayZoom ? _selectionCommandZoom : stage.Zoom, stage.SelectionArrows, bitmapMove, stage.SelectionOcclusionState);
         if (_selectionCommands is null || key != _selectionCommandKey)
         {
             ClearSelectionCommands();

@@ -46,7 +46,7 @@ internal sealed partial class Direct2DStageRenderer
     private bool TryDrawCachedLayerContentHighlight(StageControl stage)
     {
         var objects = stage.LayerContentHighlightObjects;
-        if (objects.Count < MinCachedLayerContentHighlightObjects
+        if (objects.Count + stage.LayerHighlightUnderlayContours.Length < MinCachedLayerContentHighlightObjects
             || _target is not ID2D1DeviceContext context)
         {
             ClearLayerContentHighlightCommands();
@@ -144,6 +144,10 @@ internal sealed partial class Direct2DStageRenderer
 
             DrawLayerContentHighlightObject(stage, objectIndex, glow, line);
         }
+        foreach (var contour in stage.LayerHighlightUnderlayContours)
+            DrawLayerContentHighlightPolyline(ToVectors(stage, contour), contour.Length > 2, glow, line);
+        foreach (var bounds in stage.LayerHighlightChunkBounds)
+            DrawLayerContentHighlightPolyline(ToVectors(stage.LayerHighlightChunkScreenCorners(bounds)), true, glow, line);
     }
 
     private void DrawLayerContentHighlightObject(

@@ -51,6 +51,8 @@ internal static partial class Benchmark
             RunBitmapAssetIdentityLifetimeRegression();
             RunBitmapOpaqueOcclusionRegression();
             RunBitmapOriginCacheRegression();
+            RunBlockMoveLayerFeedbackRegression();
+            RunShiftedBlockNavigationRegression();
             RunBitmapLayerHighlightCacheRegression();
             RunBitmapMoveFeedbackRegression();
             RunBitmapPointerMoveRegression();

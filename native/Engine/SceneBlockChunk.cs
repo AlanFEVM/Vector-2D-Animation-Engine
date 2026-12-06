@@ -9,6 +9,17 @@ internal readonly record struct SceneBlockChunk(int X, int Y, int Z = 0)
 
     internal static SceneBlockChunk FromCell(int x, int y, int depth = 0) => new(Bucket(x), Bucket(y), Bucket(depth));
 
+    internal static bool TryFromArtwork(SceneBlockGrid grid, VectorScene scene, int index, out SceneBlockChunk chunk)
+    {
+        chunk = default;
+        if (!scene.TryGetBitmapObjectData(index, out var bitmap) || bitmap.BlockGridKey is not { } key) return false;
+        var cell = grid.Decode(key < 0 ? ~key : key);
+        if (!grid.Layers.TryGetValue(cell.Depth, out var layerId) || scene.LayerIds[scene.ObjectLayer[index]] != layerId)
+            return false;
+        chunk = FromCell(cell.X, cell.Y, grid.SectionDepth > 0 ? cell.Depth : 0);
+        return true;
+    }
+
     internal static int Bucket(int cell) => cell >= 0 ? cell / CellCount : (cell + 1) / CellCount - 1;
     internal static int CountFor(int cells) => cells == 0 ? 1 : Bucket(cells - 1) + 1;
     internal static string DepthLabel(int depth) => $"MC Z {depth}";
@@ -34,6 +45,14 @@ internal readonly record struct SceneBlockChunk(int X, int Y, int Z = 0)
         var y = Y * CellCount;
         return new((x - grid.Columns * 0.5f) * grid.CellSize, (y - grid.Rows * 0.5f) * grid.CellSize,
             Math.Min(CellCount, grid.Columns - x) * grid.CellSize, Math.Min(CellCount, grid.Rows - y) * grid.CellSize);
+    }
+
+    internal RectangleF ArtworkBounds(SceneBlockGrid grid, int depth)
+    {
+        var bounds = Bounds(grid);
+        var offset = grid.LayerOffset(depth);
+        bounds.Offset(offset);
+        return bounds;
     }
 }
 

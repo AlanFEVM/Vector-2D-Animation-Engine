@@ -69,7 +69,7 @@ internal sealed partial class ShotDirectorPanel
         }
         _help.SetToolTip(_microMotionHorizontal, UiLocalization.T("Maximum drift as a percentage of the camera frame width."));
         _help.SetToolTip(_microMotionVertical, UiLocalization.T("Maximum drift as a percentage of the camera frame height."));
-        _help.SetToolTip(_microMotionSpeed, UiLocalization.T("Higher values make the camera drift faster. Time follows the project FPS."));
+        _help.SetToolTip(_microMotionSpeed, UiLocalization.T("Higher values make the camera drift faster."));
         _help.SetToolTip(_microMotionSeed, UiLocalization.T("Change the seed for another repeatable motion pattern."));
     }
 

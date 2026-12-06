@@ -30,6 +30,7 @@ internal sealed class SegmentedButton : Button
 
 internal class SvgIconButton : Button
 {
+    private const int WmLeftButtonDoubleClick = 0x0203;
     private readonly SvgIconBitmapCache _iconCache = new();
     private Font? _belowIconLabelFont;
 
@@ -49,6 +50,9 @@ internal class SvgIconButton : Button
     public bool ShowsLabelBelowIcon { get; set; }
     public bool IsInspectorSubpage { get; set; }
 
+    // Keep the button interactive so it can explain the workspace requirement.
+    public bool IsContextUnavailable { get; set; }
+
     // Disclosure headers express expansion through the chevron, not a selected toolbar surface.
     public bool IsDisclosureHeader { get; set; }
     public bool IsInspectorPageHeader { get; set; }
@@ -56,6 +60,24 @@ internal class SvgIconButton : Button
     public bool IsOverlayIcon { get; set; }
 
     protected override AccessibleObject CreateAccessibilityInstance() => new ButtonStateAccessibleObject(this);
+
+    protected override void OnClick(EventArgs e)
+    {
+        if (!IsContextUnavailable) base.OnClick(e);
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        // WinForms Button treats a native double-click as two clicks.
+        if (IsContextUnavailable && m.Msg == WmLeftButtonDoubleClick)
+        {
+            var position = unchecked((int)m.LParam.ToInt64());
+            OnMouseDoubleClick(new MouseEventArgs(MouseButtons.Left, 2,
+                unchecked((short)position), (short)(position >> 16), 0));
+            return;
+        }
+        base.WndProc(ref m);
+    }
 
     protected override void OnKeyDown(KeyEventArgs e)
     {
@@ -87,6 +109,7 @@ internal class SvgIconButton : Button
             return;
         }
         var active = UiMotion.IsActive(this);
+        var available = Enabled && !IsContextUnavailable;
         var hover = UiMotion.HoverProgress(this);
         var role = Theme.ButtonRoleFor(this);
         var toolbar = role == ButtonVisualRole.Toolbar;
@@ -99,12 +122,12 @@ internal class SvgIconButton : Button
         var disclosureEmphasized = IsDisclosureHeader && ((!IsInspectorPageHeader && active) || hover > 0.01f || Capture);
         var foreground = SystemInformation.HighContrast
             ? IsDisclosureHeader
-                ? !Enabled ? SystemColors.GrayText : disclosureEmphasized ? SystemColors.HotTrack : SystemColors.ControlText
-                : Enabled ? ForeColor : SystemColors.GrayText
-            : Enabled
+                ? !available ? SystemColors.GrayText : disclosureEmphasized ? SystemColors.HotTrack : SystemColors.ControlText
+                : available ? ForeColor : SystemColors.GrayText
+            : available
                 ? Theme.ReadableText(actualBackground, IsDisclosureHeader ? disclosureEmphasized ? Theme.AccentLabel : Theme.PanelSecondaryText : ForeColor)
                 : Theme.ReadableText(actualBackground, Theme.DisabledText);
-        if (!IsDisclosureHeader && toolbar && Theme.IsLight && !active && Enabled && !SystemInformation.HighContrast)
+        if (!IsDisclosureHeader && toolbar && Theme.IsLight && !active && available && !SystemInformation.HighContrast)
         {
             foreground = Theme.ReadableUiColor(actualBackground, Theme.Muted);
         }

@@ -701,7 +701,7 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
         LastReference3DWorkspaceStoreMilliseconds = 0;
         ResetReference3DCpuRasterMetrics();
         ApplyReference3DOpticalSurfaceBitmapCacheInvalidation();
-        if (RequiresSoftwareLayerCompositing(stage))
+        if (RequiresSoftwareLayerCompositing(stage, allowShotBlends: stage.ShotWorkspacePreviewActive))
         {
             stage.Reference3DGpuOpticsEnabled = false;
             ClearBaseFrameCache();
@@ -1114,9 +1114,10 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
         }
     }
 
-    private static bool RequiresSoftwareLayerCompositing(StageControl stage)
+    private static bool RequiresSoftwareLayerCompositing(StageControl stage, bool allowShotBlends = false)
     {
         return stage.Scene.RequiresIsolatedLayerCompositing && !CanDrawReferenceColorGroups(stage)
+                && !(allowShotBlends && CanDrawTerrainShotBlends(stage))
             || stage.UnderlayScene?.RequiresIsolatedLayerCompositing == true
             || stage.OnionSkinScene?.RequiresIsolatedLayerCompositing == true
             || stage.DragPreviewScene?.RequiresIsolatedLayerCompositing == true;
@@ -2039,6 +2040,7 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
         var deferredFillObjects = stage.SelectionFillDragFrontObjectsFor(scene);
         if ((deferredFillObjects is null or { Count: 0 })
             && (TryDrawBitmapLayerCommands(stage, scene, layer, objects, start)
+                || TryDrawBlockMoveLayer(stage, scene, layer, objects, start)
                 || TryDrawAffineBitmapLayer(stage, scene, objects, start, allowGpuWarp: true)
                 || !stage.SelectionMoveFeedbackActive
                     && TryDrawLayerObjectsBatched(stage, scene, layer, objects, start)))
@@ -4209,7 +4211,8 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
 
         var rect = Rect(left, top, right - left, bottom - top);
         _target!.FillRectangle(in rect, BrushFor(GdiColor.FromArgb(34, 112, 204, 255).ToArgb()));
-        _target.DrawRectangle(in rect, BrushFor(GdiColor.FromArgb(230, 112, 204, 255).ToArgb()), 1);
+        _target.DrawRectangle(rect, BrushFor(GdiColor.FromArgb(230, 112, 204, 255).ToArgb()), 1,
+            stage.MarqueeBorderDashed ? PreviewBoundsStrokeStyle() : null);
     }
 
     private void DrawBezierLine(StageControl stage, int i, ID2D1SolidColorBrush brush, float screenStroke)

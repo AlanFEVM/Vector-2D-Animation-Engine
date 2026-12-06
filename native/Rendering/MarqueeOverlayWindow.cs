@@ -60,7 +60,7 @@ internal sealed class MarqueeOverlayWindow : IDisposable
         PrimeWindow();
     }
 
-    public bool TryShow(Point start, Point end)
+    public bool TryShow(Point start, Point end, bool dashed)
     {
         if (_disposed
             || !_stage.IsHandleCreated
@@ -89,6 +89,7 @@ internal sealed class MarqueeOverlayWindow : IDisposable
 
         _graphics.CompositingMode = CompositingMode.SourceCopy;
         _graphics.FillRectangle(_fillBrush, clientBounds);
+        _borderPen.DashStyle = dashed ? DashStyle.Dash : DashStyle.Solid;
         _graphics.DrawRectangle(
             _borderPen,
             clientBounds.X,

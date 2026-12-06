@@ -181,6 +181,7 @@ internal sealed class LayerBlendModePanel : Panel
     public event EventHandler<LayerBlendModeChangedEventArgs>? BlendModeChanged;
 
     internal bool ShowDivider { get; set; } = true;
+    internal Rectangle BlendFieldBounds => _blendMode.Bounds with { X = _blendMode.Left + (_blendMode.Parent?.Left ?? 0) };
 
     public int PreferredPanelHeight => Math.Max(
         (int)Math.Round(PanelHeight * DeviceDpi / 96f),

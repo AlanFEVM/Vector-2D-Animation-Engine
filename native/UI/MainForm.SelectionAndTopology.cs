@@ -2041,13 +2041,14 @@ internal sealed partial class MainForm : Form
     }
 
     private bool IsSceneBlockFace(int index) => IsSceneCompositionContext() && ActiveScene()?.BlockGrid is not null
+        && !IsBlockSceneLayerEditing()
         && _scene.TryGetBitmapObjectData(index, out var bitmap) && bitmap.BlockGridKey.HasValue;
 
     private bool IsWholeObjectOnlyObject(int objectIndex)
     {
         if ((uint)objectIndex >= _scene.ObjectCount) return false;
         var shape = _scene.ShapeKind[objectIndex];
-        return shape is ShapeKind.ImportedSvg or ShapeKind.Text
+        return _stage.IsBlockChunkSelectionMember(objectIndex) || shape is ShapeKind.ImportedSvg or ShapeKind.Text
             || shape == ShapeKind.Bitmap
                 && (!_scene.TryGetBitmapObjectData(objectIndex, out var bitmap) || !bitmap.IsBrokenApart)
             || shape == ShapeKind.MixingStroke
@@ -2073,10 +2074,11 @@ internal sealed partial class MainForm : Form
             if (component != 0) (components ??= []).Add(component);
         }
 
-        if (components is null) return expanded;
-        for (var index = 0; index < _scene.ObjectCount; index++)
-            if (components.Contains(_scene.GetImportedComponent(index)) && seen.Add(index))
-                expanded.Add(index);
+        if (components is not null)
+            for (var index = 0; index < _scene.ObjectCount; index++)
+                if (components.Contains(_scene.GetImportedComponent(index)) && seen.Add(index))
+                    expanded.Add(index);
+        ExpandBlockSceneChunks(expanded, seen);
         return expanded;
     }
 
@@ -2085,6 +2087,7 @@ internal sealed partial class MainForm : Form
         bool syncTimelineLayer = true)
     {
         RefreshSelectionArrowFeedback();
+        _stage.SetBlockChunkSelectionGrid(BlockSceneSelectionGrid());
         var selectionChanged = _stage.SetSelectionState(
             _selectedObjects,
             _selectedObject,
@@ -2094,6 +2097,11 @@ internal sealed partial class MainForm : Form
         if (syncTimelineLayer && (!IsSceneBuildingContext() || IsSceneDrawingContext()))
         {
             SyncTimelineLayerToPrimarySelection(_scene, _timeline, _selectedObject);
+        }
+        if (_dismissedLayerContentHighlight is not null && _stage.IsBlockChunkSelectionMember(_selectedObject))
+        {
+            _dismissedLayerContentHighlight = null;
+            RefreshStageLayerContentHighlight();
         }
         if (deferPresentation)
         {
@@ -2174,7 +2182,8 @@ internal sealed partial class MainForm : Form
         {
             if (SelectedSceneInstance() is not null)
             {
-                if (TryGetSelectedSceneInstanceFrame(out var frame))
+                if ((!IsBlockSceneLayerEditing() || _selectedObjects.Count == 0)
+                    && TryGetSelectedSceneInstanceFrame(out var frame))
                 {
                     orientedFrame = frame;
                     bounds = frame.Bounds;
@@ -2184,13 +2193,16 @@ internal sealed partial class MainForm : Form
                     TryGetSelectedSceneInstanceBounds(out bounds);
                 }
             }
-            else foreach (var objectIndex in _selectedObjects)
+            if (SelectedSceneInstance() is null || IsBlockSceneLayerEditing())
             {
-                if ((uint)objectIndex >= _scene.ObjectCount || !_scene.IsObjectActive(objectIndex, _frame)) continue;
-                var objectBounds = TryGetSelectedMixingPartBounds(objectIndex, out var partBounds)
-                    ? partBounds
-                    : _scene.GetObjectWorldBounds(objectIndex);
-                bounds = bounds.IsEmpty ? objectBounds : RectangleF.Union(bounds, objectBounds);
+                foreach (var objectIndex in _selectedObjects)
+                {
+                    if ((uint)objectIndex >= _scene.ObjectCount || !_scene.IsObjectActive(objectIndex, _frame)) continue;
+                    var objectBounds = TryGetSelectedMixingPartBounds(objectIndex, out var partBounds)
+                        ? partBounds
+                        : _scene.GetObjectWorldBounds(objectIndex);
+                    bounds = bounds.IsEmpty ? objectBounds : RectangleF.Union(bounds, objectBounds);
+                }
             }
         }
 

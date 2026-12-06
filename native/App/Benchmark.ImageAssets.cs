@@ -827,7 +827,7 @@ internal static partial class Benchmark
         AssertTimeline(definition.TryEvaluateShotSettings(shot.Id, stage.Frame, out var previewSettings),
             "The GPU scrub fixture lost its current camera settings.");
         AssertTimeline(stage.TryCaptureShotPreview(previewSettings, new Size(320, 180), out var preview,
-                definition.ResolveShotParallaxAnchor(shot.Id), microMotion: shot.MicroMotion),
+                definition.ResolveShotParallaxAnchor(shot.Id, stage.Frame), microMotion: shot.MicroMotion),
             "The GPU scrub fixture could not capture its camera preview.");
         using (preview)
         {
@@ -1149,7 +1149,11 @@ internal static partial class Benchmark
             var outerPosition = outerScroll.ScrollPosition;
             var wheel = new HandledMouseEventArgs(MouseButtons.None, 0, 0, 0, -120);
             RequireMethod(typeof(Control), "OnMouseWheel", [typeof(MouseEventArgs)]).Invoke(scroll, [wheel]);
-            AssertTimeline(wheel.Handled && scroll.ScrollPosition > position && outerScroll.ScrollPosition == outerPosition,
+            WaitForPanelWheelScroll(scroll);
+            var movedAsConfigured = SystemInformation.MouseWheelScrollLines == 0
+                ? scroll.ScrollPosition == position
+                : scroll.ScrollPosition > position;
+            AssertTimeline(wheel.Handled && movedAsConfigured && outerScroll.ScrollPosition == outerPosition,
                 "The thumbnail grid lost wheel routing after deletion or scrolled the outer settings panel.");
             RequireMethod(type, "SetAdvancedExpanded", [typeof(bool)]).Invoke(dialog, [true]);
             var bounds = mode.Bounds;

@@ -2009,7 +2009,14 @@ internal sealed partial class StageControl
 
         var hasAffineTransform = TryGetReference3DFlatToScreenTransform(objectIndex, out _);
         Reference3DProjectiveTriangle[] triangles = [];
-        var hasProjectiveMesh = TryGetReference3DProjectiveMesh(
+        // A front-facing block stays at one camera depth across its entire
+        // bitmap. A valid affine transform already checked that depth.
+        var planarBlock = hasAffineTransform && data.BlockGridKey.HasValue
+            && EffectiveReferenceYaw == 0f && EffectiveReferencePitch == 0f
+            && (!ReferenceEquals(_sceneCompositionResultScene, Scene)
+                || _sceneCompositionResult?.TryGetPose(objectIndex, out var pose) != true
+                || pose.FlatToScene.M13 == 0f && pose.FlatToScene.M23 == 0f);
+        var hasProjectiveMesh = !planarBlock && TryGetReference3DProjectiveMesh(
             objectIndex,
             usePrimaryContourQuad: true,
             out triangles)
@@ -2049,17 +2056,21 @@ internal sealed partial class StageControl
         var state = graphics.Save();
         try
         {
+            var sampling = BitmapImageSampling(data.ImageAssetId);
             if (TrySnapBlockBitmapFrame(data, new(topLeft,
                     new(topRight.X - topLeft.X, topRight.Y - topLeft.Y),
                     new(bottomLeft.X - topLeft.X, bottomLeft.Y - topLeft.Y)),
-                    BitmapImageSampling(data.ImageAssetId), out var snapped))
+                    sampling, out var snapped))
             {
                 DrawSnappedBlockBitmap(graphics, raster, bitmap.Bitmap, snapped, opacity);
                 return;
             }
-            graphics.InterpolationMode = BitmapImageSampling(data.ImageAssetId) == BitmapSampling.Point
-                ? InterpolationMode.NearestNeighbor
-                : InterpolationMode.HighQualityBicubic;
+            if (sampling == BitmapSampling.Point)
+            {
+                DrawPointSampledBitmap(graphics, raster, bitmap.Bitmap, destination, opacity);
+                return;
+            }
+            graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
             if (opacity >= 0.999f)
             {
                 graphics.DrawImage(

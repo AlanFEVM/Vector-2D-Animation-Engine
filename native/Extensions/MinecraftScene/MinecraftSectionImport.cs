@@ -71,8 +71,37 @@ internal static class MinecraftSectionImport
     }
 
     private static string InstalledExtensionDirectory => Path.Combine(
+        ExtensionDirectory, "MinecraftScene");
+
+    private static string ExtensionDirectory => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "Vector2DAnimationEngine", "Extensions", "MinecraftScene");
+        "Vector2DAnimationEngine", "Extensions");
+
+    private static string DisabledExtensionMarker => Path.Combine(ExtensionDirectory, "MinecraftScene.disabled");
+
+    internal static bool HasInstalledExtension => HasValidDescriptor(InstalledExtensionDirectory);
+
+    internal static bool IsExtensionEnabled => !File.Exists(DisabledExtensionMarker);
+
+    internal static void SetExtensionEnabled(bool enabled)
+    {
+        if (enabled)
+            File.Delete(DisabledExtensionMarker);
+        else
+        {
+            Directory.CreateDirectory(ExtensionDirectory);
+            using var marker = File.Create(DisabledExtensionMarker);
+        }
+    }
+
+    internal static void RemoveInstalledExtension()
+    {
+        var installed = InstalledExtensionDirectory;
+        if (!HasValidDescriptor(installed)) return;
+        var removed = installed + ".remove-" + Guid.NewGuid().ToString("N");
+        Directory.Move(installed, removed);
+        DeleteExtensionStaging(removed);
+    }
 
     private static string? FindExtensionDirectory(string baseDirectory)
     {

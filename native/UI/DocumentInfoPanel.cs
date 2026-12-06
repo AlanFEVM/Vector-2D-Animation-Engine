@@ -32,15 +32,23 @@ internal sealed partial class DocumentInfoPanel : UserControl
     private readonly Label _assetsTitle = Caption("Assets", false);
     private readonly Label _hint = Caption("");
     private readonly TextBox _nameEditor = new() { Visible = false };
+    private readonly Label _layerEditingCaption = Caption("Editing mode");
+    private readonly ComboBox _layerEditing = new()
+    {
+        DropDownStyle = ComboBoxStyle.DropDownList,
+        AccessibleName = "Editing mode"
+    };
     private readonly ToolTip _toolTip = new();
     private bool _overviewExpanded = true;
     private bool _hintVisible;
     private bool _updating;
+    private bool _showLayerEditing;
+    private int LayerEditingHeight => _showLayerEditing ? 40 : 0;
     private readonly ShotDirectorPanel.CameraSectionToggle[] _sections =
         [new("Current project"), new("Current layer"), new("Canvas & background")];
     private readonly Control[] _sectionHeaders = new Control[3];
     private int CollapsedHeight => (_sections[0].Expanded ? 0 : 128)
-        + (_sections[1].Expanded ? 0 : (int)Math.Ceiling(LayerPanel.PreferredPanelHeight * 96f / DeviceDpi) + 10)
+        + (_sections[1].Expanded ? 0 : (int)Math.Ceiling(LayerPanel.PreferredPanelHeight * 96f / DeviceDpi) + 10 + LayerEditingHeight)
         + (_sections[2].Expanded ? 0 : 166);
     private int _projectBottom;
     private int _layerBottom;
@@ -49,8 +57,9 @@ internal sealed partial class DocumentInfoPanel : UserControl
     internal LayerBlendModePanel LayerPanel { get; } = new();
     public event EventHandler<string>? RenameCommitted;
     public event EventHandler? CanvasSettingsRequested;
+    internal event EventHandler<bool>? LayerEditingChanged;
     public int PreferredHeight => ScaleLogical((_overviewExpanded ? 820 : 646) + PlaybackViewHeight
-        + (int)Math.Ceiling(LayerPanel.PreferredPanelHeight * 96f / DeviceDpi) - 98
+        + (int)Math.Ceiling(LayerPanel.PreferredPanelHeight * 96f / DeviceDpi) - 98 + LayerEditingHeight
         + (_hintVisible ? 52 : 0) - CollapsedHeight);
 
     public DocumentInfoPanel()
@@ -69,6 +78,11 @@ internal sealed partial class DocumentInfoPanel : UserControl
         _location.TextChanged += (_, _) => _toolTip.SetToolTip(_location, _location.Text);
         LayerPanel.MinimumSize = new Size(0, LayerPanel.PreferredPanelHeight);
         LayerPanel.ShowDivider = false;
+        Theme.StyleComboBox(_layerEditing);
+        Theme.StyleComboBoxSelection(_layerEditing, Theme.InspectorLabelFontSize, Theme.ControlHeight);
+        _layerEditing.Items.AddRange([new LayerEditingChoice("Block building"), new LayerEditingChoice("Layer editing")]);
+        _layerEditing.SelectedIndex = 0;
+        _layerEditing.SelectionChangeCommitted += (_, _) => LayerEditingChanged?.Invoke(this, _layerEditing.SelectedIndex == 1);
         _hint.AutoEllipsis = false;
         _hint.TextAlign = ContentAlignment.TopLeft;
         Theme.StyleToolTip(_toolTip);
@@ -103,7 +117,7 @@ internal sealed partial class DocumentInfoPanel : UserControl
             UpdateOverview();
         };
         Controls.AddRange([_title, _projectCaption, _saveState, _name, _location, _scene,
-            _layerTitle, LayerPanel, _canvasTitle, _canvasStatus, _canvasPrompt, _canvas,
+            _layerTitle, _layerEditingCaption, _layerEditing, LayerPanel, _canvasTitle, _canvasStatus, _canvasPrompt, _canvas,
             _background, _canvasValue, _backgroundValue, _canvasSettings, _overview, _assetsTitle, _assets, _hint, _nameEditor]);
         Controls.AddRange(_statCaptions);
         Controls.AddRange(_stats);
@@ -124,6 +138,21 @@ internal sealed partial class DocumentInfoPanel : UserControl
         BuildPlaybackViewControls();
         UiLocalization.Watch(this);
         UpdateOverview();
+    }
+
+    internal void SetLayerEditingMode(bool visible, bool editLayers, bool enabled)
+    {
+        _layerEditing.Enabled = enabled;
+        _layerEditing.SelectedIndex = editLayers ? 1 : 0;
+        if (_showLayerEditing == visible) return;
+        _showLayerEditing = visible;
+        Height = PreferredHeight;
+        PerformLayout();
+    }
+
+    private sealed record LayerEditingChoice(string Label)
+    {
+        public override string ToString() => UiLocalization.T(Label);
     }
 
     public void SetDocument(DocumentInfo info)
@@ -196,8 +225,17 @@ internal sealed partial class DocumentInfoPanel : UserControl
         _name.Visible = _location.Visible = _scene.Visible = _sections[0].Expanded;
         if (!_sections[0].Expanded) _nameEditor.Visible = false;
         Place(_sectionHeaders[1], 234 + projectOffset, 36);
+        _layerEditingCaption.Visible = _layerEditing.Visible = _sections[1].Expanded && _showLayerEditing;
         LayerPanel.Visible = _sections[1].Expanded;
-        LayerPanel.SetBounds(inset - ScaleLogical(4), ScaleLogical(274 + projectOffset), width + ScaleLogical(14), LayerPanel.PreferredPanelHeight);
+        LayerPanel.SetBounds(inset - ScaleLogical(4), ScaleLogical(274 + projectOffset + LayerEditingHeight),
+            width + ScaleLogical(14), LayerPanel.PreferredPanelHeight);
+        if (_showLayerEditing)
+        {
+            var blendField = LayerPanel.BlendFieldBounds;
+            var left = LayerPanel.Left + blendField.Left;
+            Place(_layerEditingCaption, 274 + projectOffset, Theme.ControlHeight, controlWidth: Math.Max(0, left - inset));
+            _layerEditing.SetBounds(left, ScaleLogical(274 + projectOffset), blendField.Width, ScaleLogical(Theme.ControlHeight));
+        }
         _layerBottom = _sections[1].Expanded ? LayerPanel.Bottom + ScaleLogical(4) : ScaleLogical(274 + projectOffset - 6);
         var offset = (int)Math.Ceiling(_layerBottom * 96f / DeviceDpi) - 376;
         Place(_canvasTitle, 394 + offset, 26, controlWidth: width * 3 / 5);

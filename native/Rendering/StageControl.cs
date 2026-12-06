@@ -680,6 +680,7 @@ internal sealed partial class StageControl : Control
     private readonly Pen _guidePen = new(Color.FromArgb(190, 112, 204, 255), 1);
     private readonly Pen _previewGuidePen = new(Color.FromArgb(170, 255, 255, 255), 1);
     private readonly Pen _marqueePen = new(Color.FromArgb(230, 112, 204, 255), 1) { DashStyle = DashStyle.Dash };
+    private readonly Pen _solidMarqueePen = new(Color.FromArgb(230, 112, 204, 255), 1);
     private readonly SolidBrush _marqueeBrush = new(Color.FromArgb(34, 112, 204, 255));
     private readonly SolidBrush _handleBrush = new(Color.FromArgb(255, 255, 240, 168));
     private readonly SolidBrush _bezierHandleBrush = new(Color.FromArgb(255, 112, 204, 255));
@@ -949,7 +950,12 @@ internal sealed partial class StageControl : Control
             _frame = value;
             RequestStageFrame(
                 basePresentationChanged: true,
-                preserveReference3DWorkspaceFrameCache: true);
+                preserveReference3DWorkspaceFrameCache: true,
+                // A held composition pins the exposed scene content across the
+                // whole exposure: frame ticks and scrub dragging must not evict
+                // the render plan and projection caches on every frame.
+                preserveReference3DRenderPlanCache:
+                    HeldBlockPlaybackFrame is not null || HeldBlockScrubFrame is not null);
         }
     }
 
@@ -1012,6 +1018,7 @@ internal sealed partial class StageControl : Control
     internal static Color TextAreaBorderColor => Color.FromArgb(255, 79, 179, 162);
     internal static Color TextAreaGlowColor => Color.FromArgb(80, 79, 179, 162);
     public bool MarqueeVisible { get; private set; }
+    internal bool MarqueeBorderDashed { get; private set; } = true;
     public Point MarqueeStart { get; private set; }
     public Point MarqueeEnd { get; private set; }
     internal bool MarqueeLodPreviewActive { get; private set; }
@@ -1283,7 +1290,8 @@ internal sealed partial class StageControl : Control
     private readonly Dictionary<string, BitmapImageRasterKey?> _paintBitmapKeys = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ImageAssetDefinition?> _paintBitmapAssets = new(StringComparer.Ordinal);
     private bool _shotPreviewCaptureInProgress;
-    private bool CacheBitmapLookups => _paintInProgress || _shotPreviewCaptureInProgress;
+    private bool _stagePaintDeferredByShotCapture;
+    private bool CacheBitmapLookups => _paintInProgress || _shotPreviewCaptureInProgress || _renderingCanvasOutput;
     internal Dictionary<string, ImageAssetDefinition?>? PaintBitmapAssets => CacheBitmapLookups ? _paintBitmapAssets : null;
 
     internal bool TryGetBitmapImageKey(string assetId, out BitmapImageRasterKey key)
@@ -3274,7 +3282,17 @@ internal sealed partial class StageControl : Control
 
     protected override void OnPaint(PaintEventArgs e)
     {
+        // A parallel render-plan build on the UI thread can dispatch a nested WM_PAINT.
+        // The capture still owns the renderer target and may be using a temporary camera.
+        if (_shotPreviewCaptureInProgress)
+        {
+            _stagePaintDeferredByShotCapture = true;
+            return;
+        }
         UpdateSceneRefreshScheduling();
+        // The expanded planar monitor draws the animated scene at its own size.
+        // Keep the last Stage image as its backdrop during playback.
+        if (DeferStagePaintForShotPreview) return;
         InstanceMovePreviewAwaitingPresent = false;
         var frameStarted = Stopwatch.GetTimestamp();
         if (_sceneRefreshTimer is not null && !_presentingSceneRefresh)
@@ -4203,6 +4221,7 @@ internal sealed partial class StageControl : Control
             _guidePen.Dispose();
             _previewGuidePen.Dispose();
             _marqueePen.Dispose();
+            _solidMarqueePen.Dispose();
             _marqueeBrush.Dispose();
             _handleBrush.Dispose();
             _bezierHandleBrush.Dispose();
@@ -5761,7 +5780,7 @@ internal sealed partial class StageControl : Control
         MarqueeVisible = true;
         MarqueeStart = start;
         MarqueeEnd = end;
-        MarqueeOverlayActive = _marqueeOverlay.TryShow(start, end);
+        UpdateMarqueeOverlay();
         if (MarqueeOverlayActive)
         {
             MarqueeLodPreviewActive = false;
@@ -5794,9 +5813,18 @@ internal sealed partial class StageControl : Control
         else if (!usedOverlay || pendingSceneInvalidation) InvalidateOverlay();
     }
 
+    internal void SetMarqueeBorderDashed(bool dashed)
+    {
+        if (MarqueeBorderDashed == dashed) return;
+        MarqueeBorderDashed = dashed;
+        if (!MarqueeVisible) return;
+        if (MarqueeOverlayActive) UpdateMarqueeOverlay();
+        if (!MarqueeOverlayActive) InvalidateOverlay();
+    }
+
     private void UpdateMarqueeOverlay()
     {
-        MarqueeOverlayActive = _marqueeOverlay.TryShow(MarqueeStart, MarqueeEnd);
+        MarqueeOverlayActive = _marqueeOverlay.TryShow(MarqueeStart, MarqueeEnd, MarqueeBorderDashed);
     }
 
     private void InvalidateSelectionState()

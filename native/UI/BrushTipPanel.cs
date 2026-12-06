@@ -149,7 +149,7 @@ internal sealed class BrushTipPanel : UserControl
         AddSettingRow("Smooth", _pressureSmoothing, _pressureSmoothingValue);
         foreach (var (label, minimum, maximum, initial) in new[]
         {
-            ("Stabilizer", 0, 100, 0), ("Curve smoothing", 0, 100, 100),
+            ("Stabilizer", 0, 100, PressureBrushOptions.DefaultStabilizer), ("Curve smoothing", 0, 100, 100),
             ("Roundness", 1, 100, 100), ("Tip angle", 0, 180, 90),
             ("Taper", 0, 100, 0), ("Velocity", -100, 100, 0), ("Pressure", 0, 100, 100)
         })

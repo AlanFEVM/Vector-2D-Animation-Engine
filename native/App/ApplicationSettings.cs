@@ -81,6 +81,7 @@ internal sealed record ApplicationSettings
     /// </summary>
     public bool FreeTransformShiftProportionalEnabled { get; init; } = true;
     public bool SimpleSelectionHighlightEnabled { get; init; } = false;
+    public bool MarqueeBorderDashed { get; init; } = true;
     public const int DefaultImageImportAutoPlaceLimit = 50;
     public int ImageImportAutoPlaceLimit { get; init; } = DefaultImageImportAutoPlaceLimit;
     public SelectionArrowSettings SelectionArrows { get; init; } = new();

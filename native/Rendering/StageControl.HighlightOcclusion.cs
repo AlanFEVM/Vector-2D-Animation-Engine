@@ -4,12 +4,23 @@ namespace VectorAnimationEngine;
 
 internal sealed partial class StageControl
 {
+    private const int LocalHighlightOcclusionThreshold = 2048;
     private bool _highlightOcclusionPrepared;
     private (VectorScene Scene, long Geometry, long Summary, long Content, int Frame, ulong Layers,
         StageViewState View, Size Size, int Paint) _highlightOcclusionKey;
     private long _highlightOcclusionState;
+    private long _selectionOcclusionState;
     private int? _bitmapHighlightWorldState;
     internal long HighlightCoverageBuilds { get; private set; }
+
+    internal long SelectionOcclusionState
+    {
+        get
+        {
+            var viewState = HighlightOcclusionState;
+            return UsesReferenceProjection || HasDistortPreview ? viewState : _selectionOcclusionState;
+        }
+    }
     private readonly Dictionary<int, PointF[][]> _highlightOcclusionContours = new();
     private readonly Dictionary<int, PointF[][]> _opaqueHighlightContours = new();
     private readonly Dictionary<string, (BitmapImageRasterKey Key, bool Opaque)?> _highlightBitmapSources = new(StringComparer.Ordinal);
@@ -34,7 +45,7 @@ internal sealed partial class StageControl
             // Only ordinary 2D bitmap contours are independent of view scale.
             // Sparse local queries use a screen-sized padding and retain their
             // original per-view invalidation, as do projection and previews.
-            var reusable = Scene.ObjectCount <= 2048 && !UsesReferenceProjection
+            var reusable = Scene.ObjectCount <= LocalHighlightOcclusionThreshold && !UsesReferenceProjection
                 && !HasDistortPreview && !Scene.HasDisplayLayerEffects && !HasSceneCompositionMaskClips(Scene);
             // Cursor hit testing can prepare the highlight outside OnPaint. Resolve
             // each shared bitmap source once for this occlusion calculation as well.
@@ -65,8 +76,15 @@ internal sealed partial class StageControl
                 _opaqueHighlightContours.Clear();
             }
             _bitmapHighlightWorldState = reusable ? worldState : null;
+            // Selection command lists project the complete world-space outlines on replay.
+            // The command key tracks the zoom used to record the outlines separately.
+            var view = state.Item7;
+            var selectionHash = hash;
+            selectionHash.Add(view with { CameraX = 0, CameraY = 0, Zoom = 0 });
+            selectionHash.Add(Size);
+            _selectionOcclusionState = selectionHash.ToHashCode();
             // Screen command lists still need fresh stroke widths and clipping.
-            hash.Add(CaptureViewState()); hash.Add(Size);
+            hash.Add(view); hash.Add(Size);
             _highlightOcclusionState = hash.ToHashCode();
             _highlightOcclusionKey = state;
             _highlightOcclusionPrepared = true;
@@ -80,7 +98,7 @@ internal sealed partial class StageControl
         if ((uint)objectIndex >= Scene.ObjectCount) return [];
         if (_highlightOcclusionContours.TryGetValue(objectIndex, out var cached)) return cached;
         // Sparse large scenes use local queries, avoiding quadratic prefix storage.
-        if (Scene.ObjectCount > 2048)
+        if (Scene.ObjectCount > LocalHighlightOcclusionThreshold)
         {
             var localCoverage = new PathsD();
             var bounds = Scene.GetObjectWorldBounds(objectIndex);

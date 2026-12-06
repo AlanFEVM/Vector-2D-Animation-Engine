@@ -8,6 +8,6 @@ internal sealed partial class ShotDirectorPanel
     {
         _state = _state with { ParallaxLayers = layers };
         if (ActiveShot() is { } shot)
-            ParallaxEditor.Bind(_state.ActiveShotId, _state.CurrentFrame, shot.Framing, layers);
+            ParallaxEditor.Bind(_state.ActiveShotId, _state.CurrentFrame, shot.Framing, layers, shot.FramingAlignmentLayerId);
     }
 }

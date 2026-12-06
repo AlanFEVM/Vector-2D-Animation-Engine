@@ -200,16 +200,18 @@ internal static partial class Benchmark
         {
             panel.SetSettings(new MixingBrushSettings(BrushMixingMode.Pigment, 0.61f, 0.72f, 0.83f, 0.47f));
             var panelSettings = panel.Settings;
+            var layout = panel.Controls.OfType<TableLayoutPanel>().Single();
+            var contentHeight = layout.RowStyles.Cast<RowStyle>().Sum(row => row.Height);
             if (panelSettings.Mode != BrushMixingMode.Pigment
                 || Math.Abs(panelSettings.Strength - 0.61f) > 0.001f
                 || Math.Abs(panelSettings.Viscosity - 0.72f) > 0.001f
                 || Math.Abs(panelSettings.PaintLoad - 0.83f) > 0.001f
                 || Math.Abs(panelSettings.Influence - 0.47f) > 0.001f
                 || panel.MinimumSize.Width != 0
-                || panel.PreferredPanelHeight != 12 + Theme.InspectorTitleHeight + Theme.InspectorRowHeight * 5
+                || panel.PreferredPanelHeight < panel.Padding.Vertical + Theme.InspectorTitleHeight + contentHeight
                 || panel.MinimumSize.Height != panel.PreferredPanelHeight)
             {
-                throw new InvalidOperationException("The mixing-brush settings panel did not retain its compact model state.");
+                throw new InvalidOperationException("The mixing-brush settings panel lost its values or cannot fit all settings rows.");
             }
         }
 

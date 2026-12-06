@@ -38,40 +38,78 @@ internal static class FreehandStrokeProcessor
         float worldPerPixel)
     {
         ArgumentNullException.ThrowIfNull(samples);
-        var points = RemoveDuplicatePoints(samples);
-        if (points.Count < 2)
+        var stroke = new PencilStroke(smoothing, worldPerPixel);
+        stroke.Update(RemoveDuplicatePoints(samples));
+        return stroke.CreateResult();
+    }
+
+    internal sealed class PencilStroke(int smoothing, float worldPerPixel)
+    {
+        internal const int SpanSegments = 32;
+        private const int SmoothingPasses = 2;
+        private readonly List<PathBezierNode> _nodes = [];
+        private readonly List<PointF> _preview = [];
+        private int _first;
+        private int _stableNodes;
+        private int _stablePoints;
+        private int _sampleCount;
+
+        internal IReadOnlyList<PointF> PreviewPoints => _preview;
+
+        // Samples are append-only for one gesture. Each full span waits for the
+        // smoothing neighbours of its last anchor before its geometry is frozen.
+        internal bool Update(IReadOnlyList<PointF> samples)
         {
-            return new PencilStrokeProcessResult([], points.ToArray());
+            if (samples.Count == _sampleCount) return false;
+            _sampleCount = samples.Count;
+            _nodes.RemoveRange(_stableNodes, _nodes.Count - _stableNodes);
+            _preview.RemoveRange(_stablePoints, _preview.Count - _stablePoints);
+            while (_first + SpanSegments + SmoothingPasses < samples.Count)
+            {
+                AppendSpan(samples, _first, _first + SpanSegments);
+                _first += SpanSegments;
+                _stableNodes = _nodes.Count;
+                _stablePoints = _preview.Count;
+            }
+            for (var first = _first; first < samples.Count; first += SpanSegments)
+                AppendSpan(samples, first, Math.Min(first + SpanSegments, samples.Count - 1));
+            return true;
         }
 
-        var start = points[0];
-        var end = points[^1];
-        var t = Math.Clamp(smoothing, 0, 100) / 100f;
-        var smoothStep = t * t * (3f - 2f * t);
-        var amount = 0.48f * smoothStep;
-        for (var pass = 0; pass < 2; pass++) points = Smooth(points, amount);
+        internal PencilStrokeProcessResult CreateResult() => new(_nodes.ToArray(), _preview.ToArray());
 
-        worldPerPixel = float.IsFinite(worldPerPixel) && worldPerPixel > 0
-            ? worldPerPixel
-            : VectorUnits.UnitsPerPixel;
-        var totalErrorPixels = 0.75f + 5.25f * t * t;
-        var simplifyError = worldPerPixel * totalErrorPixels * 0.2f;
-        var fitError = worldPerPixel * totalErrorPixels * 0.8f;
-        points = RemoveDuplicatePoints(Simplify(points, simplifyError));
-        if (points.Count < 2)
+        private void AppendSpan(IReadOnlyList<PointF> samples, int first, int last)
         {
-            return new PencilStrokeProcessResult([], points.ToArray());
-        }
+            if (first == last)
+            {
+                if (_preview.Count == 0) _preview.Add(VectorUnits.Quantize(samples[first]));
+                return;
+            }
+            var from = Math.Max(0, first - SmoothingPasses);
+            var to = Math.Min(samples.Count - 1, last + SmoothingPasses);
+            var points = new List<PointF>(to - from + 1);
+            for (var index = from; index <= to; index++) points.Add(samples[index]);
+            var t = Math.Clamp(smoothing, 0, 100) / 100f;
+            var smoothStep = t * t * (3f - 2f * t);
+            for (var pass = 0; pass < SmoothingPasses; pass++) points = Smooth(points, 0.48f * smoothStep);
+            points = points.GetRange(first - from, last - first + 1);
 
-        points[0] = start;
-        points[^1] = end;
-        if (!VectorScene.TryCreateOpenFreehandBezierNodes(points, fitError, out var nodes))
-        {
-            return new PencilStrokeProcessResult([], points.ToArray());
-        }
+            var pixel = float.IsFinite(worldPerPixel) && worldPerPixel > 0 ? worldPerPixel : VectorUnits.UnitsPerPixel;
+            var error = pixel * (0.75f + 5.25f * t * t);
+            var simplified = Simplify(points, error * 0.2f);
+            if (!VectorScene.TryCreateOpenFreehandBezierNodes(simplified, error * 0.8f, out var nodes))
+            {
+                if (_preview.Count == 0) _preview.Add(VectorUnits.Quantize(points[0]));
+                return;
+            }
 
-        var previewPoints = VectorScene.SampleOpenFreehandBezierNodes(nodes);
-        return new PencilStrokeProcessResult(nodes, previewPoints);
+            // At the shared anchor the next span supplies only the outgoing handle.
+            var sampled = VectorScene.SampleOpenFreehandBezierNodes(nodes);
+            if (_nodes.Count > 0)
+                _nodes[^1] = _nodes[^1] with { OutgoingControl = nodes[0].OutgoingControl };
+            _nodes.AddRange(nodes.Skip(_nodes.Count == 0 ? 0 : 1));
+            _preview.AddRange(sampled.Skip(_preview.Count == 0 ? 0 : 1));
+        }
     }
 
     public static PointF[] Process(IReadOnlyList<PointF> samples, int smoothing, float simplifyTolerance)
@@ -414,16 +452,7 @@ internal static class FreehandStrokeProcessor
         return result;
     }
 
-    internal static PressureBrushPoint[] SmoothPressureProfile(IReadOnlyList<PressureBrushPoint> source, int smoothing) =>
-        SmoothPressureProfileCore(source, smoothing, float.PositiveInfinity);
-
-    internal static PressureBrushPoint[] SmoothPressureProfileSpatial(
-        IReadOnlyList<PressureBrushPoint> source, int smoothing, float worldPerPixel) =>
-        SmoothPressureProfileCore(source, smoothing,
-            Math.Max(0.0001f, worldPerPixel) * PressureSmoothingRadius(smoothing) * 2f);
-
-    private static PressureBrushPoint[] SmoothPressureProfileCore(
-        IReadOnlyList<PressureBrushPoint> source, int smoothing, float spatialRadius)
+    internal static PressureBrushPoint[] SmoothPressureProfile(IReadOnlyList<PressureBrushPoint> source, int smoothing)
     {
         if (source.Count <= 2) return source.ToArray();
 
@@ -433,20 +462,13 @@ internal static class FreehandStrokeProcessor
 
         var current = source.ToArray();
         var buffer = new PressureBrushPoint[current.Length];
-        var distances = float.IsFinite(spatialRadius) ? new float[current.Length] : null;
-        var neighbourDistances = distances is not null ? new float[radius * 2 + 1] : null;
         for (var pass = 0; pass < 2; pass++)
         {
-            if (distances is not null)
-                for (var index = 1; index < current.Length; index++)
-                    distances[index] = MathF.Sqrt(DistanceSquared(current[index - 1].Point, current[index].Point));
             buffer[0] = current[0];
             buffer[^1] = current[^1];
             for (var i = 1; i < current.Length - 1; i++)
             {
-                // Measure the turn over two samples on either side so per-sample jitter cannot be
-                // mistaken for a deliberate corner and cancel the smoothing exactly where it is
-                // needed most.
+                // Look two samples out so a single noisy knot cannot cancel smoothing.
                 var amount = CornerSmoothingAmount(current, i);
                 if (amount <= 0f)
                 {
@@ -456,46 +478,120 @@ internal static class FreehandStrokeProcessor
 
                 var start = Math.Max(0, i - radius);
                 var end = Math.Min(current.Length - 1, i + radius);
-                if (distances is not null && neighbourDistances is not null)
-                {
-                    // Sum outward from this sample so the same neighbourhood gives
-                    // bit-identical weights when the incremental tail's origin moves.
-                    neighbourDistances[i - start] = 0;
-                    var distance = 0f;
-                    for (var neighbour = i - 1; neighbour >= start; neighbour--)
-                        neighbourDistances[neighbour - start] = distance += distances[neighbour + 1];
-                    distance = 0;
-                    for (var neighbour = i + 1; neighbour <= end; neighbour++)
-                        neighbourDistances[neighbour - start] = distance += distances[neighbour];
-                }
                 var weightSum = 0f;
                 var pointX = 0f;
                 var pointY = 0f;
                 var diameter = 0f;
+                var anchor = current[i];
                 for (var neighbour = start; neighbour <= end; neighbour++)
                 {
                     var weight = (float)(radius + 1 - Math.Abs(neighbour - i));
-                    if (neighbourDistances is not null)
-                        weight *= Math.Max(0, 1 - neighbourDistances[neighbour - start] / spatialRadius);
-                    weightSum += weight;
                     pointX += current[neighbour].Point.X * weight;
                     pointY += current[neighbour].Point.Y * weight;
                     diameter += current[neighbour].Diameter * weight;
+                    weightSum += weight;
                 }
 
-                buffer[i] = new PressureBrushPoint(
-                    new PointF(
-                        current[i].Point.X + (pointX / weightSum - current[i].Point.X) * amount,
-                        current[i].Point.Y + (pointY / weightSum - current[i].Point.Y) * amount),
-                    Math.Max(
-                        VectorUnits.StrokePointsToUnits(0.3f),
-                        current[i].Diameter + (diameter / weightSum - current[i].Diameter) * amount));
+                var point = new PointF(
+                    anchor.Point.X + (pointX / weightSum - anchor.Point.X) * amount,
+                    anchor.Point.Y + (pointY / weightSum - anchor.Point.Y) * amount);
+                buffer[i] = new PressureBrushPoint(point, Math.Max(VectorUnits.StrokePointsToUnits(0.3f),
+                    anchor.Diameter + (diameter / weightSum - anchor.Diameter) * amount));
             }
 
             (current, buffer) = (buffer, current);
         }
 
         return current;
+    }
+
+    internal static PressureBrushPoint[] SmoothPressureProfileSpatial(
+        IReadOnlyList<PressureBrushPoint> source, int smoothing, float worldPerPixel)
+    {
+        var radius = PressureSmoothingRadius(smoothing);
+        if (source.Count <= 2 || radius == 0) return source.ToArray();
+
+        var spatialRadius = Math.Max(0.0001f, worldPerPixel) * radius * 2f;
+        var minimumDiameter = VectorUnits.MinimumStrokeUnits * 0.6f;
+        var current = source.ToArray();
+        var buffer = new PressureBrushPoint[current.Length];
+        var distances = new float[current.Length];
+        var neighbourDistances = new float[radius * 2 + 1];
+        for (var pass = 0; pass < 2; pass++)
+        {
+            for (var index = 1; index < current.Length; index++)
+                distances[index] = MathF.Sqrt(DistanceSquared(current[index - 1].Point, current[index].Point));
+            buffer[0] = current[0];
+            buffer[^1] = current[^1];
+            for (var index = 1; index < current.Length - 1; index++)
+            {
+                var start = Math.Max(0, index - radius);
+                var end = Math.Min(current.Length - 1, index + radius);
+                // Sum outward from the knot so moving the preview window leaves the weights identical.
+                neighbourDistances[index - start] = 0;
+                var distance = 0f;
+                for (var neighbour = index - 1; neighbour >= start; neighbour--)
+                    neighbourDistances[neighbour - start] = distance += distances[neighbour + 1];
+                distance = 0;
+                for (var neighbour = index + 1; neighbour <= end; neighbour++)
+                    neighbourDistances[neighbour - start] = distance += distances[neighbour];
+
+                // Smooth width at sharp turns too, where a brief pressure peak can leave a bulge.
+                var anchor = current[index];
+                var weightSum = 0f;
+                var diameterOffset = 0f;
+                for (var neighbour = start; neighbour <= end; neighbour++)
+                {
+                    var weight = (radius + 1 - Math.Abs(neighbour - index))
+                        * Math.Max(0, 1 - neighbourDistances[neighbour - start] / spatialRadius);
+                    weightSum += weight;
+                    diameterOffset += (current[neighbour].Diameter - anchor.Diameter) * weight;
+                }
+
+                var point = SmoothPressurePosition(current, index, start, end, distances, neighbourDistances, spatialRadius);
+                buffer[index] = new PressureBrushPoint(point,
+                    Math.Max(minimumDiameter, anchor.Diameter + diameterOffset / weightSum));
+            }
+            (current, buffer) = (buffer, current);
+        }
+        return current;
+    }
+
+    private static PointF SmoothPressurePosition(PressureBrushPoint[] profile, int index, int start, int end,
+        float[] distances, float[] neighbourDistances, float spatialRadius)
+    {
+        var anchor = profile[index];
+        // Integrate equal lengths of both legs so clustered pen events near the apex
+        // do not pin the turn. Use a shorter window for position than for pressure.
+        var gap = Math.Max(distances[index], distances[index + 1]);
+        var positionRadius = spatialRadius / 5f * Math.Clamp(2 * (1 - gap / spatialRadius), 0, 1);
+        var reach = Math.Min(positionRadius, Math.Min(neighbourDistances[0], neighbourDistances[end - start]));
+        if (reach <= 0.0001f) return anchor.Point;
+
+        var x = 0f;
+        var y = 0f;
+        Accumulate(-1, start);
+        Accumulate(1, end);
+        return new PointF(anchor.Point.X + x, anchor.Point.Y + y);
+
+        void Accumulate(int direction, int bound)
+        {
+            for (var knot = index; knot != bound; knot += direction)
+            {
+                var remaining = reach - neighbourDistances[knot - start];
+                if (remaining <= 0) break;
+                var next = knot + direction;
+                var length = distances[Math.Max(knot, next)];
+                if (length <= 0) continue;
+                var used = Math.Min(length, remaining);
+                var from = profile[knot].Point;
+                var to = profile[next].Point;
+                var midpoint = used / (2 * length);
+                var weight = used / (2 * reach);
+                x += (from.X - anchor.Point.X + (to.X - from.X) * midpoint) * weight;
+                y += (from.Y - anchor.Point.Y + (to.Y - from.Y) * midpoint) * weight;
+            }
+        }
     }
 
     internal static int PressureSmoothingRadius(int smoothing) =>

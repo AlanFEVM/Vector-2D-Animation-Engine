@@ -32,6 +32,7 @@ internal sealed partial class MainForm : Form
         public required string PrimaryInstanceId { get; init; }
         public required Dictionary<string, int> EditFrames { get; init; }
         public required Dictionary<string, InstanceFrameState> StartStates { get; init; }
+        public SceneLayerSnapshot? DrawingLayers { get; set; }
         public bool Changed { get; set; }
         public string[] CreatedDrawingObjectIds { get; init; } = [];
         public string[]? OriginalSelectedInstanceIds { get; init; }
@@ -218,14 +219,14 @@ internal sealed partial class MainForm : Form
         ArrangeSceneInspectorSections();
     }
 
-    private void HandleSceneLayerEditingContextChanged()
+    private void HandleSceneLayerEditingContextChanged(bool preserveTimelineBinding = false)
     {
         if (_switchingSceneLayerEditingContext) return;
         _switchingSceneLayerEditingContext = true;
         try
         {
             FinishPointerInteractionForContextChange();
-            BindSceneEditStage(resetView: false);
+            BindSceneEditStageCore(resetView: false, preserveHistory: false, preserveTimelineBinding);
             EnsureToolValidForSceneContext();
             UpdateSceneDimensionButton();
             UpdateSpatialTransformPanelState();
@@ -248,7 +249,12 @@ internal sealed partial class MainForm : Form
     }
 
     private IReadOnlyList<SceneCompositionMaskClip> BuildSceneCompositionMaskClips(
-        SceneDefinition? sceneDefinition)
+        SceneDefinition? sceneDefinition) => CreateSceneCompositionMaskClips(sceneDefinition, _frame,
+            _sceneEditStage, _sceneCompositionResult, IsSceneDrawingContext() ? _scene : null);
+
+    private static IReadOnlyList<SceneCompositionMaskClip> CreateSceneCompositionMaskClips(
+        SceneDefinition? sceneDefinition, int frame, VectorScene composedScene,
+        SceneCompositionResult composition, VectorScene? editable = null)
     {
         if (sceneDefinition is null) return [];
 
@@ -263,16 +269,16 @@ internal sealed partial class MainForm : Form
                 continue;
             }
 
-            var exposure = sceneDefinition.Timeline.EvaluateTargetExposure(maskLayer.Id, _frame);
-            var maskFrame = sceneDefinition.IsLayerVisible(maskLayer) && exposure.HasContent ? _frame : -1;
+            var exposure = sceneDefinition.Timeline.EvaluateTargetExposure(maskLayer.Id, frame);
+            var maskFrame = sceneDefinition.IsLayerVisible(maskLayer) && exposure.HasContent ? frame : -1;
 
             var instanceIds = sceneDefinition.InstancesInLayer(contentLayer.Id)
                 .Select(instance => instance.Id)
                 .ToHashSet(StringComparer.Ordinal);
             var objectIndices = new HashSet<int>();
-            for (var objectIndex = 0; objectIndex < _sceneEditStage.ObjectCount; objectIndex++)
+            for (var objectIndex = 0; objectIndex < composedScene.ObjectCount; objectIndex++)
             {
-                if (!_sceneCompositionResult.TryGetOwner(objectIndex, out var owner)) continue;
+                if (!composition.TryGetOwner(objectIndex, out var owner)) continue;
                 var rootInstanceId = string.IsNullOrWhiteSpace(owner.RootInstanceId)
                     ? owner.InstanceId
                     : owner.RootInstanceId;
@@ -284,18 +290,18 @@ internal sealed partial class MainForm : Form
             if (objectIndices.Count > 0)
             {
                 clips.Add(new SceneCompositionMaskClip(
-                    _sceneEditStage,
+                    composedScene,
                     maskScene,
                     maskFrame,
                     objectIndices));
             }
-            if (IsSceneDrawingContext())
+            if (editable is not null)
             {
-                var sourceLayer = Array.IndexOf(_scene.LayerIds, contentLayer.Id);
-                var directObjects = Enumerable.Range(0, _scene.ObjectCount)
-                    .Where(index => _scene.ObjectLayer[index] == sourceLayer).ToHashSet();
+                var sourceLayer = Array.IndexOf(editable.LayerIds, contentLayer.Id);
+                var directObjects = Enumerable.Range(0, editable.ObjectCount)
+                    .Where(index => editable.ObjectLayer[index] == sourceLayer).ToHashSet();
                 if (directObjects.Count > 0)
-                    clips.Add(new SceneCompositionMaskClip(_scene, maskScene, maskFrame, directObjects));
+                    clips.Add(new SceneCompositionMaskClip(editable, maskScene, maskFrame, directObjects));
             }
         }
         return clips;
@@ -483,6 +489,7 @@ internal sealed partial class MainForm : Form
         PushSceneTimelineUndo(
             session.Scene,
             session.TimelineSnapshot,
+            layerSnapshot: session.DrawingLayers,
             instanceSnapshot: session.InstanceSnapshot,
             playheadFrame: _frame,
             timelineSelection: session.TimelineSelection);
@@ -497,7 +504,8 @@ internal sealed partial class MainForm : Form
         _timeline.RefreshTimeline();
         InvalidateSceneCompositionCache();
         RebuildSceneComposition();
-        RestoreTimelineInstanceSelection(session.SelectedInstanceIds, session.PrimaryInstanceId);
+        if (session.DrawingLayers is not null) SelectCurrentBlockSceneLayerContents();
+        else RestoreTimelineInstanceSelection(session.SelectedInstanceIds, session.PrimaryInstanceId);
         UpdateInspector();
         _sceneEditorPanel.BindProject(_scenes, _activeSceneIndex, _drawingObjects);
     }
@@ -543,6 +551,7 @@ internal sealed partial class MainForm : Form
 
     private void RestoreSpatialTransformEditSession(SpatialTransformEditSession session)
     {
+        if (session.DrawingLayers is { } layers) session.Scene.RestoreLayerSnapshot(layers);
         session.Scene.RestoreInstanceSnapshot(session.InstanceSnapshot);
         session.Scene.Timeline.RestoreSnapshot(session.TimelineSnapshot);
         session.Scene.SynchronizeTimelineTracks();

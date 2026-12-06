@@ -191,11 +191,11 @@ internal static partial class Benchmark
                 + $"prepare={(prepare.Invoke(renderer, [stage]) is null ? "null" : "cache")} "
                 + $"rejected={(RequireField(typeof(Direct2DStageRenderer), "_rejectedBlockTiles").GetValue(renderer) is not null)}");
             var softwareCheck = RequireMethod(typeof(Direct2DStageRenderer),
-                "RequiresSoftwareLayerCompositing", [typeof(StageControl)]);
+                "RequiresSoftwareLayerCompositing", [typeof(StageControl), typeof(bool)]);
             var distortionCheck = RequireMethod(typeof(Direct2DStageRenderer),
                 "RequiresSoftwareDistortion", [typeof(StageControl), typeof(bool)]);
             Console.WriteLine($"[diag] press_flags isolated={drawing.RequiresIsolatedLayerCompositing} "
-                + $"software={softwareCheck.Invoke(null, [stage])} "
+                + $"software={softwareCheck.Invoke(null, [stage, stage.ShotWorkspacePreviewActive])} "
                 + $"distortion={distortionCheck.Invoke(renderer, [stage, true])}");
 
             const int steps = 40;            for (var offset = 1; offset <= steps; offset++)

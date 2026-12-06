@@ -65,7 +65,7 @@ internal static partial class BrushStrokeBuilder
             Paths64 SweepRange(int first, int last, PointF[] tip)
             {
                 SweptSampleCount += last - first;
-                var samples = InterpolatePressureRange(profile, first, last, smoothing, error * 0.5f);
+                var samples = InterpolatePressureRange(profile, first, last, smoothing, error * 0.5f, worldPerPixel);
                 return SweepPressureSamples(samples, tip, shape);
             }
         }
@@ -168,13 +168,36 @@ internal static partial class BrushStrokeBuilder
     // Smooth positions already retain pressure knots. Interpolate between those knots
     // with shared tangents before sweeping, so sparse input does not become long chords.
     // Tangents use chord lengths, avoiding overshoot at uneven pointer-event cadence.
-    private static PressureBrushPoint[] InterpolatePressureRange(IReadOnlyList<PressureBrushPoint> source,
-        int first, int last, int smoothing, float error)
+    internal static PressureBrushPoint[] InterpolatePressureRange(IReadOnlyList<PressureBrushPoint> source,
+        int first, int last, int smoothing, float error, float worldPerPixel)
     {
         if (smoothing <= 0 || last - first <= 1)
             return Enumerable.Range(first, last - first).Select(index => source[index]).ToArray();
-        var result = new List<PressureBrushPoint> { source[first] };
+        var trimLimit = worldPerPixel * 4 * (smoothing / 100f);
+        // A cached piece ends at the entrance to the turn. The next piece starts
+        // at that same point and owns the turn, including both of its tangents.
+        var previous = first == 0 ? default : BuildSegment(first - 1);
+        var result = new List<PressureBrushPoint> { first == 0 ? source[0] : previous.End };
         for (var index = first; index < last - 1; index++)
+        {
+            var segment = BuildSegment(index);
+            if (index > 0 && previous.End.Point != source[index].Point)
+            {
+                var start = previous.End.Point;
+                var end = segment.Start.Point;
+                var corner = source[index].Point;
+                var arm = Math.Min(Distance(start, corner), Distance(end, corner)) * 0.6f;
+                var join = new CubicBoundarySegment(start,
+                    AlongTangent(start, previous.Curve.Control2, -arm),
+                    AlongTangent(end, segment.Curve.Control1, -arm), end);
+                AppendCurve(join, previous.End.Diameter, segment.Start.Diameter, 0, 1, 0);
+            }
+            AppendCurve(segment.Curve, segment.Start.Diameter, segment.End.Diameter, 0, 1, 0);
+            previous = segment;
+        }
+        return result.ToArray();
+
+        (CubicBoundarySegment Curve, PressureBrushPoint Start, PressureBrushPoint End) BuildSegment(int index)
         {
             var start = source[index];
             var end = source[index + 1];
@@ -185,27 +208,50 @@ internal static partial class BrushStrokeBuilder
                 start.Point.Y + before.Y * distance / 3);
             var control2 = new PointF(end.Point.X - after.X * distance / 3,
                 end.Point.Y - after.Y * distance / 3);
-            Flatten(start.Point, control1, control2, end.Point, 0, 1, 0);
-
-            void Flatten(PointF a, PointF b, PointF c, PointF d, float from, float to, int depth)
-            {
-                if (depth >= 12 || Math.Max(SegmentDistance(b, a, d), SegmentDistance(c, a, d)) <= error)
-                {
-                    result.Add(new PressureBrushPoint(d, start.Diameter + (end.Diameter - start.Diameter) * to));
-                    return;
-                }
-                var ab = Lerp(a, b, 0.5f);
-                var bc = Lerp(b, c, 0.5f);
-                var cd = Lerp(c, d, 0.5f);
-                var abc = Lerp(ab, bc, 0.5f);
-                var bcd = Lerp(bc, cd, 0.5f);
-                var midpoint = Lerp(abc, bcd, 0.5f);
-                var middle = (from + to) * 0.5f;
-                Flatten(a, ab, abc, midpoint, from, middle, depth + 1);
-                Flatten(midpoint, bcd, cd, d, middle, to, depth + 1);
-            }
+            var curve = new CubicBoundarySegment(start.Point, control1, control2, end.Point);
+            var startTrim = CornerTrim(index);
+            var endTrim = CornerTrim(index + 1);
+            var from = startTrim > 0 ? TrimParameter(curve, startTrim) : 0;
+            var to = endTrim > 0 ? 1 - TrimParameter(
+                new CubicBoundarySegment(end.Point, control2, control1, start.Point), endTrim) : 1;
+            if (from == 0 && to == 1) return (curve, start, end);
+            curve = Slice(curve, from, to);
+            return (curve, new PressureBrushPoint(curve.Start, InterpolateDiameter(start.Diameter, end.Diameter, from)),
+                new PressureBrushPoint(curve.End, InterpolateDiameter(start.Diameter, end.Diameter, to)));
         }
-        return result.ToArray();
+
+        float CornerTrim(int index)
+        {
+            if (index == 0 || index == source.Count - 1) return 0;
+            var before = source[index - 1].Point;
+            var current = source[index].Point;
+            var after = source[index + 1].Point;
+            var sharpness = Math.Clamp((0.3f - DirectionCosine(before, current, after)) / 0.6f, 0, 1);
+            return Math.Min(trimLimit * sharpness,
+                Math.Min(Distance(before, current), Distance(current, after)) * 0.25f);
+        }
+
+        void AppendCurve(CubicBoundarySegment curve, float startDiameter, float endDiameter, float from, float to, int depth)
+        {
+            var (a, b, c, d) = curve;
+            if (depth >= 12 || Math.Max(SegmentDistance(b, a, d), SegmentDistance(c, a, d)) <= error)
+            {
+                result.Add(new PressureBrushPoint(d, InterpolateDiameter(startDiameter, endDiameter, to)));
+                return;
+            }
+            var ab = Lerp(a, b, 0.5f);
+            var bc = Lerp(b, c, 0.5f);
+            var cd = Lerp(c, d, 0.5f);
+            var abc = Lerp(ab, bc, 0.5f);
+            var bcd = Lerp(bc, cd, 0.5f);
+            var midpoint = Lerp(abc, bcd, 0.5f);
+            var middle = (from + to) * 0.5f;
+            AppendCurve(new CubicBoundarySegment(a, ab, abc, midpoint), startDiameter, endDiameter, from, middle, depth + 1);
+            AppendCurve(new CubicBoundarySegment(midpoint, bcd, cd, d), startDiameter, endDiameter, middle, to, depth + 1);
+        }
+
+        static float InterpolateDiameter(float start, float end, float amount) =>
+            amount == 1 ? end : start + (end - start) * amount;
 
         PointF Tangent(int index)
         {

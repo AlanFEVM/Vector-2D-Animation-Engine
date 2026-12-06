@@ -1029,8 +1029,10 @@ internal static partial class Benchmark
         var flyout = (FlowLayoutPanel)group.GetType().GetProperty("Flyout")!.GetValue(group)!;
         var showFlyout = RequireMethod(typeof(MainForm), "ShowToolPairFlyout");
         var hideFlyouts = RequireMethod(typeof(MainForm), "HideToolFlyouts");
-        foreach (var timelineHeight in new[] { 192, 550, 650, 750, 800, 850, 192 })
+        var maximumHeight = strip.MaximumHeightForResize();
+        foreach (var requestedHeight in new[] { 192, 550, 650, 750, maximumHeight, 192 })
         {
+            var timelineHeight = Math.Min(requestedHeight, maximumHeight);
             strip.Height = timelineHeight;
             layout.Invoke(form, null);
             AssertToolPaletteButtonsVisible();
@@ -1828,6 +1830,8 @@ internal static partial class Benchmark
             && untouchedTrack.Duration == 4,
             "Multi-layer keyframe insertion extended an unselected timeline track.");
         var feedbackStyles = Enum.GetValues<TimelineCommand>()
+            .Where(command => command is not (TimelineCommand.ConvertToKeyframes
+                or TimelineCommand.ConvertToBlankKeyframes or TimelineCommand.ClearFrames))
             .Select(TimelineStrip.ResolveCommandFeedbackStyle)
             .ToArray();
         AssertTimeline(
@@ -1835,6 +1839,14 @@ internal static partial class Benchmark
             && feedbackStyles.All(style => style.DurationMilliseconds is >= 180 and <= 500)
             && feedbackStyles.All(style => style.Color.A == 255),
             "Timeline commands did not retain distinct, bounded UI feedback motions.");
+        AssertTimeline(
+            TimelineStrip.ResolveCommandFeedbackStyle(TimelineCommand.ConvertToKeyframes)
+                == TimelineStrip.ResolveCommandFeedbackStyle(TimelineCommand.InsertKeyframes)
+            && TimelineStrip.ResolveCommandFeedbackStyle(TimelineCommand.ConvertToBlankKeyframes)
+                == TimelineStrip.ResolveCommandFeedbackStyle(TimelineCommand.InsertBlankKeyframes)
+            && TimelineStrip.ResolveCommandFeedbackStyle(TimelineCommand.ClearFrames)
+                == TimelineStrip.ResolveCommandFeedbackStyle(TimelineCommand.ClearKeyframes),
+            "Timeline conversions and clears did not retain the feedback of the matching edit.");
 
         var reverseCells = new[]
         {
@@ -8676,6 +8688,12 @@ internal static partial class Benchmark
             && !scene.TryEvaluateShotSettings(shot.Id, 6, out _),
             "A blank shot keyframe still reported framing content.");
         AssertTimeline(
+            TimelineStrip.ResolveDisplayedKeyframeKind(scene, shot.Id, TimelineKeyframeKind.Populated, 0)
+                == TimelineKeyframeKind.Populated
+            && TimelineStrip.ResolveDisplayedKeyframeKind(scene, shot.Id, TimelineKeyframeKind.Blank, 6)
+                == TimelineKeyframeKind.Blank,
+            "Camera keys did not display the track's populated and blank exposure kinds.");
+        AssertTimeline(
             scene.ClearShotTimelineKeyframe(shot.Id, 6)
             && scene.TryEvaluateShotSettings(shot.Id, 6, out var inherited)
             && inherited == startSettings,
@@ -8735,6 +8753,20 @@ internal static partial class Benchmark
             && easedEvaluated
             && eased == SceneShotSettings.Interpolate(startSettings, endSettings, span.ProgressAt(10)),
             "Changing a shot tween curve did not rematerialize the framing frames.");
+
+        var curve = easedSpan!.Value;
+        AssertTimeline(
+            shot.PlaybackFps == 60m && secondaryShot.PlaybackFps == 60m
+            && scene.TryEvaluateShotPlaybackSettings(shot.Id, 10, 1d / 60, 30m, out var subframe)
+            && subframe == SceneShotSettings.Interpolate(startSettings, endSettings, curve.ProgressAtNormalized(10.5f / 20))
+            && scene.UpdateShotPlaybackFps(shot.Id, 12m)
+            && !scene.UpdateShotPlaybackFps(shot.Id, 0m)
+            && secondaryShot.PlaybackFps == 60m
+            && scene.TryEvaluateShotPlaybackSettings(shot.Id, 11, 0, 30m, out var heldCameraSample)
+            && heldCameraSample == eased
+            && scene.TryEvaluateShotPlaybackSettings(shot.Id, 20, 0, 30m, out var exactEnd)
+            && exactEnd == endSettings,
+            "Camera playback did not independently sample the easing curve between frames and reach its exact endpoint.");
 
         AssertTimeline(
             scene.RemoveTimelineTween(shot.Id, 0, 20)
@@ -8965,6 +8997,9 @@ internal static partial class Benchmark
         scene.UpdateShotAtFrame(scene.Shots[0].Id, 12, SceneShotSettings.Default with { AspectRatio = SceneShotAspectRatio.Square1To1 });
         scene.UpdateShotMicroMotion(scene.Shots[0].Id,
             new SceneShotMicroMotionSettings { Enabled = true, HorizontalPercent = 0.6f, Speed = 1.4f, Seed = 73 });
+        scene.UpdateShotPlaybackFps(scene.Shots[0].Id, 23.98m);
+        var legacyShot = System.Text.Json.JsonSerializer.Deserialize<SceneShotSnapshot>("{}");
+        AssertTimeline(legacyShot?.PlaybackFps == 60m, "A legacy camera without an FPS field did not default to 60 FPS.");
 
         var restartRestored = VectorProject.RestoreRestartSnapshot(
             EditorRestartStore.RoundTripProjectSnapshot(project.CreateRestartSnapshot()));
@@ -9077,10 +9112,25 @@ internal static partial class Benchmark
             RequireMethod(typeof(CameraParallaxPanel), "ChangeDepth").Invoke(editor, ["layer", -1600f, null]);
             AssertTimeline(changedDepth == -1600,
                 "An inactive parallax effect prevented editing a layer behind the camera.");
-            editor.SettingsChanged += (_, eventArgs) => committed = eventArgs.Settings;
+            float? editedCameraZ = null;
+            var editedParallax = effect with { Enabled = false };
+            editor.SettingsChanged += (_, eventArgs) =>
+            {
+                editedCameraZ = eventArgs.CameraZ;
+                editedParallax = eventArgs.Settings;
+            };
             RequireMethod(typeof(CameraParallaxPanel), "ChangeDepth").Invoke(editor, ["", 100f, null]);
-            AssertTimeline(committed.Z == 100,
+            AssertTimeline(editedCameraZ == 100,
                 "An inactive parallax effect constrained camera depth to the reference plane.");
+            var resized = settings with
+            {
+                Z = 100, FocalLength = 125, Zoom = 2.5f, Parallax = effect with { Enabled = false }
+            };
+            editor.Bind("parallax", 0, resized,
+                [new CameraParallaxLayer("layer", "Depth", Color.Red.ToArgb(), -1500, true)]);
+            ((CheckBox)RequireField(typeof(CameraParallaxPanel), "_enabled").GetValue(editor)!).Checked = true;
+            AssertTimeline(editedCameraZ is null && editedParallax.Enabled,
+                "Enabling parallax with saved layer depths requested a camera move.");
         }
 
         var project = VectorProject.CreateEmpty();
@@ -9098,22 +9148,43 @@ internal static partial class Benchmark
             "Layer parallax snapshot changed identity, depth or paint order.");
         var camera = scene.AddShot("Parallax", scene.FrameCount);
         camera.SetSettingsAtFrame(0, settings);
+        var otherCamera = scene.AddShot("Reference Plane", scene.FrameCount);
+        AssertTimeline(scene.SetShotFramingAlignmentLayer(camera.Id, layer.Id)
+            && !scene.SetShotFramingAlignmentLayer(camera.Id, "missing-layer"),
+            "Framing alignment must refer to a participating scene layer.");
         AssertTimeline(scene.InsertShotTimelineKeyframe(camera.Id, 12),
             "The parallax persistence fixture could not create its populated camera keyframe.");
         camera.SetSettingsAtFrame(12, settings with { X = 600, Y = -300, Z = -750 });
-        AssertTimeline(scene.ResolveShotParallaxAnchor(camera.Id) == settings,
+        AssertTimeline(scene.ResolveShotParallaxAnchor(camera.Id, 12) == settings,
             "Later camera motion replaced the starting parallax anchor.");
+        var restarted = settings with { X = 700, Y = -300, Z = -500, FocalLength = 125, Zoom = 2.5f };
+        AssertTimeline(scene.UpdateShotAtFrame(camera.Id, 4, settings with { Parallax = effect with { Enabled = false } })
+            && scene.UpdateShotAtFrame(camera.Id, 8, restarted), "The fixture could not re-enable parallax.");
+        AssertTimeline(scene.ResolveShotParallaxAnchor(camera.Id, 0) == settings
+            && scene.ResolveShotParallaxAnchor(camera.Id, 12) == restarted
+            && effect.ResolveTransform(restarted, -700, scene.ResolveShotParallaxAnchor(camera.Id, 8)) == Matrix4x4.Identity,
+            "Re-enabling parallax did not preserve the new starting composition or its later anchor.");
         var temporaryRoot = CreateTemporaryDirectory("camera-parallax-regression");
         try
         {
             var path = Path.Combine(temporaryRoot, "Parallax.v2dProject");
             ProjectVaultStore.Save(project, path);
             var restored = ProjectVaultStore.Load(path).Scenes.Single(item => item.Id == scene.Id);
-            AssertTimeline(restored.ResolveShotParallaxAnchor(camera.Id) == settings,
+            AssertTimeline(restored.ResolveShotParallaxAnchor(camera.Id, 12) == restarted,
                 "Reopening the project changed the parallax anchor.");
             AssertTimeline(restored.FindShot(camera.Id)?.Settings.Parallax == effect
                 && restored.FindLayer(layer.Id)?.ParallaxDepth == -500,
                 "Project round-trip discarded camera or layer parallax.");
+            AssertTimeline(restored.FindShot(camera.Id)?.FramingAlignmentLayerId == layer.Id
+                && restored.FindShot(otherCamera.Id)?.FramingAlignmentLayerId == "",
+                "Project round-trip must preserve each camera's framing alignment independently.");
+            using var parallaxPanel = new CameraParallaxPanel();
+            var restoredLayer = restored.FindLayer(layer.Id)!;
+            parallaxPanel.Bind(camera.Id, 12, restarted,
+                [new(restoredLayer.Id, restoredLayer.Name, restoredLayer.ColorArgb, restoredLayer.ParallaxDepth, true)],
+                restored.FindShot(camera.Id)!.FramingAlignmentLayerId);
+            var selector = (ComboBox)RequireField(typeof(CameraParallaxPanel), "_framingAlignment").GetValue(parallaxPanel)!;
+            AssertTimeline(selector.SelectedIndex == 1, "The reopened camera panel must select the saved layer.");
         }
         finally { DeleteTemporaryDirectory(temporaryRoot); }
         Console.WriteLine("camera_parallax_model_regression=ok");
@@ -9210,6 +9281,29 @@ internal static partial class Benchmark
                 for (var pixelX = 0; pixelX < panned.Width; pixelX += 4)
                     AssertTimeline(panned.GetPixel(pixelX, pixelY) == explicitAnchorPreview!.GetPixel(pixelX, pixelY),
                         "Capturing another camera reused the selected camera's parallax anchor.");
+        stage.SetShotFramingGizmo(moved, "Parallax");
+        AssertTimeline(stage.TryGetShotFramingGizmoGeometry(out var referenceFrame),
+            "Could not resolve the reference-plane camera frame.");
+        var farLayer = definition.Layers[2];
+        stage.SetShotFramingAlignmentLayer(farLayer.Id);
+        AssertTimeline(stage.TryGetShotFramingGizmoGeometry(out var alignedFrame)
+            && Math.Abs(alignedFrame.Center.X - referenceFrame.Center.X) > 1,
+            "Selecting a far layer did not change the editable framing footprint.");
+        var dragStart = Point.Round(alignedFrame.TopMidpoint);
+        var dragEnd = new Point(dragStart.X + 24, dragStart.Y);
+        var alignedDrag = stage.ResolveShotFramingDragFromScreen(moved, ShotFramingHandleKind.Body,
+            dragEnd, dragStart, alignedFrame.TopMidpoint, alignedFrame.Center);
+        stage.SetShotFramingGizmo(alignedDrag, "Parallax");
+        AssertTimeline(stage.TryGetShotFramingGizmoGeometry(out var draggedFrame)
+            && Math.Abs(draggedFrame.Center.X - alignedFrame.Center.X - 24) < 1
+            && Math.Abs(draggedFrame.Center.Y - alignedFrame.Center.Y) < 1,
+            "Dragging the aligned camera frame did not follow the pointer.");
+        stage.SetShotFramingGizmo(moved, "Parallax");
+        definition.SetLayerParallax(farLayer.Id, depths[2], false);
+        AssertTimeline(stage.TryGetShotFramingGizmoGeometry(out var fallbackFrame) && fallbackFrame == referenceFrame,
+            "A layer that stopped participating did not fall back to the reference-plane frame.");
+        definition.SetLayerParallax(farLayer.Id, depths[2], true);
+        stage.SetShotFramingAlignmentLayer("");
         stage.ClearShotFramingGizmo();
         foreach (var mode in new[] { ShotWorkspacePreviewMode.LockCamera, ShotWorkspacePreviewMode.CameraView })
         {
@@ -9274,6 +9368,8 @@ internal static partial class Benchmark
     {
         AssertTimeline(
             restored.ShotCount == 2
+            && restored.Shots[0].PlaybackFps == 23.98m
+            && restored.Shots[1].PlaybackFps == 60m
             && restored.Shots[0].Settings.AspectRatio == SceneShotAspectRatio.Portrait9To16
             && restored.Shots[0].EvaluateSettings(12).AspectRatio == SceneShotAspectRatio.Square1To1
             && restored.Shots[0].MicroMotion == new SceneShotMicroMotionSettings

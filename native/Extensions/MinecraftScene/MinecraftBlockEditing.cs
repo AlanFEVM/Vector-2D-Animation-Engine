@@ -74,7 +74,7 @@ internal static class MinecraftBlockEditing
                 || bitmap.ImageAssetId != grid.Palette[material].AssetId
                 || drawing.Angle[index] != 0
                 || bitmap.PlacedSize.Width != grid.CellSize || bitmap.PlacedSize.Height != grid.CellSize) continue;
-            var center = grid.Center(cell);
+            var center = grid.ArtworkCenter(cell);
             if (drawing.X[index] != VectorUnits.Quantize(center.X)
                 || drawing.Y[index] != VectorUnits.Quantize(center.Y)) continue;
             var face = volume.Shade(cell, grid.IsCrossSectionCell(cell));
@@ -122,6 +122,89 @@ internal static class MinecraftBlockEditing
             changes.Select(change => new CellEdit(change.Cell, change.Material)).ToArray(), restoring, ignoreDepthLock);
 
     internal readonly record struct CellEdit(SceneBlockGrid.Cell Cell, int Material, bool? CutFace = null);
+
+    internal static void ApplyKeyframedStroke(VectorProject project, SceneDefinition scene, SceneBlockGrid source,
+        int frame, int depth, IReadOnlyList<CellEdit> edits)
+    {
+        var drawing = scene.DrawingScene;
+        var layerId = source.Layers[depth];
+        var grid = new SceneBlockGrid(source.Capture());
+        grid.EnsureTreeHorizons();
+        var assets = project.ImageAssets.Select(asset => asset.Id).ToHashSet(StringComparer.Ordinal);
+        foreach (var edit in edits)
+        {
+            if (edit.Material >= 0 && (grid.Palette[edit.Material].AssetId is not { } asset || !assets.Contains(asset)))
+                throw MissingTexture();
+            grid.Set(edit.Cell, edit.Material);
+            grid.SetCutFaceOverride(edit.Cell, edit.CutFace);
+        }
+        if (grid.Count > 1_000_000) throw Error("The scene block limit has been reached.");
+
+        var volume = grid.LightDepth > 0 ? grid.Lighting() : null;
+        var projection = new Dictionary<long, Stamp>();
+        foreach (var column in grid.Cells().Select(item => (item.Cell.X, item.Cell.Y)).Distinct())
+        foreach (var (cell, materialIndex) in grid.Column(column.X, column.Y, visibleOnly: true))
+        {
+            var material = grid.Palette[materialIndex];
+            var key = grid.Encode(cell);
+            if (material.AssetId is { } asset && assets.Contains(asset))
+            {
+                var shade = volume?.Shade(cell, grid.IsCrossSectionCell(cell)) ?? new SceneBlockLightVolume.Face(
+                    grid.ProceduralLighting ? SceneBlockLighting.Calculate(cell, grid.IsLightOpaque) : 0, 0);
+                projection.Add(key, BlockStamp(cell, material, shade.Shadows, shade.Warmth));
+            }
+            if (grid.Shadow(cell, materialIndex) is { } shadow && assets.Contains(shadow))
+                projection.Add(~key, new(cell, shadow));
+        }
+
+        var editFrame = drawing.EditFrame;
+        using var batch = drawing.Timeline.BeginBatchUpdate();
+        try
+        {
+            drawing.EditFrame = frame;
+            foreach (var id in grid.Layers.Values.Distinct(StringComparer.Ordinal))
+            {
+                var layer = Array.IndexOf(drawing.LayerIds, id);
+                var track = drawing.Timeline.FindTrackByTargetId(id);
+                if (layer < 0 || track is null) continue;
+                var exposure = track.EvaluateExposure(frame);
+                if (!exposure.HasContent && id != layerId) continue;
+                var oldFaces = BlockFaces(layer, exposure.SourceKeyframeFrame);
+                var newFaces = projection.Where(pair => grid.Layers[pair.Value.Cell.Depth] == id).ToArray();
+                if (id != layerId && oldFaces.Length == newFaces.Length && oldFaces.All(FaceMatches)) continue;
+
+                drawing.InsertTimelineKeyframe(layer, frame);
+                drawing.Timeline.SetBlockCel(track, frame, grid.CaptureCel(id));
+                var stale = BlockFaces(layer, frame).Where(index => !FaceMatches(index)).ToHashSet();
+                var retainedKeys = BlockFaces(layer, frame).Where(index => !stale.Contains(index))
+                    .Select(index => { drawing.TryGetBitmapObjectData(index, out var bitmap); return bitmap.BlockGridKey!.Value; })
+                    .ToHashSet();
+                var additions = newFaces.Where(pair => !retainedKeys.Contains(pair.Key)).ToArray();
+                using (drawing.BeginBulkObjectAppend(additions.Length, [layer]))
+                    foreach (var (key, stamp) in additions) Add(drawing, grid, layer, key, stamp);
+                drawing.RemoveObjects(stale);
+            }
+            drawing.RestoreKeyedBlockPaintOrder(grid);
+        }
+        finally { drawing.EditFrame = editFrame; }
+
+        int[] BlockFaces(int layer, int owner) => Enumerable.Range(0, drawing.ObjectCount)
+            .Where(index => drawing.ObjectLayer[index] == layer && drawing.ObjectKeyframeFrame[index] == owner
+                && drawing.TryGetBitmapObjectData(index, out var bitmap) && bitmap.BlockGridKey.HasValue).ToArray();
+
+        bool FaceMatches(int index)
+        {
+            if (!drawing.TryGetBitmapObjectData(index, out var bitmap)
+                || !projection.TryGetValue(bitmap.BlockGridKey!.Value, out var stamp)) return false;
+            var center = grid.ArtworkCenter(stamp.Cell);
+            return bitmap.ImageAssetId == stamp.AssetId && bitmap.ShadowCorners == stamp.ShadowCorners
+                && bitmap.WarmLightCorners == stamp.Warmth && bitmap.BiomeTintArgb == stamp.BiomeTintArgb
+                && bitmap.BiomeTintGrassSide == stamp.BiomeTintGrassSide && drawing.Angle[index] == 0
+                && drawing.X[index] == VectorUnits.Quantize(center.X) && drawing.Y[index] == VectorUnits.Quantize(center.Y)
+                && drawing.Width[index] == grid.CellSize && drawing.Height[index] == grid.CellSize
+                && bitmap.VisibleContours is null && !bitmap.IsBrokenApart;
+        }
+    }
 
     internal static int ApplyCells(VectorProject project, SceneDefinition scene,
         IReadOnlyList<CellEdit> changes, bool restoring = false, bool ignoreDepthLock = false)
@@ -294,7 +377,7 @@ internal static class MinecraftBlockEditing
                     if (additions.Contains(key)) throw EditConflict();
                     continue;
                 }
-                var center = grid.Center(stamp.Cell);
+                var center = grid.ArtworkCenter(stamp.Cell);
                 if (drawing.ObjectLayer[index] != layers[stamp.Cell.Depth] || drawing.Angle[index] != 0
                     || drawing.X[index] != VectorUnits.Quantize(center.X) || drawing.Y[index] != VectorUnits.Quantize(center.Y)
                     || bitmap.ImageAssetId != stamp.AssetId || bitmap.VisibleContours is not null || bitmap.IsBrokenApart
@@ -343,7 +426,7 @@ internal static class MinecraftBlockEditing
         };
         if (grid.SectionDepth > 0)
             drawing.AddChunkBlockBitmap(layer, grid, stamp.Cell, bitmap);
-        else drawing.AddBitmapObject(layer, grid.Center(stamp.Cell), bitmap);
+        else drawing.AddBitmapObject(layer, grid.ArtworkCenter(stamp.Cell), bitmap);
     }
 
     private static InvalidOperationException EditConflict() => Error("These scene blocks were changed outside the block editor.");

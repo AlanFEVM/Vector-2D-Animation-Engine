@@ -71,7 +71,8 @@ internal sealed partial class MainForm : Form
         UpdateObjectGeometryPanel(validSelection);
         UpdateImageInspector(validSelection);
         var bindObjectMaterial = !_inspectorToolContextActive && IsDrawingInspectorContext()
-            && !(_inspectorCategory == InspectorCategory.Tools && IsShapeTool(_tool))
+            && !(_inspectorCategory == InspectorCategory.Tools
+                && (ToolContextPanel.ShowsFillSwatch(_tool) || ToolContextPanel.ShowsStrokeSwatch(_tool)))
             && _selectedSceneInstanceIds.Count == 0 && validSelection.Length > 0
             && validSelection.All(index => _scene.ShapeKind[index] is not
                 (ShapeKind.ImportedSvg or ShapeKind.Bitmap or ShapeKind.MixingStroke));
@@ -82,14 +83,16 @@ internal sealed partial class MainForm : Form
                 ? validSelection.All(index => _scene.ShapeKind[index] == ShapeKind.Text)
                 : _tool == ToolMode.Text)));
         UpdateObjectAppearancePanel(validSelection, bindObjectMaterial);
-        UpdateShapeToolPaintPreview();
+        UpdateDrawingToolPaintPreview();
         var selectedSceneInstances = SelectedSceneInstances();
         var sceneInstance = SelectedSceneInstance();
         RefreshSceneOpticsInspector();
+        drawingParameterPanelsMoved |= PlaceDrawingObjectInstancePanel(
+            _inspectorCategory == InspectorCategory.Color && !_inspectorToolContextActive
+            && sceneInstance is not null && IsSceneWorkspaceSelected);
         _drawingObjectInstancePanel.Visible = sceneInstance is not null;
-        _colorMaterialAvailable = sceneInstance is not null || !validSelection.Any(index =>
+        _colorMaterialAvailable = _inspectorToolContextActive || sceneInstance is not null || !validSelection.Any(index =>
             IsImportedSvgObject(index) || _scene.ShapeKind[index] == ShapeKind.Bitmap);
-        _materialEditor.Visible = _inspectorCategory == InspectorCategory.Color;
         if (sceneInstance is not null)
         {
             var sceneInstanceState = sceneInstance.EvaluateState(_frame);
@@ -127,6 +130,15 @@ internal sealed partial class MainForm : Form
                 $"{sceneInstanceState.ScaleX:0.##}, {sceneInstanceState.ScaleY:0.##} / "
                 + $"{sceneInstanceState.RotationZ:0.#} {UiLocalization.T("deg")} / "
                 + $"{UiLocalization.T("skew")} {sceneInstanceState.SkewX:0.#}, {sceneInstanceState.SkewY:0.#}", _scene.ObjectCount);
+            return;
+        }
+
+        if (_stage.GetBlockChunkSelectionLabel() is { } chunkLabel && validSelection.Length > 0)
+        {
+            var chunkLayer = _scene.ObjectLayer[validSelection[0]];
+            var chunkLayerName = validSelection.All(index => _scene.ObjectLayer[index] == chunkLayer)
+                ? _scene.LayerNames[chunkLayer] : UiLocalization.T("Mixed");
+            _objectInspector.SetSummary(chunkLabel, chunkLayerName, null, null, _scene.ObjectCount);
             return;
         }
 
@@ -980,7 +992,6 @@ internal sealed partial class MainForm : Form
         _sceneEditPage.SuspendContentLayout();
         try
         {
-            PlaceDrawingObjectInstancePanel();
             _drawingObjectRow.Visible = basicDrawing;
             UpdateWorkspaceHeaderHeight();
             _sceneDimensionButton.Visible = sceneWorkspace && _applicationSettings.Experimental3DEnabled;
@@ -1625,33 +1636,40 @@ internal sealed partial class MainForm : Form
             LayoutHeaderToolPalette(stagePanel);
             return;
         }
-        if (!ReferenceEquals(tools.Parent, stagePanel))
+        var iconSize = new Size(Theme.IconButtonSize, Theme.IconButtonSize);
+        var padding = new Padding(4);
+        var margin = new Padding(0, 0, 0, 4);
+        var needsVerticalStyles = !ReferenceEquals(tools.Parent, stagePanel)
+            || tools.FlowDirection != FlowDirection.TopDown || tools.Padding != padding
+            || tools.Controls.Cast<Control>().Any(control => control.Margin != margin
+                || control is SvgIconButton button && (button.ShowsLabelBelowIcon || button.Size != iconSize || button.Text.Length != 0));
+        if (needsVerticalStyles)
         {
-            stagePanel.Controls.Add(tools);
-        }
-        tools.SuspendLayout();
-        tools.AutoSize = false;
-        tools.WrapContents = false;
-        tools.FlowDirection = FlowDirection.TopDown;
-        tools.Padding = new Padding(4);
-        foreach (Control control in tools.Controls)
-        {
-            control.Margin = new Padding(0, 0, 0, 4);
-            if (control is SvgIconButton button)
+            tools.SuspendLayout();
+            try
             {
-                button.ShowsLabelBelowIcon = false;
-                button.Size = new Size(Theme.IconButtonSize, Theme.IconButtonSize);
-                button.Text = string.Empty;
-                button.Invalidate();
+                if (!ReferenceEquals(tools.Parent, stagePanel)) stagePanel.Controls.Add(tools);
+                tools.AutoSize = false;
+                tools.WrapContents = false;
+                tools.FlowDirection = FlowDirection.TopDown;
+                tools.Padding = padding;
+                tools.AutoScroll = false;
+                tools.AutoScrollPosition = Point.Empty;
+                tools.Width = iconSize.Width + padding.Horizontal;
+                foreach (Control control in tools.Controls)
+                {
+                    control.Margin = margin;
+                    if (control is not SvgIconButton button) continue;
+                    button.ShowsLabelBelowIcon = false;
+                    button.Size = iconSize;
+                    button.Text = string.Empty;
+                }
             }
+            finally { tools.ResumeLayout(true); }
         }
-        tools.AutoScroll = false;
-        tools.AutoScrollPosition = Point.Empty;
         _stageMetrics.Height = 34;
         tools.Top = _stageMetrics.Bottom + 6;
         PositionVaultToolStrip();
-        tools.Width = Theme.IconButtonSize + tools.Padding.Horizontal;
-        tools.ResumeLayout(true);
         tools.Visible = true;
         tools.BringToFront();
 

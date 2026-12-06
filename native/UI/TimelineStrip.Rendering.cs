@@ -5,6 +5,15 @@ namespace VectorAnimationEngine;
 
 internal sealed partial class TimelineStrip : Control
 {
+    private bool _selectionBorderDashed = true;
+
+    internal void SetSelectionBorderDashed(bool dashed)
+    {
+        if (_selectionBorderDashed == dashed) return;
+        _selectionBorderDashed = dashed;
+        Invalidate();
+    }
+
     private static Color EditingHighlightColor => SystemInformation.HighContrast
         ? SystemColors.Highlight
         : Color.FromArgb(255, 174, 52);
@@ -31,7 +40,7 @@ internal sealed partial class TimelineStrip : Control
         : 0.5f;
 
     private bool CanAnimateEditingHighlight => IsHandleCreated && Visible && Enabled
-        && !IsDisposed && !Disposing && UiMotion.AnimationsEnabled
+        && !IsDisposed && !Disposing && !SimpleSelectionHighlightEnabled && UiMotion.AnimationsEnabled
         && _timeline is not null && _timeline.Tracks.Count > 0
         && FindForm()?.WindowState != FormWindowState.Minimized;
 
@@ -778,12 +787,10 @@ internal sealed partial class TimelineStrip : Control
         using var classicTweenBrush = new SolidBrush(Color.FromArgb(220, 92, 151, 222));
         using var shapeTweenBrush = new SolidBrush(Color.FromArgb(220, 78, 181, 132));
         var editingPulse = EditingHighlightPulse;
-        using var currentCellPen = new Pen(EditingHighlightEdgeColor, 1.6f + editingPulse * 0.4f);
         using var selectionPen = new Pen(Color.FromArgb(120, EditingHighlightEdgeColor), 1.6f);
         using var hiddenBrush = new SolidBrush(ThemeNeutral(
             Color.FromArgb(126, 12, 14, 16),
             Color.FromArgb(36, Color.Black)));
-        using var currentColumnBrush = new SolidBrush(Color.FromArgb(28, EditingHighlightColor));
         using var hoverCellBrush = new SolidBrush(Color.FromArgb(30, 104, 181, 230));
         using var selectionBrush = new SolidBrush(Color.FromArgb((int)(64 + editingPulse * 24), EditingHighlightColor));
         using var layerDropFill = new SolidBrush(Color.FromArgb(52, Theme.Accent));
@@ -838,7 +845,7 @@ internal sealed partial class TimelineStrip : Control
             if (!graphics.IsVisible(rowBounds)) continue;
             var active = trackIndex == activeTrack;
             var rowBackground = SystemInformation.HighContrast ? SystemColors.Window
-                : active && !UsesAllTabGroupCollapse ? activeRowBrush.Color
+                : active ? activeRowBrush.Color
                 : visibleRow % 2 == 0 ? rowBrush.Color : alternateRowBrush.Color;
             using var trackRowBrush = new SolidBrush(rowBackground);
             FillAlignedRectangle(graphics, trackRowBrush, rowBounds);
@@ -847,7 +854,7 @@ internal sealed partial class TimelineStrip : Control
             {
                 var selectedLayer = IsTrackSelected(trackIndex);
                 var neutralGutter = SystemInformation.HighContrast ? SystemColors.Window : Theme.Panel;
-                var highlighted = !UsesAllTabGroupCollapse && (active || selectedLayer);
+                var highlighted = active || selectedLayer;
                 var rowHovered = !UsesAllTabGroupCollapse && _hoverTrack == trackIndex;
                 var layerItemBackground = SystemInformation.HighContrast
                     ? highlighted ? SystemColors.Highlight : SystemColors.Window
@@ -911,14 +918,11 @@ internal sealed partial class TimelineStrip : Control
                 track,
                 trackIndex,
                 y,
-                active,
                 visible,
                 rowBackground,
                 classicTweenBrush,
                 shapeTweenBrush,
-                currentCellPen,
                 hiddenBrush,
-                currentColumnBrush,
                 hoverCellBrush,
                 clipBounds);
         }
@@ -966,26 +970,22 @@ internal sealed partial class TimelineStrip : Control
         AnimationTimelineTrack track,
         int trackIndex,
         int y,
-        bool active,
         bool visible,
         Color rowBackground,
         SolidBrush classicTweenBrush,
         SolidBrush shapeTweenBrush,
-        Pen currentCellPen,
         Brush hiddenBrush,
-        Brush currentColumnBrush,
         Brush hoverCellBrush,
         Rectangle clipBounds)
     {
         var state = graphics.Save();
         graphics.SetClip(new Rectangle(layout.TrackLeft, y, layout.TrackRight - layout.TrackLeft, _rowHeight), CombineMode.Intersect);
         var cameraTrack = IsSceneShotTrack(trackIndex);
-        var cameraColor = GetTrackColor(trackIndex);
         var highContrast = SystemInformation.HighContrast;
         var rowInk = highContrast ? SystemColors.WindowText : Theme.ReadableUiColor(rowBackground, Theme.Text);
         var exposureEdge = highContrast ? rowInk
             : Theme.ReadableUiColor(rowBackground, Theme.Mix(rowBackground, rowInk, 0.62f));
-        var useExposureTint = !cameraTrack && !highContrast && _exposureColorMode != TimelineExposureColorMode.Default;
+        var useExposureTint = !highContrast && _exposureColorMode != TimelineExposureColorMode.Default;
         var exposureInk = useExposureTint
             ? _exposureColorMode == TimelineExposureColorMode.ThemeHighlight ? Theme.Accent : _customExposureColor
             : rowInk;
@@ -997,27 +997,13 @@ internal sealed partial class TimelineStrip : Control
         using var majorGridPen = new Pen(highContrast ? rowInk
             : Theme.Mix(rowBackground, Color.Black, Theme.IsLight ? 0.34f : 0.40f),
             Math.Max(1f, DeviceDpi / 96f));
-        using var cameraExposureBrush = cameraTrack
-            ? new SolidBrush(Theme.Mix(rowBackground, cameraColor, 0.20f))
-            : null;
-        using var cameraLinePen = cameraTrack && _showExposureOutline
-            ? new Pen(highContrast ? rowInk : Theme.ReadableUiColor(rowBackground, cameraColor),
-                Math.Max(1f, DeviceDpi / 96f))
-            : null;
-        using var cameraTweenBrush = cameraTrack
-            ? new SolidBrush(Color.FromArgb(88, cameraColor.R, cameraColor.G, cameraColor.B))
-            : null;
-        using var cameraTweenEdgePen = cameraTrack
-            ? new Pen(Color.FromArgb(210, cameraColor.R, cameraColor.G, cameraColor.B), 1f)
-            : null;
-        using var cameraTweenCenterPen = cameraTrack
-            ? new Pen(Color.FromArgb(150, cameraColor.R, cameraColor.G, cameraColor.B), 1f)
-            : null;
         var (firstColumn, lastColumnExclusive) = VisibleFramePaintRange(layout, Rectangle.Inflate(clipBounds, 2, 2));
         var maximumSelectableFrame = MaximumSelectableFrame(layout);
         var exposure = TimelineExposure.None(_firstVisibleFrame + firstColumn);
         var exposureEndFrame = _firstVisibleFrame + firstColumn - 1;
         var exposureEndsAtBlankKeyframe = false;
+        var resolveMaskPerFrame = _sceneDefinition?.FindLayer(track.TargetId)?.Kind == SceneLayerKind.Mask;
+        var displayedExposureKind = TimelineKeyframeKind.Blank;
         for (var column = firstColumn; column < lastColumnExclusive; column++)
         {
             var frame = _firstVisibleFrame + column;
@@ -1034,7 +1020,6 @@ internal sealed partial class TimelineStrip : Control
                 {
                     graphics.FillRectangle(hoverCellBrush, cellBounds);
                 }
-                if (frame == CurrentFrame) graphics.FillRectangle(currentColumnBrush, cellBounds);
 
                 if (inTimelineRange)
                 {
@@ -1042,8 +1027,10 @@ internal sealed partial class TimelineStrip : Control
                     {
                         exposure = track.EvaluateExposure(frame);
                         exposureEndFrame = exposure.EndFrame;
+                        if (!resolveMaskPerFrame && exposure.SourceKind is { } heldKind)
+                            displayedExposureKind = ResolveDisplayedKeyframeKind(_sceneDefinition, track.TargetId, heldKind, frame);
                         exposureEndsAtBlankKeyframe = false;
-                        if (!cameraTrack && exposure.SourceKind is not null && exposure.EndFrame < track.Duration - 1)
+                        if (exposure.SourceKind is not null && exposure.EndFrame < track.Duration - 1)
                         {
                             var nextExposure = track.EvaluateExposure(exposure.EndFrame + 1);
                             exposureEndsAtBlankKeyframe = nextExposure.SourceKind is { } nextKind
@@ -1054,15 +1041,13 @@ internal sealed partial class TimelineStrip : Control
                     if (exposure.SourceKind is { } sourceKind)
                     {
                         hasExposure = true;
-                        var effectiveKind = ResolveDisplayedKeyframeKind(
-                            _sceneDefinition,
-                            track.TargetId,
-                            sourceKind,
-                            frame);
+                        var effectiveKind = resolveMaskPerFrame
+                            ? ResolveDisplayedKeyframeKind(_sceneDefinition, track.TargetId, sourceKind, frame)
+                            : displayedExposureKind;
                         var tween = !cameraTrack || effectiveKind == TimelineKeyframeKind.Populated
                             ? track.EvaluateTween(frame) : null;
-                        var interruptedTween = cameraTrack ? null : track.EvaluateInterruptedTween(frame);
-                        var tweenInterior = (tween ?? interruptedTween) is { } span
+                        var interruptedTween = track.EvaluateInterruptedTween(frame);
+                        var tweenInterior = (tween ?? (effectiveKind == TimelineKeyframeKind.Populated ? interruptedTween : null)) is { } span
                             && frame > span.StartFrame
                             && frame < span.EndFrame;
                         var isKeyframe = cameraTrack
@@ -1075,25 +1060,16 @@ internal sealed partial class TimelineStrip : Control
                         var segmentLeft = x + (isKeyframe ? ScaleTimelineMetric(2) : 0);
                         var segmentRight = x + _frameCellWidth - (segmentEnd ? ScaleTimelineMetric(2) : 0);
                         var exposureBounds = Rectangle.FromLTRB(segmentLeft, bandTop, segmentRight, bandBottom);
-                        if (!cameraTrack)
+                        graphics.FillRectangle(effectiveKind == TimelineKeyframeKind.Blank || exposureEndsAtBlankKeyframe
+                            ? paleExposureBrush : populatedExposureBrush, exposureBounds);
+                        if (exposureLinePen is not null)
                         {
-                            graphics.FillRectangle(effectiveKind == TimelineKeyframeKind.Blank || exposureEndsAtBlankKeyframe
-                                ? paleExposureBrush : populatedExposureBrush, exposureBounds);
-                        }
-                        else if (effectiveKind == TimelineKeyframeKind.Populated)
-                        {
-                            graphics.FillRectangle(cameraExposureBrush!, exposureBounds);
-                        }
-                        var exposurePen = cameraTrack && effectiveKind == TimelineKeyframeKind.Populated
-                            ? cameraLinePen : exposureLinePen;
-                        if (exposurePen is not null)
-                        {
-                            graphics.DrawLine(exposurePen, segmentLeft, bandTop, segmentRight - 1, bandTop);
-                            graphics.DrawLine(exposurePen, segmentLeft, bandBottom - 1, segmentRight - 1, bandBottom - 1);
+                            graphics.DrawLine(exposureLinePen, segmentLeft, bandTop, segmentRight - 1, bandTop);
+                            graphics.DrawLine(exposureLinePen, segmentLeft, bandBottom - 1, segmentRight - 1, bandBottom - 1);
                             if (isKeyframe)
-                                graphics.DrawLine(exposurePen, segmentLeft, bandTop, segmentLeft, bandBottom - 1);
+                                graphics.DrawLine(exposureLinePen, segmentLeft, bandTop, segmentLeft, bandBottom - 1);
                             if (segmentEnd)
-                                graphics.DrawLine(exposurePen, segmentRight - 1, bandTop, segmentRight - 1, bandBottom - 1);
+                                graphics.DrawLine(exposureLinePen, segmentRight - 1, bandTop, segmentRight - 1, bandBottom - 1);
                         }
 
                         if (isKeyframe)
@@ -1103,60 +1079,26 @@ internal sealed partial class TimelineStrip : Control
                                 effectiveKind,
                                 x + _frameCellWidth / 2f,
                                 y + _rowHeight / 2f,
-                                cameraTrack,
-                                cameraColor,
                                 rowInk);
                         }
 
                         if (tween is { } tweenSpan)
                         {
-                            if (cameraTrack && tweenSpan.Kind == TimelineTweenKind.Classic)
+                            DrawTimelineTweenArrow(graphics, layout, cellBounds, tweenSpan,
+                                tweenSpan.Kind == TimelineTweenKind.Classic ? classicTweenBrush.Color : shapeTweenBrush.Color);
+                            if (frame == tweenSpan.StartFrame && track.EvaluateTween(frame - 1) is { } previous
+                                && previous.EndFrame == frame)
                             {
-                                var cameraBandTop = y + Math.Max(4, _rowHeight / 3);
-                                var cameraBandBottom = y + _rowHeight - Math.Max(4, _rowHeight / 4);
-                                var bandHeight = Math.Max(4, cameraBandBottom - cameraBandTop);
-                                graphics.FillRectangle(
-                                    cameraTweenBrush!,
-                                    x + 1,
-                                    cameraBandTop,
-                                    _frameCellWidth,
-                                    bandHeight);
-                                graphics.DrawLine(
-                                    cameraTweenEdgePen!,
-                                    x + 1,
-                                    cameraBandTop,
-                                    x + _frameCellWidth,
-                                    cameraBandTop);
-                                graphics.DrawLine(
-                                    cameraTweenEdgePen!,
-                                    x + 1,
-                                    cameraBandBottom - 1,
-                                    x + _frameCellWidth,
-                                    cameraBandBottom - 1);
-                                graphics.DrawLine(
-                                    cameraTweenCenterPen!,
-                                    x + 1,
-                                    cameraBandTop + bandHeight / 2f,
-                                    x + _frameCellWidth,
-                                    cameraBandTop + bandHeight / 2f);
-                            }
-                            else
-                            {
-                                DrawTimelineTweenArrow(graphics, layout, cellBounds, tweenSpan,
-                                    tweenSpan.Kind == TimelineTweenKind.Classic ? classicTweenBrush.Color : shapeTweenBrush.Color);
-                                if (frame == tweenSpan.StartFrame && track.EvaluateTween(frame - 1) is { } previous
-                                    && previous.EndFrame == frame)
-                                {
-                                    DrawTimelineTweenArrow(graphics, layout, cellBounds, previous,
-                                        previous.Kind == TimelineTweenKind.Classic ? classicTweenBrush.Color : shapeTweenBrush.Color);
-                                }
+                                DrawTimelineTweenArrow(graphics, layout, cellBounds, previous,
+                                    previous.Kind == TimelineTweenKind.Classic ? classicTweenBrush.Color : shapeTweenBrush.Color);
                             }
                         }
                         if (interruptedTween is { } interrupted)
                         {
                             DrawTimelineTweenArrow(graphics, layout, cellBounds, interrupted,
                                 interrupted.Kind == TimelineTweenKind.Classic ? classicTweenBrush.Color : shapeTweenBrush.Color,
-                                interrupted: !interrupted.IsEmptyPlaceholder);
+                                interrupted: !interrupted.IsEmptyPlaceholder,
+                                leaveKeyframeGap: isKeyframe && frame > interrupted.StartFrame && frame < interrupted.EndFrame);
                             if (frame == interrupted.StartFrame && track.EvaluateInterruptedTween(frame - 1) is { } previous
                                 && previous.EndFrame == frame)
                             {
@@ -1165,6 +1107,12 @@ internal sealed partial class TimelineStrip : Control
                                     interrupted: !previous.IsEmptyPlaceholder);
                             }
                         }
+                    }
+                    else if (track.EvaluateInterruptedTween(frame) is { ClearedEndpoint: ClearedTweenEndpoint.Start } interrupted)
+                    {
+                        DrawTimelineTweenArrow(graphics, layout, cellBounds, interrupted,
+                            interrupted.Kind == TimelineTweenKind.Classic ? classicTweenBrush.Color : shapeTweenBrush.Color,
+                            interrupted: true);
                     }
                 }
             }
@@ -1184,12 +1132,6 @@ internal sealed partial class TimelineStrip : Control
             }
             graphics.DrawLine(gridPen, x, y + _rowHeight - 1, x + _frameCellWidth, y + _rowHeight - 1);
 
-            if (!HasFrameSelection && active && frame == CurrentFrame)
-            {
-                using var editingFill = new SolidBrush(Color.FromArgb((int)(54 + EditingHighlightPulse * 24), EditingHighlightColor));
-                graphics.FillRectangle(editingFill, x + 1, y + 1, _frameCellWidth - 2, _rowHeight - 2);
-                graphics.DrawRectangle(currentCellPen, x + 1, y + 1, _frameCellWidth - 3, _rowHeight - 3);
-            }
         }
 
         graphics.Restore(state);
@@ -1197,7 +1139,7 @@ internal sealed partial class TimelineStrip : Control
 
     private void DrawTimelineTweenArrow(
         Graphics graphics, TimelineLayout layout, Rectangle cellBounds, TimelineTween tween, Color color,
-        bool interrupted = false)
+        bool interrupted = false, bool leaveKeyframeGap = false)
     {
         var markerOffset = _frameCellWidth / 2f;
         var clearance = Math.Min(ScaleTimelineMetric(4), _frameCellWidth / 3f);
@@ -1209,6 +1151,12 @@ internal sealed partial class TimelineStrip : Control
         var arrowSize = Math.Min(ScaleTimelineMetric(5), (arrowEnd - arrowStart) / 2f);
         var state = graphics.Save();
         graphics.SetClip(cellBounds, CombineMode.Intersect);
+        if (leaveKeyframeGap)
+        {
+            var center = cellBounds.Left + markerOffset;
+            graphics.SetClip(new RectangleF(center - clearance, cellBounds.Top, 2 * clearance, cellBounds.Height),
+                CombineMode.Exclude);
+        }
         var highContrast = SystemInformation.HighContrast;
         var strokeColor = highContrast ? SystemColors.WindowText : color;
         var scale = Math.Max(1f, DeviceDpi / 96f);
@@ -1340,8 +1288,8 @@ internal sealed partial class TimelineStrip : Control
 
         using (var transformPen = new Pen(EditingHighlightEdgeColor, Math.Max(1.5f, DeviceDpi / 72f))
         {
-            DashStyle = DashStyle.Dash,
-            DashOffset = _editingHighlightPhase * 12f
+            DashStyle = _selectionBorderDashed ? DashStyle.Dash : DashStyle.Solid,
+            DashOffset = _selectionBorderDashed ? _editingHighlightPhase * 12f : 0f
         })
         {
             graphics.DrawRectangle(
@@ -1407,43 +1355,6 @@ internal sealed partial class TimelineStrip : Control
             Math.Max(1, (lastFrame - firstFrame + 1) * _frameCellWidth - 2),
             Math.Max(1, _rowHeight - 2));
 
-        if (IsSceneShotTrack(trackIndex))
-        {
-            var cameraColor = GetTrackColor(trackIndex);
-            var bandTop = bounds.Top + Math.Max(3, bounds.Height / 3);
-            var bandBottom = bounds.Bottom - Math.Max(3, bounds.Height / 4);
-            var bandHeight = Math.Max(4, bandBottom - bandTop);
-            using var cameraFill = new SolidBrush(Color.FromArgb(
-                66,
-                cameraColor.R,
-                cameraColor.G,
-                cameraColor.B));
-            using var cameraEdge = new Pen(Color.FromArgb(
-                238,
-                cameraColor.R,
-                cameraColor.G,
-                cameraColor.B), Math.Max(1.35f, DeviceDpi / 72f));
-            using var cameraCenter = new Pen(Color.FromArgb(
-                188,
-                cameraColor.R,
-                cameraColor.G,
-                cameraColor.B), 1f);
-            graphics.FillRectangle(cameraFill, bounds.Left, bandTop, bounds.Width, bandHeight);
-            graphics.DrawRectangle(
-                cameraEdge,
-                bounds.Left,
-                bandTop,
-                Math.Max(0, bounds.Width - 1),
-                Math.Max(0, bandHeight - 1));
-            graphics.DrawLine(
-                cameraCenter,
-                bounds.Left,
-                bandTop + bandHeight / 2f,
-                bounds.Right - 1,
-                bandTop + bandHeight / 2f);
-            return;
-        }
-
         using var fill = new SolidBrush(Color.FromArgb(30, Theme.Accent));
         using var pen = new Pen(Color.FromArgb(235, Theme.AccentLabel), Math.Max(1.25f, DeviceDpi / 72f));
         graphics.FillRectangle(fill, bounds);
@@ -1500,46 +1411,20 @@ internal sealed partial class TimelineStrip : Control
         TimelineKeyframeKind kind,
         float centerX,
         float centerY,
-        bool cameraTrack = false,
-        Color? cameraColor = null,
-        Color? rowInk = null)
+        Color rowInk)
     {
-        const float radius = 3.25f;
-        if (cameraTrack)
-        {
-            var markerColor = cameraColor is { } color
-                ? Color.FromArgb(255, color.R, color.G, color.B)
-                : ThemeNeutral(Color.FromArgb(240, 220, 228, 231), Theme.Text);
-            var diamond = new[]
-            {
-                new PointF(centerX, centerY - radius - 0.5f),
-                new PointF(centerX + radius + 0.5f, centerY),
-                new PointF(centerX, centerY + radius + 0.5f),
-                new PointF(centerX - radius - 0.5f, centerY)
-            };
-            using var outlinePen = new Pen(rowInk ?? Theme.ReadableUiColor(Theme.Panel, Theme.Text), 1.15f);
-            using var fillBrush = new SolidBrush(
-                kind == TimelineKeyframeKind.Populated
-                    ? markerColor
-                    : ThemeNeutral(Color.FromArgb(31, 35, 38), Theme.Panel));
-            graphics.FillPolygon(fillBrush, diamond);
-            graphics.DrawPolygon(outlinePen, diamond);
-            return;
-        }
-
         var markerWidth = Math.Max(4f, Math.Min(ScaleTimelineMetric(5), _frameCellWidth - ScaleTimelineMetric(3)));
         var markerHeight = Math.Max(4, _rowHeight - ScaleTimelineMetric(8));
         var bounds = new RectangleF(centerX - markerWidth / 2f, centerY - markerHeight / 2f, markerWidth, markerHeight);
-        var keyMarkerColor = rowInk ?? (SystemInformation.HighContrast ? SystemColors.WindowText : Theme.Text);
         if (kind == TimelineKeyframeKind.Populated)
         {
-            using var fillBrush = new SolidBrush(keyMarkerColor);
+            using var fillBrush = new SolidBrush(rowInk);
             graphics.FillRectangle(fillBrush, bounds);
         }
         else
         {
             var borderWidth = Math.Min(markerWidth / 3f, Math.Max(1.5f, DeviceDpi / 96f * 1.5f));
-            using var outlinePen = new Pen(keyMarkerColor, borderWidth);
+            using var outlinePen = new Pen(rowInk, borderWidth);
             graphics.DrawRectangle(outlinePen, bounds.X + borderWidth / 2f, bounds.Y + borderWidth / 2f,
                 bounds.Width - borderWidth, bounds.Height - borderWidth);
         }
@@ -1561,6 +1446,7 @@ internal sealed partial class TimelineStrip : Control
         TimelineKeyframeKind sourceKind,
         int frame = -1)
     {
+        if (sceneDefinition?.FindShot(targetId) is not null) return sourceKind;
         return sceneDefinition?.ResolveKeyframeKindForLayerContent(targetId, sourceKind, frame) ?? sourceKind;
     }
 
@@ -1605,15 +1491,15 @@ internal sealed partial class TimelineStrip : Control
                 TimelineFeedbackMotion.Contract,
                 Color.FromArgb(232, 104, 104),
                 280),
-            TimelineCommand.InsertKeyframes => new TimelineFeedbackStyle(
+            TimelineCommand.InsertKeyframes or TimelineCommand.ConvertToKeyframes => new TimelineFeedbackStyle(
                 TimelineFeedbackMotion.Pulse,
                 Color.FromArgb(112, 204, 255),
                 360),
-            TimelineCommand.InsertBlankKeyframes => new TimelineFeedbackStyle(
+            TimelineCommand.InsertBlankKeyframes or TimelineCommand.ConvertToBlankKeyframes => new TimelineFeedbackStyle(
                 TimelineFeedbackMotion.Ring,
                 Color.FromArgb(232, 184, 92),
                 420),
-            TimelineCommand.ClearKeyframes => new TimelineFeedbackStyle(
+            TimelineCommand.ClearKeyframes or TimelineCommand.ClearFrames => new TimelineFeedbackStyle(
                 TimelineFeedbackMotion.Fade,
                 Color.FromArgb(196, 207, 211),
                 300),
@@ -2103,7 +1989,8 @@ internal sealed partial class TimelineStrip : Control
         using var glowPen = new Pen(Color.FromArgb((int)Math.Round(30 + pulse * 48), playhead), 5f + pulse * 3f);
         using var playheadPen = new Pen(playhead, 1.5f + pulse * 0.35f);
         var rulerTop = layout.RulerBounds.Top;
-        if (Enabled && !SystemInformation.HighContrast) graphics.DrawLine(glowPen, centerX, rulerTop, centerX, layout.RowBottom);
+        if (Enabled && !SimpleSelectionHighlightEnabled && !SystemInformation.HighContrast)
+            graphics.DrawLine(glowPen, centerX, rulerTop, centerX, layout.RowBottom);
         graphics.DrawLine(playheadPen, centerX, rulerTop, centerX, layout.RowBottom);
 
         var tab = new RectangleF(centerX - ScaleTimelineMetric(5), rulerTop, ScaleTimelineMetric(10), ScaleTimelineMetric(8));

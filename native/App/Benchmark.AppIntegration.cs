@@ -22,6 +22,7 @@ internal static partial class Benchmark
             var project = (VectorProject)RequireField(typeof(MainForm), "_project").GetValue(form)!;
             var tabs = (FlowLayoutPanel)RequireField(typeof(MainForm), "_drawingObjectTabs").GetValue(form)!;
             var refresh = RequireMethod(typeof(MainForm), "BuildDrawingObjectTabs");
+            var switchScope = RequireMethod(typeof(MainForm), "SwitchDrawingScope", [typeof(bool), typeof(bool)]);
             var activeIndex = RequireField(typeof(MainForm), "_activeDrawingObjectIndex");
             activeIndex.SetValue(form, 0);
             refresh.Invoke(form, null);
@@ -45,25 +46,25 @@ internal static partial class Benchmark
             activeIndex.SetValue(form, project.DrawingObjects.Count - 1);
             refresh.Invoke(form, null);
             AssertTimeline(ReferenceEquals(tabs.Controls[0], tab) && Equals(tab.Tag, second.Id)
-                && tab.Text == second.Name && tab.AccessibleName == UiLocalization.T("Current scope")
+                && tab.Text == second.Name && tab.AccessibleName == UiLocalization.T("Symbol Canvas")
                 && tab.AccessibleDescription == second.Name
                 && tab.Width == tab.PreferredScopeWidth && tab.CurrentScope == !second.IsOpenCanvas
-                && caption.Visible && caption.Text == second.Name,
+                && caption.Text == second.Name,
                 "Reused symbol tab did not follow the active object or its presentation.");
             AssertTimeline(project.TryRemoveDrawingObject(project.DrawingObjects[0].Id, out _),
                 "UI refresh fixture could not remove the preceding symbol.");
             activeIndex.SetValue(form, 0);
             refresh.Invoke(form, null);
-            RequireMethod(typeof(Control), "OnClick").Invoke(tab, [EventArgs.Empty]);
+            switchScope.Invoke(form, [false, false]);
             var openCanvas = project.DrawingObjects[(int)activeIndex.GetValue(form)!];
             AssertTimeline(openCanvas.IsOpenCanvas && Equals(tab.Tag, openCanvas.Id) && !tab.CurrentScope
-                && caption.Text == UiLocalization.T("Open Canvas")
+                && tab.AccessibleName == UiLocalization.T("Free Canvas") && caption.Text.Length == 0
                 && ReferenceEquals(tabs.Controls[0], tab) && ReferenceEquals(tabs.Controls[1], caption)
                 && ReferenceEquals(tabs.Controls[2], add)
                 && tab.Handle == tabHandle && add.Handle == addHandle
                 && additions == 0 && removals == 0,
                 "Reused symbol scope button did not switch to the open canvas without recreating controls.");
-            RequireMethod(typeof(Control), "OnClick").Invoke(tab, [EventArgs.Empty]);
+            switchScope.Invoke(form, [true, false]);
             AssertTimeline((int)activeIndex.GetValue(form)! == 0 && Equals(tab.Tag, second.Id) && tab.CurrentScope
                 && caption.Text == second.Name
                 && ReferenceEquals(tabs.Controls[0], tab) && ReferenceEquals(tabs.Controls[1], caption)
@@ -452,7 +453,8 @@ internal static partial class Benchmark
                 $"Inspector category mismatch: expected={expected}, actual={category.GetValue(form)}.");
             void Near(float actual, float expected, string message) => AssertTimeline(Math.Abs(actual - expected) < 1.1f,
                 $"{message}: expected={expected}, actual={actual}.");
-            void Edit(ObjectTransformField field, float value) => editors[(int)field].Value = (decimal)value;
+            void Edit(ObjectTransformField field, float value) => editors[(int)field].Value =
+                (decimal)(field == ObjectTransformField.Rotation ? value : VectorUnits.ToPixels(value));
             void Select(int index)
             {
                 select.Invoke(form, [index, false]);
@@ -589,15 +591,15 @@ internal static partial class Benchmark
             var beforeGesture = UndoCount();
             var previousX = drawing.X[bitmap];
             RequireMethod(typeof(ModernNumericUpDown), "BeginStepperInteraction").Invoke(numeric, null);
-            numeric.Value = 350;
-            numeric.Value = 370;
+            Edit(ObjectTransformField.X, 350);
+            Edit(ObjectTransformField.X, 370);
             Near(drawing.X[bitmap], 370, "Numeric gesture did not preview the latest value");
             AssertTimeline(UndoCount() == beforeGesture, "A numeric preview added undo entries before completion.");
             RequireMethod(typeof(ModernNumericUpDown), "EndStepperInteraction", [typeof(bool)]).Invoke(numeric, [false]);
             Near(drawing.X[bitmap], 370, "Numeric gesture completion");
             AssertTimeline(UndoCount() == beforeGesture + 1, "Numeric gesture must create one undo entry.");
             RequireMethod(typeof(ModernNumericUpDown), "BeginStepperInteraction").Invoke(numeric, null);
-            numeric.Value = 450;
+            Edit(ObjectTransformField.X, 450);
             RequireMethod(typeof(ModernNumericUpDown), "EndStepperInteraction", [typeof(bool)]).Invoke(numeric, [true]);
             Near(drawing.X[bitmap], 370, "Canceled numeric gesture");
             AssertTimeline(UndoCount() == beforeGesture + 1, "Cancel added an undo entry.");
@@ -687,15 +689,20 @@ internal static partial class Benchmark
         var shortcut = RequireMethod(typeof(MainForm), "HandleInspectorCategoryShortcut", [typeof(Keys)]);
         var update = RequireMethod(typeof(MainForm), "UpdateInspector", [typeof(bool)]);
         var category = RequireField(typeof(MainForm), "_inspectorCategory");
+        var requestInspector = RequireMethod(typeof(MainForm), "RequestObjectInspectorForSelection");
         var editors = (ModernNumericUpDown[])RequireField(typeof(ObjectGeometryPanel), "_values").GetValue(geometry)!;
         void RevealDocument() => shortcut.Invoke(form, [Keys.Control | Keys.Alt | Keys.D7]);
         void AssertSelected()
         {
+            requestInspector.Invoke(form, null);
             update.Invoke(form, [true]);
+            Application.DoEvents();
             var settings = (Control)RequireField(typeof(MainForm), "_drawingObjectInstancePanel").GetValue(form)!;
             AssertTimeline(category.GetValue(form)?.ToString() == "None" && geometry.Visible && editors[0].Enabled
                 && settings.Visible && settings.Bottom <= geometry.Top,
-                "Instance selection lost Object navigation, editable geometry or specialized-first ordering.");
+                $"Instance selection lost Object navigation, editable geometry or specialized-first ordering "
+                + $"(category={category.GetValue(form)}, geometry={geometry.Visible}, editable={editors[0].Enabled}, "
+                + $"settings={settings.Visible}, settings bottom={settings.Bottom}, geometry top={geometry.Top}).");
         }
         RequireMethod(typeof(MainForm), "RebuildDrawingObjectUnderlay").Invoke(form, null);
         RevealDocument();
@@ -972,6 +979,17 @@ internal static partial class Benchmark
         Console.WriteLine("ui_corner_rendering_regression=ok");
     }
 
+    private static void WaitForPanelWheelScroll(ThemedScrollPanel panel)
+    {
+        if (!UiMotion.AnimationsEnabled || !panel.Visible) return;
+        var wait = Stopwatch.StartNew();
+        while (wait.ElapsedMilliseconds < 250)
+        {
+            Application.DoEvents();
+            Thread.Sleep(5);
+        }
+    }
+
     private static void RunUiCompositionRegression()
     {
         var output = Path.Combine(Directory.GetCurrentDirectory(), "artifacts", "ui-composition");
@@ -1004,9 +1022,10 @@ internal static partial class Benchmark
             UiComposition.MountVertical(old.Content, [new(resident, 400)]);
             target.RestoreScrollPosition(0);
             old.RestoreScrollPosition(0);
-            var amount = SystemInformation.MouseWheelScrollLines == -1 ? 222
-                : Math.Max(28, SystemInformation.MouseWheelScrollLines * 28);
+            var lines = SystemInformation.MouseWheelScrollLines;
+            var amount = lines == -1 ? 222 : (int)Math.Round(lines * 10 * (target.DeviceDpi / 96d));
             wheel.Invoke(leaf, [new MouseEventArgs(MouseButtons.None, 0, 2, 2, -120)]);
+            WaitForPanelWheelScroll(target);
             AssertTimeline(target.ScrollPosition == Math.Min(150, amount) && old.ScrollPosition == 0,
                 "Reparenting a component duplicated scroll subscriptions or retained the previous host.");
             // Children inserted after mounting must detach when moved independently too.
@@ -1016,6 +1035,7 @@ internal static partial class Benchmark
             old.RestoreScrollPosition(0);
             resident.Controls.Add(dynamicLeaf);
             wheel.Invoke(dynamicLeaf, [new MouseEventArgs(MouseButtons.None, 0, 2, 2, -120)]);
+            WaitForPanelWheelScroll(old);
             AssertTimeline(target.ScrollPosition == 0 && old.ScrollPosition == Math.Min(150, amount),
                 "A dynamically inserted child retained its old scroll host.");
             old.Content.Controls.Remove(resident);

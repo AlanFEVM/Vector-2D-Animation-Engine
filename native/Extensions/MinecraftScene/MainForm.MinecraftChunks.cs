@@ -99,7 +99,7 @@ internal sealed partial class MainForm
 
     partial void HandleNativeExtensionStageDoubleClick(MouseEventArgs e, ref bool handled)
     {
-        if (e.Button != MouseButtons.Left || _minecraftChunkEditor is not null
+        if (!_minecraftExtensionEnabled || e.Button != MouseButtons.Left || _minecraftChunkEditor is not null || IsBlockSceneLayerEditing()
             || _tool is not (ToolMode.Select or ToolMode.ObjectSelect)
             || !TryHitMinecraftChunk(e.Location, out var scene, out var chunk, out var depth)) return;
         OpenMinecraftChunk(scene, chunk, depth);
@@ -110,14 +110,14 @@ internal sealed partial class MainForm
     {
         if (e.Button != MouseButtons.Left || _tool is not (ToolMode.Select or ToolMode.ObjectSelect or ToolMode.Transform or ToolMode.Distort)
             || IsSceneMaskEditing() || _playing) return false;
-        if (!TryHitMinecraftChunk(e.Location, out var scene, out var chunk, out _))
+        if (!TryHitMinecraftChunk(e.Location, out var scene, out var chunk, out var depth))
         {
             _stage.SetBlockChunkOutline(null);
             return false;
         }
 
         ClearSelection();
-        _stage.SetBlockChunkOutline(chunk.Bounds(scene.BlockGrid!));
+        _stage.SetBlockChunkOutline(chunk.ArtworkBounds(scene.BlockGrid!, depth ?? chunk.Z * SceneBlockChunk.CellCount));
         return true;
     }
 
@@ -128,7 +128,8 @@ internal sealed partial class MainForm
         editDepth = null;
         if (!IsScene2DFrontView() || IsShotDirectorContext() || IsSceneMaskEditing()
             || ActiveScene() is not { BlockGrid: { } grid } active
-            || !TryGetMinecraftCell(location, grid, out var x, out var y, out var world)) return false;
+            || !TryGetMinecraftWorld(location, out var world)
+            || !grid.TrySynchronizeArtworkOffsets(active.DrawingScene, _project)) return false;
 
         // Leave a foreground character or drawing to the normal selection routing.
         var objectIndex = -1;
@@ -154,21 +155,22 @@ internal sealed partial class MainForm
                 && !active.DrawingScene.IsLayerEffectivelyLocked(layer);
         })) return false;
 
-        var slab = grid.SectionDepth > 0 ? SceneBlockChunk.Bucket(editDepth ?? 0) : 0;
-        if (grid.SectionDepth > 0
-            && active.Timeline.FindTrack(_timeline.ActiveTrackId ?? "")?.TargetId is { } layerId)
+        var footprintDepth = editDepth ?? grid.Layers.Keys.Min();
+        if (active.Timeline.FindTrack(_timeline.ActiveTrackId ?? "")?.TargetId is { } layerId)
         {
             // The outer layer names a 16-deep slab, so the first depth that maps to it is the
             // slab's front depth.
-            for (var depth = 0; depth < grid.SectionDepth; depth++)
+            foreach (var (depth, gridLayerId) in grid.Layers.OrderBy(pair => pair.Key))
             {
-                if (grid.Layers[depth] != layerId) continue;
+                if (gridLayerId != layerId) continue;
                 var layer = Array.IndexOf(active.DrawingScene.LayerIds, layerId);
                 if (layer >= 0 && active.DrawingScene.IsLayerEffectivelyVisible(layer)
-                    && !active.DrawingScene.IsLayerEffectivelyLocked(layer)) slab = SceneBlockChunk.Bucket(depth);
+                    && !active.DrawingScene.IsLayerEffectivelyLocked(layer)) footprintDepth = depth;
                 break;
             }
         }
+        if (!TryGetMinecraftCell(world, grid, footprintDepth, out var x, out var y, out _)) return false;
+        var slab = grid.SectionDepth > 0 ? SceneBlockChunk.Bucket(footprintDepth) : 0;
         scene = active;
         chunk = new(SceneBlockChunk.Bucket(x), SceneBlockChunk.Bucket(y), slab);
         if (grid.SectionDepth > 0 && (editDepth is not { } hitDepth || SceneBlockChunk.Bucket(hitDepth) != slab))
@@ -183,12 +185,13 @@ internal sealed partial class MainForm
                 break;
             }
         }
+        if (editDepth is { } resolvedDepth && grid.LayerOffset(resolvedDepth) != grid.LayerOffset(footprintDepth)
+            || editDepth is null && !grid.LayerOffset(footprintDepth).IsEmpty) editDepth = footprintDepth;
         return true;
     }
 
-    private bool TryGetMinecraftCell(Point location, SceneBlockGrid grid, out int x, out int y, out PointF world)
+    private bool TryGetMinecraftWorld(Point location, out PointF world)
     {
-        x = y = -1;
         world = default;
         if (_stage.RendersReferenceProjection)
         {
@@ -199,6 +202,21 @@ internal sealed partial class MainForm
             world = new(point.X, point.Y);
         }
         else world = _stage.ScreenToWorld(location);
+        return true;
+    }
+
+    private bool TryGetMinecraftCell(Point location, SceneBlockGrid grid, int depth, out int x, out int y, out PointF world)
+    {
+        x = y = -1;
+        world = default;
+        return TryGetMinecraftWorld(location, out var stageWorld)
+            && TryGetMinecraftCell(stageWorld, grid, depth, out x, out y, out world);
+    }
+
+    private static bool TryGetMinecraftCell(PointF stageWorld, SceneBlockGrid grid, int depth, out int x, out int y, out PointF world)
+    {
+        var offset = grid.LayerOffset(depth);
+        world = new(stageWorld.X - offset.X, stageWorld.Y - offset.Y);
         x = (int)MathF.Floor(world.X / grid.CellSize + grid.Columns * 0.5f);
         y = (int)MathF.Floor(world.Y / grid.CellSize + grid.Rows * 0.5f);
         return grid.Contains(x, y);
@@ -208,7 +226,7 @@ internal sealed partial class MainForm
 
     private void OpenMinecraftChunk(SceneDefinition scene, SceneBlockChunk chunk, int? depth = null)
     {
-        if (scene.BlockGrid is not { } grid || !chunk.ExistsIn(grid) || !_scenes.Contains(scene)
+        if (!_minecraftExtensionEnabled || scene.BlockGrid is not { } grid || !chunk.ExistsIn(grid) || !_scenes.Contains(scene)
             || !CommitTextEdit()) return;
         if (IsSymbolEditing && !ExitSceneSymbolEditing()) return;
 
@@ -221,6 +239,8 @@ internal sealed partial class MainForm
             SelectScenePreservingHistory(_scenes.ToList().IndexOf(scene));
         }
         if (!ReferenceEquals(ActiveScene(), scene) || !IsScene2DFrontView() || IsSceneMaskEditing()) return;
+        if (!CanEnterBlockBuilding(scene)) return;
+        _blockSceneLayerEditing.Remove(scene);
 
         if (MinecraftBlockEditing.RefreshLighting(scene) > 0)
         {
@@ -250,7 +270,7 @@ internal sealed partial class MainForm
         }
         SyncTimelineFrameRange();
         _timeline.CurrentFrame = _frame;
-        _stage.SetBlockChunkOutline(chunk.Bounds(grid), editing: true);
+        RefreshNativeExtensionChunkOutline();
         _stage.SetBlockChunkFocus(grid.SectionDepth > 0 ? chunk : null);
         UpdateSymbolEditingBreadcrumb();
         _drawingObjectTabs.ScrollControlIntoView(_symbolEditingReturnButton!);
@@ -296,9 +316,18 @@ internal sealed partial class MainForm
             var trackIndex = TrackIndex(editor.Scene.Timeline, outerTrack);
             if (trackIndex >= 0) _timeline.ActiveTrackIndex = trackIndex;
         }
-        if (IsScene2DFrontView()) _stage.SetBlockChunkOutline(editor.Chunk.Bounds(editor.Grid));
+        if (IsScene2DFrontView()) _stage.SetBlockChunkOutline(editor.Chunk.ArtworkBounds(editor.Grid,
+            editor.Chunk.Z * SceneBlockChunk.CellCount));
         RefreshNativeExtensionInspector();
         RefreshStageLayerContentHighlight();
         _stage.Focus();
+    }
+
+    partial void RefreshNativeExtensionChunkOutline()
+    {
+        if (_minecraftChunkEditor is not { } editor) return;
+        var (_, depth) = MinecraftActiveLayer(editor.Scene);
+        if (depth < 0) depth = editor.Grid.Layers.Keys.Min();
+        _stage.SetBlockChunkOutline(editor.Chunk.ArtworkBounds(editor.Grid, depth), editing: true);
     }
 }

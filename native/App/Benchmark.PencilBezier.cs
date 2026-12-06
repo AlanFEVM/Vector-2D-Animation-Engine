@@ -65,6 +65,8 @@ internal static partial class Benchmark
                 "Pencil preview and committed Bezier geometry did not use the same processed result.");
         }
 
+        VerifyPencilPreviewStability(fittedSamples, fittedResults[^1]);
+
         var stroke = VectorUnits.StrokePointsToUnits(3);
         var color = Color.DeepSkyBlue;
         var pencil = scene.AddFreehandStroke(
@@ -297,13 +299,6 @@ internal static partial class Benchmark
             throw new InvalidOperationException(
                 "Pencil segment handles were not retained while moving from the selected stroke to a control handle.");
         }
-        if (MainForm.PencilPreviewMinimumIntervalMilliseconds(1024) != 0
-            || MainForm.PencilPreviewMinimumIntervalMilliseconds(2048) < 32
-            || MainForm.PencilPreviewMinimumIntervalMilliseconds(100_000) > 160)
-        {
-            throw new InvalidOperationException("Long Pencil preview fitting was not bounded by the expected update cadence.");
-        }
-
         var marqueeScene = new VectorScene();
         marqueeScene.CreateEmpty();
         var marqueeStroke = marqueeScene.AddFreehandBezierStroke(
@@ -535,5 +530,29 @@ internal static partial class Benchmark
         }
 
         Console.WriteLine("pencil_bezier_regression=ok");
+    }
+
+    private static void VerifyPencilPreviewStability(PointF[] samples, PencilStrokeProcessResult expected)
+    {
+        var stroke = new FreehandStrokeProcessor.PencilStroke(100, VectorUnits.UnitsPerPixel);
+        var firstBatch = FreehandStrokeProcessor.PencilStroke.SpanSegments + 3;
+        stroke.Update(new ArraySegment<PointF>(samples, 0, firstBatch));
+        var completed = stroke.PreviewPoints
+            .TakeWhile(point => point.X < samples[firstBatch - 8].X)
+            .ToArray();
+        for (var count = firstBatch + 1; count < samples.Length; count += 7)
+        {
+            stroke.Update(new ArraySegment<PointF>(samples, 0, count));
+            if (completed.Length < 2 || !stroke.PreviewPoints.Take(completed.Length).SequenceEqual(completed))
+                throw new InvalidOperationException("Appending Pencil samples moved the completed preview.");
+        }
+
+        stroke.Update(samples);
+        var result = stroke.CreateResult();
+        if (stroke.Update(samples) || !result.Nodes.SequenceEqual(expected.Nodes)
+            || !result.PreviewPoints.SequenceEqual(expected.PreviewPoints))
+        {
+            throw new InvalidOperationException("Pencil fitting changed with the preview update cadence.");
+        }
     }
 }

@@ -12,6 +12,7 @@ internal enum DialogActionStyle
 
 internal class ModernDialogForm : Form
 {
+    protected static Size SettingsDialogSize => new(900, 700);
     protected static Size ManagementDialogSize => new(1000, 640);
     protected static Size NameDialogSize => new(440, 224);
     private const int OpeningMotionDurationMilliseconds = 140;

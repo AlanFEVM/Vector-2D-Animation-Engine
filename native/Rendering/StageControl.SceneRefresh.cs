@@ -18,8 +18,7 @@ internal sealed partial class StageControl
 
     private void UpdateSceneRefreshScheduling()
     {
-        if (!ContinuousSceneRefreshEnabled || !Visible || !IsHandleCreated || _disposingResources
-            || !RendersReferenceProjection || PlaybackActive)
+        if (!ShouldScheduleSceneRefresh())
         {
             StopSceneRefreshScheduling();
             return;
@@ -48,7 +47,7 @@ internal sealed partial class StageControl
         {
             if (_sceneRefreshTimer is null || _disposingResources || !Visible || !IsHandleCreated) return;
             if (FindForm() is { } form && (!form.Visible || form.WindowState == FormWindowState.Minimized)) return;
-            if (!RendersReferenceProjection || PlaybackActive) { StopSceneRefreshScheduling(); return; }
+            if (!ShouldScheduleSceneRefresh()) { StopSceneRefreshScheduling(); return; }
             // Mouse input may have presented a newer frame since this callback
             // was queued. That presentation already satisfies the refresh.
             if (_lastFramePresentedAt != _sceneRefreshPostedPresentation) return;
@@ -59,6 +58,16 @@ internal sealed partial class StageControl
         }
         finally { Interlocked.Exchange(ref _sceneRefreshPosted, 0); }
     }
+
+    // Shot views are invalidated by frame, camera, scene and size changes. Their
+    // projected pass already draws the camera border and does not draw the idle
+    // reference-view overlays, so repeating it on the idle clock redraws the same frame.
+    private bool ShouldScheduleSceneRefresh() => ContinuousSceneRefreshEnabled && Visible && IsHandleCreated
+        && !_disposingResources && RendersReferenceProjection && !PlaybackActive && !ShotWorkspacePreviewActive
+        // A held scrub frame means the playhead is being dragged: the drag itself
+        // invalidates every frame, and the idle refresh clock would only queue
+        // synchronous full-frame presents ahead of the pointer messages.
+        && HeldBlockScrubFrame is null;
 
     private void StopSceneRefreshScheduling()
     {

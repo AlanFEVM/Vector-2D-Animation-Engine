@@ -16,6 +16,11 @@ internal sealed partial class StageControl
     private readonly Dictionary<int, PointF[][][]> _selectionMoveOriginClips = [];
     private readonly Dictionary<(int ObjectIndex, SceneRenderPass Pass), PathsD> _selectionMoveCoverage = [];
     private readonly Dictionary<(int ObjectIndex, SceneRenderPass Pass), PointF[][]> _selectionMoveOcclusion = [];
+    private (int Index, RectangleF Bounds)[] _selectionMoveBounds = [];
+    private float[] _selectionMovePrefixRight = [];
+    private long _blockMoveCoverageRevision = -1;
+    private int _blockMoveCoverageLayer = -1;
+    private PointF[][] _blockMoveCoverage = [];
     private long _selectionMoveCoverageRevision = -1;
     private float _selectionMoveCoverageZoom;
     private Dictionary<int, PointF[][]>? _bitmapMoveOutlineContours;
@@ -96,6 +101,11 @@ internal sealed partial class StageControl
         _selectionMoveOriginClips.Clear();
         _selectionMoveCoverage.Clear();
         _selectionMoveOcclusion.Clear();
+        _selectionMoveBounds = [];
+        _selectionMovePrefixRight = [];
+        _blockMoveCoverageRevision = -1;
+        _blockMoveCoverageLayer = -1;
+        _blockMoveCoverage = [];
         _selectionMoveCoverageRevision = -1;
         _bitmapMoveOutlineContours = null;
         _bitmapMoveOutlineCheckedRevision = -1;
@@ -153,6 +163,19 @@ internal sealed partial class StageControl
         {
             _selectionMoveCoverage.Clear();
             _selectionMoveOcclusion.Clear();
+            // Preview transforms can defer rebuilding the scene spatial index.
+            // Index the live selected bounds once for this pointer frame instead.
+            _selectionMoveBounds = _selectionMoveOrigins.Keys
+                .Where(index => (uint)index < Scene.ObjectCount && Scene.IsObjectActive(index, Frame))
+                .Select(index => (Index: index, Bounds: Scene.GetObjectWorldBounds(index)))
+                .OrderBy(item => item.Bounds.Left).ToArray();
+            _selectionMovePrefixRight = new float[_selectionMoveBounds.Length];
+            var rightmost = float.NegativeInfinity;
+            for (var i = 0; i < _selectionMoveBounds.Length; i++)
+            {
+                rightmost = Math.Max(rightmost, _selectionMoveBounds[i].Bounds.Right);
+                _selectionMovePrefixRight[i] = rightmost;
+            }
             _selectionMoveCoverageRevision = SelectionGeometryRevision;
             _selectionMoveCoverageZoom = Zoom;
         }
@@ -160,11 +183,22 @@ internal sealed partial class StageControl
         if (_selectionMoveOcclusion.TryGetValue(key, out var cached)) return cached;
         var coverage = new PathsD();
         var bounds = Scene.GetObjectWorldBounds(objectIndex);
-        foreach (var selected in _selectionMoveOrigins.Keys)
+        // Skip the prefix whose rightmost edge cannot intersect the query.
+        // The remaining bounds are sorted by their left edge.
+        var low = 0;
+        var high = _selectionMoveBounds.Length;
+        while (low < high)
         {
-            if ((uint)selected >= Scene.ObjectCount || !Scene.IsObjectActive(selected, Frame)) continue;
+            var middle = low + (high - low) / 2;
+            if (_selectionMovePrefixRight[middle] <= bounds.Left) low = middle + 1;
+            else high = middle;
+        }
+        for (var candidate = low; candidate < _selectionMoveBounds.Length; candidate++)
+        {
+            var (selected, selectedBounds) = _selectionMoveBounds[candidate];
+            if (selectedBounds.Left >= bounds.Right) break;
             var layerComparison = Scene.ObjectLayer[selected].CompareTo(Scene.ObjectLayer[objectIndex]);
-            if (layerComparison < 0 || !bounds.IntersectsWith(Scene.GetObjectWorldBounds(selected))) continue;
+            if (layerComparison < 0 || !bounds.IntersectsWith(selectedBounds)) continue;
             var laterInLayer = SceneRenderOrderBuffer.CompareObjects(Scene, objectIndex, selected) > 0;
             if (Scene.HasFill(selected) && (layerComparison > 0 || pass == SceneRenderPass.Stroke || laterInLayer))
                 coverage.AddRange(SelectionMoveObjectCoverage(selected, SceneRenderPass.Fill));
@@ -177,6 +211,43 @@ internal sealed partial class StageControl
             new PointF((float)point.x, (float)point.y)).ToArray()).ToArray();
         _selectionMoveOcclusion.Add(key, contours);
         return contours;
+    }
+
+    internal bool TryGetBlockMoveLayerCoverage(int layer, out PointF[][] contours)
+    {
+        contours = [];
+        if (!SelectionMoveFeedbackActive || _blockChunkSelectionGrid is null || Scene.HasDisplayLayerEffects
+            || HasSceneCompositionMaskClips(Scene) || HasDistortPreview || PlanarCanvasRotation != 0) return false;
+        if (_blockMoveCoverageRevision != SelectionGeometryRevision)
+        {
+            _blockMoveCoverageRevision = SelectionGeometryRevision;
+            _blockMoveCoverageLayer = -1;
+            _blockMoveCoverage = [];
+            var first = _selectionMoveOrigins.Keys.First();
+            var selectedLayer = Scene.ObjectLayer[first];
+            if (_selectionMoveOrigins.Keys.All(index => Scene.ObjectLayer[index] == selectedLayer
+                && Scene.ShapeKind[index] == ShapeKind.Bitmap && IsBlockChunkSelectionMember(index)
+                && Scene.Angle[index] == 0 && !Scene.TryGetObjectDistortionsView(index, out _)
+                && Scene.TryGetBitmapObjectData(index, out var bitmap) && !bitmap.IsBrokenApart
+                && bitmap.VisibleContours is null))
+            {
+                var coverage = new PathsD();
+                foreach (var index in _selectionMoveOrigins.Keys)
+                    if (Scene.HasFill(index))
+                    {
+                        // A plain bitmap has one consistently oriented rectangle.
+                        // There is no need to union each rectangle individually.
+                        foreach (var contour in GetObjectBoundaryContoursForRendering(Scene, index))
+                            coverage.Add(new PathD(contour.Select(point => new PointD(point.X, point.Y))));
+                    }
+                _blockMoveCoverage = Clipper.Union(coverage, new PathsD(), FillRule.NonZero, 4)
+                    .Select(contour => contour.Select(point => new PointF((float)point.x, (float)point.y)).ToArray()).ToArray();
+                _blockMoveCoverageLayer = selectedLayer;
+            }
+        }
+        if (_blockMoveCoverageLayer < 0 || layer == _blockMoveCoverageLayer) return false;
+        if (layer < _blockMoveCoverageLayer) contours = _blockMoveCoverage;
+        return true;
     }
 
     private PathsD SelectionMoveObjectCoverage(int objectIndex, SceneRenderPass pass)

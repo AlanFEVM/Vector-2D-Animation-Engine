@@ -477,7 +477,7 @@ internal sealed partial class MainForm : Form
             && TimelineCellIsAtTrackEnd(timeline, cells[0]);
         var advanceSingleKeyframeInsertion = singleKeyframeInsertion
             && TimelineKeyframeInsertionShouldAdvance(timeline, cells[0])
-            && !IsEditableTweenInterior(context, timeline, cells[0]);
+            && !IsEditableTweenInterior(context, timeline, cells[0], edit);
         int? singleKeyframeDestinationFrame = null;
         if (advanceSingleKeyframeInsertion)
         {
@@ -627,7 +627,9 @@ internal sealed partial class MainForm : Form
                             if (!exposure.IsKeyframe || IsTimelineTweenInterior(track, frame)) continue;
                             break;
                     }
-                    changed |= ApplyTimelineCellEdit(cellEdit, context, timeline, track, drawingScene, layer, frame);
+                    changed |= edit == TimelineEditKind.ClearKeyframe
+                        ? ClearTimelineKeyframeWithTween(context, timeline, track, drawingScene, layer, frame)
+                        : ApplyTimelineCellEdit(cellEdit, context, timeline, track, drawingScene, layer, frame);
                 }
             }
         }
@@ -743,9 +745,10 @@ internal sealed partial class MainForm : Form
             TimelineEditKind.RemoveFrame => TimelineCommand.DeleteFrames,
             TimelineEditKind.InsertKeyframe => TimelineCommand.InsertKeyframes,
             TimelineEditKind.InsertBlankKeyframe => TimelineCommand.InsertBlankKeyframes,
-            TimelineEditKind.ConvertToKeyframe => TimelineCommand.InsertKeyframes,
-            TimelineEditKind.ConvertToBlankKeyframe => TimelineCommand.InsertBlankKeyframes,
-            TimelineEditKind.ClearFrames or TimelineEditKind.ClearKeyframe => TimelineCommand.ClearKeyframes,
+            TimelineEditKind.ConvertToKeyframe => TimelineCommand.ConvertToKeyframes,
+            TimelineEditKind.ConvertToBlankKeyframe => TimelineCommand.ConvertToBlankKeyframes,
+            TimelineEditKind.ClearFrames => TimelineCommand.ClearFrames,
+            TimelineEditKind.ClearKeyframe => TimelineCommand.ClearKeyframes,
             _ => (TimelineCommand?)null
         };
         if (command is { } value) _timeline.PlayCommandFeedback(value, cells);
@@ -772,10 +775,12 @@ internal sealed partial class MainForm : Form
     private static bool IsEditableTweenInterior(
         ITimelineContext context,
         AnimationTimeline timeline,
-        TimelineFrameCell cell)
+        TimelineFrameCell cell,
+        TimelineEditKind edit)
     {
         if (timeline.FindTrack(cell.TrackId) is not { } track
-            || context is SceneDefinition sceneDefinition && sceneDefinition.FindShot(track.TargetId) is not null
+            || (edit != TimelineEditKind.InsertBlankKeyframe
+                && context is SceneDefinition sceneDefinition && sceneDefinition.FindShot(track.TargetId) is not null)
             || track.EvaluateTween(cell.Frame) is not { } tween)
         {
             return false;
@@ -910,6 +915,28 @@ internal sealed partial class MainForm : Form
     }
 
     private bool ApplyTimelineCellEdit(
+        TimelineEditKind edit,
+        ITimelineContext context,
+        AnimationTimeline timeline,
+        AnimationTimelineTrack track,
+        VectorScene? drawingScene,
+        int layer,
+        int frame)
+    {
+        if (edit != TimelineEditKind.InsertBlankKeyframe
+            || track.EvaluateTween(frame) is not { Kind: TimelineTweenKind.Classic } tween
+            || frame <= tween.StartFrame || frame >= tween.EndFrame
+            || !RemoveMaterializedTimelineTween(context, track, tween))
+        {
+            return ApplyTimelineCellEditCore(edit, context, timeline, track, drawingScene, layer, frame);
+        }
+
+        ApplyTimelineCellEditCore(edit, context, timeline, track, drawingScene, layer, frame);
+        timeline.TryAddDisplayTween(track.Id, tween);
+        return true;
+    }
+
+    private bool ApplyTimelineCellEditCore(
         TimelineEditKind edit,
         ITimelineContext context,
         AnimationTimeline timeline,
@@ -1110,9 +1137,55 @@ internal sealed partial class MainForm : Form
 
     internal static bool IsTimelineTweenInterior(AnimationTimelineTrack track, int frame)
     {
-        var tween = track.EvaluateTween(frame) ?? track.EvaluateInterruptedTween(frame);
-        return tween is { } span && span.StartFrame < frame && frame < span.EndFrame;
+        return IsMaterializedTimelineTweenFrame(track, frame)
+            || (track.EvaluateExposure(frame) is not { IsKeyframe: true, HasContent: false }
+                && track.EvaluateInterruptedTween(frame) is { } span
+                && span.StartFrame < frame && frame < span.EndFrame);
     }
+
+    private static bool IsMaterializedTimelineTweenFrame(AnimationTimelineTrack track, int frame) =>
+        track.EvaluateTween(frame) is { } tween && tween.StartFrame < frame && frame < tween.EndFrame;
+
+    private bool ClearTimelineKeyframeWithTween(
+        ITimelineContext context, AnimationTimeline timeline, AnimationTimelineTrack track,
+        VectorScene? drawingScene, int layer, int frame)
+    {
+        if (frame == 0 && !track.EvaluateExposure(frame).HasContent) return false;
+        var endpointTweens = track.Tweens.Concat(track.InterruptedTweens.Where(tween => tween.IsEmptyPlaceholder))
+            .Where(tween => tween.StartFrame == frame || tween.EndFrame == frame)
+            .OrderBy(tween => tween.StartFrame)
+            .ToArray();
+        var cleared = new List<TimelineTween>(endpointTweens.Length);
+        foreach (var tween in endpointTweens)
+        {
+            var removed = tween.IsEmptyPlaceholder
+                ? timeline.RemoveDisplayTween(track.Id, tween.StartFrame, tween.EndFrame)
+                : RemoveMaterializedTimelineTween(context, track, tween);
+            if (removed) cleared.Add(tween);
+        }
+
+        var changed = ApplyTimelineCellEditCore(TimelineEditKind.ClearKeyframe, context, timeline, track, drawingScene, layer, frame);
+        foreach (var tween in cleared)
+        {
+            timeline.TryAddDisplayTween(track.Id, tween with
+            {
+                IsEmptyPlaceholder = false,
+                ClearedEndpoint = tween.StartFrame == frame ? ClearedTweenEndpoint.Start : ClearedTweenEndpoint.End
+            });
+        }
+        return changed || cleared.Count > 0;
+    }
+
+    private static bool RemoveMaterializedTimelineTween(
+        ITimelineContext context, AnimationTimelineTrack track, TimelineTween tween) => context switch
+    {
+        SceneDefinition scene => scene.RemoveTimelineTween(track.TargetId, tween.StartFrame, tween.EndFrame),
+        DrawingObjectDefinition drawing => drawing.RemoveTimelineTween(
+            Array.IndexOf(drawing.Scene.LayerIds, track.TargetId), tween.StartFrame, tween.EndFrame),
+        VectorScene drawing => drawing.RemoveTimelineTween(
+            Array.IndexOf(drawing.LayerIds, track.TargetId), tween.StartFrame, tween.EndFrame),
+        _ => false
+    };
 
     private static bool HasTweenCrossingClearBoundary(AnimationTimelineTrack track, int start, int end)
     {
@@ -1832,8 +1905,9 @@ internal sealed partial class MainForm : Form
             var previousSourceKeyframe = -1;
             foreach (var pair in destinationTrackPairs.OrderBy(pair => pair.Destination.Frame))
             {
-                var sourceKeyframe = timeline.FindTrack(pair.Source.TrackId)!
-                    .EvaluateExposure(pair.Source.Frame).SourceKeyframeFrame;
+                var sourceTrack = timeline.FindTrack(pair.Source.TrackId)!;
+                if (IsMaterializedTimelineTweenFrame(sourceTrack, pair.Source.Frame)) continue;
+                var sourceKeyframe = sourceTrack.EvaluateExposure(pair.Source.Frame).SourceKeyframeFrame;
                 if (previous is not { } previousPair
                     || previousPair.Destination.Frame + 1 != pair.Destination.Frame
                     || previousPair.Source.TrackId != pair.Source.TrackId
@@ -1845,6 +1919,8 @@ internal sealed partial class MainForm : Form
                 previousSourceKeyframe = sourceKeyframe;
             }
         }
+        if (keyframePairs.Count == 0 || !TryPlanTimelineTweenMoves(timeline, keyframePairs, out var tweenMoves))
+            return false;
         if (IsShotDirectorContext()
             && (!AllowsTimelineCellsInCurrentWorkspace(pairs.Select(pair => pair.Source).ToArray())
                 || !AllowsTimelineCellsInCurrentWorkspace(pairs.Select(pair => pair.Destination).ToArray())))
@@ -1948,6 +2024,19 @@ internal sealed partial class MainForm : Form
             using (timeline.BeginBatchUpdate())
             {
                 var changed = false;
+                foreach (var move in tweenMoves)
+                {
+                    var sourceTrack = timeline.FindTrack(move.SourceTrackId)!;
+                    var removed = move.DisplayOnly
+                        ? timeline.RemoveDisplayTween(sourceTrack.Id, move.Original.StartFrame, move.Original.EndFrame)
+                        : RemoveMaterializedTimelineTween(context, sourceTrack, move.Original);
+                    if (!removed)
+                    {
+                        RestoreTimelinePasteUndoState(context, undoState);
+                        return false;
+                    }
+                    changed = true;
+                }
                 foreach (var sourceCell in sourceCells)
                 {
                     var sourceTrack = timeline.FindTrack(sourceCell.TrackId);
@@ -1990,23 +2079,101 @@ internal sealed partial class MainForm : Form
                         destinationCell.Frame);
                 }
 
-                pasted = PasteTimelineFrames(destinationCells, TimelineCommand.PasteFrames, undoState with { HasPendingChanges = changed });
-            }
-
-            if (!pasted)
-            {
-                RestoreTimelinePasteUndoState(context, undoState);
-                return false;
+                pasted = PasteTimelineFramesCore(destinationCells, TimelineCommand.PasteFrames,
+                    undoState with { HasPendingChanges = changed }, RestoreMovedTweens);
+                if (!pasted)
+                {
+                    RestoreTimelinePasteUndoState(context, undoState);
+                    return false;
+                }
             }
 
             _timeline.SelectFrameCells(destinationCells, destinationCells[0]);
             return true;
+
+            bool RestoreMovedTweens()
+            {
+                foreach (var move in tweenMoves)
+                {
+                    var track = timeline.FindTrack(move.DestinationTrackId)!;
+                    if (move.DisplayOnly
+                        ? !timeline.TryAddDisplayTween(track.Id, move.Destination)
+                        : !TryRebuildMovedTimelineTween(context, track, move.Destination)) return false;
+                }
+                return true;
+            }
         }
         finally
         {
             _timelineClipboard = previousClipboard;
             _sceneMaskTimelineClipboardSources = previousMaskSources;
         }
+    }
+
+    private readonly record struct TimelineTweenMove(
+        string SourceTrackId, string DestinationTrackId, TimelineTween Original, TimelineTween Destination, bool DisplayOnly);
+
+    private static bool TryPlanTimelineTweenMoves(
+        AnimationTimeline timeline, IReadOnlyList<TimelineFrameTransformCell> pairs, out List<TimelineTweenMove> moves)
+    {
+        moves = [];
+        var destinations = pairs.ToLookup(pair => pair.Source, pair => pair.Destination);
+        foreach (var group in pairs.GroupBy(pair => pair.Source.TrackId))
+        {
+            var track = timeline.FindTrack(group.Key)!;
+            foreach (var tween in track.Tweens.Concat(track.InterruptedTweens))
+            {
+                if (!group.Any(pair => tween.Contains(pair.Source.Frame))) continue;
+                var displayOnly = track.InterruptedTweens.Contains(tween);
+                var start = MapKey(tween.StartFrame);
+                var end = MapKey(tween.EndFrame);
+                if (start.TrackId != end.TrackId || start.Frame >= end.Frame) return false;
+                if (displayOnly && start.TrackId != track.Id && track.Keyframes.Any(key =>
+                    key.Frame > tween.StartFrame && key.Frame < tween.EndFrame && MapKey(key.Frame).TrackId != start.TrackId))
+                    return false;
+                moves.Add(new(track.Id, start.TrackId, tween,
+                    tween with { StartFrame = start.Frame, EndFrame = end.Frame }, displayOnly));
+            }
+
+            TimelineFrameCell MapKey(int frame)
+            {
+                var source = new TimelineFrameCell(track.Id, frame);
+                return destinations[source].FirstOrDefault(source);
+            }
+        }
+
+        // A drop onto an unrelated tween cannot overwrite one of its generated Cels or endpoints.
+        var movedSpans = moves.Select(move => (move.SourceTrackId, move.Original)).ToHashSet();
+        foreach (var group in pairs.GroupBy(pair => pair.Destination.TrackId))
+        {
+            var track = timeline.FindTrack(group.Key)!;
+            if (track.Tweens.Any(tween => !movedSpans.Contains((track.Id, tween))
+                && group.Any(pair => tween.Contains(pair.Destination.Frame)))) return false;
+        }
+        return true;
+    }
+
+    private static bool TryRebuildMovedTimelineTween(
+        ITimelineContext context, AnimationTimelineTrack track, TimelineTween tween)
+    {
+        var start = tween.StartFrame;
+        var end = tween.EndFrame;
+        if (track.EvaluateExposure(start).EndFrame != end - 1) return false;
+        var drawing = context as DrawingObjectDefinition;
+        var scene = drawing?.Scene ?? context as VectorScene;
+        var layer = scene is null ? -1 : Array.IndexOf(scene.LayerIds, track.TargetId);
+        if (context is SceneDefinition sceneDefinition)
+        {
+            return sceneDefinition.TryCreateTimelineTween(track.TargetId, start, end, tween.Kind, out _)
+                && (tween.IsLinearCurve || sceneDefinition.ReplaceTimelineTweenCurve(track.TargetId, start, end, tween.CurveAnchors));
+        }
+        if (drawing is not null)
+        {
+            return drawing.TryCreateTimelineTween(layer, start, end, tween.Kind, out _)
+                && (tween.IsLinearCurve || drawing.ReplaceTimelineTweenCurve(layer, start, end, tween.CurveAnchors));
+        }
+        return scene is not null && scene.TryCreateTimelineTween(layer, start, end, tween.Kind, out _)
+            && (tween.IsLinearCurve || scene.ReplaceTimelineTweenCurve(layer, start, end, tween.CurveAnchors));
     }
 
     private static bool CanTransformTimelineCell(
@@ -2250,7 +2417,13 @@ internal sealed partial class MainForm : Form
     private bool PasteTimelineFrames(
         IReadOnlyList<TimelineFrameCell>? requestedCells = null,
         TimelineCommand feedbackCommand = TimelineCommand.PasteFrames,
-        TimelinePasteUndoState? undoState = null)
+        TimelinePasteUndoState? undoState = null) => PasteTimelineFramesCore(requestedCells, feedbackCommand, undoState);
+
+    private bool PasteTimelineFramesCore(
+        IReadOnlyList<TimelineFrameCell>? requestedCells,
+        TimelineCommand feedbackCommand,
+        TimelinePasteUndoState? undoState,
+        Func<bool>? finishTransform = null)
     {
         var clipboard = _timelineClipboard;
         if (clipboard is null || clipboard.Cells.Length == 0) return false;
@@ -2407,6 +2580,7 @@ internal sealed partial class MainForm : Form
                     effectiveKind,
                     source);
             }
+            if (finishTransform?.Invoke() == false) return false;
         }
 
         if (!changed) return false;

@@ -205,6 +205,8 @@ internal sealed partial class MainForm : Form, IMessageFilter
     private SceneDefinition? _sceneCompositionCacheScene;
     private int _sceneCompositionCacheFrame = -1;
     private decimal _sceneCompositionCacheFps;
+    private (long Geometry, long Summary, long ActiveContent, long Presentation) _sceneCompositionDirectRevisions;
+    private (VectorScene Scene, long Geometry, long Summary, long ActiveContent, long Presentation)[] _sceneCompositionMaskRevisions = [];
     private (VectorScene Scene, long GeometryRevision, long SummaryRevision)[] _sceneCompositionSourceRevisions = [];
     private SceneCompositionResult _drawingObjectUnderlayResult = SceneCompositionResult.Empty;
     private readonly StageControl _stage;
@@ -533,6 +535,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
     private bool _hasRenderRateSample;
     private bool _hasUpdateRateSample;
     private double _playbackAccumulator;
+    private double _shotPlaybackSecondsIntoFrame;
     private bool _playbackWarmupPending;
     private int _updatesThisSample;
     private int _rendersThisSample;
@@ -644,8 +647,6 @@ internal sealed partial class MainForm : Form, IMessageFilter
     private float _freehandStrokeUnits;
     private int _freehandPencilSmoothing;
     private float _freehandPencilWorldPerPixel;
-    private int _freehandPencilPreviewSampleCount;
-    private long _freehandPencilPreviewUpdatedAt;
     private float _standardStrokeWidthPoints = 2;
     private float _pencilStrokeWidthPoints = 2;
     private float _brushStrokeWidthPoints = 8;
@@ -989,6 +990,9 @@ internal sealed partial class MainForm : Form, IMessageFilter
         BuildStageContextMenu();
         BuildScene3DContextMenu();
         _timeline = new TimelineStrip(_scene) { Dock = DockStyle.Bottom, Height = TimelinePanelDefaultHeight };
+        _timeline.SimpleSelectionHighlightEnabled = _applicationSettings.SimpleSelectionHighlightEnabled;
+        _timeline.SetSelectionBorderDashed(_applicationSettings.MarqueeBorderDashed);
+        _stage.SetMarqueeBorderDashed(_applicationSettings.MarqueeBorderDashed);
         _timelinePanelMinimumSize = _timeline.MinimumSize;
         _timeline.PlaybackFps = _playbackSettings.Fps;
         _topPlaybackFps.Value = _playbackSettings.Fps;
@@ -1612,6 +1616,8 @@ internal sealed partial class MainForm : Form, IMessageFilter
         RefreshToolButtons();
 
         InitializeShotDirector();
+        _timeline.WorkspaceHeightResizeLimit = () => _timeline.Height + stagePanel.ClientSize.Height
+            - (_stageMetrics.Bottom + Theme.IconButtonSize + 24);
         Controls.Add(_timeline);
         _timeline.Resize += (_, _) =>
         {
@@ -1756,6 +1762,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         }
         projectFileItems.Add(renameProject);
         projectFileItems.Add(new ToolStripSeparator());
+        projectFileItems.Add(Command("Export Animation…", ShowAnimationExport));
         projectFileItems.Add(canvasSettings);
         file.DropDownItems.AddRange(projectFileItems.ToArray());
 
@@ -1770,10 +1777,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
             Command("Delete", () => DeleteSelectedObject(), ShortcutCommandIds.Delete)
         ]);
 
-        // Extensions stay off the top bar until this View option is ticked, so the
-        // menu opens with no extension entries until the user opts in.
-        var showExtensions = new ToolStripMenuItem("Show Extensions") { CheckOnClick = true };
-        showExtensions.AccessibleDescription = "Show or hide the Extensions menu";
+        var showExtensions = new ToolStripMenuItem("Show Extensions");
 
         var view = Root("View");
         view.DropDownItems.AddRange([
@@ -1811,19 +1815,19 @@ internal sealed partial class MainForm : Form, IMessageFilter
         ]);
 
         var extensions = Root("Extensions");
-        extensions.DropDownItems.Add(Command("Import Extension...", ShowExtensionImportDialog));
-        AddNativeExtensionCommands((label, action) => extensions.DropDownItems.Add(Command(label, action)));
+        extensions.Available = false;
+        extensions.DropDownItems.Add(Command("Import Extension…", ShowExtensionImportDialog));
+        AddNativeExtensionCommands(extensions);
 
         var help = Root("Help");
         help.DropDownItems.AddRange([releaseNotes, acknowledgements]);
 
-        _menuBar.Items.AddRange([file, edit, view, insert, control, help]);
-        showExtensions.CheckedChanged += (_, _) =>
+        _menuBar.Items.AddRange([file, edit, view, insert, control, extensions, help]);
+        showExtensions.Click += (_, _) =>
         {
-            if (showExtensions.Checked)
-                _menuBar.Items.Insert(_menuBar.Items.IndexOf(help), extensions);
-            else
-                _menuBar.Items.Remove(extensions);
+            extensions.Available = !extensions.Available;
+            showExtensions.Text = extensions.Available ? "Hide Extensions" : "Show Extensions";
+            LayoutTopBar();
         };
         foreach (var root in _menuBar.Items.OfType<ToolStripMenuItem>())
         {
@@ -2061,6 +2065,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         dialog.ShowExposureOutline = _applicationSettings.TimelineExposureOutlineVisible;
         dialog.SetCodexSettings(_applicationSettings, AppHost.Current?.CodexBridgeStatus ?? "Stopped");
         dialog.SetSelectionSettings(_applicationSettings.SelectionArrows);
+        dialog.SetMarqueeBorder(_applicationSettings.MarqueeBorderDashed);
         using var previewTimer = new System.Windows.Forms.Timer { Interval = 60 };
         void PreviewCorners(object? sender, EventArgs e) => ApplyWindowCornerStyle(dialog.SelectedWindowCornerStyle);
         void PreviewWorkspace(object? sender, EventArgs e) => PreviewWorkspaceColor(dialog.SelectedWorkspaceColor);
@@ -2547,6 +2552,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         Theme.RegisterCornerStyles(this);
         Theme.ApplyWindowCorners(this);
         InitializeResolutionAwareWindow();
+        if (_playing) StartPlaybackScheduler();
         ApplyMaximizedBounds();
         if (!_altEyedropperFilterAttached)
         {
@@ -2589,6 +2595,8 @@ internal sealed partial class MainForm : Form, IMessageFilter
             CancelRandomFracturePreview();
             ClearSymbolEditingSession();
             StopShotPreviewScheduler();
+            StopPlaybackScheduler();
+            EndPlaybackTimerResolution();
             StopPlaybackCompositionPreload();
             ClearPreparedWorkspaceFrames();
             PersistTimelineFrameWidth();
@@ -2628,6 +2636,20 @@ internal sealed partial class MainForm : Form, IMessageFilter
 
     protected override void WndProc(ref Message m)
     {
+        if (m.Msg == WmPlaybackTick)
+        {
+            if (_playbackSchedulerState is { } playback && m.WParam == (IntPtr)playback.Generation)
+                playback.RunReservedTick();
+            m.Result = IntPtr.Zero;
+            return;
+        }
+        if (m.Msg == WmShotPreviewTick)
+        {
+            if (_shotPreviewDisplayClock is { } preview && m.WParam == (IntPtr)preview.Generation)
+                preview.RunReservedTick();
+            m.Result = IntPtr.Zero;
+            return;
+        }
         if (m.Msg == WmNcCalcSize)
         {
             if (m.WParam != IntPtr.Zero && m.LParam != IntPtr.Zero && IsZoomed(m.HWnd))
@@ -3006,10 +3028,15 @@ internal sealed partial class MainForm : Form, IMessageFilter
         && !IsShotDirectorContext() && IsScene2DFrontView();
 
     private bool ShouldUseSceneDrawingSurface(SceneDefinition? scene) => scene is not null
-        && !IsShotDirectorContext() && scene.ActiveMaskScene() is null
+        && (!IsShotDirectorContext() || CanPreviewCameraOnBlockDrawingSurface(scene))
+        && scene.ActiveMaskScene() is null
         && ActiveSceneViewDimension() == SceneDimension.TwoD
         && _stage.Reference2DViewDirection == ReferenceViewDirection.Front
         && (scene.DrawingScene.ObjectCount > 0 || ReferenceEquals(_scene, scene.DrawingScene));
+
+    private static bool CanPreviewCameraOnBlockDrawingSurface(SceneDefinition scene) =>
+        scene.BlockGrid is not null && scene.Instances.Count == 0 && scene.Lights.Count == 0
+        && !scene.Layers.Any(layer => layer.Kind == SceneLayerKind.Mask || !string.IsNullOrWhiteSpace(layer.MaskLayerId));
 
     private bool DrawingToolsBlocked()
     {
@@ -3437,7 +3464,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
 
     private void BindSceneEditStage(bool resetView) => BindSceneEditStageCore(resetView, false);
 
-    private void BindSceneEditStageCore(bool resetView, bool preserveHistory)
+    private void BindSceneEditStageCore(bool resetView, bool preserveHistory, bool preserveTimelineBinding = false)
     {
         CloseNativeExtensionChunk(restoreTimeline: false);
         if (_inspectorGeometryGesture) CompleteInspectorGeometryEdit();
@@ -3462,7 +3489,11 @@ internal sealed partial class MainForm : Form, IMessageFilter
             sceneDefinition?.ActiveMaskScene() is not null
                 ? SceneDimension.TwoD
                 : ActiveSceneViewDimension());
-        if (sceneDefinition is not null) _timeline.BindSceneDefinition(sceneDefinition);
+        if (sceneDefinition is not null)
+        {
+            if (!preserveTimelineBinding || !ReferenceEquals(_timeline.Context, sceneDefinition))
+                _timeline.BindSceneDefinition(sceneDefinition);
+        }
         else _timeline.BindScene(_scene);
         _libraryVaultPanel.BindScene(_scene, () => _selectedObject);
         _libraryVaultPanel.SetActiveDrawingObject(ActiveDrawingObject()?.Id);
@@ -3510,6 +3541,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         bool preserveWorkspaceFrameCache)
     {
         if (!IsSceneBuildingContext()) return;
+        _stage.HeldBlockScrubFrame = null;
         RestoreEditableCompositionScene();
         var sceneDefinition = ActiveScene();
         var frameCompositionCached = PrepareSceneFrameCompositionCache(sceneDefinition, preserveWorkspaceFrameCache);
@@ -3525,7 +3557,8 @@ internal sealed partial class MainForm : Form, IMessageFilter
         }
         _scene.EditFrame = _frame;
         _lastSceneCompositionReused = frameCompositionCached
-            || reuseCachedComposition && CanReuseSceneComposition(sceneDefinition);
+            || reuseCachedComposition && _sceneCompositionCacheFrame == _frame
+                && SceneCompositionSourcesMatch(sceneDefinition);
         if (!_lastSceneCompositionReused)
         {
             _sceneCompositionResult = SceneCompositionBuilder.Build(
@@ -3573,14 +3606,14 @@ internal sealed partial class MainForm : Form, IMessageFilter
         else _stage.Invalidate();
     }
 
-    private bool CanReuseSceneComposition(SceneDefinition? sceneDefinition)
+    private bool SceneCompositionSourcesMatch(SceneDefinition? sceneDefinition)
     {
         if (IsSceneDrawingContext()) return false;
         if (!_sceneCompositionCacheValid
             || _sceneInstancePreviewDirty
             || !ReferenceEquals(_sceneCompositionCacheScene, sceneDefinition)
-            || _sceneCompositionCacheFrame != _frame
             || _sceneCompositionCacheFps != _playbackSettings.Fps
+            || _sceneCompositionDirectRevisions != SceneCompositionDirectRevisions(sceneDefinition)
             || _sceneCompositionSourceRevisions.Length != _drawingObjects.Count)
         {
             return false;
@@ -3598,7 +3631,18 @@ internal sealed partial class MainForm : Form, IMessageFilter
             }
         }
 
-        return true;
+        var maskIndex = 0;
+        if (sceneDefinition is not null)
+        {
+            foreach (var layer in sceneDefinition.Layers)
+            {
+                if (layer.MaskScene is not { } mask) continue;
+                if (maskIndex >= _sceneCompositionMaskRevisions.Length
+                    || _sceneCompositionMaskRevisions[maskIndex++] != SceneCompositionMaskRevision(mask)) return false;
+            }
+        }
+
+        return maskIndex == _sceneCompositionMaskRevisions.Length;
     }
 
     private void CaptureSceneCompositionCache(SceneDefinition? sceneDefinition)
@@ -3613,9 +3657,21 @@ internal sealed partial class MainForm : Form, IMessageFilter
         _sceneCompositionCacheScene = sceneDefinition;
         _sceneCompositionCacheFrame = _frame;
         _sceneCompositionCacheFps = _playbackSettings.Fps;
+        _sceneCompositionDirectRevisions = SceneCompositionDirectRevisions(sceneDefinition);
+        _sceneCompositionMaskRevisions = sceneDefinition?.Layers.Select(layer => layer.MaskScene).OfType<VectorScene>()
+            .Select(SceneCompositionMaskRevision).ToArray() ?? [];
         _sceneCompositionSourceRevisions = revisions;
         _sceneCompositionCacheValid = true;
     }
+
+    private static (long Geometry, long Summary, long ActiveContent, long Presentation)
+        SceneCompositionDirectRevisions(SceneDefinition? definition) => definition?.DrawingScene is { } drawing
+            ? (drawing.GeometryRevision, drawing.SummaryRevision, drawing.ActiveContentRevision, drawing.LayerPresentationRevision)
+            : default;
+
+    private static (VectorScene Scene, long Geometry, long Summary, long ActiveContent, long Presentation)
+        SceneCompositionMaskRevision(VectorScene mask) =>
+            (mask, mask.GeometryRevision, mask.SummaryRevision, mask.ActiveContentRevision, mask.LayerPresentationRevision);
 
     private void InvalidateSceneCompositionCache()
     {
@@ -3625,6 +3681,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         _lastSceneCompositionReused = false;
         _sceneCompositionCacheScene = null;
         _sceneCompositionSourceRevisions = [];
+        _sceneCompositionMaskRevisions = [];
     }
 
     private void RebuildEditableInstanceComposition()

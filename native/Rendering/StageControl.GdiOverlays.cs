@@ -112,7 +112,7 @@ internal sealed partial class StageControl : Control
         foreach (var index in SelectedObjects)
         {
             if (index == SelectedObject || index < 0 || index >= Scene.ObjectCount) continue;
-            if (Scene.GetImportedComponent(index) > 0) continue;
+            if (Scene.GetImportedComponent(index) > 0 || IsBlockChunkSelectionMember(index)) continue;
             if (SuppressFillEdgeBezierSelectionOutline(index)) continue;
             if (HasSelectedBoundaryElementFor(index)) continue;
             if (!Scene.IsObjectActive(index, Frame)) continue;
@@ -129,6 +129,7 @@ internal sealed partial class StageControl : Control
             && !SuppressFillEdgeBezierSelectionOutline(primary)
             && !HasSelectedBoundaryElementFor(primary)
             && Scene.GetImportedComponent(primary) == 0
+            && !IsBlockChunkSelectionMember(primary)
             && Scene.IsObjectActive(primary, Frame))
         {
             DrawSelectionOutline(g, primary, primary: true);
@@ -309,6 +310,7 @@ internal sealed partial class StageControl : Control
     /// </summary>
     private void DrawImportedComponentSelectionBoxes(Graphics g)
     {
+        foreach (var bounds in BlockChunkSelectionBoxes()) DrawSelectionBoundsBox(g, bounds);
         if (SelectionArrows.SymbolSelectionUsesPaths)
         {
             using var outline = new Pen(Theme.Accent, SelectionArrows.OutlineWidth * DeviceDpi / 96f);
@@ -760,13 +762,10 @@ internal sealed partial class StageControl : Control
         else
         {
             using var pen = StrokePen(FreehandPreviewColor, screenWidth);
-            var previous = WorldToScreen(FreehandPreviewPoints[0]);
-            for (var i = 1; i < FreehandPreviewPoints.Count; i++)
-            {
-                var current = WorldToScreen(FreehandPreviewPoints[i]);
-                g.DrawLine(pen, previous, current);
-                previous = current;
-            }
+            var screenPoints = new PointF[FreehandPreviewPoints.Count];
+            for (var index = 0; index < screenPoints.Length; index++)
+                screenPoints[index] = WorldToScreen(FreehandPreviewPoints[index]);
+            g.DrawLines(pen, screenPoints);
         }
 
         g.SmoothingMode = oldMode;
@@ -1217,7 +1216,7 @@ internal sealed partial class StageControl : Control
 
         if (rect.Width < 2 || rect.Height < 2) return;
         g.FillRectangle(_marqueeBrush, rect);
-        g.DrawRectangle(_marqueePen, rect);
+        g.DrawRectangle(MarqueeBorderDashed ? _marqueePen : _solidMarqueePen, rect);
     }
 
     private void DrawBezierLine(Graphics g, int i, Brush brush, float screenStroke)
@@ -1638,7 +1637,7 @@ internal sealed partial class StageControl : Control
         }
     }
 
-    private RectangleF WorldToScreenBounds(RectangleF bounds)
+    internal RectangleF WorldToScreenBounds(RectangleF bounds)
     {
         var corners = new[] { WorldToScreen(bounds.Left, bounds.Top), WorldToScreen(bounds.Right, bounds.Top),
             WorldToScreen(bounds.Right, bounds.Bottom), WorldToScreen(bounds.Left, bounds.Bottom) };

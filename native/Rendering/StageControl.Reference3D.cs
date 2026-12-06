@@ -398,21 +398,23 @@ internal sealed partial class StageControl
     private int[] _reference3DActiveKeyframes = [];
     private float[] _reference3DObjectDepths = [];
     private long _reference3DSortedLayerObjectsEpoch = -1;
+    private bool[] _reference3DLayerObjectsSorted = [];
     private Comparison<int>? _reference3DObjectDepthComparison;
     // Cached contours must not keep evicted workspace or playback frames alive.
     private readonly ConditionalWeakTable<VectorScene, ConcurrentDictionary<int,
         (long GeometryRevision, long SummaryRevision, int EditFrame, Reference3DSourceContour[] Contours)>>
         _reference3DSourceContourCache = new();
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<(VectorScene Scene, int ObjectIndex), Reference3DProjectedContour[]>
-        _reference3DProjectedContourCache = new();
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<(VectorScene Scene, int ObjectIndex), Reference3DProjectedSolid>
-        _reference3DProjectedSolidCache = new();
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<(
-        VectorScene Scene,
-        int ObjectIndex,
-        bool UsePrimaryContourQuad,
-        Reference3DSourceContour[] SourceContours),
-        Reference3DProjectiveTriangle[]> _reference3DProjectiveMeshCache = new();
+    private Reference3DProjectedGeometryCache _reference3DProjectedGeometry = new();
+
+    private sealed class Reference3DProjectedGeometryCache
+    {
+        public readonly ConcurrentDictionary<(VectorScene Scene, SceneCompositionResult? Composition, int ObjectIndex),
+            Reference3DProjectedContour[]> Contours = new();
+        public readonly ConcurrentDictionary<(VectorScene Scene, SceneCompositionResult? Composition, int ObjectIndex),
+            Reference3DProjectedSolid> Solids = new();
+        public readonly ConcurrentDictionary<(VectorScene Scene, SceneCompositionResult? Composition, int ObjectIndex,
+            bool UsePrimaryContourQuad, Reference3DSourceContour[] SourceContours), Reference3DProjectiveTriangle[]> Meshes = new();
+    }
     private bool _reference3DOpticalInteractionPreviewActive;
     private readonly System.Windows.Forms.Timer _reference3DOpticalPreviewTimer = new()
     {
@@ -457,10 +459,13 @@ internal sealed partial class StageControl
 
     // Only XY navigation is removed. Depth, orientation, composition, content,
     // visibility and viewport changes must still rebuild the retained commands.
-    internal object CreateReferenceNavigationContentKey() =>
+    internal object CreateReferenceNavigationContentKey(int? heldFrame = null, bool blockTiles = false) =>
         CreateReference3DRenderPlanCacheKey(false) with
         { ZoomScale = 1, TargetX = 0, TargetY = 0, Unculled = true,
-            Epoch = _referenceNavigationContentRevision, OpticalRasterLod = 0 };
+            Frame = heldFrame ?? Frame, EditFrame = heldFrame ?? Scene.EditFrame,
+            // Block tiles are world-space bitmaps; resize only changes their placement.
+            ViewportWidth = blockTiles ? 0 : Width, ViewportHeight = blockTiles ? 0 : Height,
+            Epoch = heldFrame is null && !blockTiles ? _referenceNavigationContentRevision : 0, OpticalRasterLod = 0 };
 
     internal bool CanRetainReferenceNavigation => !_referenceCameraTransitionActive
         && !RequiresReference3DOffscreenOpticalSurfaces && !UsesSceneOpticsProjection
@@ -1448,7 +1453,7 @@ internal sealed partial class StageControl
     {
         if ((uint)layer >= Scene.LayerCount) return [];
         EnsureReference3DLayerObjectCache();
-        EnsureReference3DSortedLayerObjectCache();
+        EnsureReference3DSortedLayerObjects(layer);
         return _reference3DSortedLayerObjects[layer];
     }
 
@@ -1510,48 +1515,38 @@ internal sealed partial class StageControl
         _reference3DSortedLayerObjectsEpoch = -1;
     }
 
-    private void EnsureReference3DSortedLayerObjectCache()
+    private void EnsureReference3DSortedLayerObjects(int layer)
     {
-        EnsureReference3DLayerObjectCache();
-        if (_reference3DSortedLayerObjectsEpoch == _reference3DRenderPlanEpoch
-            && _reference3DSortedLayerObjects.Length == Scene.LayerCount)
+        if (_reference3DLayerObjectsSorted.Length != Scene.LayerCount)
+            _reference3DLayerObjectsSorted = new bool[Scene.LayerCount];
+        if (_reference3DSortedLayerObjectsEpoch != _reference3DRenderPlanEpoch)
         {
+            Array.Clear(_reference3DLayerObjectsSorted);
+            _reference3DSortedLayerObjectsEpoch = _reference3DRenderPlanEpoch;
+        }
+        if (_reference3DLayerObjectsSorted[layer]) return;
+        _reference3DLayerObjectsSorted[layer] = true;
+
+        // A separately batched terrain pass only needs its overlay layers sorted.
+        var objects = _reference3DActiveLayerObjects[layer];
+        if (objects.Length <= 1)
+        {
+            _reference3DSortedLayerObjects[layer] = objects;
             return;
         }
-
-        if (_reference3DSortedLayerObjects.Length != Scene.LayerCount)
-        {
-            Array.Resize(ref _reference3DSortedLayerObjects, Scene.LayerCount);
-        }
-
         if (_reference3DObjectDepths.Length != Scene.ObjectCount)
         {
             Array.Resize(ref _reference3DObjectDepths, Scene.ObjectCount);
         }
-        for (var layer = 0; layer < Scene.LayerCount; layer++)
-        {
-            var objects = _reference3DActiveLayerObjects[layer] ?? [];
-            for (var objectSlot = 0; objectSlot < objects.Length; objectSlot++)
-            {
-                var objectIndex = objects[objectSlot];
-                _reference3DObjectDepths[objectIndex] = GetReference3DObjectCenterDepth(objectIndex);
-            }
+        foreach (var objectIndex in objects)
+            _reference3DObjectDepths[objectIndex] = GetReference3DObjectCenterDepth(objectIndex);
 
-            if (objects.Length <= 1)
-            {
-                _reference3DSortedLayerObjects[layer] = objects;
-                continue;
-            }
-
-            var sorted = _reference3DSortedLayerObjects[layer] ?? [];
-            if (sorted.Length != objects.Length) sorted = new int[objects.Length];
-            objects.AsSpan().CopyTo(sorted);
-            _reference3DObjectDepthComparison ??= CompareReference3DObjectDepth;
-            Array.Sort(sorted, _reference3DObjectDepthComparison);
-            _reference3DSortedLayerObjects[layer] = sorted;
-        }
-
-        _reference3DSortedLayerObjectsEpoch = _reference3DRenderPlanEpoch;
+        var sorted = _reference3DSortedLayerObjects[layer];
+        if (sorted is null || sorted.Length != objects.Length) sorted = new int[objects.Length];
+        objects.AsSpan().CopyTo(sorted);
+        _reference3DObjectDepthComparison ??= CompareReference3DObjectDepth;
+        Array.Sort(sorted, _reference3DObjectDepthComparison);
+        _reference3DSortedLayerObjects[layer] = sorted;
     }
 
     private int CompareReference3DObjectDepth(int left, int right)
@@ -1568,8 +1563,11 @@ internal sealed partial class StageControl
     internal Reference3DProjectedContour[] GetReference3DProjectedContours(int objectIndex)
     {
         if ((uint)objectIndex >= Scene.ObjectCount) return [];
-        var key = (Scene, objectIndex);
-        if (_reference3DProjectedContourCache.TryGetValue(key, out var cached))
+        // The composition owns the per-object pose, so it must join the key:
+        // parallax scopes swap in projected poses and playback swaps frames
+        // without invalidating the scene object itself.
+        var key = (Scene, _sceneCompositionResult, objectIndex);
+        if (_reference3DProjectedGeometry.Contours.TryGetValue(key, out var cached))
         {
             return cached;
         }
@@ -1578,7 +1576,7 @@ internal sealed partial class StageControl
             objectIndex,
             GetReference3DSourceContours(Scene, objectIndex),
             GetReference3DExtrusionOffset(objectIndex, front: true));
-        _reference3DProjectedContourCache[key] = projected;
+        _reference3DProjectedGeometry.Contours[key] = projected;
         return projected;
     }
 
@@ -1592,8 +1590,8 @@ internal sealed partial class StageControl
             return new Reference3DProjectedSolid([], [], [], [], [], [], false);
         }
 
-        var key = (Scene, objectIndex);
-        if (_reference3DProjectedSolidCache.TryGetValue(key, out var cached)
+        var key = (Scene, _sceneCompositionResult, objectIndex);
+        if (_reference3DProjectedGeometry.Solids.TryGetValue(key, out var cached)
             && (!includeSelectionEdges || !cached.HasExtrusion || cached.HasPreparedSelectionEdges))
         {
             return cached;
@@ -1618,7 +1616,7 @@ internal sealed partial class StageControl
                 GetReference3DExtrusionSourceContours(objectIndex),
                 extrusion,
                 includeSelectionEdges);
-        _reference3DProjectedSolidCache[key] = solid;
+        _reference3DProjectedGeometry.Solids[key] = solid;
         return solid;
     }
 
@@ -2484,14 +2482,23 @@ internal sealed partial class StageControl
     {
         var layerRenderState = GetInteractiveLayerRenderState(Scene);
         var opticsContentHash = GetReference3DOpticsContentHash();
+        // While a held block composition is active the exposed scene content is
+        // immutable across the held interval, so the raw playback/scrub frame
+        // must not evict the render plan on every tick. Keying on the content
+        // frame keeps the plan (and its full-scene optics pass) cached while
+        // the camera tween moves.
+        var contentFrame = HeldBlockPlaybackFrame ?? HeldBlockScrubFrame ?? Frame;
+        var contentEditFrame = HeldBlockPlaybackFrame is not null || HeldBlockScrubFrame is not null
+            ? contentFrame
+            : Scene.EditFrame;
         return new Reference3DRenderPlanCacheKey(
             Scene,
             Scene.GeometryRevision,
             Scene.SummaryRevision,
             Scene.ObjectCount,
             Scene.LayerCount,
-            Frame,
-            Scene.EditFrame,
+            contentFrame,
+            contentEditFrame,
             Width,
             Height,
             ReferenceDimension,
@@ -4342,9 +4349,9 @@ internal sealed partial class StageControl
         foreach (var entry in _reference3DRenderPlanCache) entry.Dispose();
         _reference3DRenderPlanCache.Clear();
         _reference3DRenderPlanSurfaceBytes = 0;
-        _reference3DProjectedContourCache.Clear();
-        _reference3DProjectedSolidCache.Clear();
-        _reference3DProjectiveMeshCache.Clear();
+        _reference3DProjectedGeometry.Contours.Clear();
+        _reference3DProjectedGeometry.Solids.Clear();
+        _reference3DProjectedGeometry.Meshes.Clear();
         _reference3DSortedLayerObjectsEpoch = -1;
     }
 

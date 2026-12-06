@@ -22,17 +22,20 @@ internal static partial class Benchmark
 
     private static void RunSceneToolPaletteControlsRegression()
     {
-        var basicVisibleTools = Enum.GetValues<ToolMode>()
+        // The extension owns the visibility of the block brush and eraser.
+        var workspaceTools = Enum.GetValues<ToolMode>()
+            .Where(tool => tool is not (ToolMode.BlockPaint or ToolMode.BlockErase)).ToArray();
+        var basicVisibleTools = workspaceTools
             .Where(tool => MainForm.IsToolVisibleInWorkspace(WorkspaceView.BasicDrawing, tool))
             .ToHashSet();
-        var sceneDrawingTools = Enum.GetValues<ToolMode>()
+        var sceneDrawingTools = workspaceTools
             .Where(tool => MainForm.IsToolVisibleInWorkspace(WorkspaceView.SceneEditor, tool, sceneDrawingEditing: true))
             .ToHashSet();
-        var sceneVisibleTools = Enum.GetValues<ToolMode>()
+        var sceneVisibleTools = workspaceTools
             .Where(tool => MainForm.IsToolVisibleInWorkspace(WorkspaceView.SceneEditor, tool))
             .ToHashSet();
-        if (!basicVisibleTools.SetEquals(Enum.GetValues<ToolMode>().Where(tool => tool != ToolMode.Transform3D))
-            || !sceneDrawingTools.SetEquals(Enum.GetValues<ToolMode>())
+        if (!basicVisibleTools.SetEquals(workspaceTools.Where(tool => tool != ToolMode.Transform3D))
+            || !sceneDrawingTools.SetEquals(workspaceTools)
             || !MainForm.AllowsPressureBrushPointerInput(WorkspaceView.SceneEditor, sceneMaskEditing: false, sceneDrawingEditing: true)
             || !sceneVisibleTools.SetEquals(
                 [
@@ -1267,7 +1270,7 @@ internal static partial class Benchmark
         AssertTimeline(System.Numerics.Vector2.Distance(mapped, new(localOrigin.X, localOrigin.Y)) < 1,
             "Rotated/scaled instance reference did not align with symbol-local editing coordinates.");
         var toolVisible = RequireMethod(typeof(MainForm), "IsToolVisibleForCurrentContext");
-        AssertTimeline(Enum.GetValues<ToolMode>().Where(tool => tool != ToolMode.Transform3D)
+        AssertTimeline(Enum.GetValues<ToolMode>().Where(tool => tool is not (ToolMode.Transform3D or ToolMode.BlockPaint or ToolMode.BlockErase))
             .All(tool => toolVisible.Invoke(form, [tool]) is true),
             "In-place symbol editing did not restore all drawing tools.");
         var activate = RequireMethod(typeof(MainForm), "ActivateTool", [typeof(ToolMode)]);
@@ -8109,7 +8112,9 @@ internal static partial class Benchmark
         var move = RequireMethod(typeof(MainForm), "StageMouseMove");
         var tick = RequireMethod(typeof(MainForm), "TickViewNavigationIdle");
         var end = RequireMethod(typeof(MainForm), "EndTransientViewNavigation");
+        var zoomTarget = RequireField(typeof(StageControl), "_smoothZoomTarget");
         var timings = new List<double>();
+        float IntendedZoom() => stage.SmoothZoomActive ? (float)zoomTarget.GetValue(stage)! : stage.Zoom;
         void Scroll(int delta) => wheel.Invoke(stage, [new MouseEventArgs(MouseButtons.None, 0, anchor.X, anchor.Y, delta)]);
         void AssertSuspended(string label) => AssertTimeline(active.GetValue(form) is true
             && !stage.FillPreviewVisible && !stage.FillToolCursorVisible && !stage.BrushTipCursorVisible
@@ -8138,7 +8143,7 @@ internal static partial class Benchmark
                     AssertTimeline(PointsWithin(world, stage.ScreenToWorld(anchor), 0.05f),
                         "Wheel zoom moved its world anchor.");
                 }
-                AssertTimeline(Math.Abs(stage.Zoom - view.Zoom) < 0.001f, "Reverse wheel steps drifted in zoom.");
+                AssertTimeline(Math.Abs(IntendedZoom() - view.Zoom) < 0.001f, "Reverse wheel steps changed the zoom target.");
                 tick.Invoke(form, null);
                 AssertSuspended("early idle tick");
                 RequireField(typeof(MainForm), "_lastViewNavigationInput").SetValue(form,
@@ -8148,10 +8153,10 @@ internal static partial class Benchmark
             }
             Scroll(60);
             Scroll(60);
-            var split = stage.Zoom;
+            var split = IntendedZoom();
             stage.RestoreViewState(view);
             Scroll(120);
-            AssertTimeline(Math.Abs(stage.Zoom - split) < 0.001f, "Partial wheel deltas did not compose.");
+            AssertTimeline(Math.Abs(IntendedZoom() - split) < 0.001f, "Partial wheel deltas did not compose.");
             Scroll(-120);
             Scroll(0);
             end.Invoke(form, [false]);
@@ -8167,6 +8172,7 @@ internal static partial class Benchmark
             RequireMethod(typeof(MainForm), "ApplyDeferredPresentationRefresh").Invoke(form, [generation]);
             AssertTimeline(deferred.GetValue(form)!.Equals(overlays),
                 "Wheel navigation eagerly rebuilt queued presentation overlays.");
+            end.Invoke(form, [false]);
             stage.SetPenAnchorGuides(PointF.Empty, true, true, true, false);
             Scroll(120);
             AssertTimeline(!stage.PenAnchorGuidesVisible, "Wheel navigation retained stale pen snap guides.");
@@ -8201,11 +8207,18 @@ internal static partial class Benchmark
                 var referenceBefore = stage.CaptureReferenceCameraFrameForPersistence();
                 Scroll(120);
                 Scroll(-120);
+                AssertSuspended($"reference {viewDimension}");
+                var deadline = Stopwatch.StartNew();
+                while (stage.SmoothZoomActive && deadline.ElapsedMilliseconds < 3000)
+                {
+                    Application.DoEvents();
+                    Thread.Sleep(5);
+                }
+                AssertTimeline(!stage.SmoothZoomActive, "Reference wheel reversal did not settle.");
                 var referenceAfter = stage.CaptureReferenceCameraFrameForPersistence();
                 AssertTimeline(CameraParametersNear(referenceBefore, referenceAfter)
                     && ReferenceTargetDistance(referenceBefore, referenceAfter) < 0.01f,
                     "Reference wheel reversal changed camera parameters or target.");
-                AssertSuspended($"reference {viewDimension}");
                 end.Invoke(form, [false]);
             }
             timings.Sort();
@@ -8407,6 +8420,7 @@ internal static partial class Benchmark
             stage.Refresh();
             AssertTimeline(renderer.SelectionCommandBuilds > builds, "Overlay updates retained stale commands.");
             builds = renderer.SelectionCommandBuilds;
+            stage.Capture = false;
             scene.TransformObjects([owners[0]], point => new PointF(point.X + 20, point.Y));
             stage.Pan(2, 0);
             stage.Refresh();
@@ -9188,7 +9202,10 @@ internal static partial class Benchmark
 
         void Pointer(System.Reflection.MethodInfo method, PointF world)
         {
-            var screen = Point.Round(stage.WorldToScreen(world.X, world.Y));
+            var origin = stage.WorldToScreen(0, 0);
+            var projected = stage.WorldToScreen(world.X, world.Y);
+            var offset = Point.Round(new PointF(projected.X - origin.X, projected.Y - origin.Y));
+            var screen = Point.Round(origin) + new Size(offset);
             var previousBaseFrame = stage.CreateReference3DBaseFrameRenderState().Editable;
             method.Invoke(form, [stage, new MouseEventArgs(MouseButtons.Left, 1, screen.X, screen.Y, 0)]);
             if (method == move)

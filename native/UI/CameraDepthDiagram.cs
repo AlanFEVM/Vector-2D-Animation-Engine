@@ -4,11 +4,11 @@ namespace VectorAnimationEngine;
 
 internal sealed class CameraDepthDiagram : Control
 {
+    private string? _cameraId;
     private CameraParallaxLayer[] _layers = [];
     private float _cameraZ;
+    private (float Minimum, float Maximum) _depthRange = (0, 1000);
     private bool _dragging;
-    private float _dragMinimum;
-    private float _dragMaximum;
     private float _dragValue;
     private int _lastY;
     private readonly ToolTip _help = new();
@@ -33,10 +33,15 @@ internal sealed class CameraDepthDiagram : Control
         Theme.StyleToolTip(_help);
     }
 
-    internal void Bind(float cameraZ, CameraParallaxLayer[] layers)
+    internal void Bind(string cameraId, float cameraZ, CameraParallaxLayer[] layers)
     {
         _cameraZ = cameraZ;
         _layers = layers;
+        if (_cameraId != cameraId)
+        {
+            _cameraId = cameraId;
+            _depthRange = InitialDepthRange();
+        }
         if (SelectedLayerId.Length > 0 && !layers.Any(layer => layer.Id == SelectedLayerId))
         {
             CancelGesture();
@@ -54,9 +59,8 @@ internal sealed class CameraDepthDiagram : Control
         Invalidate();
     }
 
-    private (float Minimum, float Maximum) DepthRange()
+    private (float Minimum, float Maximum) InitialDepthRange()
     {
-        if (_dragging) return (_dragMinimum, _dragMaximum);
         var minimum = Math.Min(_cameraZ, _layers.Select(layer => layer.Depth).DefaultIfEmpty(0).Min());
         var maximum = Math.Max(_cameraZ + 1000, _layers.Select(layer => layer.Depth).DefaultIfEmpty(1000).Max());
         var margin = Math.Max(100, (maximum - minimum) * 0.1f);
@@ -65,11 +69,9 @@ internal sealed class CameraDepthDiagram : Control
 
     private float PlotTop => 20f * DeviceDpi / 96f;
     private float PlotHeight => Math.Max(1, Height - 48f * DeviceDpi / 96f);
-    private float DepthY(float depth)
-    {
-        var range = DepthRange();
-        return PlotTop + (depth - range.Minimum) / Math.Max(1, range.Maximum - range.Minimum) * PlotHeight;
-    }
+    private float DepthY(float depth) =>
+        PlotTop + (Math.Clamp(depth, _depthRange.Minimum, _depthRange.Maximum) - _depthRange.Minimum)
+            / (_depthRange.Maximum - _depthRange.Minimum) * PlotHeight;
 
     protected override void OnPaint(PaintEventArgs eventArgs)
     {
@@ -94,9 +96,10 @@ internal sealed class CameraDepthDiagram : Control
         TextRenderer.DrawText(graphics, UiLocalization.T("Camera"), Font,
             new Rectangle((int)(center + 8 * dpi), (int)(cameraY - 10 * dpi), Math.Max(1, (int)(center - 14 * dpi)), (int)(20 * dpi)),
             Enabled ? ForeColor : Theme.Muted, TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter);
-        foreach (var layer in _layers.OrderBy(layer => layer.Id == SelectedLayerId))
+        var lines = _layers.Select(layer => (Layer: layer, Y: DepthY(layer.Depth))).ToArray();
+        var orderedY = lines.Select(line => line.Y).Order().ToArray();
+        foreach (var (layer, lineY) in lines.OrderBy(line => line.Layer.Id == SelectedLayerId))
         {
-            var lineY = DepthY(layer.Depth);
             var fraction = Math.Clamp((lineY - cameraY) / Math.Max(1, bottom - cameraY), 0.08f, 1);
             var halfWidth = Math.Max(18 * dpi, (center - 18 * dpi) * fraction);
             var selected = layer.Id == SelectedLayerId;
@@ -108,8 +111,10 @@ internal sealed class CameraDepthDiagram : Control
                 using var dot = new SolidBrush(line.Color);
                 graphics.FillEllipse(dot, center - 4 * dpi, lineY - 4 * dpi, 8 * dpi, 8 * dpi);
             }
-            if (selected || !_layers.Any(other => other.Id != layer.Id
-                && Math.Abs(DepthY(other.Depth) - lineY) < 18 * dpi))
+            var slot = Array.BinarySearch(orderedY, lineY);
+            var overlaps = slot > 0 && lineY - orderedY[slot - 1] < 18 * dpi
+                || slot + 1 < orderedY.Length && orderedY[slot + 1] - lineY < 18 * dpi;
+            if (selected || !overlaps)
                 TextRenderer.DrawText(graphics, layer.Name, Font,
                     new Rectangle((int)(8 * dpi), (int)(lineY - 21 * dpi), Math.Max(1, (int)(center - 16 * dpi)), (int)(19 * dpi)),
                     line.Color, TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter);
@@ -132,7 +137,6 @@ internal sealed class CameraDepthDiagram : Control
         if (hits.Length == 0) return;
         var current = Array.IndexOf(hits, SelectedLayerId);
         SelectLayer(hits[(current + 1) % hits.Length]);
-        (_dragMinimum, _dragMaximum) = DepthRange();
         _dragValue = SelectedLayerId.Length == 0 ? _cameraZ : _layers.First(layer => layer.Id == SelectedLayerId).Depth;
         _lastY = eventArgs.Y;
         _dragging = true;
@@ -153,7 +157,7 @@ internal sealed class CameraDepthDiagram : Control
             return;
         }
         var precision = (ModifierKeys & Keys.Shift) != 0 ? 0.1f : 1f;
-        _dragValue += (eventArgs.Y - _lastY) * (_dragMaximum - _dragMinimum) / PlotHeight * precision;
+        _dragValue += (eventArgs.Y - _lastY) * (_depthRange.Maximum - _depthRange.Minimum) / PlotHeight * precision;
         _lastY = eventArgs.Y;
         DepthChanged?.Invoke(this, new CameraParallaxLayerEventArgs(SelectedLayerId, _dragValue, true));
         _dragValue = SelectedLayerId.Length == 0 ? _cameraZ
