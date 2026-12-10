@@ -11,6 +11,15 @@ internal static partial class Theme
             adapter.SetSelectionStyle(fontSize, height, quiet);
     }
 
+    internal static void SetComboBoxItemFont(ComboBox box, Func<object, float, Font?> createFont)
+    {
+        if (StyledComboBoxes.TryGetValue(box, out var state) && state is ComboBoxSurfaceAdapter adapter)
+        {
+            adapter.CreateItemFont = createFont;
+            box.Invalidate();
+        }
+    }
+
     private sealed class ComboBoxSurfaceAdapter : NativeWindow
     {
         private readonly ComboBox _box;
@@ -18,6 +27,9 @@ internal static partial class Theme
         private float? _selectionFontSize;
         private int? _selectionHeight;
         private bool _quiet;
+
+        // The painter owns and disposes the font returned for each item.
+        internal Func<object, float, Font?>? CreateItemFont { get; set; }
 
         internal void SetSelectionStyle(float fontSize, int height, bool quiet)
         {
@@ -143,7 +155,9 @@ internal static partial class Theme
             var flags = TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
             flags |= rtl ? TextFormatFlags.Right | TextFormatFlags.RightToLeft : TextFormatFlags.Left;
             var label = _box.SelectedIndex >= 0 ? _box.GetItemText(_box.SelectedItem) : _box.Text;
-            using var selectionFont = _selectionFontSize is float fontSize ? UiFont(fontSize) : null;
+            var fontSize = _selectionFontSize ?? _box.Font.SizeInPoints;
+            using var selectionFont = (_box.SelectedItem is { } item ? CreateItemFont?.Invoke(item, fontSize) : null)
+                ?? (_selectionFontSize.HasValue ? UiFont(fontSize) : null);
             TextRenderer.DrawText(graphics, UiLocalization.T(label), selectionFont ?? _box.Font, bounds, foreground, background, flags);
             var x = rtl ? arrowWidth / 2f : _box.ClientSize.Width - arrowWidth / 2f;
             var y = _box.ClientSize.Height / 2f;

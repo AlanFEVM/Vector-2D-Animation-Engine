@@ -86,7 +86,6 @@ internal sealed partial class MainForm
             || !IsSceneCompositionContext() || ActiveScene() is not { } scene)
         {
             _stage.ClearShotFramingGizmo();
-            UpdateShotMicroMotionPlaybackPreview();
             _stage.SetShotPreviewMicroMotion(new());
             _stage.SetShotWorkspacePreviewMode(ShotWorkspacePreviewMode.ObserveCamera);
             _shotDirectorPanel.SetPreviewMode(ShotWorkspacePreviewMode.ObserveCamera, enabled: false);
@@ -99,7 +98,7 @@ internal sealed partial class MainForm
         {
             _stage.SetShotFramingGizmo(_stage.ShotFramingGizmoSettings, activeShot.Name);
             _stage.SetShotPreviewMicroMotion(activeShot.MicroMotion);
-            UpdateShotMicroMotionPlaybackPreview(activeShot);
+            UpdateEnterPlaybackPreview();
             var mode = _stage.CanPreviewPlanarShot ? _shotDirectorPanel.PreviewMode : ShotWorkspacePreviewMode.ObserveCamera;
             _stage.SetShotWorkspacePreviewMode(mode, reanchor: _shotPreviewModeCameraId != activeShot.Id);
             _shotDirectorPanel.SetPreviewMode(_stage.ShotPreviewMode, _stage.CanPreviewPlanarShot);
@@ -107,7 +106,6 @@ internal sealed partial class MainForm
         }
         else
         {
-            UpdateShotMicroMotionPlaybackPreview();
             _stage.SetShotPreviewMicroMotion(new());
             _stage.SetShotWorkspacePreviewMode(ShotWorkspacePreviewMode.ObserveCamera);
             _shotDirectorPanel.SetPreviewMode(ShotWorkspacePreviewMode.ObserveCamera, enabled: false);
@@ -815,6 +813,8 @@ internal sealed partial class MainForm
             return;
         }
 
+        if (_stage.ShotMonitorScrubbing) _timeline.Update();
+
         var frame = Math.Max(0, _frame);
         var settings = _shotFramingPointerSession is { } session && session.ShotId == shot.Id
             ? session.LastSettings
@@ -827,19 +827,37 @@ internal sealed partial class MainForm
             shot.Name,
             frame);
         var size = _shotPreviewOverlay.PreviewPixelSize;
-        var key = new ShotPreviewFrameKey(_stage.CreateShotPreviewSourceState(_stage.UsesPlanarShotCapture(settings)), settings,
-            settings.Parallax.Enabled ? scene.ResolveShotParallaxAnchor(shot.Id, frame) : default, size, caption,
-            shot.MicroMotion.Enabled ? ResolveShotPreviewTime(shot, frame) : 0, shot.MicroMotion);
-        if (_shotPreviewFrameKey == key && _shotPreviewOverlay.HasPreview) return;
-        if (_stage.TryCaptureShotPreview(settings, size, out var bitmap, key.ParallaxAnchor, key.TimeSeconds, key.MicroMotion))
+        var planar = _stage.UsesPlanarShotCapture(settings);
+        var gpuWindow = planar && _shotPreviewOverlay.Expanded && _stage.GpuAccelerationActive
+            ? _shotPreviewOverlay.GpuWindow : IntPtr.Zero;
+        var sampleTime = ResolveShotPreviewTime(shot, frame);
+        var key = new ShotPreviewFrameKey(_stage.CreateShotPreviewSourceState(planar), settings,
+            settings.Parallax.Enabled ? scene.ResolveShotParallaxAnchor(shot.Id, frame) : default, size,
+            shot.MicroMotion.Enabled ? sampleTime : 0, shot.MicroMotion, gpuWindow);
+        if (_shotPreviewFrameKey == key && _shotPreviewOverlay.HasPreview
+            && (!_shotPreviewOverlay.GpuPreviewActive || gpuWindow != IntPtr.Zero && _stage.HasShotPreviewOutput(gpuWindow)))
         {
-            _shotPreviewOverlay.SetPreview(bitmap, caption);
+            _shotPreviewOverlay.SetPreviewCaption(caption);
+            return;
+        }
+        if (gpuWindow == IntPtr.Zero) _stage.ReleaseShotPreviewOutput();
+        if (_stage.TryCaptureShotPreview(settings, size, out var bitmap, key.ParallaxAnchor, key.TimeSeconds, key.MicroMotion,
+            gpuWindow == IntPtr.Zero ? null : (gpuWindow, size)))
+        {
             _shotPreviewFrameKey = key;
+            LastCapturedShotSample = (frame, sampleTime);
+            if (bitmap is null) _shotPreviewOverlay.SetGpuPreview(caption);
+            else
+            {
+                _stage.SetShotMonitorScrubbing(false);
+                _shotPreviewOverlay.SetPreview(bitmap, caption);
+            }
             _stage.ExpandedShotPreviewVisible = _shotPreviewOverlay.Expanded;
             return;
         }
 
         _shotPreviewFrameKey = null;
+        _stage.ReleaseShotPreviewOutput();
         _shotPreviewOverlay.SetPreview(null);
         _stage.ExpandedShotPreviewVisible = false;
     }

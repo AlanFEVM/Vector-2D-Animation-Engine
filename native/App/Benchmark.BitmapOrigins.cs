@@ -76,7 +76,11 @@ internal static partial class Benchmark
             }
             AssertTimeline(renderer.BlockTileCacheBuilds == builds && renderer.BlockTileBitmapUploads == uploads
                 && renderer.BlockTileCacheDraws >= draws + 8, "Navigation rebuilt translated terrain chunks.");
-            Console.WriteLine("shifted_block_navigation=layer_order,alpha,isolation,interleaved_artwork,camera_reuse");
+            AssertTimeline(scene.MoveLayer(0, 2), "Could not reorder the translated terrain layer.");
+            ComparePixels(null);
+            AssertTimeline(renderer.BlockTileBitmapUploads == uploads,
+                "Reordering translated terrain uploaded chunks whose pixels were unchanged.");
+            Console.WriteLine("shifted_block_navigation=layer_order,alpha,isolation,interleaved_artwork,camera_reuse,reorder_reuse");
         }
         finally { Environment.SetEnvironmentVariable("VECTOR_DISABLE_BLOCK_TILE_CACHE", previous); }
 
@@ -144,7 +148,7 @@ internal static partial class Benchmark
             };
             host.Controls.Add(stage); host.Show(); Application.DoEvents(); stage.Fit(); PaintStage(stage);
             stage.SetBlockChunkSelectionGrid(grid);
-            stage.SetLayerContentHighlightLayer(1, Color.Cyan, includeAll: true, blockGrid: grid);
+            stage.SetLayerContentHighlightLayer(1, Color.Cyan, blockGrid: grid);
             AssertTimeline(stage.LayerContentHighlightVisible, "The active MC layer must be outlined before selection.");
             stage.SetSelection(selected);
             AssertTimeline(!stage.LayerContentHighlightVisible, "A selected MC chunk must hide the active layer outlines.");
@@ -184,20 +188,32 @@ internal static partial class Benchmark
     private static byte[] CaptureStageGpuPixels(StageControl stage)
     {
         var renderer = RequireField(typeof(StageControl), "_direct2DRenderer").GetValue(stage)!;
-        var context = (ID2D1DeviceContext)RequireField(typeof(Direct2DStageRenderer), "_target").GetValue(renderer)!;
+        var gpu = (StageGpuDevice?)RequireField(typeof(Direct2DStageRenderer), "_gpuDevice").GetValue(renderer)
+            ?? throw new InvalidOperationException("The Stage GPU pixel capture requires a hardware swap chain.");
+        byte[]? pixels = null;
+        gpu.CaptureBeforePresent = context => pixels = ReadStageGpuPixels(context, stage.ClientSize);
+        try { PaintStage(stage); }
+        finally { gpu.CaptureBeforePresent = null; }
+        AssertTimeline(stage.LastFrameUsedDirect2D && pixels is not null,
+            "The Stage GPU pixel capture did not read a completed Direct2D frame.");
+        return pixels!;
+    }
+
+    private static byte[] ReadStageGpuPixels(ID2D1DeviceContext context, Size size)
+    {
         using var image = context.Target;
         using var source = image!.QueryInterface<ID2D1Bitmap>();
-        using var readback = context.CreateBitmap(new Vortice.Mathematics.SizeI(stage.Width, stage.Height), IntPtr.Zero, 0,
+        using var readback = context.CreateBitmap(new Vortice.Mathematics.SizeI(size.Width, size.Height), IntPtr.Zero, 0,
             new BitmapProperties1(new Vortice.DCommon.PixelFormat(Format.B8G8R8A8_UNorm,
                 Vortice.DCommon.AlphaMode.Premultiplied), 96, 96, BitmapOptions.CpuRead | BitmapOptions.CannotDraw));
         readback.CopyFromBitmap(source).CheckError();
         var mapped = readback.Map(MapOptions.Read);
         try
         {
-            var pixels = new byte[checked(stage.Width * stage.Height * 4)];
-            for (var row = 0; row < stage.Height; row++)
+            var pixels = new byte[checked(size.Width * size.Height * 4)];
+            for (var row = 0; row < size.Height; row++)
                 Marshal.Copy(IntPtr.Add(mapped.Bits, checked(row * (int)mapped.Pitch)), pixels,
-                    row * stage.Width * 4, stage.Width * 4);
+                    row * size.Width * 4, size.Width * 4);
             return pixels;
         }
         finally { readback.Unmap(); }
@@ -247,7 +263,6 @@ internal static partial class Benchmark
             {
                 Environment.SetEnvironmentVariable("VECTOR_DISABLE_BITMAP_ORIGIN_CACHE", "1");
                 stage.Invalidate();
-                // Populate both swap-chain buffers before reading the HWND target.
                 PaintStage(stage); PaintStage(stage); var expected = CaptureStageGpuPixels(stage);
                 Environment.SetEnvironmentVariable("VECTOR_DISABLE_BITMAP_ORIGIN_CACHE", null);
                 stage.Invalidate();

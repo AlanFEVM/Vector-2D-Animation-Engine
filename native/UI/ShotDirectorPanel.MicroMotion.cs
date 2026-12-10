@@ -10,8 +10,8 @@ internal sealed class ShotDirectorMicroMotionEventArgs(string shotId, SceneShotM
 
 internal sealed partial class ShotDirectorPanel
 {
-    private readonly Label _microMotionHeading = DesignCaption("Micro motion");
-    private readonly CameraSectionToggle _microMotionDisclosure = new("Camera micro motion", expanded: false);
+    private readonly CameraSectionToggle _microMotionDisclosure = new("Camera micro motion", expanded: false)
+        { Text = "Micro motion" };
     private readonly Label _microMotionEnabledCaption = DesignCaption("Enabled", true);
     private readonly ModernToggleSwitch _microMotionEnabled = new()
         { AutoSize = false, AccessibleName = "Enable camera micro motion" };
@@ -34,9 +34,9 @@ internal sealed partial class ShotDirectorPanel
 
     private void InitializeMicroMotion()
     {
-        _inspector.Content.Controls.AddRange([_microMotionHeading, _microMotionDisclosure,
+        _inspector.Content.Controls.AddRange([_microMotionDisclosure,
             _microMotionEnabledCaption, _microMotionEnabled]);
-        InitializeDesignedSection(_microMotionHeading, _microMotionDisclosure);
+        InitializeDesignedSection(_microMotionDisclosure);
         _microMotionEnabled.CheckedChanged += (_, _) =>
         {
             if (_updatingEditors) return;
@@ -46,7 +46,6 @@ internal sealed partial class ShotDirectorPanel
             PerformLayout();
         };
         _help.SetToolTip(_microMotionDisclosure, UiLocalization.T("Adds repeatable camera drift without changing framing keys."));
-        _help.SetToolTip(_microMotionHeading, UiLocalization.T("Adds repeatable camera drift without changing framing keys."));
         foreach (var editor in MicroMotionEditors)
         {
             Theme.StyleNumeric(editor);
@@ -121,8 +120,7 @@ internal sealed partial class ShotDirectorPanel
     {
         var left = ScaleMetric(16);
         var width = Math.Max(1, right - left);
-        _microMotionHeading.SetBounds(left, top, Math.Max(1, width - ScaleMetric(36)), ScaleMetric(28));
-        _microMotionDisclosure.SetBounds(right - ScaleMetric(28), top, ScaleMetric(28), ScaleMetric(28));
+        _microMotionDisclosure.SetBounds(left, top, width, ScaleMetric(28));
         _microMotionDisclosure.TabIndex = tabIndex++;
         top += ScaleMetric(36);
         _microMotionEnabled.Visible = _microMotionDisclosure.Expanded;

@@ -2082,7 +2082,7 @@ internal static partial class Benchmark
             .ToHashSet();
         var shapeGradientMappingsUpdated = shapeGradientFragments.All(index =>
         {
-            if (!shapeGradientScene.TryGetShapeGradientMappingWorldContours(index, out var mapping)) return false;
+            var mapping = shapeGradientScene.GetShapeGradientMappingContours(index);
             var mappingPoints = mapping.SelectMany(contour => contour).ToHashSet();
             var boundaryPoints = shapeGradientScene.GetObjectBoundaryContours(index)
                 .SelectMany(contour => contour)

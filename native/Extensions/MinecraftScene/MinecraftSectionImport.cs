@@ -284,6 +284,7 @@ internal static class MinecraftSectionImport
             var (emission, filter) = importLighting ? MinecraftLightMaterials.Read(id, block) : default;
             var suffix = TextureSuffix(id, block);
             var occludes = id is not ("minecraft:torch" or "minecraft:wall_torch")
+                && !BlockGridMaterial.IsFlatGroundCover(id)
                 && (!block.TryGetProperty("occlude", out var opacity) || opacity.GetBoolean());
             candidates.Add(new(id, screenX, screenY, depth, occludes, suffix)
             {
@@ -327,7 +328,8 @@ internal static class MinecraftSectionImport
             foreach (var tile in candidates)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                volume.Set(tile.Cell, tile.Occludes, tile.LightFilter, tile.Emission, 0);
+                volume.Set(tile.Cell, tile.Occludes, tile.LightFilter, tile.Emission, 0,
+                    BlockGridMaterial.IsFoliage(tile.Id));
             }
             volume.Build(cancellationToken);
             var shaded = new Dictionary<SceneBlockGrid.Cell, Tile>();
@@ -385,25 +387,29 @@ internal static class MinecraftSectionImport
             if (!File.Exists(torch) && bundled.Length != 0) torch = TexturePath(bundled, "torch");
             if (File.Exists(torch)) textures.Add(MinecraftLightMaterials.Torch, ReadTexture(torch));
         }
+        Texture? placeholder = null;
         if (missing.Count != 0)
         {
             // Visible blocks with no texture are still generated: the placeholder keeps their
             // geometry, depth and lighting while making the gap obvious. Hidden blocks keep
             // reporting MissingHiddenCount so block edits still refuse to reveal them.
-            var placeholder = PlaceholderTexture();
+            placeholder = PlaceholderTexture();
             foreach (var key in missing) textures[key] = placeholder;
         }
         var sceneName = Path.GetFileNameWithoutExtension(jsonPath);
         return new(sceneName[..Math.Min(80, sceneName.Length)], (int)width, (int)height, cellSize,
-            blocks.GetArrayLength(), tiles.Select(ResolveGrassFace).ToArray(), textures, missing.Take(12).ToArray(), missing.Count,
-            editable ? candidates.Select(ResolveGrassFace).ToArray() : null, importLighting, missingHidden, lightDepth,
+            blocks.GetArrayLength(), tiles.Select(ResolveTextureTint).ToArray(), textures, missing.Take(12).ToArray(), missing.Count,
+            editable ? candidates.Select(ResolveTextureTint).ToArray() : null, importLighting, missingHidden, lightDepth,
             importLighting ? quality : SceneBlockLightQuality.Low, editable ? sectionDepth : 0,
-            chunkTiles?.Select(ResolveGrassFace).ToArray(), importLighting && nightVision, horizon);
+            chunkTiles?.Select(ResolveTextureTint).ToArray(), importLighting && nightVision, horizon);
 
-        Tile ResolveGrassFace(Tile tile)
+        Tile ResolveTextureTint(Tile tile)
         {
             if (tile.BiomeTintArgb is null) return tile;
             var name = MinecraftLightMaterials.VanillaBlockName(tile.Id);
+            if (name == "leaf_litter" && placeholder is not null
+                && ReferenceEquals(textures.GetValueOrDefault(tile.TextureKey), placeholder))
+                return tile with { BiomeTintArgb = null };
             if (name is not ("grass_block" or "grass_block_side" or "grass_block_top")) return tile;
             if (!textures.TryGetValue(tile.TextureKey, out var texture)) return tile with { BiomeTintArgb = null };
             var file = Path.GetFileNameWithoutExtension(texture.Path.AsSpan());
@@ -478,9 +484,22 @@ internal static class MinecraftSectionImport
         return null;
     }
 
+    private static string UniqueTextureName(string name, HashSet<string> usedNames)
+    {
+        name = name.Trim();
+        for (var index = 1; ; index++)
+        {
+            var suffix = index == 1 ? "" : $" ({index})";
+            var length = Math.Min(name.Length, VectorProject.MaxImageAssetNameLength - suffix.Length);
+            if (length < name.Length && char.IsHighSurrogate(name[length - 1])) length--;
+            var candidate = name[..length].TrimEnd() + suffix;
+            if (usedNames.Add(candidate)) return candidate;
+        }
+    }
+
     internal static (SceneDefinition Scene, ImageAssetRestartSnapshot[] Assets) CreateScene(VectorProject project, Plan plan)
     {
-        var uniqueTextures = plan.Textures.Values.Distinct().ToArray();
+        var uniqueTextures = plan.Textures.GroupBy(entry => entry.Value, entry => entry.Key).ToArray();
         if (project.ImageAssets.Count + uniqueTextures.Length > VectorProject.MaxImageAssetCount)
             throw new InvalidDataException("This project does not have enough room for the textures.");
 
@@ -491,9 +510,12 @@ internal static class MinecraftSectionImport
         var halfHeight = VectorUnits.FromPixels(plan.Height) / 2f;
         try
         {
-            foreach (var texture in uniqueTextures)
+            var usedNames = project.ImageAssets.Select(asset => asset.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var keys in uniqueTextures)
             {
-                var name = Path.GetFileNameWithoutExtension(texture.Path);
+                var texture = keys.Key;
+                var stem = Path.GetFileNameWithoutExtension(texture.Path);
+                var name = UniqueTextureName(MinecraftBlockNames.TextureName(stem, keys), usedNames);
                 var firstFrameHeight = texture.Height > texture.Width && texture.Height % texture.Width == 0
                     ? (float)texture.Width / texture.Height : 1f;
                 var settings = BitmapImageImportSettings.Default with
@@ -501,7 +523,7 @@ internal static class MinecraftSectionImport
                     FilterMode = ImageFilterMode.Point, Mipmaps = false, GenerateMipmapsForAlpha = false,
                     Compression = ImageCompression.Raw, CropHeight = firstFrameHeight
                 };
-                if (!project.TryAddImageAssetFromSource(name[..Math.Min(name.Length, VectorProject.MaxImageAssetNameLength)],
+                if (!project.TryAddImageAssetFromSource(name,
                         texture.Path, texture.Hash, texture.Width, texture.Height, 100, settings, out var asset) || asset is null)
                     throw new InvalidDataException($"Could not copy texture: {Path.GetFileName(texture.Path)}");
                 assets.Add(texture, asset);
@@ -543,7 +565,6 @@ internal static class MinecraftSectionImport
                 if (indices.Any(index => index < 0)) throw new InvalidOperationException("Could not resolve a scene layer.");
                 return indices;
             }
-            var size = new SizeF(cellSize, cellSize);
             if (plan.GridTiles is { } gridTiles)
             {
                 var columns = plan.Width / plan.CellSize;
@@ -599,14 +620,19 @@ internal static class MinecraftSectionImport
                 var layerIndices = ResolveLayerIndices();
                 using (drawing.BeginBulkObjectAppend(plan.Tiles.Length, layerIndices))
                     for (var i = 0; i < depths.Length; i++)
-                        foreach (var tile in groups[depths[i]])
+                        foreach (var tile in groups[depths[i]].OrderBy(tile => BlockGridMaterial.IsFlatGroundCover(tile.Id)))
+                        {
+                            var size = SceneBlockGrid.FaceSize(cellSize, BlockGridMaterial.IsFlatGroundCover(tile.Id));
+                            var center = new PointF((tile.X + .5f) * cellSize - halfWidth, (tile.Y + .5f) * cellSize - halfHeight);
                             drawing.AddBitmapObject(layerIndices[i],
-                                new PointF((tile.X + .5f) * cellSize - halfWidth, (tile.Y + .5f) * cellSize - halfHeight),
+                                SceneBlockGrid.FaceCenter(center, cellSize, size.Height),
                                 new BitmapObjectData { ImageAssetId = assets[plan.Textures[tile.TextureKey]].Id,
                                     PlacedSize = size, ShadowCorners = tile.ShadowCorners, WarmLightCorners = tile.WarmLightCorners,
                                     BiomeTintArgb = tile.BiomeTintArgb, BiomeTintGrassSide = tile.BiomeTintGrassSide,
+                                    LeafTextureVariant = BlockGridMaterial.LeafTextureVariant(tile.Id, tile.Occludes, tile.Cell),
                                     BlockGridKey = ((long)tile.Depth * (plan.Height / plan.CellSize) + tile.Y)
                                         * (plan.Width / plan.CellSize) + tile.X });
+                        }
             }
 
             static (string TextureKey, bool Occludes, int Emission, int LightFilter, int? BiomeTintArgb, bool BiomeTintGrassSide)

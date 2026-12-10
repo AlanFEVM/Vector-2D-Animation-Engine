@@ -96,7 +96,7 @@ internal sealed partial class MainForm
             Math.Max(_timelinePanelMinimumSize.Height, _timelinePanelPreferredHeight));
         MinimumSize = metrics.MinimumSize;
 
-        if (_restartState is null && WindowState == FormWindowState.Normal)
+        if (!_restoredSession && WindowState == FormWindowState.Normal)
         {
             StartPosition = FormStartPosition.Manual;
             var x = screen.WorkingArea.Left + Math.Max(0, (screen.WorkingArea.Width - metrics.InitialSize.Width) / 2);
@@ -134,8 +134,7 @@ internal sealed partial class MainForm
                 && _vaultDrawerExpandedWidth == metrics.VaultWidth
                 && _timelinePanelExpandedHeight == metrics.TimelineHeight)
             {
-                // Docking already resized the children. Repeating the drawer and inspector
-                // layout on every window-resize message repaints the same layout again.
+                RefreshWorkspaceNavigationLayout();
                 return;
             }
             ApplyResponsiveWorkbenchLayoutCore(metrics);
@@ -151,6 +150,35 @@ internal sealed partial class MainForm
         base.OnDpiChanged(e);
         SynchronizeResponsiveDpiMetrics(e.DeviceDpiNew);
         QueueResolutionAwareLayoutRefresh();
+    }
+
+    protected override void OnResize(EventArgs e)
+    {
+        if (!IsHandleCreated || _inspectorHost?.Parent is not { } body)
+        {
+            base.OnResize(e);
+            return;
+        }
+
+        // Dock once with the final chrome and panel sizes. The stage can paint
+        // synchronously when its size changes during a taskbar restore.
+        var minimized = WindowState == FormWindowState.Minimized;
+        SuspendLayout();
+        body.SuspendLayout();
+        try
+        {
+            if (!minimized)
+            {
+                UpdateWindowChromeState();
+                ApplyResponsiveWorkbenchLayout();
+            }
+            base.OnResize(e);
+        }
+        finally
+        {
+            ResumeLayout(performLayout: !minimized);
+            body.ResumeLayout(performLayout: !minimized);
+        }
     }
 
     protected override void OnResizeBegin(EventArgs e)
@@ -225,8 +253,6 @@ internal sealed partial class MainForm
 
             _inspectorHost.Width = _inspectorPanelOpen ? metrics.InspectorWidth : 0;
             _inspectorHost.Visible = _inspectorPanelOpen;
-            // The symbol row may fold into the tab row, so the header owns both the snapping
-            // presentation and the row height.
             UpdateWorkspaceHeaderHeight();
             if (_timelinePanelOpen)
             {
@@ -357,6 +383,12 @@ internal sealed partial class MainForm
             {
                 _resolutionRefreshQueued = false;
                 if (IsDisposed || !IsHandleCreated) return;
+                if (WindowState == FormWindowState.Minimized)
+                {
+                    // Re-evaluate the display on restore using the restored window location.
+                    _responsiveScreenDeviceName = "";
+                    return;
+                }
                 var screen = Screen.FromHandle(Handle);
                 RememberResponsiveScreen(screen);
                 SynchronizeResponsiveDpiMetrics(DeviceDpi);

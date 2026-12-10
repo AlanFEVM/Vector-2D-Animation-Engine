@@ -30,6 +30,8 @@ internal sealed partial class MainForm
             world = ConstrainStageMove(world, _startWorld.Value);
             world = ResolveSmartMovePointer(world, _startWorld.Value);
             world = ConstrainStageMove(world, _startWorld.Value);
+            if (BlockSceneSelectionGrid() is not null && _selectedElements.Count == 0
+                && PreviewBlockChunkMove(world.X - _startWorld.Value.X, world.Y - _startWorld.Value.Y)) return;
         }
         var firstMove = !_undoCapturedForPointerEdit;
         var firstMoveStartedAt = firstMove ? Stopwatch.GetTimestamp() : 0;

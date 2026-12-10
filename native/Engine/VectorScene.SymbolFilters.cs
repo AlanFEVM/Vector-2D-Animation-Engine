@@ -22,6 +22,17 @@ internal sealed partial class VectorScene
         GeometryRevision++;
     }
 
+    internal bool UpdateLayerColorTransform(int layer, SymbolFlashColorTransform color)
+    {
+        var filters = GetLayerSymbolFilters(layer);
+        if (!filters.ColorTransform.Enabled || !color.Enabled || !color.IsValid)
+            throw new ArgumentOutOfRangeException(nameof(color));
+        if (filters.ColorTransform == color) return false;
+        _layerSymbolFilters[LayerIds[layer]] = filters with { ColorTransform = color };
+        unchecked { LayerPresentationRevision++; }
+        return true;
+    }
+
     private void RestoreLayerSymbolFilters(VectorSceneSnapshot snapshot)
     {
         _layerSymbolFilters.Clear();

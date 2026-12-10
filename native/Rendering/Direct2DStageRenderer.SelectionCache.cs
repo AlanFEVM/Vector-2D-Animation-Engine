@@ -1,5 +1,8 @@
 using System.Numerics;
 using Vortice.Direct2D1;
+using Vortice.DXGI;
+using Color4 = Vortice.Mathematics.Color4;
+using SizeI = Vortice.Mathematics.SizeI;
 
 namespace VectorAnimationEngine;
 
@@ -14,6 +17,8 @@ internal sealed partial class StageControl
 internal sealed partial class Direct2DStageRenderer
 {
     private ID2D1CommandList? _selectionCommands;
+    private ID2D1Bitmap1? _selectionPanBitmap;
+    private Rectangle _selectionPanBounds;
     private SelectionCommandKey _selectionCommandKey;
     private PointF _selectionCommandCamera;
     private float _selectionCommandZoom;
@@ -133,6 +138,10 @@ internal sealed partial class Direct2DStageRenderer
         var translateY = stage.Height * 0.5f * (1f - scale)
             + (float)(worldX * sin + worldY * cos);
         var transform = context.Transform;
+        if (_gpuDevice is not null && transform.IsIdentity && scale == 1 && !stage.UsesObjectSelectionOverlay
+            && !stage.SelectionDragPreviewActive && stage.SelectedObjects.Count >= 512
+            && (stage.Capture || stage.CameraInMotion)
+            && TryDrawIntegerPannedSelection(context, stage.ClientSize, translateX, translateY)) return true;
         try
         {
             context.Transform = transform
@@ -143,6 +152,49 @@ internal sealed partial class Direct2DStageRenderer
                 CompositeMode.SourceOver);
         }
         finally { context.Transform = transform; }
+        return true;
+    }
+
+    private bool TryDrawIntegerPannedSelection(ID2D1DeviceContext context, Size viewport, float translateX, float translateY)
+    {
+        var x = MathF.Round(translateX);
+        var y = MathF.Round(translateY);
+        if (!float.IsFinite(x) || !float.IsFinite(y) || MathF.Abs(x) > 10_000_000 || MathF.Abs(y) > 10_000_000
+            || viewport.Width is <= 0 or > 4096 || viewport.Height is <= 0 or > 4096
+            || MathF.Abs(x - translateX) > 0.0001f || MathF.Abs(y - translateY) > 0.0001f) return false;
+
+        var visible = new Rectangle(-(int)x, -(int)y, viewport.Width, viewport.Height);
+        if (_selectionPanBitmap is null || !_selectionPanBounds.Contains(visible))
+        {
+            var bounds = visible;
+            bounds.Inflate(Math.Min(256, (4096 - viewport.Width) / 2), Math.Min(256, (4096 - viewport.Height) / 2));
+            using var previous = context.Target;
+            var bitmap = context.CreateBitmap(new SizeI(bounds.Width, bounds.Height), IntPtr.Zero, 0,
+                new BitmapProperties1(new Vortice.DCommon.PixelFormat(Format.B8G8R8A8_UNorm,
+                    Vortice.DCommon.AlphaMode.Premultiplied), 96, 96, BitmapOptions.Target));
+            try
+            {
+                // Keep enough surrounding pixels to reuse during a pan. Selections
+                // wider than the target are replayed when the viewport leaves this region.
+                context.Target = bitmap;
+                context.Transform = Matrix3x2.CreateTranslation(-bounds.X, -bounds.Y);
+                context.Clear(new Color4(0, 0, 0, 0));
+                context.DrawImage(_selectionCommands!, InterpolationMode.Linear);
+                _selectionPanBitmap?.Dispose();
+                _selectionPanBitmap = bitmap;
+                _selectionPanBounds = bounds;
+            }
+            finally
+            {
+                context.Target = previous;
+                context.Transform = Matrix3x2.Identity;
+                if (!ReferenceEquals(_selectionPanBitmap, bitmap)) bitmap.Dispose();
+            }
+        }
+
+        var raster = _selectionPanBounds;
+        context.DrawBitmap(_selectionPanBitmap, Rect(raster.X + x, raster.Y + y, raster.Width, raster.Height),
+            1, BitmapInterpolationMode.NearestNeighbor, Rect(0, 0, raster.Width, raster.Height));
         return true;
     }
 
@@ -160,6 +212,8 @@ internal sealed partial class Direct2DStageRenderer
 
     private void ClearSelectionCommands()
     {
+        _selectionPanBitmap?.Dispose();
+        _selectionPanBitmap = null;
         _selectionCommands?.Dispose();
         _selectionCommands = null;
         _selectionCommandKey = default;

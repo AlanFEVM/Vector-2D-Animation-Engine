@@ -44,14 +44,12 @@ internal static class EditorRestartStore
 
             var token = Guid.NewGuid().ToString("N");
             var expiresUtc = DateTimeOffset.UtcNow.Add(RestartLifetime);
-            var project = state.Project.CreateRestartSnapshot();
-            ProjectVaultStore.ValidateSceneDrawingSnapshots(project);
             var file = new EditorRestartFile
             {
                 Version = FormatVersion,
                 Token = token,
                 ExpiresUtc = expiresUtc,
-                Project = project,
+                Project = CaptureProject(state.Project),
                 ProjectManifestPath = state.ProjectManifestPath,
                 ProjectPackagePath = state.ProjectPackagePath,
                 ProjectDirty = state.ProjectDirty,
@@ -63,7 +61,22 @@ internal static class EditorRestartStore
                 MotionTrack = state.MotionTrack,
                 StageView = RestartStageView.From(state.StageView),
                 Window = RestartWindowBounds.From(state.WindowBounds),
-                WindowState = state.WindowState
+                WindowState = state.WindowState,
+                InactiveProjects = state.InactiveProjects.Select(tab => new RestartProjectTab
+                {
+                    Project = CaptureProject(tab.Project),
+                    ProjectManifestPath = tab.ProjectManifestPath,
+                    ProjectPackagePath = tab.ProjectPackagePath,
+                    ProjectDirty = tab.ProjectDirty,
+                    ActiveSceneIndex = tab.ActiveSceneIndex,
+                    ActiveDrawingObjectIndex = tab.ActiveDrawingObjectIndex,
+                    Workspace = tab.Workspace,
+                    Frame = tab.Frame,
+                    SelectedObjects = tab.SelectedObjects.ToArray(),
+                    MotionTrack = tab.MotionTrack,
+                    StageView = RestartStageView.From(tab.StageView)
+                }).ToArray(),
+                ActiveProjectIndex = state.ActiveProjectIndex
             };
             file.TemporaryRoots = ProjectTemporaryResources.PreserveForRestart(expiresUtc);
             WriteJsonAtomically(StatePath, file, MaxStateBytes);
@@ -117,11 +130,30 @@ internal static class EditorRestartStore
                 return false;
             }
 
-            ProjectVaultStore.ValidateSceneDrawingSnapshots(file.Project);
+            var tabs = file.InactiveProjects ?? [];
+            if (file.ActiveProjectIndex < 0 || file.ActiveProjectIndex > tabs.Length) return false;
+            var windowBounds = file.Window.ToRectangle();
+            var inactiveProjects = tabs.Select(tab => new EditorRestartState
+            {
+                Project = RestoreProject(tab.Project),
+                ProjectManifestPath = tab.ProjectManifestPath ?? "",
+                ProjectPackagePath = tab.ProjectPackagePath ?? "",
+                ProjectDirty = tab.ProjectDirty,
+                ActiveSceneIndex = tab.ActiveSceneIndex,
+                ActiveDrawingObjectIndex = tab.ActiveDrawingObjectIndex,
+                Workspace = tab.Workspace,
+                Frame = Math.Max(0, tab.Frame),
+                SelectedObjects = tab.SelectedObjects ?? [],
+                MotionTrack = tab.MotionTrack,
+                StageView = tab.StageView.ToStageViewState(),
+                WindowBounds = windowBounds,
+                WindowState = file.WindowState
+            }).ToArray();
+            var project = RestoreProject(file.Project);
             ProjectTemporaryResources.AdoptRoots(file.TemporaryRoots ?? []);
             state = new EditorRestartState
             {
-                Project = VectorProject.RestoreRestartSnapshot(file.Project),
+                Project = project,
                 ProjectManifestPath = file.ProjectManifestPath ?? "",
                 ProjectPackagePath = file.ProjectPackagePath ?? "",
                 ProjectDirty = file.ProjectDirty,
@@ -132,8 +164,10 @@ internal static class EditorRestartStore
                 SelectedObjects = file.SelectedObjects ?? [],
                 MotionTrack = file.MotionTrack,
                 StageView = file.StageView.ToStageViewState(),
-                WindowBounds = file.Window.ToRectangle(),
-                WindowState = file.WindowState
+                WindowBounds = windowBounds,
+                WindowState = file.WindowState,
+                InactiveProjects = inactiveProjects,
+                ActiveProjectIndex = file.ActiveProjectIndex
             };
             AppLog.Info("Loaded the preserved editor restart state");
             prepared = true;
@@ -235,12 +269,22 @@ internal static class EditorRestartStore
         return restored;
     }
 
-    private sealed class EditorRestartFile
+    private static ProjectRestartSnapshot CaptureProject(VectorProject project)
     {
-        public int Version { get; init; }
-        public string Token { get; init; } = "";
-        public DateTimeOffset ExpiresUtc { get; init; }
-        public string[]? TemporaryRoots { get; set; }
+        var snapshot = project.CreateRestartSnapshot();
+        ProjectVaultStore.ValidateSceneDrawingSnapshots(snapshot);
+        return snapshot;
+    }
+
+    private static VectorProject RestoreProject(ProjectRestartSnapshot? snapshot)
+    {
+        if (snapshot is null) throw new InvalidDataException("A restart tab is missing its project snapshot.");
+        ProjectVaultStore.ValidateSceneDrawingSnapshots(snapshot);
+        return VectorProject.RestoreRestartSnapshot(snapshot);
+    }
+
+    private class RestartProjectTab
+    {
         public ProjectRestartSnapshot? Project { get; init; }
         public string? ProjectManifestPath { get; init; }
         public string? ProjectPackagePath { get; init; }
@@ -252,8 +296,18 @@ internal static class EditorRestartStore
         public int[]? SelectedObjects { get; init; }
         public MotionTrackRestartState? MotionTrack { get; init; }
         public RestartStageView StageView { get; init; } = new();
+    }
+
+    private sealed class EditorRestartFile : RestartProjectTab
+    {
+        public int Version { get; init; }
+        public string Token { get; init; } = "";
+        public DateTimeOffset ExpiresUtc { get; init; }
+        public string[]? TemporaryRoots { get; set; }
         public RestartWindowBounds Window { get; init; } = new();
         public FormWindowState WindowState { get; init; }
+        public RestartProjectTab[]? InactiveProjects { get; init; }
+        public int ActiveProjectIndex { get; init; }
     }
 
     private sealed class EditorRestartTokenFile

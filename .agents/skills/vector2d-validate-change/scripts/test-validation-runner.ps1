@@ -71,6 +71,7 @@ try {
     $scenario = Invoke-RunnerScenario @{ Suite = @("All"); Plan = $true }
     Assert-Runner (-not $scenario.Failed -and $scenario.Summary.Status -eq "Planned") "Plan must not claim a pass."
     Assert-Runner ($scenario.Summary.Suites -contains "GpuOptics") "All must include GPU optics."
+    Assert-Runner ($scenario.Summary.Suites -contains "Minecraft") "All must include Minecraft."
     Assert-Runner ($scenario.Summary.BenchmarkArguments.SelectionPerf -eq "--bench-selection-perf") "Selection performance routing is missing."
     Assert-Runner (@($scenario.Summary.Results | Where-Object Status -ne "Planned").Count -eq 0) "Plan steps must remain planned."
     Assert-Runner ($global:Vector2DValidationRunnerMock.Calls.Count -eq 0) "Plan invoked dotnet."
@@ -109,6 +110,11 @@ try {
 
     $scenario = Invoke-RunnerScenario @{ Suite = @("Stress"); NoBuild = $true }
     Assert-Runner (-not $scenario.Failed -and $scenario.Summary.Status -eq "PassedWithWarnings") "Non-enforced budget failures must not look like a clean pass."
+    $checks++
+
+    $scenario = Invoke-RunnerScenario @{ Suite = @("Minecraft"); NoBuild = $true }
+    Assert-Runner ($scenario.Failed -and $scenario.Summary.Results[0].FailedBudgets.Count -eq 1) "Minecraft budgets must always fail on a regression."
+    Assert-Runner ($global:Vector2DValidationRunnerMock.Calls[0].EndsWith("--bench-minecraft")) "Minecraft suite invoked the wrong command."
     $checks++
 
     $global:Vector2DValidationRunnerMock.BudgetFailure = $false

@@ -15,8 +15,7 @@ internal sealed partial class MainForm
         var sequence = GetClipboardSequenceNumber();
         if (sequence != 0 && _internalClipboardSequence == sequence) return false;
         _internalClipboardSequence = null;
-        _clipboardObjects.Clear();
-        _clipboardDrawingObjectInstances.Clear();
+        ClearStageClipboard();
         _timelineClipboard = null;
         if (_playing || HasActiveCanvasPointerInteraction() || _materialEditSession is not null) return true;
         try
@@ -156,11 +155,8 @@ internal sealed partial class MainForm
         if (asset is null)
         {
             _imageInspector.SetState(null);
-            _objectInspector.SetImagePreview(false, null, BitmapSampling.Linear);
             return;
         }
-        var preview = _inspectorCategory == InspectorCategory.None ? ResolveBitmapImageRaster(asset.Id) : null;
-        _objectInspector.SetImagePreview(true, preview, ResolveBitmapImageSampling(asset.Id));
         var settings = asset.ImportSettings;
         var decoded = settings.ResolveStoredPixelSize(asset.PixelSize);
         var crop = settings.ResolveCropPixelBounds(asset.PixelWidth, asset.PixelHeight);
@@ -168,7 +164,7 @@ internal sealed partial class MainForm
             || settings.CropWidth != 1 || settings.CropHeight != 1;
         _imageInspector.SetState(new(asset.Id, asset.Name)
         {
-            SourcePath = asset.SourcePath,
+            SourcePath = asset.OriginalSourcePath,
             SourceResolution = $"{asset.PixelWidth} × {asset.PixelHeight} px",
             DisplayMode = UiLocalization.T(settings.FilterMode == ImageFilterMode.Point ? "Pixel art" : "Smooth"),
             FilterMode = settings.FilterMode,

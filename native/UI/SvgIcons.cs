@@ -114,7 +114,8 @@ internal enum SvgIconKind
     Shortcuts,
     TimelinePlay,
     TimelinePause,
-    TimelineLoop
+    TimelineLoop,
+    MinecraftScene
 }
 
 internal static partial class SvgIcons
@@ -189,6 +190,29 @@ internal static partial class SvgIcons
                     P(referenceBounds, 20, 6), P(referenceBounds, 4, 9)]);
                 g.DrawLine(thinPen, P(referenceBounds, 7, 4.25f), P(referenceBounds, 10, 7.75f));
                 g.DrawLine(thinPen, P(referenceBounds, 13, 3.15f), P(referenceBounds, 16, 6.65f));
+                break;
+            }
+            case SvgIconKind.MinecraftScene:
+            {
+                const float cellHeight = 10f / 3;
+                var cellWidth = cellHeight * MathF.Sqrt(3f) / 2f;
+                PointF GridPoint(float column, float y) => P(referenceBounds, 12f + column * cellWidth, y);
+
+                var leftTop = GridPoint(-3, 7);
+                var rightTop = GridPoint(3, 7);
+                var frontTop = GridPoint(0, 12);
+                var frontBottom = GridPoint(0, 22);
+                g.DrawPolygon(pen, [GridPoint(0, 2), rightTop, GridPoint(3, 17),
+                    frontBottom, GridPoint(-3, 17), leftTop]);
+                g.DrawLines(pen, [leftTop, frontTop, rightTop]);
+                g.DrawLine(pen, frontTop, frontBottom);
+
+                const float seam = 17f;
+                const float halfCell = cellHeight / 2f;
+                g.DrawLines(pen, [GridPoint(-3, 12), GridPoint(0, seam), GridPoint(1, seam - halfCell)]);
+                g.DrawLine(pen, GridPoint(2, seam - cellHeight), GridPoint(3, 12));
+                g.DrawPolygon(pen, [GridPoint(1, seam), GridPoint(2, seam - halfCell),
+                    GridPoint(2, seam - halfCell - cellHeight), GridPoint(1, seam - cellHeight)]);
                 break;
             }
             case SvgIconKind.BlockPaint:

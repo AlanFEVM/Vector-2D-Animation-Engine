@@ -20,6 +20,15 @@ internal sealed partial class MainForm
         if (_playing) return;
 
         var cells = _timeline.SelectedFrameCells;
+        if (IsShotDirectorContext() && _selectedObjects.Count == 0 && _selectedElements.Count == 0
+            && _selectedSceneInstanceIds.Count == 0 && _transformFocus is null
+            && _selectedSceneLightId.Length == 0
+            && (cells.Count == 0 || cells.All(cell => IsSceneShotCell(cell))))
+        {
+            UpdateInspector();
+            _stage.InvalidateOverlay();
+            return;
+        }
         if (cells.Count == 0)
         {
             ClearSelection();
@@ -56,6 +65,10 @@ internal sealed partial class MainForm
 
         UpdateInspector();
         _stage.Invalidate();
+
+        bool IsSceneShotCell(TimelineFrameCell cell) =>
+            _timeline.BoundTimeline.FindTrack(cell.TrackId) is { } track
+            && ActiveScene()?.FindShot(track.TargetId) is not null;
     }
 
     internal static TimelineFrameContentSelection ResolveTimelineFrameContentSelection(

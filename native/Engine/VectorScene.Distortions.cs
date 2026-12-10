@@ -503,6 +503,9 @@ internal sealed partial class VectorScene
         return result.ToArray();
     }
 
+    internal static PointF[][] MapTextContours(PointF[][] contours, IReadOnlyList<DistortWarp> distortions) =>
+        contours.Select(contour => MapObjectContour(ClosePolyline(contour), distortions)).ToArray();
+
     private static void AppendMappedSegment(
         PointF sourceStart,
         PointF sourceEnd,

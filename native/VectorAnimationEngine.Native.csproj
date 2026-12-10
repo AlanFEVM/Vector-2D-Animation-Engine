@@ -7,7 +7,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>VectorAnimationEngine</AssemblyName>
     <RootNamespace>VectorAnimationEngine</RootNamespace>
-    <ApplicationIcon>..\assets\branding\vector2d-icon.ico</ApplicationIcon>
+    <BrandingIcon>..\assets\branding\vector2d-icon.ico</BrandingIcon>
+    <ApplicationIcon Condition="'$(UseAppHost)' != 'false'">$(BrandingIcon)</ApplicationIcon>
     <TieredCompilation>false</TieredCompilation>
   </PropertyGroup>
   <ItemGroup>
@@ -26,7 +27,7 @@
     <None Remove="Extensions\MinecraftScene\Textures\**\*" />
   </ItemGroup>
   <ItemGroup>
-    <EmbeddedResource Include="$(ApplicationIcon)"
+    <EmbeddedResource Include="$(BrandingIcon)"
                       LogicalName="$(RootNamespace).Application.ico" />
     <EmbeddedResource Include="..\release\release-notes.json"
                       Link="ReleaseNotes\release-notes.json"

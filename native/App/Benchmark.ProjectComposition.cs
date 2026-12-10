@@ -1223,6 +1223,18 @@ internal static partial class Benchmark
                 .SetEquals([nestedInstance!.Id, secondNested!.Id])
             && partialMarqueeInstances.Count == 0,
             "Drawing-object marquee selection did not require and return fully enclosed nested instances.");
+        var touchingMarqueeInstances = MainForm.FindCompositionInstancesTouchingMarquee(
+            childPreview,
+            multiInstancePreview,
+            drawingObject.Instances,
+            [new(117, -4), new(123, -4), new(123, 4), new(117, 4)]);
+        var gapMarqueeInstances = MainForm.FindCompositionInstancesTouchingMarquee(
+            childPreview,
+            multiInstancePreview,
+            drawingObject.Instances,
+            [new(90, -4), new(100, -4), new(100, 4), new(90, 4)]);
+        AssertTimeline(touchingMarqueeInstances.SequenceEqual([secondNested!]) && gapMarqueeInstances.Count == 0,
+            "A crossing marquee must select the touched nested instance without selecting its neighbor.");
 
         RunDrawingObjectInstancePlaybackRegression();
         RunConvertSelectionToSymbolRegression();

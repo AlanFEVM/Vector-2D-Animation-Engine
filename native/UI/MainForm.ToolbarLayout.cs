@@ -8,7 +8,6 @@ internal sealed partial class MainForm
         var tools = _toolPalette;
         var scale = tools.DeviceDpi / 96f;
         var gap = Math.Max(2, (int)Math.Round(4 * scale));
-        _stageMetrics.Height = (int)Math.Round(34 * scale);
         var drawingRowVisible = _workspaceTabs.SelectedView == WorkspaceView.BasicDrawing
             || IsSymbolEditing || ActiveBlockChunkBreadcrumb is not null;
         var tabRight = drawingRowVisible
@@ -20,16 +19,7 @@ internal sealed partial class MainForm
         var left = drawingRowVisible
             ? tabRight + contextGap
             : Math.Min((int)Math.Round(280 * scale), stagePanel.Width / 5);
-        // Hidden row children retain stale bounds and must not constrain the scene toolbar.
-        var firstSnappingControlLeft = _drawSnappingStrip.Controls.Cast<Control>()
-            .SelectMany(host => host.Controls.Count > 0 ? host.Controls.Cast<Control>() : new[] { host })
-            .Where(control => control.Visible && control.Width > 0)
-            .Select(control => body.PointToClient(control.PointToScreen(Point.Empty)).X)
-            .DefaultIfEmpty(body.PointToClient(_drawSnappingStrip.PointToScreen(Point.Empty)).X)
-            .Min();
-        var right = drawingRowVisible && !ReferenceEquals(_drawSnappingStrip.Parent, _stageMetrics)
-            ? firstSnappingControlLeft - gap
-            : stagePanel.Right - gap;
+        var right = stagePanel.Right - gap;
         var visibleTools = tools.Controls.Cast<Control>().Where(control => control.Visible).ToArray();
         var visibleCount = Math.Max(1, visibleTools.Length);
         var compact = right - left < (int)Math.Round(240 * scale);
@@ -90,19 +80,6 @@ internal sealed partial class MainForm
         }
         tools.BringToFront();
         LayoutVisibleToolFlyouts();
-    }
-
-    /// <summary>
-    /// Re-evaluates the inline symbol row after the tab row changed its free area. Localized
-    /// captions and window resizes can move that boundary; identical bounds are ignored so the
-    /// header layout cannot ping-pong with the tab layout.
-    /// </summary>
-    private void RefreshInlineDrawingObjectRowIfNeeded()
-    {
-        if (IsDisposed || _updatingWorkspaceHeader) return;
-        var actions = _workspaceTabs.WorkbenchActionsBounds;
-        if (actions == _lastWorkbenchActionsBounds) return;
-        UpdateWorkspaceHeaderHeight();
     }
 
     private bool IsTopToolbarCategoryBoundary(Control control)

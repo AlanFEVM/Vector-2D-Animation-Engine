@@ -289,12 +289,14 @@ internal sealed partial class MainForm : Form
         }
         if (sceneCompositionContext) _marqueeSelectionCancellationPending = false;
         else FinalizePendingMarqueeSelectionCancellation(deferPresentation: true);
-        if (!sceneCompositionContext && _stage.CanvasRotation != 0 && Math.Abs(dx) + Math.Abs(dy) > 6)
+        var projectedInstances = sceneCompositionContext && _stage.UsesReferenceProjection;
+        if (_stage.CanvasRotation != 0 && Math.Abs(dx) + Math.Abs(dy) > 6
+            && (!sceneCompositionContext || !projectedInstances && !_subtractMarquee && IsSelectionArrow(_tool)))
         {
             CompleteRotatedStageMarquee(startScreen, endScreen);
             return;
         }
-        if (sceneCompositionContext && _stage.UsesReferenceProjection)
+        if (projectedInstances)
         {
             CompleteProjectedStageInstanceMarquee(startScreen, endScreen);
             _marqueeSelecting = false;
@@ -369,7 +371,8 @@ internal sealed partial class MainForm : Form
                     .Distinct()
                     .ToArray()
                 : [];
-            var materialized = _scene.MaterializeMarqueeSelectionParts(bounds, _frame);
+            var materialized = _scene.MaterializeMarqueeSelectionParts(
+                bounds, _frame, selectWholeObjectsOnContact: IsSelectionArrow(_tool));
             var objects = _scene.QuerySelectableDrawingObjects(bounds, _frame);
             var selectedObjects = objects
                 .Where(index => !IsSceneBlockFace(index) && _scene.IsObjectGeometryInsideBounds(index, bounds))
@@ -641,6 +644,7 @@ internal sealed partial class MainForm : Form
         if (isScene3DView) _stage.BeginReference3DOpticalInteractionPreview();
         _viewZooming = !isReferenceView && controlPressed;
         _viewPanning = !isReferenceView && !_viewZooming;
+        _firstCanvasPanMove = _viewPanning;
         CancelTraditionalPenPath();
         CancelPenCurve();
         CancelFreehandStroke();
@@ -656,6 +660,7 @@ internal sealed partial class MainForm : Form
         _viewOrbiting = false;
         _viewReferencePanning = false;
         _viewReferenceZooming = false;
+        _firstCanvasPanMove = false;
         _stage.EndReference3DOpticalInteractionPreview();
         _stage.Capture = false;
         RefreshInteractionCursorAtPointer();
@@ -788,6 +793,7 @@ internal sealed partial class MainForm : Form
         _lastMouse = location;
         _viewReferencePanning = IsSceneReferenceView();
         _viewPanning = !_viewReferencePanning;
+        _firstCanvasPanMove = _viewPanning;
         _stage.ClearBrushTipCursor();
         _stage.ClearFillToolCursor();
         ClearFillHoverPreview();
@@ -802,6 +808,7 @@ internal sealed partial class MainForm : Form
     private bool _transientViewNavigationActive;
     private long _lastViewNavigationInput;
     private long _lastNavigationStatusUpdate;
+    private bool _firstCanvasPanMove;
     private bool CanvasNavigationFeedbackSuspended =>
         CanvasViewDragActive || _transientViewNavigationActive || _spacePanHeld;
 
@@ -834,7 +841,8 @@ internal sealed partial class MainForm : Form
     private void TickViewNavigationIdle()
     {
         if (_transientViewNavigationActive
-            && Stopwatch.GetElapsedTime(_lastViewNavigationInput).TotalMilliseconds < 250) return;
+            && (_stage.SmoothZoomActive
+                || Stopwatch.GetElapsedTime(_lastViewNavigationInput).TotalMilliseconds < _viewNavigationIdleTimer.Interval)) return;
         EndTransientViewNavigation(restoreFeedback: true);
     }
 
@@ -891,7 +899,15 @@ internal sealed partial class MainForm : Form
         // Navigation owns this move before tool hover, snapping or geometry queries.
         if (_viewReferencePanning) _stage.PanReferenceCamera(dx, dy);
         else if (_viewReferenceZooming) _stage.DollyReferenceCameraByPixels(dy);
-        else if (_viewPanning) _stage.Pan(dx, dy);
+        else if (_viewPanning && (dx != 0 || dy != 0))
+        {
+            _stage.Pan(dx, dy);
+            if (_firstCanvasPanMove)
+            {
+                _firstCanvasPanMove = false;
+                _stage.PresentPendingInteractiveFrame(force: true);
+            }
+        }
         else if (_viewZooming)
         {
             var factor = Math.Clamp(Math.Exp(-dy * 0.01), 0.2, 5.0);
@@ -909,6 +925,7 @@ internal sealed partial class MainForm : Form
         _lastMouse = null;
         _viewPanning = false;
         _viewReferencePanning = false;
+        _firstCanvasPanMove = false;
         if (_stage.Capture) _stage.Capture = false;
         RefreshInteractionCursorAtPointer();
     }
@@ -1226,6 +1243,42 @@ internal sealed partial class MainForm : Form
             .ToArray();
     }
 
+    internal static IReadOnlyList<DrawingObjectInstanceDefinition> FindCompositionInstancesTouchingMarquee(
+        VectorScene compositionScene,
+        SceneCompositionResult compositionResult,
+        IReadOnlyList<DrawingObjectInstanceDefinition> instances,
+        PointF[] marquee,
+        IReadOnlyList<SceneCompositionMaskClip>? maskClips = null)
+    {
+        if (instances.Count == 0 || marquee.Length < 3) return [];
+
+        var bounds = RectangleF.FromLTRB(marquee.Min(point => point.X), marquee.Min(point => point.Y),
+            marquee.Max(point => point.X), marquee.Max(point => point.Y));
+        var applyMaskClips = SceneMaskSelectionHasClips(compositionScene, maskClips);
+        var hits = new HashSet<string>(StringComparer.Ordinal);
+        for (var index = 0; index < compositionScene.ObjectCount; index++)
+        {
+            if (!compositionResult.TryGetOwner(index, out var owner)
+                || !compositionScene.GetObjectWorldBounds(index).IntersectsWith(bounds)) continue;
+
+            var rootId = string.IsNullOrWhiteSpace(owner.RootInstanceId) ? owner.InstanceId : owner.RootInstanceId;
+            if (hits.Contains(rootId)) continue;
+            PointF[][] contours;
+            if (applyMaskClips)
+            {
+                if (!TryGetSceneMaskSelectionVisibleContours(compositionScene, index, maskClips!, out contours,
+                        useStrokeOutlineForUnfilledShapes: true)) continue;
+            }
+            else
+            {
+                contours = SceneMaskSelectionObjectContours(compositionScene, index, useStrokeOutlineForUnfilledShapes: true);
+            }
+            if (VectorScene.ContoursIntersectPolygon(contours, marquee)) hits.Add(rootId);
+        }
+
+        return instances.Where(instance => hits.Contains(instance.Id)).ToArray();
+    }
+
     private bool UsesFlatSceneMaskSelectionClipping(VectorScene compositionScene)
     {
         return IsSceneCompositionContext()
@@ -1315,7 +1368,8 @@ internal sealed partial class MainForm : Form
         VectorScene compositionScene,
         int objectIndex,
         IReadOnlyList<SceneCompositionMaskClip> maskClips,
-        out PointF[][] contours)
+        out PointF[][] contours,
+        bool useStrokeOutlineForUnfilledShapes = false)
     {
         contours = [];
         var relevantClips = maskClips
@@ -1324,14 +1378,14 @@ internal sealed partial class MainForm : Form
             .ToArray();
         if (relevantClips.Length == 0)
         {
-            contours = SceneMaskSelectionObjectContours(compositionScene, objectIndex);
+            contours = SceneMaskSelectionObjectContours(compositionScene, objectIndex, useStrokeOutlineForUnfilledShapes);
             return contours.Length > 0;
         }
 
         try
         {
             var visible = SceneMaskSelectionToClipperPaths(
-                SceneMaskSelectionObjectContours(compositionScene, objectIndex));
+                SceneMaskSelectionObjectContours(compositionScene, objectIndex, useStrokeOutlineForUnfilledShapes));
             if (visible.Count == 0) return false;
             foreach (var clip in relevantClips)
             {
@@ -1369,16 +1423,19 @@ internal sealed partial class MainForm : Form
         return contours.ToArray();
     }
 
-    private static PointF[][] SceneMaskSelectionObjectContours(VectorScene scene, int objectIndex)
+    private static PointF[][] SceneMaskSelectionObjectContours(
+        VectorScene scene, int objectIndex, bool useStrokeOutlineForUnfilledShapes = false)
     {
         if ((uint)objectIndex >= scene.ObjectCount) return [];
         var shape = scene.ShapeKind[objectIndex];
+        var useStrokeOutline = shape is ShapeKind.Line or ShapeKind.Freeform or ShapeKind.BrushStroke
+            || useStrokeOutlineForUnfilledShapes && scene.HasStroke(objectIndex) && !scene.HasFill(objectIndex);
         PointF[][] contours;
         if (shape == ShapeKind.Text && scene.TryGetTextWorldContours(objectIndex, out var textContours))
         {
             contours = textContours;
         }
-        else if (shape is ShapeKind.Line or ShapeKind.Freeform or ShapeKind.BrushStroke)
+        else if (useStrokeOutline)
         {
             contours = scene.GetStrokeOutlineContours(objectIndex);
         }
@@ -1389,7 +1446,7 @@ internal sealed partial class MainForm : Form
 
         if (contours.Length == 0)
         {
-            if (shape is ShapeKind.Line or ShapeKind.Freeform or ShapeKind.BrushStroke) return [];
+            if (useStrokeOutline) return [];
             var objectBounds = scene.GetObjectWorldBounds(objectIndex);
             if (objectBounds.IsEmpty) return [];
             contours = [[
@@ -1399,8 +1456,7 @@ internal sealed partial class MainForm : Form
                 new PointF(objectBounds.Left, objectBounds.Bottom)
             ]];
         }
-        else if ((shape is ShapeKind.Line or ShapeKind.Freeform or ShapeKind.BrushStroke)
-            && scene.TryGetObjectDistortionsView(objectIndex, out var distortions))
+        else if (useStrokeOutline && scene.TryGetObjectDistortionsView(objectIndex, out var distortions))
         {
             contours = contours
                 .Select(contour => contour
@@ -1570,6 +1626,22 @@ internal sealed partial class MainForm : Form
         foreach (var objectIndex in _selectedSceneInstanceObjectIndices)
         {
             if ((uint)objectIndex >= compositionScene.ObjectCount) continue;
+            if (compositionScene.Angle[objectIndex] == 0
+                && compositionScene.TryGetBitmapObjectData(objectIndex, out var bitmap) && !bitmap.IsBrokenApart
+                && !compositionScene.TryGetObjectDistortionsView(objectIndex, out _))
+            {
+                // Intact planar tiles have four corners. Expand the frame without
+                // allocating contour arrays for every tile on every drag step.
+                var halfWidth = compositionScene.Width[objectIndex] * .5f;
+                var halfHeight = compositionScene.Height[objectIndex] * .5f;
+                var x = compositionScene.X[objectIndex];
+                var y = compositionScene.Y[objectIndex];
+                Include(x - halfWidth, y - halfHeight);
+                Include(x + halfWidth, y - halfHeight);
+                Include(x + halfWidth, y + halfHeight);
+                Include(x - halfWidth, y + halfHeight);
+                continue;
+            }
             var contours = compositionScene.GetObjectBoundaryContours(objectIndex);
             if (contours.Length == 0)
             {
@@ -1582,12 +1654,15 @@ internal sealed partial class MainForm : Form
                 ]];
             }
 
-            foreach (var point in contours.SelectMany(contour => contour))
-            {
-                var local = Vector2.Transform(new Vector2(point.X, point.Y), inverse);
-                minimum = Vector2.Min(minimum, local);
-                maximum = Vector2.Max(maximum, local);
-            }
+            foreach (var contour in contours)
+                foreach (var point in contour) Include(point.X, point.Y);
+        }
+
+        void Include(float x, float y)
+        {
+            var local = Vector2.Transform(new Vector2(x, y), inverse);
+            minimum = Vector2.Min(minimum, local);
+            maximum = Vector2.Max(maximum, local);
         }
 
         if (!float.IsFinite(minimum.X)
@@ -1795,11 +1870,8 @@ internal sealed partial class MainForm : Form
         if (_applicationSettings.SelectionArrows.SymbolSelectionUsesPaths
             && _selectedSceneInstanceObjectIndices.Length > 0)
         {
-            var composition = ActiveInstanceCompositionScene();
-            contours = _selectedSceneInstanceObjectIndices
-                .Where(index => (uint)index < composition.ObjectCount && composition.IsObjectActive(index, _frame))
-                .SelectMany(composition.GetObjectBoundaryContours)
-                .ToArray();
+            contours = _stage.GetCompositionHighlightContours(ActiveInstanceCompositionScene(),
+                ActiveInstanceCompositionResult(), _selectedSceneInstanceObjectIndices);
         }
 
         _stage.SetDrawingObjectSelectionOverlay(
@@ -2435,7 +2507,7 @@ internal sealed partial class MainForm : Form
             if (textTargets.Length > 0)
             {
                 var textObjects = _scene.BreakApartTextObjects(textTargets);
-                if (textObjects.Length != textTargets.Length)
+                if (textObjects.Length < textTargets.Length)
                 {
                     throw new InvalidOperationException("One or more text objects could not be broken apart.");
                 }
@@ -2753,18 +2825,18 @@ internal sealed partial class MainForm : Form
     private IReadOnlyList<DrawingObjectInstanceDefinition> ResolveMarqueeInstanceSelection(RectangleF bounds)
     {
         var compositionScene = ActiveInstanceCompositionScene();
-        var selected = FindCompositionInstancesInsideBounds(
-            compositionScene,
-            ActiveInstanceCompositionResult(),
-            ActiveEditableInstances(),
-            bounds,
-            UsesFlatSceneMaskSelectionClipping(compositionScene)
-                ? _stage.SceneCompositionMaskClips
-                : null);
+        var compositionResult = ActiveInstanceCompositionResult();
+        var instances = ActiveEditableInstances();
+        var maskClips = UsesFlatSceneMaskSelectionClipping(compositionScene) ? _stage.SceneCompositionMaskClips : null;
+        var selected = IsSelectionArrow(_tool)
+            ? FindCompositionInstancesTouchingMarquee(compositionScene, compositionResult, instances,
+                [new(bounds.Left, bounds.Top), new(bounds.Right, bounds.Top), new(bounds.Right, bounds.Bottom),
+                    new(bounds.Left, bounds.Bottom)], maskClips)
+            : FindCompositionInstancesInsideBounds(compositionScene, compositionResult, instances, bounds, maskClips);
         if (_additiveSelection && _marqueeInstanceSelectionBase.Length > 0)
         {
             var baseIds = _marqueeInstanceSelectionBase.ToHashSet(StringComparer.Ordinal);
-            selected = ActiveEditableInstances()
+            selected = instances
                 .Where(instance => baseIds.Contains(instance.Id) || selected.Contains(instance))
                 .ToArray();
         }

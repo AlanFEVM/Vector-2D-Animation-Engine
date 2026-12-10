@@ -46,7 +46,7 @@ internal sealed class PlaybackSettingsPanel : Panel
     private readonly Label _title = InspectorModuleStyle.CreateTitle("Playback", primary: true);
     private readonly Label _fpsCaption = Caption("Frame rate");
     private readonly Label _modeCaption = Caption("Playback mode");
-    private readonly Label _rangeCaption = Caption("Playback range");
+    private readonly Label _rangeCaption = Caption("Loop range");
     private readonly Label _startCaption = Caption("Start");
     private readonly Label _endCaption = Caption("End");
 

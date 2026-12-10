@@ -234,7 +234,8 @@ internal static partial class Benchmark
                     stage.Refresh();
                     foreach (var dragging in new[] { false, true })
                     {
-                        if (dragging) RequireMethod(typeof(TimelineStrip), "BeginHeightResize").Invoke(timeline, null);
+                        if (dragging) RequireMethod(typeof(TimelineStrip), "BeginHeightResize")
+                            .Invoke(timeline, [timeline.PointToScreen(Point.Empty).Y]);
                         foreach (var height in new[] { 320, 128, 384, 160, 256, 192 })
                         {
                             var previousFrames = stage.RenderedFrameCount;

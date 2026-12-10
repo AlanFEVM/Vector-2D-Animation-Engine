@@ -188,7 +188,8 @@ internal sealed partial class StageControl
 
     private bool ClearSelectionDragPreviewCore(bool invalidate)
     {
-        if (!_selectionDragPreviewActive && _selectionDragPreviewOffset == PointF.Empty) return false;
+        var clearedBlockChunks = ClearBlockChunkDrag(invalidate);
+        if (!_selectionDragPreviewActive && _selectionDragPreviewOffset == PointF.Empty) return clearedBlockChunks;
         _selectionDragPreviewActive = false;
         _selectionDragPreviewOffset = PointF.Empty;
         AdvanceSelectionDragPreviewRevision();

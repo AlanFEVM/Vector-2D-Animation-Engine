@@ -64,6 +64,7 @@ internal sealed partial class StageControl
     // reference-view overlays, so repeating it on the idle clock redraws the same frame.
     private bool ShouldScheduleSceneRefresh() => ContinuousSceneRefreshEnabled && Visible && IsHandleCreated
         && !_disposingResources && RendersReferenceProjection && !PlaybackActive && !ShotWorkspacePreviewActive
+        && !ShotMonitorScrubbing
         // A held scrub frame means the playhead is being dragged: the drag itself
         // invalidates every frame, and the idle refresh clock would only queue
         // synchronous full-frame presents ahead of the pointer messages.

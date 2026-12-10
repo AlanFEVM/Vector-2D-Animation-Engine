@@ -5,6 +5,39 @@ namespace VectorAnimationEngine;
 internal sealed partial class MainForm
 {
     private readonly ConditionalWeakTable<SceneDefinition, object> _blockSceneLayerEditing = new();
+    private bool _checkedBlockChunkDrag;
+
+    private bool PreviewBlockChunkMove(float dx, float dy)
+    {
+        if (!_checkedBlockChunkDrag)
+        {
+            _checkedBlockChunkDrag = true;
+            if (!_duplicateDragArmed && !_undoCapturedForPointerEdit && _selectedSceneInstanceIds.Count == 0
+                && _stage.TryBeginBlockChunkDrag()
+                && _scene.Timeline.MotionDescendantTargets(
+                    _selectedObjects.Select(index => _scene.LayerIds[_scene.ObjectLayer[index]])).Count > 0)
+                _stage.ClearBlockChunkDrag(invalidate: false);
+        }
+        if (!_stage.BlockChunkDragActive) return false;
+        _stage.SetBlockChunkDragOffset(VectorUnits.Quantize(new PointF(dx, dy)));
+        return true;
+    }
+
+    private void CompleteBlockChunkMove(bool cancel = false)
+    {
+        var offset = _stage.BlockChunkDragOffset;
+        _stage.ClearBlockChunkDrag();
+        _checkedBlockChunkDrag = false;
+        if (cancel || offset.IsEmpty) return;
+
+        CapturePointerUndoSnapshot(allowSharedGeometry: true);
+        _scene.TranslateObjectsForPreview(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_selectedObjects),
+            offset.X, offset.Y);
+        if (IsMovingBlockSceneLayer() && _drawingTransformStartFocus is { } focus)
+            _transformFocus = new PointF(focus.X + offset.X, focus.Y + offset.Y);
+        InvalidatePointerTopologyQueries();
+        _geometryDirty = true;
+    }
 
     private bool IsBlockSceneLayerEditing() => IsSceneCompositionContext()
         && ActiveScene() is { BlockGrid: not null } scene && _blockSceneLayerEditing.TryGetValue(scene, out _);
@@ -84,7 +117,9 @@ internal sealed partial class MainForm
     private bool TrySelectBlockSceneLayerChunk(MouseEventArgs e)
     {
         if (e.Button != MouseButtons.Left || IsAltPressed() || IsControlPressed()
-            || !IsBlockSceneLayerEditing() || !IsSceneDrawingContext() || !IsScene2DFrontView()) return false;
+            || !IsSceneDrawingContext() || !IsScene2DFrontView()) return false;
+        var includeNativeChunks = IsBlockSceneLayerEditing();
+        if (!includeNativeChunks && !_stage.HasClickableTerrainHighlight) return false;
         var picking = IsSelectionArrow(_tool) || _tool switch
         {
             ToolMode.Transform => _stage.HitTestTransformHandle(e.Location) == TransformHandleKind.None,
@@ -96,7 +131,8 @@ internal sealed partial class MainForm
 
         var world = _stage.ScreenToWorld(e.Location);
         var hit = _scene.HitTestElement(world, _frame, SelectionToleranceWorld());
-        var objects = _stage.HitTestLayerHighlightChunk(world, hit.IsValid ? hit.Key.ObjectIndex : -1);
+        var objects = _stage.HitTestLayerHighlightChunk(world, hit.IsValid ? hit.Key.ObjectIndex : -1,
+            includeNativeChunks);
         if (objects.Count == 0) return false;
 
         if (IsShiftPressed())
@@ -121,7 +157,7 @@ internal sealed partial class MainForm
         return true;
     }
 
-    private void SelectCurrentBlockSceneLayerContents(bool preserveChunkSelection = false)
+    private void SelectCurrentBlockSceneLayerContents(bool preserveGroupedSelection = false)
     {
         if (!IsBlockSceneLayerEditing() || !IsScene2DFrontView() || IsShotDirectorContext()
             || _timeline.Context is not SceneDefinition scene) return;
@@ -136,9 +172,10 @@ internal sealed partial class MainForm
         }
 
         EnsureSceneDrawingSurface();
-        if (preserveChunkSelection && _selectedObjects.Count > 0 && _selectedSceneInstanceIds.Count == 0
+        if (preserveGroupedSelection && _selectedObjects.Count > 0 && _selectedSceneInstanceIds.Count == 0
             && scene.BlockGrid is { } grid && _selectedObjects.All(index => _scene.IsObjectSelectable(index, _frame)
-                && _scene.ObjectLayer[index] == layer && SceneBlockChunk.TryFromArtwork(grid, _scene, index, out _)))
+                && _scene.ObjectLayer[index] == layer
+                && (_scene.GetImportedComponent(index) > 0 || SceneBlockChunk.TryFromArtwork(grid, _scene, index, out _))))
         {
             UpdateTransformOverlay();
             return;

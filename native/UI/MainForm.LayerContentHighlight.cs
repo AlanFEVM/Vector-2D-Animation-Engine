@@ -2,7 +2,6 @@ namespace VectorAnimationEngine;
 
 internal sealed partial class MainForm
 {
-    private const int MaxSceneLayerContentHighlightObjects = 512;
     private (object Context, string? TrackId, int DrawingLayer)? _dismissedLayerContentHighlight;
 
     private (object Context, string? TrackId, int DrawingLayer) CurrentLayerContentHighlightTarget() =>
@@ -16,9 +15,7 @@ internal sealed partial class MainForm
     }
 
     /// <summary>
-    /// Keeps the Stage layer-content highlight in sync with the active layer. Drawing and open
-    /// canvas contexts use the vector layer directly; scene content layers map their instances
-    /// back to flattened composition objects so only the selected scene layer is outlined.
+    /// Keeps the Stage highlight in sync with the active layer's local and composed content.
     /// </summary>
     private void RefreshStageLayerContentHighlight()
     {
@@ -69,9 +66,12 @@ internal sealed partial class MainForm
         if (_timeline.Context is DrawingObjectDefinition or VectorScene
             && (uint)_scene.ActiveLayer < _scene.LayerCount)
         {
+            _stage.ClearBlockLayerHighlight();
             _stage.SetLayerContentHighlightLayer(
                 _scene.ActiveLayer,
-                _scene.GetLayerColor(_scene.ActiveLayer));
+                _scene.GetLayerColor(_scene.ActiveLayer),
+                GetLayerCompositionHighlightObjects(_scene, _scene.ActiveLayer,
+                    _drawingObjectUnderlayStage, _drawingObjectUnderlayResult));
             return;
         }
 
@@ -114,6 +114,7 @@ internal sealed partial class MainForm
             var maskLayer = _scene.ActiveLayer;
             if ((uint)maskLayer < _scene.LayerCount)
             {
+                _stage.ClearBlockLayerHighlight();
                 _stage.SetLayerContentHighlightLayer(maskLayer, color);
             }
             else
@@ -123,66 +124,55 @@ internal sealed partial class MainForm
             return;
         }
 
-        if (layer.Kind != SceneLayerKind.Content || !layer.Visible)
+        var host = sceneDefinition.DrawingScene;
+        var sourceLayer = Array.IndexOf(host.LayerIds, layer.Id);
+        if (!sceneDefinition.IsLayerVisible(layer) || sourceLayer < 0)
         {
             _stage.ClearLayerContentHighlight();
             return;
         }
 
         var layerEditing = IsBlockSceneLayerEditing();
-        if (!layerEditing && sceneDefinition.BlockGrid is { } grid && grid.Layers.Values.Contains(layer.Id, StringComparer.Ordinal)
-            && grid.TrySynchronizeArtworkOffsets(sceneDefinition.DrawingScene, _project))
+        var grid = sceneDefinition.BlockGrid;
+        var highlightBlockCells = !layerEditing && grid is not null
+            && grid.Layers.Values.Contains(layer.Id, StringComparer.Ordinal)
+            && grid.TrySynchronizeArtworkOffsets(host, _project);
+        if (highlightBlockCells)
+            _stage.SetBlockLayerHighlight(grid!, layer.Id, null, null, color, preserveLayerOutline: true);
+        else
+            _stage.ClearBlockLayerHighlight();
+
+        var highlighted = GetLayerCompositionHighlightObjects(host, sourceLayer, _sceneEditStage, _sceneCompositionResult);
+        if (IsSceneDrawingContext())
         {
-            _stage.SetBlockLayerHighlight(grid, layer.Id, null, null, color);
+            _stage.SetLayerContentHighlightLayer(sourceLayer, color, highlighted,
+                blockGrid: layerEditing ? grid : null);
             return;
         }
 
-        var drawing = IsSceneDrawingContext();
-        if (drawing && !layerEditing)
+        if (highlightBlockCells)
         {
-            var sourceLayer = Array.IndexOf(_scene.LayerIds, layer.Id);
-            if (sourceLayer >= 0) _stage.SetLayerContentHighlightLayer(sourceLayer, color);
-            else _stage.ClearLayerContentHighlight();
-            return;
+            highlighted.RemoveAll(index => _sceneCompositionResult.TryGetOwner(index, out var owner)
+                && string.IsNullOrEmpty(owner.InstanceId) && _sceneEditStage.TryGetBitmapObjectData(index, out var bitmap)
+                && bitmap.BlockGridKey.HasValue);
+        }
+        _stage.SetLayerContentHighlightObjects(highlighted, color);
+    }
+
+    private static List<int> GetLayerCompositionHighlightObjects(VectorScene host, int selectedLayer,
+        VectorScene composed, SceneCompositionResult composition)
+    {
+        if (composition.HostLayerRanges.Count == 0 || composed.ObjectCount == 0) return [];
+        var includedLayers = new bool[composed.LayerCount];
+        foreach (var (layer, range) in composition.HostLayerRanges)
+        {
+            if (layer == selectedLayer || host.IsLayerDescendantOf(layer, selectedLayer))
+                includedLayers.AsSpan(range.Start, range.Count).Fill(true);
         }
 
-        var instanceIds = sceneDefinition.InstancesInLayer(layer.Id)
-            .Select(instance => instance.Id)
-            .ToHashSet(StringComparer.Ordinal);
-        var highlighted = new List<int>();
-        var objectCount = Math.Min(
-            _sceneEditStage.ObjectCount,
-            _sceneCompositionResult.ObjectOwners.Count);
-        for (var objectIndex = 0; objectIndex < objectCount; objectIndex++)
-        {
-            if (!_sceneCompositionResult.TryGetOwner(objectIndex, out var owner)) continue;
-            var rootInstanceId = string.IsNullOrWhiteSpace(owner.RootInstanceId)
-                ? owner.InstanceId
-                : owner.RootInstanceId;
-            if (!string.Equals(owner.SceneLayerId, layer.Id, StringComparison.Ordinal)
-                && !instanceIds.Contains(owner.InstanceId)
-                && !instanceIds.Contains(rootInstanceId))
-            {
-                continue;
-            }
-
-            highlighted.Add(objectIndex);
-            if (!layerEditing && highlighted.Count >= MaxSceneLayerContentHighlightObjects) break;
-        }
-
-        if (drawing)
-        {
-            var sourceLayer = Array.IndexOf(_scene.LayerIds, layer.Id);
-            _stage.SetLayerContentHighlightLayer(sourceLayer, color, includeAll: true, underlayObjects: highlighted,
-                blockGrid: sceneDefinition.BlockGrid);
-            return;
-        }
-
-        if (highlighted.Count == 0)
-        {
-            _stage.ClearLayerContentHighlight();
-            return;
-        }
-        _stage.SetLayerContentHighlightObjects(highlighted, color, includeAll: layerEditing);
+        var objects = new List<int>();
+        for (var index = 0; index < composed.ObjectCount; index++)
+            if (includedLayers[composed.ObjectLayer[index]]) objects.Add(index);
+        return objects;
     }
 }

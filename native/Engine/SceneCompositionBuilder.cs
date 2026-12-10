@@ -57,11 +57,14 @@ internal sealed class SceneCompositionResult
     public IReadOnlyDictionary<int, (int Start, int Count)> HostLayerRanges { get; internal set; }
         = new Dictionary<int, (int Start, int Count)>();
     public SceneCompositionMaskPlan LayerMasks { get; internal set; } = SceneCompositionMaskPlan.Empty;
+    internal IReadOnlyDictionary<string, int> InstanceAppearanceLayers { get; set; }
+        = new Dictionary<string, int>(StringComparer.Ordinal);
 
     internal SceneCompositionResult WithPoses(SceneCompositionObjectPose[] poses) => new(_owners, poses, _materials)
     {
         HostLayerRanges = HostLayerRanges,
-        LayerMasks = LayerMasks
+        LayerMasks = LayerMasks,
+        InstanceAppearanceLayers = InstanceAppearanceLayers
     };
 
     public bool TryGetOwner(int objectIndex, out SceneCompositionObjectOwner owner)
@@ -165,6 +168,7 @@ internal static partial class SceneCompositionBuilder
     {
         public bool IsCollisionTerrain { get; init; }
         public SymbolFilters Filters { get; init; }
+        public bool IsInstanceAppearanceGroup { get; init; }
         public bool SuppressSourceOpacity { get; init; }
         // A library instance ID is reused whenever its containing symbol is placed
         // again. Layer references must resolve inside this traversal occurrence.
@@ -867,6 +871,7 @@ internal static partial class SceneCompositionBuilder
                     SyntheticGroup: true, GroupId: filterGroupId, ParentGroupId: inheritedParentGroupId)
                 {
                     Filters = state.Filters,
+                    IsInstanceAppearanceGroup = true,
                     OccurrenceId = occurrenceId,
                     InheritedMasks = inheritedMasks ?? [],
                     MaskContainers = maskContainers ?? []
@@ -1161,6 +1166,7 @@ internal static partial class SceneCompositionBuilder
 
         var destinationLayerBySource = new Dictionary<CompositionLayerGroupKey, Dictionary<string, int>>();
         var destinationLayerByGroupId = new Dictionary<string, int>(StringComparer.Ordinal);
+        var instanceAppearanceLayers = new Dictionary<string, int>(StringComparer.Ordinal);
         for (var destinationLayer = 0; destinationLayer < layers.Count; destinationLayer++)
         {
             var layer = layers[destinationLayer];
@@ -1180,6 +1186,8 @@ internal static partial class SceneCompositionBuilder
                 : Math.Clamp(layer.Source.LayerOpacity[layer.SourceLayer] * layer.InheritedOpacity, 0f, 1f);
             destination.LayerBlendModes[destinationLayer] = layer.BlendMode;
             destination.SetLayerSymbolFilters(destinationLayer, layer.Filters);
+            if (layer.IsInstanceAppearanceGroup && layer.Owner.InstanceId == layer.Owner.RootInstanceId)
+                instanceAppearanceLayers.Add(layer.Owner.InstanceId, destinationLayer);
             destination.LayerOutline[destinationLayer] = layer.Outline;
             destination.LayerColorArgb[destinationLayer] = layer.Outline
                 ? layer.OutlineColorArgb
@@ -1380,6 +1388,7 @@ internal static partial class SceneCompositionBuilder
             ? new SceneCompositionResult(packedOwners!, packedPoses!, packedMaterials!)
             : new SceneCompositionResult(owners!.ToArray(), poses!.ToArray(), materials!.ToArray());
         result.LayerMasks = maskPlan;
+        result.InstanceAppearanceLayers = instanceAppearanceLayers;
         return result;
     }
 
@@ -1638,6 +1647,17 @@ internal static partial class SceneCompositionBuilder
             if (!source.TryGetTextObjectData(sourceObject, out var textObjectData))
             {
                 throw new InvalidOperationException("Text composition source is missing its editable payload.");
+            }
+
+            if (textObjectData.ColorRanges is { } colors && (workItem.TintArgb & 0xFFFFFF) != 0xFFFFFF)
+            {
+                textObjectData = textObjectData with
+                {
+                    ColorRanges = colors.ConvertAll(range => range with
+                    {
+                        Rgb = ApplyInstanceAppearance(range.Rgb, 1f, workItem.TintArgb) & 0xFFFFFF
+                    })
+                };
             }
 
             if (!TryPrepareEditableTextTransform(

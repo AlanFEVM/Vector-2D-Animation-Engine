@@ -1333,7 +1333,11 @@ internal sealed partial class VectorProject
             project._scenes[index].SynchronizeTimelineTracks();
             ValidateRestoredBlockCels(project._scenes[index]);
             if (project._scenes[index].BlockGrid is { } blockGrid)
-                project._scenes[index].DrawingScene.RestoreKeyedBlockPaintOrder(blockGrid);
+            {
+                var drawing = project._scenes[index].DrawingScene;
+                drawing.RestoreFlatGroundCover(blockGrid);
+                drawing.RestoreKeyedBlockPaintOrder(blockGrid);
+            }
             ValidateRestoredSceneLightTimeline(project._scenes[index]);
             ValidateRestoredSceneShotTimeline(project._scenes[index]);
         }

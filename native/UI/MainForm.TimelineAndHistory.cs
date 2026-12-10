@@ -395,11 +395,11 @@ internal sealed partial class MainForm : Form
                 return true;
             case Keys.Shift | Keys.Oemcomma:
                 StopPlayback();
-                SetFrame(_playbackSettings.StartFrame);
+                SetFrame(GetActivePlaybackRange().Start);
                 return true;
             case Keys.Shift | Keys.OemPeriod:
                 StopPlayback();
-                SetFrame(_playbackSettings.EndFrame);
+                SetFrame(GetActivePlaybackRange().End);
                 return true;
             case Keys.F5:
                 if (!AllowsActiveTimelineTrackInCurrentWorkspace()) return false;
@@ -2379,7 +2379,11 @@ internal sealed partial class MainForm : Form
             }).ToArray()
         };
         _sceneMaskTimelineClipboardSources = sceneMaskSources;
-        if (playFeedback) _internalClipboardSequence = GetClipboardSequenceNumber();
+        if (playFeedback)
+        {
+            _internalClipboardSequence = GetClipboardSequenceNumber();
+            _stageClipboardWasLastCopied = false;
+        }
         if (playFeedback) _timeline.PlayCommandFeedback(TimelineCommand.CopyFrames, cells);
         return true;
     }
@@ -4204,6 +4208,15 @@ internal sealed partial class MainForm : Form
             : tools[(index + 1) % tools.Count];
     }
 
+    private (int Start, int End) GetActivePlaybackRange()
+    {
+        var lastFrame = Math.Max(0, _timeline.Context.FrameCount - 1);
+        if (!_playbackSettings.LoopPlayback) return (0, lastFrame);
+
+        var end = Math.Min(_playbackSettings.EndFrame, lastFrame);
+        return (Math.Min(_playbackSettings.StartFrame, end), end);
+    }
+
     private void SyncTimelineFrameRange()
     {
         _timeline.SetLoopRange(_playbackSettings.StartFrame, _playbackSettings.EndFrame);
@@ -4639,9 +4652,10 @@ internal sealed partial class MainForm : Form
         string? createdDrawingObjectId = null,
         SceneLightDefinition[]? lightSnapshot = null,
         string? selectedLightId = null,
-        SceneShotSnapshot[]? shotSnapshot = null)
+        SceneShotSnapshot[]? shotSnapshot = null,
+        bool preserveCurrentComposition = false)
     {
-        MarkProjectDirty();
+        MarkProjectDirtyCore(preserveCurrentComposition);
         PruneUndoSequenceEntries();
         var entry = new SceneTimelineUndoEntry(
             scene,
@@ -4725,7 +4739,8 @@ internal sealed partial class MainForm : Form
             ? _scene.CreateWholeObjectTranslationSnapshot()
             : _scene.CreateSnapshot();
         PushUndoSnapshot(snapshot);
-        MaterializeAutomaticKeyframesForCanvasEdit(DrawingMotionEditTargets());
+        if (_timeline.AutoKeyframeEnabled)
+            MaterializeAutomaticKeyframesForCanvasEdit(DrawingMotionEditTargets());
         _undoCapturedForPointerEdit = true;
         _pointerUndoSnapshot = snapshot;
         _pointerUndoSnapshotWithSharedGeometry = shareGeometry ? snapshot : null;
@@ -4943,6 +4958,9 @@ internal sealed partial class MainForm : Form
 
         try
         {
+            targets = targets.OrderByDescending(index => _scene.ObjectLayer[index])
+                .ThenBy(index => _scene.ObjectOrder[index]).ThenBy(index => _scene.ObjectSubOrder[index])
+                .ThenBy(index => index).ToArray();
             _clipboardObjects.Clear();
             _clipboardDrawingObjectInstances.Clear();
             foreach (var instance in selectedInstances)
@@ -4955,6 +4973,7 @@ internal sealed partial class MainForm : Form
                     instance.StateKeyframes.ToArray()));
             }
             var clipboardGeometry = targets.Length > 0 ? _scene.CreateClipboardScene(targets) : null;
+            var blockGrid = IsSceneDrawingContext() ? ActiveScene()?.BlockGrid : null;
             var clipboardIndex = 0;
             foreach (var index in targets)
             {
@@ -4997,10 +5016,14 @@ internal sealed partial class MainForm : Form
                 {
                     QuadraticLineEditing = _scene.IsQuadraticLine(index),
                     Geometry = clipboardGeometry,
-                    GeometryIndex = clipboardIndex++
+                    GeometryIndex = clipboardIndex++,
+                    BlockChunk = blockGrid is not null && SceneBlockChunk.TryFromArtwork(blockGrid, _scene, index, out var chunk)
+                        ? chunk : null
                 });
             }
 
+            _stageClipboardProject = _project;
+            _stageClipboardWasLastCopied = true;
             _internalClipboardSequence = GetClipboardSequenceNumber();
             return _clipboardObjects.Count > 0 || _clipboardDrawingObjectInstances.Count > 0;
         }
@@ -5020,37 +5043,49 @@ internal sealed partial class MainForm : Form
     private bool PasteCopiedObjectsWithOffset(PointF offset, bool preserveOverlap = false)
     {
         if (IsShotDirectorContext()) return false;
-        if (_clipboardObjects.Count > 0) EnsureSceneDrawingSurface();
-        if (IsSceneCompositionContext() && (!IsSceneDrawingContext() || _clipboardObjects.Count == 0))
-            return PasteCopiedSceneInstancesWithOffset(offset);
+        if (_stageClipboardProject is { } source && !ReferenceEquals(source, _project))
+            return PasteFromProjectClipboard(source, offset, preserveOverlap);
+        return PasteStageClipboard(_clipboardObjects, _clipboardDrawingObjectInstances, offset, preserveOverlap);
+    }
+
+    private bool PasteStageClipboard(IReadOnlyList<ClipboardObject> objects,
+        IReadOnlyList<ClipboardDrawingObjectInstance> instances, PointF offset, bool preserveOverlap,
+        int? targetLayer = null, IReadOnlyDictionary<string, string>? assetIds = null)
+    {
+        if (IsShotDirectorContext()) return false;
+        if (objects.Count > 0) EnsureSceneDrawingSurface();
+        if (IsSceneCompositionContext() && (!IsSceneDrawingContext() || objects.Count == 0))
+            return PasteCopiedSceneInstancesWithOffset(instances, offset);
         if (DrawingToolsBlocked()) return false;
-        if (_clipboardObjects.Count == 0 && _clipboardDrawingObjectInstances.Count == 0) return false;
+        if (objects.Count == 0 && instances.Count == 0) return false;
         var sceneContainer = IsSceneDrawingContext() ? ActiveScene() : null;
         var sceneLayers = sceneContainer?.CreateLayerSnapshot();
         var sceneInstances = sceneContainer?.CreateInstanceSnapshot();
         var container = sceneContainer is null ? ActiveDrawingObject() : null;
         if (container is null && sceneContainer is null) return false;
-        var snapshot = CreateCanvasMutationSnapshot(
-            affectedLayers: _clipboardObjects.Select(item =>
-                Math.Clamp(item.Layer, 0, Math.Max(0, _scene.LayerCount - 1))));
-        var instanceSnapshot = _clipboardDrawingObjectInstances.Count > 0
+        int ResolveLayer(ClipboardObject item) => targetLayer ?? Math.Clamp(item.Layer, 0, Math.Max(0, _scene.LayerCount - 1));
+        var layers = objects.Select(ResolveLayer).ToArray();
+        var snapshot = CreateCanvasMutationSnapshot(affectedLayers: layers);
+        var instanceSnapshot = instances.Count > 0
             ? container?.CreateInstanceSnapshot()
             : null;
         // The whole paste is one append batch, so the spatial index and summaries are completed
         // once for the run instead of once per pasted object, and the undo snapshot is only taken
         // after every Append* call has finished.
-        using var bulkAppend = _scene.BeginBulkObjectAppend(
-            _clipboardObjects.Count,
-            _clipboardObjects.Select(item =>
-                Math.Clamp(item.Layer, 0, Math.Max(0, _scene.LayerCount - 1))).ToArray());
-        var pasted = new List<int>(_clipboardObjects.Count);
-        foreach (var item in _clipboardObjects)
+        using var bulkAppend = _scene.BeginBulkObjectAppend(objects.Count, layers);
+        var pasted = new List<int>(objects.Count);
+        var originalObjectCount = _scene.ObjectCount;
+        var pastedComponents = new Dictionary<(int Component, int Layer, SceneBlockChunk? Chunk), int>();
+        HashSet<int>? occupiedComponents = null;
+        var nextComponent = 0;
+        foreach (var item in objects)
         {
-            var layer = Math.Clamp(item.Layer, 0, Math.Max(0, _scene.LayerCount - 1));
+            var layer = ResolveLayer(item);
             int index;
             if (item.Geometry is { } geometry)
             {
-                index = _scene.AppendClipboardObject(geometry, item.GeometryIndex, layer, offset);
+                index = _scene.AppendClipboardObject(geometry, item.GeometryIndex, layer, offset,
+                    detachFromBlockGrid: true, assetIds: assetIds);
             }
             else if (item.Shape == ShapeKind.ImportedSvg && !string.IsNullOrWhiteSpace(item.ImportedSvgSource))
             {
@@ -5173,13 +5208,29 @@ internal sealed partial class MainForm : Form
                 }
             }
 
-            if (index >= 0) pasted.Add(index);
+            if (index < 0) continue;
+
+            // Keep each source chunk or existing component independently selectable.
+            var sourceComponent = _scene.GetImportedComponent(index);
+            if (item.BlockChunk is not null || sourceComponent > 0)
+            {
+                var key = item.BlockChunk is { } chunk
+                    ? (0, item.Layer, (SceneBlockChunk?)chunk) : (sourceComponent, 0, null);
+                if (!pastedComponents.TryGetValue(key, out var component))
+                {
+                    occupiedComponents ??= _scene.ObjectImportedComponent.Take(originalObjectCount).ToHashSet();
+                    do { component = ++nextComponent; } while (!occupiedComponents.Add(component));
+                    pastedComponents.Add(key, component);
+                }
+                _scene.ObjectImportedComponent[index] = component;
+            }
+            pasted.Add(index);
         }
 
         var previousGroups = CapturePrivateGroupIds();
         var pastedInstances = sceneContainer is not null
-            ? PasteSceneDrawingInstances(sceneContainer, offset)
-            : PasteCopiedDrawingObjectInstances(container!, offset);
+            ? PasteSceneDrawingInstances(sceneContainer, instances, offset)
+            : PasteCopiedDrawingObjectInstances(container!, instances, offset);
         // The batch must be complete before the snapshot, selection or merge sees the new objects.
         bulkAppend.Dispose();
         if (pasted.Count == 0 && pastedInstances.Count == 0)
@@ -5290,11 +5341,11 @@ internal sealed partial class MainForm : Form
     }
 
     private List<DrawingObjectInstanceDefinition> PasteCopiedDrawingObjectInstances(
-        DrawingObjectDefinition container, PointF offset)
+        DrawingObjectDefinition container, IReadOnlyList<ClipboardDrawingObjectInstance> instances, PointF offset)
     {
         var targetLayerId = container.Scene.ResolveInstanceLayerId(null);
-        var pasted = new List<DrawingObjectInstanceDefinition>(_clipboardDrawingObjectInstances.Count);
-        foreach (var item in _clipboardDrawingObjectInstances)
+        var pasted = new List<DrawingObjectInstanceDefinition>(instances.Count);
+        foreach (var item in instances)
         {
             var baseState = item.BaseState with
             {
@@ -5328,21 +5379,19 @@ internal sealed partial class MainForm : Form
         return pasted;
     }
 
-    private bool PasteCopiedSceneInstances() => PasteCopiedSceneInstancesWithOffset(new PointF(PasteOffsetUnits, PasteOffsetUnits));
-
-    private bool PasteCopiedSceneInstancesWithOffset(PointF offset)
+    private bool PasteCopiedSceneInstancesWithOffset(IReadOnlyList<ClipboardDrawingObjectInstance> instances, PointF offset)
     {
         if (IsShotDirectorContext()) return false;
         var scene = ActiveScene();
-        if (scene is null || _clipboardDrawingObjectInstances.Count == 0) return false;
+        if (scene is null || instances.Count == 0) return false;
 
         var targetLayerId = scene.ActiveLayerId;
         var timelineSnapshot = scene.Timeline.CreateSnapshot();
         var instanceSnapshot = scene.CreateInstanceSnapshot();
         var timelineSelection = _timeline.CaptureSelectionSnapshot();
-        var pasted = new List<DrawingObjectInstanceDefinition>(_clipboardDrawingObjectInstances.Count);
+        var pasted = new List<DrawingObjectInstanceDefinition>(instances.Count);
         var previousGroups = CapturePrivateGroupIds();
-        foreach (var item in _clipboardDrawingObjectInstances)
+        foreach (var item in instances)
         {
             var baseState = item.BaseState with
             {

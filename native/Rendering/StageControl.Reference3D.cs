@@ -2637,11 +2637,11 @@ internal sealed partial class StageControl
         foreach (var character in value) AddReference3DHashInt(ref hash, character);
     }
 
-    internal Reference3DBaseFrameRenderState CreateReference3DBaseFrameRenderState()
+    internal Reference3DBaseFrameRenderState CreateReference3DBaseFrameRenderState(bool useHeldExposure = false)
     {
         return new Reference3DBaseFrameRenderState(
             BasePresentationRevision,
-            Frame,
+            useHeldExposure ? HeldBlockPlaybackFrame ?? HeldBlockScrubFrame ?? Frame : Frame,
             CreateSceneState(Scene),
             CreateSceneState(UnderlayScene),
             CreateSceneState(OnionSkinScene),

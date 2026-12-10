@@ -522,6 +522,10 @@ internal static partial class Benchmark
     private static void RunWorkspaceSchedulingRegression()
     {
         using var form = new MainForm();
+        var scene = new VectorScene();
+        scene.CreateEmpty(frameCount: 6);
+        var timeline = (TimelineStrip)RequireField(typeof(MainForm), "_timeline").GetValue(form)!;
+        timeline.BindScene(scene);
         var settings = (PlaybackSettingsPanel)RequireField(typeof(MainForm), "_playbackSettings").GetValue(form)!;
         settings.LoopPlayback = true;
         settings.SetFrameRange(0, 3, notifyChanged: false);
@@ -532,7 +536,8 @@ internal static partial class Benchmark
         for (var index = 0; index < 3; index++)
         {
             object?[] arguments = [0];
-            if (!(bool)next.Invoke(form, arguments)! || !seen.Add((int)arguments[0]!) || (int)arguments[0]! == 0)
+            if (!(bool)next.Invoke(form, arguments)! || (int)arguments[0]! is < 1 or > 3
+                || !seen.Add((int)arguments[0]!))
                 throw new InvalidOperationException("Workspace pre-render repeated or omitted a candidate.");
         }
         for (var index = 0; index < 5; index++)
@@ -1215,7 +1220,7 @@ internal static partial class Benchmark
         }
     }
 
-    private static void RunDenseOverlapLodRegression()
+    private static void RunDenseOverlapRenderRegression()
     {
         const int triangleCount = 832;
         var scene = new VectorScene();
@@ -1250,59 +1255,39 @@ internal static partial class Benchmark
         form.Show();
         Application.DoEvents();
         stage.SetVisibleWorldWidth(4500);
-        stage.SelectedObject = triangleCount - 1;
-        stage.Invalidate();
-        stage.Update();
-        Application.DoEvents();
+        stage.SetSelection([triangleCount - 1], triangleCount - 1);
+        PaintStage(stage);
 
-        if (!stage.LastFrameUsedDirect2D
-            || !stage.LastStats.TileLod
-            || stage.LastStats.TileDraws <= 0
-            || stage.LastStats.DrawnObjects != 0
-            || stage.LastDirect2DLodBitmapSubmissions != 1
-            || stage.LastDirect2DLodDetailObjectDraws != 1)
-        {
-            throw new InvalidOperationException("Dense overlapping triangles did not use cached LOD while preserving the selected object's exact draw.");
-        }
+        AssertTimeline(stage.LastFrameUsedDirect2D && !stage.LastStats.TileLod
+            && stage.LastStats.DrawnObjects == triangleCount && stage.SelectedObject == triangleCount - 1,
+            "Dense overlapping triangles did not render all artwork with the selected object.");
 
         const int samples = 16;
         for (var warmup = 0; warmup < 3; warmup++)
         {
-            stage.Invalidate();
-            stage.Update();
-            Application.DoEvents();
+            PaintStage(stage);
         }
 
         double commandMilliseconds = 0;
-        var lodBitmapBuilds = 0;
         for (var sample = 0; sample < samples; sample++)
         {
-            stage.Invalidate();
-            stage.Update();
-            Application.DoEvents();
+            stage.InvalidateOverlay();
+            PaintStage(stage);
             commandMilliseconds += stage.LastDirect2DCommandMilliseconds;
-            lodBitmapBuilds += stage.LastDirect2DLodBitmapBuilds;
-            if (!stage.LastStats.TileLod
-                || stage.LastDirect2DLodBitmapSubmissions != 1
-                || stage.LastDirect2DLodDetailObjectDraws != 1)
-            {
-                throw new InvalidOperationException("Dense overlapping triangle LOD regressed during repeated rendering.");
-            }
+            AssertTimeline(stage.LastFrameUsedDirect2D && !stage.LastStats.TileLod
+                && stage.LastStats.DrawnObjects == triangleCount && stage.LastDirect2DBaseFrameCacheReuses == 1,
+                "An overlay repaint did not reuse the full-resolution artwork for overlapping triangles.");
         }
 
         var averageCommandMilliseconds = commandMilliseconds / samples;
         var commandBudgetMet = averageCommandMilliseconds <= RenderCollectBudgetMilliseconds;
-        if (lodBitmapBuilds != 0)
-        {
-            throw new InvalidOperationException("Dense overlapping triangle LOD rebuilt its cached bitmap during repeated rendering.");
-        }
 
         form.Close();
-        Console.WriteLine("dense_overlap_lod=ok");
-        Console.WriteLine($"dense_overlap_lod_visible_objects={triangleCount}");
-        Console.WriteLine($"dense_overlap_lod_command_avg_ms={averageCommandMilliseconds:0.000}");
-        Console.WriteLine($"dense_overlap_lod_command_budget_ms={RenderCollectBudgetMilliseconds:0.000}");
-        Console.WriteLine($"dense_overlap_lod_command_budget_met={commandBudgetMet.ToString().ToLowerInvariant()}");
+        Console.WriteLine("dense_overlap_render=ok");
+        Console.WriteLine($"dense_overlap_render_visible_objects={triangleCount}");
+        Console.WriteLine($"dense_overlap_render_command_avg_ms={averageCommandMilliseconds:0.000}");
+        Console.WriteLine($"dense_overlap_render_command_budget_ms={RenderCollectBudgetMilliseconds:0.000}");
+        Console.WriteLine($"dense_overlap_render_command_budget_met={commandBudgetMet.ToString().ToLowerInvariant()}");
     }
 
     private static void RunFillOverwriteRegression()

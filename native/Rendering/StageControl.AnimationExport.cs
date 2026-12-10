@@ -11,17 +11,23 @@ internal sealed partial class StageControl
     internal Bitmap CaptureAnimationCanvas()
     {
         CameraX = CameraY = 0;
-        Zoom = Math.Min(Width / VectorUnits.ToPixels(CanvasWorldWidth), Height / VectorUnits.ToPixels(CanvasWorldHeight));
+        var canvasWidth = VectorUnits.ToPixels(CanvasWorldWidth);
+        var canvasHeight = VectorUnits.ToPixels(CanvasWorldHeight);
+        Zoom = Math.Min(Width / canvasWidth, Height / canvasHeight);
+        // DrawGdiBase2D uses the planar camera, even when the composed scene has
+        // a reference view. Clip and draw the background in those same coordinates.
+        var canvasBounds = new RectangleF((Width - canvasWidth * Zoom) * .5f,
+            (Height - canvasHeight * Zoom) * .5f, canvasWidth * Zoom, canvasHeight * Zoom);
         var bitmap = new Bitmap(Width, Height, PixelFormat.Format32bppPArgb);
         _renderingCanvasOutput = true;
         try
         {
             using var graphics = Graphics.FromImage(bitmap);
-            graphics.SetClip(CanvasUnrotatedScreenBounds());
+            graphics.SetClip(canvasBounds);
             graphics.SmoothingMode = SmoothingMode.AntiAlias;
             graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
             BeginScenePassOrder();
-            DrawCanvasBackgroundGdi(graphics);
+            DrawCanvasBackgroundGdi(graphics, canvasBounds);
             DrawGdiBase2D(graphics, backgroundAlreadyDrawn: true);
             return bitmap;
         }

@@ -6,9 +6,12 @@ internal static partial class Benchmark
 {
     static partial void RunMinecraftBlockEditingRegression()
     {
+        RunExplicitGpuRegression(VerifyGroundCoverNavigation);
         VerifyBiomeTintImport();
         VerifyPropagation();
         VerifyLightingQuality();
+        VerifyFoliageOcclusion();
+        VerifyFoliageProjection();
         VerifyShaftSkyAttenuation();
         VerifyShaftWidthScaling();
         VerifyNightVision();
@@ -28,6 +31,7 @@ internal static partial class Benchmark
             WriteTexture("torch", Color.Gold);
             WriteTexture("dirt", Color.SaddleBrown);
             WriteTexture("oak_log", Color.SaddleBrown);
+            RunMinecraftCameraScrubRegression(temporary.FullName);
             VerifyTreeSurfaceLighting(temporary.FullName);
             VerifyChunks(temporary.FullName);
             VerifyReopenedChunkWithDeletedTexture(temporary.FullName);
@@ -124,6 +128,151 @@ internal static partial class Benchmark
                 { data = bitmap; return true; }
             data = null!;
             return false;
+        }
+    }
+
+    private static void VerifyGroundCoverNavigation()
+    {
+        var directory = CreateTemporaryDirectory("mc-ground-cover-navigation");
+        var previousTileCache = Environment.GetEnvironmentVariable("VECTOR_DISABLE_BLOCK_TILE_CACHE");
+        try
+        {
+            WriteTexture("stone", Color.LimeGreen);
+            WriteTexture("pink_petals", Color.HotPink);
+            WriteTexture("leaf_litter", Color.White);
+            WriteTexture("wildflowers", Color.Gold);
+            const int columns = 128, rows = 48, flowerRow = 15, flowerX = 64, litterX = flowerX + 1, wildflowerX = flowerX + 2;
+            var blocks = (from x in Enumerable.Range(0, columns) from row in Enumerable.Range(flowerRow + 1, rows - flowerRow - 1)
+                select new { x, y = rows - 1 - row, z = 31, id = "minecraft:stone", biome = "swamp" }).ToList();
+            blocks.AddRange(from x in Enumerable.Range(12, 104) where x % 3 != 2 || x == litterX select new
+            {
+                x, y = rows - 1 - flowerRow, z = x == litterX ? 15 : 31,
+                id = x switch
+                {
+                    wildflowerX => "minecraft:wildflowers",
+                    _ => (x & 1) == 0 ? "minecraft:pink_petals" : "minecraft:leaf_litter"
+                },
+                biome = "swamp"
+            });
+            var source = Path.Combine(directory, "ground-cover.json");
+            File.WriteAllText(source, System.Text.Json.JsonSerializer.Serialize(new
+            {
+                bounds = new { minX = 0, minY = 0, minZ = 0, maxX = columns - 1, maxY = rows - 1, maxZ = 31 },
+                front = "maxZ", blocks
+            }));
+            var project = new VectorProject();
+            var plan = MinecraftSectionImport.Prepare(source, directory, "", 16, false, default, editable: true);
+            var (scene, _) = MinecraftSectionImport.CreateScene(project, plan);
+            var grid = scene.BlockGrid!;
+            using var host = new Form { ClientSize = new Size(1920, 1080), ShowInTaskbar = false };
+            using var stage = new StageControl(scene.DrawingScene)
+            {
+                Dock = DockStyle.Fill,
+                BitmapImageResolver = id => project.FindImageAsset(id) is { } asset
+                    ? BitmapImageRasterizer.Decode(asset.SourcePath, asset.ImportSettings) : null,
+                BitmapImageKeyResolver = id => project.FindImageAsset(id) is { } asset
+                    && BitmapImageRasterizer.TryGetSourceKey(new FileInfo(asset.SourcePath), asset.ImportSettings, out var key) ? key : null,
+                BitmapImageSamplingProvider = _ => BitmapSampling.Point
+            };
+            host.Controls.Add(stage);
+            stage.ConfigureReferenceView(scene);
+            Require(!stage.RendersReferenceProjection, "Ground cover navigation must use the planar terrain view.");
+            host.Show();
+            Application.DoEvents();
+            Environment.SetEnvironmentVariable("VECTOR_DISABLE_BLOCK_TILE_CACHE", null);
+            var flower = grid.Center(new(flowerX, flowerRow, 0));
+            stage.RestoreViewState(stage.CaptureViewState() with { Zoom = 8, CameraX = flower.X, CameraY = flower.Y });
+            PaintStage(stage);
+            PaintStage(stage);
+            var renderer = (Direct2DStageRenderer)RequireField(typeof(StageControl), "_direct2DRenderer").GetValue(stage)!;
+            Require(stage.LastFrameUsedDirect2D && renderer.DrewBlockTilesThisFrame,
+                "A thin ground-cover face disabled the regular terrain cache.");
+            var edge = Point.Round(stage.WorldToScreen(flower.X, flower.Y + grid.CellSize * .5f));
+            var litterEdge = edge with { X = edge.X + 128 };
+            var wildflowerEdge = edge with { X = edge.X + 256 };
+            var pixels = CaptureStageGpuPixels(stage);
+            var samplesAtEdge = new[] { edge, edge with { Y = edge.Y + 2 }, litterEdge with { Y = litterEdge.Y - 3 },
+                litterEdge, wildflowerEdge, wildflowerEdge with { Y = wildflowerEdge.Y + 2 }, edge with { Y = edge.Y - 18 } };
+            Require(PixelIs(edge, Color.HotPink) && PixelIs(edge with { Y = edge.Y + 2 }, Color.LimeGreen)
+                && PixelIs(litterEdge with { Y = litterEdge.Y - 3 }, Color.FromArgb(0x7b, 0x53, 0x34))
+                && PixelIs(wildflowerEdge, Color.Gold) && PixelIs(wildflowerEdge with { Y = wildflowerEdge.Y + 2 }, Color.LimeGreen)
+                && PixelIs(litterEdge, Color.LimeGreen) && !PixelIs(edge with { Y = edge.Y - 18 }, Color.HotPink),
+                $"Ground cover lost its thin shape, color, cross-chunk overlap, or layer order: {string.Join(", ", samplesAtEdge.Select(point => $"{point}={ReadPixel(point):X8}"))}.");
+            using (var gdi = new Bitmap(stage.Width, stage.Height))
+            {
+                using (var graphics = Graphics.FromImage(gdi))
+                    RequireMethod(typeof(StageControl), "DrawGdiFrame").Invoke(stage, [graphics]);
+                foreach (var point in samplesAtEdge.Take(6))
+                    Require(gdi.GetPixel(point.X, point.Y).ToArgb() == ReadPixel(point),
+                        $"Batched Direct2D and GDI disagree on the ground cover at {point}.");
+            }
+
+            var navigationView = stage.CaptureViewState() with { Zoom = .8f };
+            var seamCell = grid.Center(new(12, flowerRow + 1, 0));
+            foreach (var zoom in Enumerable.Range(200, 50).Select(extent => extent / 256f).Prepend(5.29f))
+            {
+                stage.RestoreViewState(stage.CaptureViewState() with
+                {
+                    Zoom = zoom, CameraX = seamCell.X + 1.3f, CameraY = seamCell.Y - 3.7f
+                });
+                PaintStage(stage);
+                PaintStage(stage);
+                Require(renderer.DrewBlockTilesThisFrame, "The fractional-zoom seam check must use the terrain cache.");
+                pixels = CaptureStageGpuPixels(stage);
+                // Test both kinds of shared edge, including half-pixel boundaries near fit zoom.
+                var seamLeft = stage.WorldToScreen(seamCell.X - grid.CellSize * 2.25f, seamCell.Y);
+                var seamRight = stage.WorldToScreen(seamCell.X + grid.CellSize * 8.25f, seamCell.Y + grid.CellSize);
+                for (var y = (int)MathF.Ceiling(seamLeft.Y); y < (int)MathF.Floor(seamRight.Y); y++)
+                    for (var x = (int)MathF.Ceiling(seamLeft.X); x < (int)MathF.Floor(seamRight.X); x++)
+                        if (!PixelIs(new(x, y), Color.LimeGreen))
+                            throw new InvalidOperationException($"The opaque terrain has a seam at ({x}, {y}) with zoom {zoom}: {ReadPixel(new(x, y)):X8}.");
+            }
+
+            foreach (var useTiles in new[] { true, false })
+            {
+                Environment.SetEnvironmentVariable("VECTOR_DISABLE_BLOCK_TILE_CACHE", useTiles ? null : "1");
+                stage.RestoreViewState(navigationView);
+                PaintStage(stage);
+                var samples = new List<double>(48);
+                var builds = renderer.BlockTileCacheBuilds;
+                var uploads = renderer.BlockTileBitmapUploads;
+                var minimumVisible = int.MaxValue;
+                for (var frame = -8; frame < 48; frame++)
+                {
+                    var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                    if (frame % 2 == 0) stage.Pan(frame % 4 == 0 ? 5 : -5, 1);
+                    else stage.ZoomAt(edge, frame % 4 == 1 ? 1.04f : 1f / 1.04f);
+                    PaintStage(stage);
+                    if (frame >= 0) samples.Add(System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+                    minimumVisible = Math.Min(minimumVisible, stage.LastStats.DrawnObjects);
+                    Require(stage.LastFrameUsedDirect2D && renderer.DrewBlockTilesThisFrame == useTiles,
+                        "Pan or zoom did not use the requested Direct2D render path.");
+                    if (useTiles)
+                        Require(renderer.BlockTileCacheBuilds == builds && renderer.BlockTileBitmapUploads == uploads
+                            && stage.LastStats.TileDraws < stage.LastStats.DrawnObjects / 3,
+                            "Pan or zoom redrew all terrain objects or reuploaded the retained textures.");
+                }
+                samples.Sort();
+                var p95 = samples[(int)Math.Ceiling(samples.Count * .95) - 1];
+                Console.WriteLine(FormattableString.Invariant(
+                    $"minecraft_ground_cover_navigation mode={(useTiles ? "batched" : "per_object")} objects={scene.DrawingScene.ObjectCount} min_visible={minimumVisible} viewport={stage.Width}x{stage.Height} hardware={stage.GpuAccelerationActive} samples={samples.Count} builds={renderer.BlockTileCacheBuilds - builds} uploads={renderer.BlockTileBitmapUploads - uploads} avg_ms={samples.Average():0.###} p95_ms={p95:0.###} max_ms={samples[^1]:0.###}"));
+            }
+
+            bool PixelIs(Point point, Color color) => ReadPixel(point) == color.ToArgb();
+
+            int ReadPixel(Point point) => BitConverter.ToInt32(pixels, (point.Y * stage.Width + point.X) * 4);
+
+            void WriteTexture(string name, Color color)
+            {
+                using var texture = new Bitmap(16, 16);
+                using (var graphics = Graphics.FromImage(texture)) graphics.Clear(color);
+                texture.Save(Path.Combine(directory, name + ".png"), System.Drawing.Imaging.ImageFormat.Png);
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("VECTOR_DISABLE_BLOCK_TILE_CACHE", previousTileCache);
+            DeleteTemporaryDirectory(directory);
         }
     }
 
@@ -282,8 +431,11 @@ internal static partial class Benchmark
         }
         finally
         {
+            var layout = RequireMethod(typeof(TimelineStrip), "CreateLayout").Invoke(timeline, null)!;
+            var left = (int)layout.GetType().GetProperty("TrackLeft")!.GetValue(layout)!;
             RequireMethod(typeof(TimelineStrip), "OnMouseUp", [typeof(MouseEventArgs)])
-                .Invoke(timeline, [new MouseEventArgs(MouseButtons.Left, 1, 0, 0, 0)]);
+                .Invoke(timeline, [new MouseEventArgs(MouseButtons.Left, 1,
+                    left + 2 * timeline.FrameWidth + timeline.FrameWidth / 2, 0, 0)]);
         }
         timeline.CurrentFrame = 0;
         Require(timeline.SelectSingleLayerTarget(grid.Layers[0]), "Could not return from the camera to the front terrain layer.");
@@ -517,8 +669,13 @@ internal static partial class Benchmark
         }
         finally
         {
+            var layout = RequireMethod(typeof(TimelineStrip), "CreateLayout").Invoke(timeline, null)!;
+            var ruler = (Rectangle)layout.GetType().GetProperty("RulerBounds")!.GetValue(layout)!;
+            var left = (int)layout.GetType().GetProperty("TrackLeft")!.GetValue(layout)!;
+            var first = (int)RequireField(typeof(TimelineStrip), "_firstVisibleFrame").GetValue(timeline)!;
+            var x = left + (timeline.CurrentFrame - first) * timeline.FrameWidth + timeline.FrameWidth / 2;
             RequireMethod(typeof(TimelineStrip), "OnMouseUp", [typeof(MouseEventArgs)])
-                .Invoke(timeline, [new MouseEventArgs(MouseButtons.Left, 1, 0, 0, 0)]);
+                .Invoke(timeline, [new MouseEventArgs(MouseButtons.Left, 1, x, ruler.Bottom - 3, 0)]);
         }
         Require(!timeline.IsScrubbingPlayhead && stage.HeldBlockScrubFrame is null && stage.Frame == 2,
             "Releasing the playhead did not clear the held exposure while keeping the final frame.");
@@ -733,7 +890,7 @@ internal static partial class Benchmark
             var source = Path.Combine(temporary.FullName, "section.json");
             File.WriteAllText(source, System.Text.Json.JsonSerializer.Serialize(new
             {
-                bounds = new { minX = 0, minY = 0, minZ = 0, maxX = 6, maxY = 0, maxZ = 0 },
+                bounds = new { minX = 0, minY = 0, minZ = 0, maxX = 11, maxY = 0, maxZ = 0 },
                 front = "maxZ",
                 blocks = new object[]
                 {
@@ -743,10 +900,15 @@ internal static partial class Benchmark
                     new { x = 3, y = 0, z = 0, id = "minecraft:oak_leaves", biome = "minecraft:jungle" },
                     new { x = 4, y = 0, z = 0, id = "minecraft:grass_block_top", biome = "plains" },
                     new { x = 5, y = 0, z = 0, id = "minecraft:grass_block", biome = "plains", props = new { snowy = "true" } },
-                    new { x = 6, y = 0, z = 0, id = "minecraft:cherry_leaves", biome = "jungle" }
+                    new { x = 6, y = 0, z = 0, id = "minecraft:cherry_leaves", biome = "jungle" },
+                    new { x = 7, y = 0, z = 0, id = "minecraft:leaf_litter", biome = "minecraft:forest" },
+                    new { x = 8, y = 0, z = 0, id = "minecraft:leaf_litter", biome = "pale_garden" },
+                    new { x = 9, y = 0, z = 0, id = "minecraft:leaf_litter" },
+                    new { x = 10, y = 0, z = 0, id = "minecraft:wildflowers", biome = "swamp" },
+                    new { x = 11, y = 0, z = 0, id = "minecraft:leaf_litter", biome = "example:custom_biome" }
                 }
             }));
-            var names = new[] { "grass_block_side", "grass_block_top", "grass_block_snow", "oak_leaves", "cherry_leaves" };
+            var names = new[] { "grass_block_side", "grass_block_top", "grass_block_snow", "oak_leaves", "cherry_leaves", "leaf_litter", "wildflowers" };
             for (var i = 0; i < names.Length; i++)
             {
                 using var image = new Bitmap(16, 16);
@@ -757,7 +919,7 @@ internal static partial class Benchmark
             var tiles = plan.Tiles.OrderBy(tile => tile.X).ToArray();
             const int plainsGrass = unchecked((int)0xff91bd59), swampGrass = unchecked((int)0xff6a7039),
                 jungleFoliage = unchecked((int)0xff30bb0b);
-            Require(plan.MissingCount == 0 && plan.Textures.Count == 5
+            Require(plan.MissingCount == 0 && plan.Textures.Count == names.Length
                 && Path.GetFileName(plan.Textures[tiles[0].TextureKey].Path) == "grass_block_side.png"
                 && Path.GetFileName(plan.Textures[tiles[5].TextureKey].Path) == "grass_block_snow.png"
                 && tiles[0] is { BiomeTintArgb: plainsGrass, BiomeTintGrassSide: true }
@@ -768,6 +930,13 @@ internal static partial class Benchmark
                 && tiles[5] is { TextureSuffix: "_snow", BiomeTintArgb: null }
                 && tiles[6].BiomeTintArgb is null,
                 "Biome tint did not distinguish grass sides, tops, snowy grass, foliage and untinted faces.");
+            const int forestLitter = unchecked((int)0xffa36d46), paleLitter = unchecked((int)0xffa0a69c),
+                plainsLitter = unchecked((int)0xffa37546);
+            Require(tiles[7] is { BiomeTintArgb: forestLitter, Occludes: false }
+                && tiles[8] is { BiomeTintArgb: paleLitter, Occludes: false }
+                && tiles[9].BiomeTintArgb == plainsLitter && tiles[11].BiomeTintArgb == plainsLitter
+                && tiles[10] is { BiomeTintArgb: null, Occludes: false },
+                "Ground cover did not preserve the biome colormap, biome override, plains fallback and untinted wildflowers.");
 
             var project = new VectorProject();
             var (scene, assets) = MinecraftSectionImport.CreateScene(project, plan);
@@ -788,13 +957,39 @@ internal static partial class Benchmark
                 && changed.BiomeTintGrassSide, "A tint-only block substitution did not update its bitmap.");
 
             var manifest = ProjectVaultStore.Save(project, Path.Combine(temporary.FullName, "Fixture", "Fixture.v2dProject"));
-            var restored = ProjectVaultStore.Load(manifest).Scenes.Single(item => item.Id == scene.Id);
+            var reopened = ProjectVaultStore.Load(manifest);
+            var restored = reopened.Scenes.Single(item => item.Id == scene.Id);
             var restoredGrid = restored.BlockGrid ?? throw new InvalidOperationException("Missing reopened biome test block grid.");
             var restoredBitmap = ReadFace(restored, restoredGrid, tiles[0].Cell);
             var restoredMaterial = restoredGrid.Palette[restoredGrid.Get(tiles[0].Cell)];
             Require(restoredMaterial.BiomeTintArgb == changed.BiomeTintArgb && restoredMaterial.BiomeTintGrassSide
                 && restoredBitmap.BiomeTintArgb == changed.BiomeTintArgb && restoredBitmap.BiomeTintGrassSide,
                 "Reopening did not preserve the side tint in both the grid and bitmap.");
+
+            var forestCell = tiles[7].Cell;
+            var paleCell = tiles[8].Cell;
+            var wildflowerCell = tiles[10].Cell;
+            var forestMaterial = restoredGrid.Get(forestCell);
+            var paleMaterial = restoredGrid.Get(paleCell);
+            var forestBitmap = ReadFace(restored, restoredGrid, forestCell);
+            var paleBitmap = ReadFace(restored, restoredGrid, paleCell);
+            var wildflowerBitmap = ReadFace(restored, restoredGrid, wildflowerCell);
+            var stripSize = SceneBlockGrid.FaceSize(restoredGrid.CellSize, true);
+            Require(forestMaterial != paleMaterial && forestBitmap.ImageAssetId == paleBitmap.ImageAssetId
+                && restoredGrid.Palette[forestMaterial].BiomeTintArgb == forestLitter
+                && restoredGrid.Palette[paleMaterial].BiomeTintArgb == paleLitter
+                && forestBitmap.BiomeTintArgb == forestLitter && paleBitmap.BiomeTintArgb == paleLitter
+                && forestBitmap.PlacedSize == stripSize && paleBitmap.PlacedSize == stripSize
+                && wildflowerBitmap.PlacedSize == stripSize && wildflowerBitmap.BiomeTintArgb is null,
+                "Reopening did not preserve the thin ground cover and its shared textures and colors.");
+            Require(MinecraftBlockEditing.Apply(reopened, restored, wildflowerCell, -1) && restoredGrid.Get(wildflowerCell) == -1
+                && restoredGrid.Get(paleCell) == paleMaterial,
+                "Erasing thin wildflowers did not remove only their original grid cell.");
+
+            File.Delete(Path.Combine(temporary.FullName, "leaf_litter.png"));
+            var missing = MinecraftSectionImport.Prepare(source, temporary.FullName, "", 16, false, default, editable: true);
+            Require(missing.MissingCount == 1 && missing.GridTiles!.Where(tile => tile.Id == "minecraft:leaf_litter")
+                .All(tile => tile.BiomeTintArgb is null), "The missing leaf-litter texture received a biome tint.");
         }
         finally { DeleteTemporaryDirectory(temporary.FullName); }
 
@@ -1058,6 +1253,65 @@ internal static partial class Benchmark
                     return new(bitmap.ShadowCorners, bitmap.WarmLightCorners);
             throw new InvalidOperationException("Missing projected skylight bitmap.");
         }
+    }
+
+    private static void VerifyFoliageProjection()
+    {
+        var cell = new SceneBlockGrid.Cell(5, 6, 8);
+        var front = BlockGridMaterial.LeafTextureVariant("minecraft:oak_leaves", false, cell);
+        var back = BlockGridMaterial.LeafTextureVariant("minecraft:oak_leaves", false, cell with { Depth = 9 });
+        Require(front >= BitmapObjectData.FirstLeafTextureOffset && back >= BitmapObjectData.FirstLeafTextureOffset
+            && front != back && BlockGridMaterial.LeafTextureVariant("minecraft:oak_log", true, cell) == 0,
+            "Consecutive leaf depths must use different masks without changing solid block textures.");
+        var source = new BitmapImageRaster(new BitmapImageRasterKey("minecraft-leaf-mask", 4, 4));
+        for (var i = 4; i < source.Pixels.Length; i += 4)
+        {
+            source.Pixels[i + 2] = 192;
+            source.Pixels[i + 3] = 255;
+        }
+        var frontRaster = Raster(front, 0);
+        var backRaster = Raster(back, 0x80808080);
+        var pixelStarts = Enumerable.Range(0, 16).Select(pixel => pixel * 4);
+        var gap = pixelStarts.Single(i => frontRaster.Pixels[i + 3] == 0);
+        var backGap = pixelStarts.Single(i => backRaster.Pixels[i + 3] == 0);
+        Require(frontRaster.Key != backRaster.Key && backGap != gap
+            && backRaster.Pixels[gap + 3] == 255 && backRaster.Pixels[gap + 2] == 96,
+            "The rear leaf should expose a shaded opaque texel through a front gap and retain its own cutout.");
+
+        BitmapImageRaster Raster(byte variant, uint shadow) => BitmapImageRasterizer.ApplyObjectAppearance(source,
+            BitmapImageRasterizer.ObjectAppearanceKey(source.Key, new() { LeafTextureVariant = variant, ShadowCorners = shadow }));
+    }
+
+    private static void VerifyFoliageOcclusion()
+    {
+        var leaf = new SceneBlockGrid.Cell(4, 4, 4);
+        var neighbour = new SceneBlockGrid.Cell(3, 4, 3);
+        var solid = new SceneBlockGrid.Cell(3, 5, 4);
+        foreach (var quality in Enum.GetValues<SceneBlockLightQuality>())
+            foreach (var nightVision in new[] { false, true })
+            {
+                var volume = new SceneBlockLightVolume(9, 9, 9, quality, nightVision);
+                volume.Set(leaf, false, 1, 0, 0, foliage: true);
+                volume.Set(neighbour, false, 1, 0, 0);
+                volume.Set(solid, true, 0, 0, 0);
+                volume.Build();
+                var beforeLeaf = volume.Shade(leaf);
+                var beforeSolid = volume.Shade(solid);
+                var sky = volume.Sky(neighbour);
+                volume.Relight(neighbour, false, 1, 0, 0, foliage: true);
+                var shadedLeaf = volume.Shade(leaf);
+                var shadedSolid = volume.Shade(solid);
+                Require(volume.Sky(neighbour) == sky && sky > 0
+                    && (shadedLeaf.Shadows & 255) > (beforeLeaf.Shadows & 255)
+                    && (shadedSolid.Shadows & 255) > (beforeSolid.Shadows & 255),
+                    "Foliage should cast directional partial occlusion on leaves and solids while retaining light transmission.");
+                Require((shadedLeaf.Shadows >> 8 & 255) == (beforeLeaf.Shadows >> 8 & 255),
+                    "A leaf on the left should not darken the opposite upper corner.");
+                volume.Relight(neighbour, false, 1, 0, 0);
+                Require(volume.Shade(leaf) == beforeLeaf && volume.Shade(solid) == beforeSolid,
+                    "Replacing foliage with an equally transmissive material retained canopy shading.");
+            }
+        Console.WriteLine("minecraft_foliage_occlusion=partial_transmission,leaf_and_solid_receivers,corner_direction,relight");
     }
 
     private static void VerifyTreeSurfaceLighting(string directory)

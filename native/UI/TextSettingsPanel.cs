@@ -1,4 +1,6 @@
 using System.Drawing.Text;
+using System.Runtime.InteropServices;
+using GdiFontStyle = System.Drawing.FontStyle;
 
 namespace VectorAnimationEngine;
 
@@ -6,6 +8,7 @@ internal sealed class TextSettingsPanel : UserControl
 {
     private const string DefaultFontFamilyName = "Segoe UI";
     private const float DefaultFontSizePoints = 12f;
+    private const int ContentSectionHeight = 106;
 
     private sealed class StyleOption(TextFontStyle value, string label)
     {
@@ -23,25 +26,36 @@ internal sealed class TextSettingsPanel : UserControl
     private readonly SvgIconButton _alignRight = new(SvgIconKind.TextAlignRight);
     private readonly ToolTip _toolTip = new();
     private readonly Label _title = new();
+    private readonly ShotDirectorPanel.CameraSectionToggle _appearanceHeader = new("Appearance")
+        { Text = "Appearance", UseInspectorSectionText = true, Visible = false };
+    private readonly ColorTargetButton _fill = new("Fill") { Visible = false };
+    private readonly Label _fontColorCaption = InspectorModuleStyle.CreateFieldLabel("Font Color");
     private readonly Label _editingScope = InspectorModuleStyle.CreateTextLabel();
     private readonly Label _textType = InspectorModuleStyle.CreateTextLabel();
+    private readonly Label _contentCaption = InspectorModuleStyle.CreateFieldLabel("Content");
+    private readonly ModernTextInput _content = new()
+    {
+        Multiline = true, MaxLength = TextGeometry.MaximumContentCharacters, AccessibleName = "Content"
+    };
     private readonly Label _fontCaption = InspectorModuleStyle.CreateFieldLabel("Font");
     private readonly Label _styleCaption = InspectorModuleStyle.CreateFieldLabel("Style");
     private readonly Label _sizeCaption = InspectorModuleStyle.CreateFieldLabel("Size");
     private readonly Label _alignCaption = InspectorModuleStyle.CreateFieldLabel("Align");
     private readonly SvgIconButton _characterHeader = new(SvgIconKind.ChevronDown)
-        { Text = "Character", IsDisclosureHeader = true };
+        { Text = "Character", IsDisclosureHeader = true, UseInspectorSectionText = true };
     private readonly SvgIconButton _paragraphHeader = new(SvgIconKind.ChevronDown)
-        { Text = "Paragraph", IsDisclosureHeader = true };
+        { Text = "Paragraph", IsDisclosureHeader = true, UseInspectorSectionText = true };
     private bool _characterExpanded = true;
     private bool _paragraphExpanded = true;
     private bool _layoutReady;
     private bool _arranging;
     private int _paragraphTop;
+    private int _appearanceTop;
     private TextHorizontalAlignment _alignment = TextHorizontalAlignment.Left;
     private bool _settingsInitialized;
     private bool _fontSizeInteracting;
     private bool _updating;
+    private bool _showFill;
 
     public TextSettingsPanel()
     {
@@ -75,10 +89,35 @@ internal sealed class TextSettingsPanel : UserControl
 
     public TextHorizontalAlignment Alignment => _alignment;
 
-    public int PreferredHeight => 106 + 36 + (_characterExpanded ? 120 : 0)
-        + 12 + 36 + (_paragraphExpanded ? 40 : 0) + 12;
+    public int PreferredHeight => 106 + ContentSectionHeight + 36 + (_characterExpanded ? 120 : 0)
+        + 12 + 36 + (_paragraphExpanded ? 40 : 0) + 12
+        + (_showFill ? 36 + (_appearanceHeader.Expanded ? 40 : 0) + 12 : 0);
 
     public event EventHandler? SettingsChanged;
+    public event Action<TextHorizontalAlignment>? AlignmentSelected;
+    public event Action<Control>? FillRequested;
+    public event EventHandler? ContentChanged;
+    public bool ContentFocused => _content.ContainsFocus;
+
+    public string Content => _content.Text.ReplaceLineEndings("\n");
+
+    public void SetContent(string content, bool readOnly)
+    {
+        _content.ReadOnly = readOnly;
+        if (Content == content) return;
+        var wasUpdating = _updating;
+        _updating = true;
+        try { _content.Text = content.ReplaceLineEndings("\r\n"); }
+        finally { _updating = wasUpdating; }
+    }
+
+    public void SetFillPreview(bool visible, Color color)
+    {
+        _fill.SwatchColor = color;
+        if (_showFill == visible) return;
+        _showFill = visible;
+        PerformLayout();
+    }
 
     public void SetEditingContext(bool toolDefaults)
     {
@@ -162,10 +201,15 @@ internal sealed class TextSettingsPanel : UserControl
     private void BuildUi()
     {
         SuspendLayout();
-        Controls.AddRange([_title, _editingScope, _textType, _characterHeader, _paragraphHeader,
-            _fontCaption, _styleCaption, _sizeCaption, _alignCaption,
+        Controls.AddRange([_title, _editingScope, _textType, _contentCaption, _content, _characterHeader, _paragraphHeader,
+            _fontCaption, _styleCaption, _sizeCaption, _alignCaption, _appearanceHeader, _fontColorCaption, _fill,
             _fontFamily, _fontStyle, _fontSize, _alignLeft, _alignCenter, _alignRight]);
         InspectorModuleStyle.StylePageTitle(_title);
+        _content.TabIndex = 0;
+        _content.TextChanged += (_, _) => { if (!_updating) ContentChanged?.Invoke(this, EventArgs.Empty); };
+        _appearanceHeader.Click += (_, _) => PerformLayout();
+        _fill.AccessibleName = "Font Color";
+        _fill.Click += (_, _) => FillRequested?.Invoke(_fill);
         foreach (var label in new[] { _editingScope, _textType })
         {
             label.Font = Theme.UiFont(Theme.InspectorLabelFontSize);
@@ -173,7 +217,7 @@ internal sealed class TextSettingsPanel : UserControl
             label.BackColor = Color.Transparent;
         }
         _textType.TextAlign = ContentAlignment.MiddleRight;
-        foreach (var header in new[] { _characterHeader, _paragraphHeader })
+        foreach (var header in new[] { _characterHeader, _paragraphHeader, _appearanceHeader })
         {
             header.AccessibleRole = AccessibleRole.PushButton;
             header.AccessibleName = header.Text;
@@ -196,8 +240,13 @@ internal sealed class TextSettingsPanel : UserControl
         _fontFamily.AccessibleName = "Font";
         Theme.StyleComboBox(_fontFamily);
         InspectorModuleStyle.StyleField(_fontFamily);
-        _fontFamily.SelectedIndexChanged += (_, _) => NotifySettingsChanged();
-        _fontFamily.SelectedIndexChanged += (_, _) => _toolTip.SetToolTip(_fontFamily, FontFamilyName);
+        Theme.SetComboBoxItemFont(_fontFamily, CreateFamilyPreviewFont);
+        _fontFamily.SelectedIndexChanged += (_, _) =>
+        {
+            _fontStyle.Invalidate();
+            _toolTip.SetToolTip(_fontFamily, FontFamilyName);
+            NotifySettingsChanged();
+        };
 
         _fontSize.Minimum = 4m;
         _fontSize.Maximum = 512m;
@@ -225,6 +274,7 @@ internal sealed class TextSettingsPanel : UserControl
         _fontStyle.AccessibleName = "Style";
         Theme.StyleComboBox(_fontStyle);
         InspectorModuleStyle.StyleField(_fontStyle);
+        Theme.SetComboBoxItemFont(_fontStyle, CreateStylePreviewFont);
         _fontStyle.SelectedIndexChanged += (_, _) => NotifySettingsChanged();
 
         ConfigureAlignmentButton(_alignLeft, "Align Left", TextHorizontalAlignment.Left);
@@ -250,12 +300,15 @@ internal sealed class TextSettingsPanel : UserControl
             var typeWidth = Math.Min(width / 2, TextRenderer.MeasureText(_textType.Text, _textType.Font).Width + ScaleMetric(4));
             _editingScope.SetBounds(inset, ScaleMetric(62), Math.Max(1, width - typeWidth - ScaleMetric(8)), ScaleMetric(28));
             _textType.SetBounds(right - typeWidth, ScaleMetric(62), typeWidth, ScaleMetric(28));
-            _characterHeader.SetBounds(inset, ScaleMetric(106), width, ScaleMetric(28));
-            _characterHeader.TabIndex = 0;
+            _contentCaption.Dock = DockStyle.None;
+            _contentCaption.SetBounds(inset, ScaleMetric(108), width, ScaleMetric(20));
+            _content.SetBounds(inset, ScaleMetric(134), width, ScaleMetric(70));
+            _characterHeader.SetBounds(inset, ScaleMetric(106 + ContentSectionHeight), width, ScaleMetric(28));
+            _characterHeader.TabIndex = 1;
             _characterHeader.AccessibleDescription = UiLocalization.T(_characterExpanded ? "Expanded" : "Collapsed");
             _paragraphHeader.AccessibleDescription = UiLocalization.T(_paragraphExpanded ? "Expanded" : "Collapsed");
-            var cursorY = ScaleMetric(142);
-            var tabIndex = 1;
+            var cursorY = ScaleMetric(142 + ContentSectionHeight);
+            var tabIndex = 2;
             void Field(Control editor, Label caption, bool visible)
             {
                 caption.Dock = DockStyle.None;
@@ -292,6 +345,16 @@ internal sealed class TextSettingsPanel : UserControl
                 button.SetBounds(alignLeft, cursorY, rowHeight, rowHeight);
                 alignLeft += rowHeight + ScaleMetric(4);
             }
+            _appearanceHeader.Visible = _appearanceHeader.TabStop = _showFill;
+            if (_showFill)
+            {
+                cursorY += ScaleMetric(_paragraphExpanded ? 52 : 12);
+                _appearanceTop = cursorY;
+                _appearanceHeader.SetBounds(inset, cursorY, width, ScaleMetric(28));
+                _appearanceHeader.TabIndex = tabIndex++;
+                cursorY += ScaleMetric(36);
+            }
+            Field(_fill, _fontColorCaption, _showFill && _appearanceHeader.Expanded);
             var preferredHeight = ScaleMetric(PreferredHeight);
             if (Height != preferredHeight) Height = preferredHeight;
             Invalidate();
@@ -307,6 +370,7 @@ internal sealed class TextSettingsPanel : UserControl
         InspectorModuleStyle.DrawDivider(this, eventArgs.Graphics, ScaleMetric(54));
         InspectorModuleStyle.DrawDivider(this, eventArgs.Graphics, ScaleMetric(98));
         InspectorModuleStyle.DrawDivider(this, eventArgs.Graphics, _paragraphTop - ScaleMetric(10));
+        if (_showFill) InspectorModuleStyle.DrawDivider(this, eventArgs.Graphics, _appearanceTop - ScaleMetric(10));
         InspectorModuleStyle.DrawBottomDivider(this, eventArgs.Graphics);
     }
 
@@ -317,6 +381,33 @@ internal sealed class TextSettingsPanel : UserControl
     }
 
     private int ScaleMetric(int value) => Math.Max(1, (int)Math.Round(value * DeviceDpi / 96f));
+
+    private static Font? CreateFamilyPreviewFont(object item, float size)
+    {
+        if (item is not string name) return null;
+        try
+        {
+            using var family = new FontFamily(name);
+            foreach (var style in new[] { GdiFontStyle.Regular, GdiFontStyle.Bold, GdiFontStyle.Italic, GdiFontStyle.Bold | GdiFontStyle.Italic })
+            {
+                if (family.IsStyleAvailable(style)) return new Font(family, size, style);
+            }
+        }
+        catch (Exception exception) when (exception is ArgumentException or ExternalException)
+        {
+            // An existing document can refer to a font that is not installed.
+        }
+
+        return null;
+    }
+
+    private Font? CreateStylePreviewFont(object item, float size)
+    {
+        if (item is not StyleOption option) return null;
+        var style = TextGeometry.ToGdiFontStyle(option.Value);
+        using var family = TextGeometry.ResolveFontFamily(FontFamilyName, style);
+        return new Font(family, size, style);
+    }
 
     private void PopulateFontFamilies()
     {
@@ -351,10 +442,10 @@ internal sealed class TextSettingsPanel : UserControl
 
     private void SelectAlignment(TextHorizontalAlignment alignment)
     {
-        if (_alignment == alignment) return;
+        if (_updating) return;
         _alignment = alignment;
         UpdateAlignmentButtons();
-        NotifySettingsChanged();
+        AlignmentSelected?.Invoke(alignment);
     }
 
     private void UpdateAlignmentButtons()

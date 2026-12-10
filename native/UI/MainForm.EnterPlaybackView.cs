@@ -5,6 +5,7 @@ internal sealed partial class MainForm
     private bool _enterPlaybackViewActive;
     private StageViewState? _enterPlaybackOriginalView;
     private ShotWorkspacePreviewMode _enterPlaybackOriginalMode;
+    private bool _shotPlaybackPreviewOverridden;
 
     private void InitializeEnterPlaybackView()
     {
@@ -42,7 +43,7 @@ internal sealed partial class MainForm
 
     private void UpdateEnterPlaybackPreview()
     {
-        if (_shotPlaybackPreviewOverridden || !_stage.CanPreviewPlanarShot) return;
+        if (!_enterPlaybackViewActive || _shotPlaybackPreviewOverridden || !_stage.CanPreviewPlanarShot) return;
         var mode = _applicationSettings.EnterPlaybackView.Mode == EnterPlaybackFitMode.KeepCurrent
             ? _enterPlaybackOriginalMode : ShotWorkspacePreviewMode.CameraView;
         _stage.SetShotWorkspacePreviewMode(mode);

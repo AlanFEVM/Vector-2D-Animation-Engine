@@ -3278,6 +3278,13 @@ internal sealed partial class Direct2DStageRenderer
         var interpolation = stage.BitmapImageSampling(data.ImageAssetId) == BitmapSampling.Point
             ? BitmapInterpolationMode.NearestNeighbor
             : BitmapInterpolationMode.Linear;
+        if (interpolation == BitmapInterpolationMode.NearestNeighbor
+            && stage.RenderingPlanarShot && stage.UsesSpatialFrontProjection && stage.CanRetainReferenceNavigation
+            && data is { UsesAlignedTileEdges: true, VisibleContours: null, IsBrokenApart: false }
+            && scene.Angle[objectIndex] == 0 && stage.PlanarCanvasRotation == 0
+            && stage.InstanceMovePreviewObjects is null
+            && !stage.TryGetObjectDistortionsForRendering(scene, objectIndex, out _)
+            && TryDrawPlanarShotBlockBitmap(stage, objectIndex, decoded)) return;
 
         DrawReference3DRaster(
             stage,
@@ -3285,6 +3292,38 @@ internal sealed partial class Direct2DStageRenderer
             (_, _) => BitmapObjectBitmap(decoded),
             interpolation,
             data);
+    }
+
+    private bool TryDrawPlanarShotBlockBitmap(StageControl stage, int index, BitmapImageRaster raster)
+    {
+        if (stage.SceneCompositionResult?.TryGetPose(index, out var pose) == true)
+        {
+            var matrix = pose.FlatToScene;
+            if (pose.ExtrusionVector != Vector3.Zero || matrix.M11 <= 0 || matrix.M22 <= 0
+                || matrix != Matrix4x4.CreateScale(matrix.M11, matrix.M22, 1f)
+                    * Matrix4x4.CreateTranslation(matrix.M41, matrix.M42, matrix.M43)) return false;
+        }
+
+        var scene = stage.Scene;
+        var halfWidth = scene.Width[index] * .5f;
+        var halfHeight = scene.Height[index] * .5f;
+        if (!stage.TryProjectScenePoint(index, new(scene.X[index] - halfWidth, scene.Y[index] - halfHeight), out var from, out _)
+            || !stage.TryProjectScenePoint(index, new(scene.X[index] + halfWidth, scene.Y[index] + halfHeight), out var to, out _)) return false;
+
+        // Both corners share camera depth in the orthographic front view.
+        // The point-sampled rectangle needs no perspective mesh or per-tile transform.
+        var target = _target!;
+        var antialias = target.AntialiasMode;
+        if (antialias != AntialiasMode.Aliased) target.AntialiasMode = AntialiasMode.Aliased;
+        try
+        {
+            var bitmap = BitmapObjectBitmap(raster);
+            target.DrawBitmap(bitmap, Rect(from.X, from.Y, to.X - from.X, to.Y - from.Y),
+                ((uint)scene.Argb[index] >> 24) / 255f, BitmapInterpolationMode.NearestNeighbor,
+                Rect(0, 0, raster.PixelWidth, raster.PixelHeight));
+        }
+        finally { if (antialias != AntialiasMode.Aliased) target.AntialiasMode = antialias; }
+        return true;
     }
 
     /// <summary>
@@ -3387,8 +3426,8 @@ internal sealed partial class Direct2DStageRenderer
             return;
         }
 
-        if (bitmapData?.BlockGridKey is not null
-            && StageControl.TrySnapBlockBitmapFrame(bitmapData, new(topLeft,
+        if (bitmapData is { UsesAlignedTileEdges: true }
+            && stage.TrySnapBlockBitmapFrame(bitmapData, new(topLeft,
                     new(topRight.X - topLeft.X, topRight.Y - topLeft.Y),
                     new(bottomLeft.X - topLeft.X, bottomLeft.Y - topLeft.Y)),
                 interpolation == BitmapInterpolationMode.NearestNeighbor ? BitmapSampling.Point : BitmapSampling.Linear, out var snapped))
@@ -3406,8 +3445,15 @@ internal sealed partial class Direct2DStageRenderer
             topLeft.X,
             topLeft.Y);
         var old = _target!.Transform;
+        var useSharedEdgeCoverage = bitmapData is { UsesAlignedTileEdges: true, VisibleContours: null, IsBrokenApart: false }
+            && interpolation == BitmapInterpolationMode.NearestNeighbor;
+        var antialias = useSharedEdgeCoverage ? _target.AntialiasMode : AntialiasMode.Aliased;
         try
         {
+            // Adjacent grid bitmaps share an edge. Independent edge coverage
+            // blends that edge with the background when the camera rotates.
+            if (useSharedEdgeCoverage && antialias != AntialiasMode.Aliased)
+                _target.AntialiasMode = AntialiasMode.Aliased;
             _target.Transform = !stage.InstanceMovePreviewRasterizing && stage.InstanceMovePreviewObjects?.Contains(objectIndex) == true
                 ? transform * Matrix3x2.CreateTranslation(stage.InstanceMovePreviewOffset.X, stage.InstanceMovePreviewOffset.Y)
                 : transform;
@@ -3423,6 +3469,8 @@ internal sealed partial class Direct2DStageRenderer
         finally
         {
             _target.Transform = old;
+            if (useSharedEdgeCoverage && antialias != AntialiasMode.Aliased)
+                _target.AntialiasMode = antialias;
         }
     }
 

@@ -271,7 +271,97 @@ internal static partial class Benchmark
         Console.WriteLine("symbol_filters_panel=ok");
         RunSymbolFiltersInspectorUndoRegression();
         RunSymbolFiltersInspectorUndoRegression(quality: true);
+        RunSymbolColorInspectorCompositionRegression();
         RunSymbolBlendInspectorRegression();
+    }
+
+    private static void RunSymbolColorInspectorCompositionRegression()
+    {
+        using var form = new MainForm
+        {
+            ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+            Location = new Point(-30_000, -30_000), Size = new Size(1280, 800)
+        };
+        ConfigureExperimental3DForRegression(form, enabled: false);
+        var project = (VectorProject)RequireField(typeof(MainForm), "_project").GetValue(form)!;
+        var tabs = (WorkspaceTabs)RequireField(typeof(MainForm), "_workspaceTabs").GetValue(form)!;
+        var timeline = (TimelineStrip)RequireField(typeof(MainForm), "_timeline").GetValue(form)!;
+        var inspector = (DrawingObjectInstancePanel)RequireField(typeof(MainForm), "_drawingObjectInstancePanel").GetValue(form)!;
+        var stage = (StageControl)RequireField(typeof(MainForm), "_stage").GetValue(form)!;
+        var select = RequireMethod(typeof(MainForm), "SetSceneInstanceSelection",
+            [typeof(DrawingObjectInstanceDefinition), typeof(bool)]);
+        var flush = RequireMethod(typeof(MainForm), "FlushInstanceAppearancePreview");
+        var rebuild = RequireMethod(typeof(MainForm), "RebuildSceneComposition", [typeof(bool), typeof(bool)]);
+        var stop = RequireMethod(typeof(ModernNumericUpDown), "EndStepperInteraction", [typeof(bool)]);
+        var source = project.AddDrawingObject("Color preview regression");
+        source.Scene.AddObject(0, PointF.Empty, new SizeF(64, 64), 0, 0, Color.Teal, 0, ShapeKind.Rectangle);
+        var scene = project.Scenes[0];
+        scene.DrawingScene.AddObject(0, new PointF(80, 0), new SizeF(32, 32), 0, 0, Color.Navy, 0, ShapeKind.Rectangle);
+        var layerId = scene.Layers[0].Id;
+        AssertTimeline(project.TryAddSceneInstance(scene.Id, source.Id, PointF.Empty, 0, layerId, out var created)
+            && created is not null, "Could not create the color preview instance.");
+        var id = created!.Id;
+        var initial = SymbolFlashColorTransform.FromTint(Color.OrangeRed.ToArgb(), 0.2f);
+        created.SetStateAtFrame(0, created.EvaluateState(0) with { Filters = new SymbolFilters { ColorTransform = initial } });
+        var track = scene.Timeline.FindTrackByTargetId(layerId)!;
+        scene.Timeline.SetTrackDuration(track.Id, 12);
+        form.Show();
+        tabs.SelectedView = WorkspaceView.SceneEditor;
+        Application.DoEvents();
+        timeline.SetActiveTabGroup(AnimationTimeline.AllTabGroupId);
+        timeline.RefreshTimeline();
+        var tint = inspector.Controls.OfType<ModernNumericUpDown>().Single(control =>
+            control.AccessibleName == UiLocalization.T("Tint Strength"));
+        DrawingObjectInstanceDefinition Instance() => scene.Instances.Single(instance => instance.Id == id);
+        VectorScene ComposedScene() => stage.UnderlayScene ?? stage.Scene;
+        int Group() => Enumerable.Range(0, ComposedScene().LayerCount).Single(layer =>
+            ComposedScene().GetLayerSymbolFilters(layer).ColorTransform.Enabled);
+        byte[] CaptureArtwork()
+        {
+            using var bitmap = stage.PrepareWorkspaceBaseBitmap().Bitmap;
+            using var image = new MemoryStream();
+            bitmap.Save(image, System.Drawing.Imaging.ImageFormat.Png);
+            return image.ToArray();
+        }
+
+        foreach (var autoKey in new[] { false, true })
+        {
+            timeline.AutoKeyframeEnabled = autoKey;
+            timeline.SelectSingleFrame(track.Id, 4);
+            select.Invoke(form, [Instance(), false]);
+            RequireMethod(typeof(MainForm), "UpdateInspector").Invoke(form, [true]);
+            RequireMethod(typeof(ModernNumericUpDown), "BeginStepperInteraction").Invoke(tint, null);
+            var composition = ComposedScene();
+            var geometry = composition.GeometryRevision;
+            var before = CaptureArtwork();
+            tint.Value = 55;
+            flush.Invoke(form, null);
+            AssertTimeline(autoKey || ReferenceEquals(ComposedScene(), composition) && composition.GeometryRevision == geometry,
+                "Editing an existing tint rebuilt the composition of a held exposure.");
+
+            composition = ComposedScene();
+            geometry = composition.GeometryRevision;
+            tint.Value = 75;
+            flush.Invoke(form, null);
+            var expected = SymbolFlashColorTransform.FromTint(Color.OrangeRed.ToArgb(), 0.75f);
+            AssertTimeline(ReferenceEquals(ComposedScene(), composition) && composition.GeometryRevision == geometry
+                && composition.GetLayerSymbolFilters(Group()).ColorTransform == expected,
+                "Continuous tint preview did not update its composed group in place.");
+            stop.Invoke(tint, [false]);
+            AssertTimeline(Instance().EvaluateState(4).Filters.ColorTransform == expected
+                && Instance().EvaluateState(0).Filters.ColorTransform == (autoKey ? initial : expected)
+                && scene.Timeline.EvaluateExposure(track.Id, 4).IsKeyframe == autoKey,
+                "Committing a tint gesture changed held exposure or Auto Key behavior.");
+            var after = CaptureArtwork();
+            rebuild.Invoke(form, [false, false]);
+            AssertTimeline(!before.SequenceEqual(after) && after.SequenceEqual(CaptureArtwork()),
+                "The incrementally tinted artwork did not match a full rebuild.");
+            AssertTimeline(RequireMethod(typeof(MainForm), "UndoLastEdit").Invoke(form, null) is true
+                && Instance().EvaluateState(4).Filters.ColorTransform == initial
+                && ComposedScene().GetLayerSymbolFilters(Group()).ColorTransform == initial,
+                "Undo did not restore the tint model and rendered group in one step.");
+        }
+        Console.WriteLine("symbol_color_inspector_composition=ok");
     }
 
     private static void RunSymbolBlendInspectorRegression()

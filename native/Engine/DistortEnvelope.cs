@@ -221,7 +221,7 @@ internal readonly struct DistortEnvelope : IEquatable<DistortEnvelope>
         var analysis = Analyze(top, right, bottom, left, source == ControlSource.Transformed);
         _isValid = analysis.IsValid;
         _bounds = analysis.Bounds;
-        _isAffine = _isValid && HasAffineControls(top, right, bottom, left);
+        _isAffine = analysis.IsAffine;
     }
 
     public DistortEnvelope(
@@ -1276,13 +1276,14 @@ internal readonly struct DistortEnvelope : IEquatable<DistortEnvelope>
             return default;
         }
 
-        var temporary = new DistortEnvelope(top, right, bottom, left, skipAnalysis: true);
+        var isAffine = HasAffineControls(top, right, bottom, left);
         // A linear parallelogram's Coons patch is affine everywhere. The side,
         // corner, id and finite-control checks above still apply; interior
         // sampling cannot add information within this safe arithmetic range.
-        if (temporary.IsAffine && Math.Abs(bounds.Left) < 1e30f && Math.Abs(bounds.Top) < 1e30f
+        if (isAffine && Math.Abs(bounds.Left) < 1e30f && Math.Abs(bounds.Top) < 1e30f
             && Math.Abs(bounds.Right) < 1e30f && Math.Abs(bounds.Bottom) < 1e30f)
-            return new EnvelopeAnalysis(true, bounds);
+            return new EnvelopeAnalysis(true, bounds, true);
+        var temporary = new DistortEnvelope(top, right, bottom, left, isAffine);
         var uParameters = ValidationParameters(top, bottom);
         var vParameters = ValidationParameters(left, right);
         foreach (var v in vParameters)
@@ -1294,7 +1295,7 @@ internal readonly struct DistortEnvelope : IEquatable<DistortEnvelope>
             }
         }
 
-        return new EnvelopeAnalysis(true, bounds);
+        return new EnvelopeAnalysis(true, bounds, isAffine);
     }
 
     private DistortEnvelope(
@@ -1302,14 +1303,14 @@ internal readonly struct DistortEnvelope : IEquatable<DistortEnvelope>
         DistortBezierAnchor[] right,
         DistortBezierAnchor[] bottom,
         DistortBezierAnchor[] left,
-        bool skipAnalysis)
+        bool isAffine)
     {
         _top = top;
         _right = right;
         _bottom = bottom;
         _left = left;
-        _isValid = skipAnalysis;
-        _isAffine = skipAnalysis && HasAffineControls(top, right, bottom, left);
+        _isValid = true;
+        _isAffine = isAffine;
         _bounds = RectangleF.Empty;
     }
 
@@ -1463,14 +1464,21 @@ internal readonly struct DistortEnvelope : IEquatable<DistortEnvelope>
         FlattenCubic(points, middle, outgoing, rightIncoming, p3, depth + 1);
     }
 
-    private static RectangleF CubicBounds(params DistortBezierAnchor[][] sides)
+    private static RectangleF CubicBounds(DistortBezierAnchor[] topSide, DistortBezierAnchor[] rightSide,
+        DistortBezierAnchor[] bottomSide, DistortBezierAnchor[] leftSide)
     {
         var hasPoint = false;
         var left = 0f;
         var right = 0f;
         var top = 0f;
         var bottom = 0f;
-        foreach (var side in sides)
+        AddSide(topSide);
+        AddSide(rightSide);
+        AddSide(bottomSide);
+        AddSide(leftSide);
+        return hasPoint ? RectangleF.FromLTRB(left, top, right, bottom) : RectangleF.Empty;
+
+        void AddSide(DistortBezierAnchor[] side)
         {
             for (var index = 0; index < side.Length - 1; index++)
             {
@@ -1488,7 +1496,6 @@ internal readonly struct DistortEnvelope : IEquatable<DistortEnvelope>
                     ref bottom);
             }
         }
-        return hasPoint ? RectangleF.FromLTRB(left, top, right, bottom) : RectangleF.Empty;
     }
 
     private static void AddCubicBounds(
@@ -1504,35 +1511,41 @@ internal readonly struct DistortEnvelope : IEquatable<DistortEnvelope>
     {
         AddBoundsPoint(p0, ref hasPoint, ref left, ref top, ref right, ref bottom);
         AddBoundsPoint(p3, ref hasPoint, ref left, ref top, ref right, ref bottom);
-        foreach (var t in CubicExtrema(p0.X, p1.X, p2.X, p3.X))
+        Span<float> roots = stackalloc float[2];
+        var count = CubicExtrema(p0.X, p1.X, p2.X, p3.X, roots);
+        for (var index = 0; index < count; index++)
         {
-            AddBoundsPoint(CubicPoint(p0, p1, p2, p3, t), ref hasPoint, ref left, ref top, ref right, ref bottom);
+            AddBoundsPoint(CubicPoint(p0, p1, p2, p3, roots[index]), ref hasPoint, ref left, ref top, ref right, ref bottom);
         }
-        foreach (var t in CubicExtrema(p0.Y, p1.Y, p2.Y, p3.Y))
+        count = CubicExtrema(p0.Y, p1.Y, p2.Y, p3.Y, roots);
+        for (var index = 0; index < count; index++)
         {
-            AddBoundsPoint(CubicPoint(p0, p1, p2, p3, t), ref hasPoint, ref left, ref top, ref right, ref bottom);
+            AddBoundsPoint(CubicPoint(p0, p1, p2, p3, roots[index]), ref hasPoint, ref left, ref top, ref right, ref bottom);
         }
     }
 
-    private static IEnumerable<float> CubicExtrema(float p0, float p1, float p2, float p3)
+    private static int CubicExtrema(float p0, float p1, float p2, float p3, Span<float> roots)
     {
         var a = -p0 + 3f * p1 - 3f * p2 + p3;
         var b = 2f * (p0 - 2f * p1 + p2);
         var c = p1 - p0;
         if (Math.Abs(a) <= 0.0000001f)
         {
-            if (Math.Abs(b) <= 0.0000001f) yield break;
+            if (Math.Abs(b) <= 0.0000001f) return 0;
             var root = -c / b;
-            if (root is > 0f and < 1f) yield return root;
-            yield break;
+            if (root is not (> 0f and < 1f)) return 0;
+            roots[0] = root;
+            return 1;
         }
         var discriminant = b * b - 4f * a * c;
-        if (discriminant < 0) yield break;
+        if (discriminant < 0) return 0;
         var squareRoot = MathF.Sqrt(discriminant);
         var first = (-b + squareRoot) / (2f * a);
         var second = (-b - squareRoot) / (2f * a);
-        if (first is > 0f and < 1f) yield return first;
-        if (second is > 0f and < 1f && Math.Abs(second - first) > 0.000001f) yield return second;
+        var count = 0;
+        if (first is > 0f and < 1f) roots[count++] = first;
+        if (second is > 0f and < 1f && Math.Abs(second - first) > 0.000001f) roots[count++] = second;
+        return count;
     }
 
     private static void AddBoundsPoint(
@@ -1805,5 +1818,5 @@ internal readonly struct DistortEnvelope : IEquatable<DistortEnvelope>
 
     private readonly record struct CoonsSample(PointF Point, PointF Du, PointF Dv);
 
-    private readonly record struct EnvelopeAnalysis(bool IsValid, RectangleF Bounds);
+    private readonly record struct EnvelopeAnalysis(bool IsValid, RectangleF Bounds, bool IsAffine);
 }

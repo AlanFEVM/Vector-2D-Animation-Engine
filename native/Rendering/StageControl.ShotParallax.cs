@@ -28,7 +28,7 @@ internal sealed partial class StageControl
     }
 
     internal IDisposable? BeginShotParallax(IReadOnlyDictionary<string, Matrix4x4>? layerTransforms,
-        int? overlayLayerEnd = null)
+        (int Start, int End)? batchedLayers = null)
     {
         if (layerTransforms is not { Count: > 0 } || _referenceSceneDefinition is not { } definition
             || _sceneCompositionResult is not { } composition
@@ -84,12 +84,12 @@ internal sealed partial class StageControl
             }
         }
         var poses = composition.CopyPoses();
-        var drawOnlyOverlay = overlayLayerEnd.HasValue && poses.Length == Scene.ObjectCount;
         var posesChanged = false;
         for (var index = 0; index < poses.Length; index++)
         {
             // Baked terrain takes its layer transform directly at tile submission.
-            if (drawOnlyOverlay && Scene.ObjectLayer[index] >= overlayLayerEnd.GetValueOrDefault()) continue;
+            if (batchedLayers is { } range && poses.Length == Scene.ObjectCount
+                && Scene.ObjectLayer[index] >= range.Start && Scene.ObjectLayer[index] < range.End) continue;
             var transform = ResolveTransform(index);
             if (transform == Matrix4x4.Identity) continue;
             var pose = poses[index];

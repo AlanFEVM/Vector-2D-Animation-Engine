@@ -20,6 +20,7 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
 {
     private void ResetTarget()
     {
+        ClearPlanarSurfaces();
         ClearPressureInkGeometry();
         _bitmapWarp?.Dispose();
         _bitmapWarp = null;
@@ -28,6 +29,7 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
         _bitmapWarpMeshScratch = null;
         _bitmapWarpGrid = [];
         ClearBitmapOrigins();
+        ReleaseShotPreviewOutput();
         ReleaseShotPreviewCaptureResources();
         _shotPreviewCaptureFailed = false;
         ClearRetainedCompositionMasks();
@@ -56,6 +58,8 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
         ClearMixingBrushBitmapCache();
         ClearLineGeometryCache();
         ClearObjectPathGeometryCache();
+        foreach (var geometry in _primitivePolygonGeometries.Values) geometry.Dispose();
+        _primitivePolygonGeometries.Clear();
         ClearObjectStrokeGeometryCache();
         ClearReference3DLocalPathGeometryCache();
         ClearGradientBrushCache();
@@ -263,12 +267,14 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
         if (staleKeys is null) return;
         foreach (var key in staleKeys)
         {
+            if (key == _objectPathGeometryOverflow) _objectPathGeometryOverflow = default;
             if (_objectPathGeometryCache.Remove(key, out var cached)) ReleaseObjectPathGeometry(cached);
         }
     }
 
     private void ClearObjectPathGeometryCache()
     {
+        _objectPathGeometryOverflow = default;
         foreach (var cached in _objectPathGeometryCache.Values) cached.ReleaseReference();
         _objectPathGeometryCache.Clear();
         _objectPathGeometryContentCache.Clear();
@@ -1057,6 +1063,7 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
     {
         ClearBlockTiles();
         ClearBitmapLayerCommands();
+        ClearBitmapSprites();
         foreach (var cached in _bitmapObjectCache.Values) cached.Dispose();
         _bitmapObjectCache.Clear();
         foreach (var cached in _bitmapRegionCache.Values) cached.Dispose();

@@ -527,11 +527,11 @@ internal sealed partial class VectorScene
         return false;
     }
 
-    public bool UpdateTextObjectData(int objectIndex, TextObjectData data)
+    public bool UpdateTextObjectData(int objectIndex, TextObjectData data, PointF? center = null)
     {
         if (!TryGetTextObjectData(objectIndex, out var previous)) return false;
         var normalized = TextGeometry.NormalizeForAuthoring(data);
-        if (normalized == previous) return true;
+        if (normalized == previous && center is null) return true;
 
         var scaleX = Width[objectIndex] / previous.LayoutSize.Width;
         var scaleY = Height[objectIndex] / previous.LayoutSize.Height;
@@ -548,6 +548,11 @@ internal sealed partial class VectorScene
         var previousAtoms = AtomCount[objectIndex];
         var nextAtoms = TextGeometry.EstimateAtomCount(normalized);
         _textObjects[objectIndex] = normalized;
+        if (center is { } position)
+        {
+            X[objectIndex] = VectorUnits.Quantize(position.X);
+            Y[objectIndex] = VectorUnits.Quantize(position.Y);
+        }
         Width[objectIndex] = Math.Max(1, VectorUnits.Quantize(displayWidth));
         Height[objectIndex] = Math.Max(1, VectorUnits.Quantize(displayHeight));
         AtomCount[objectIndex] = nextAtoms;
@@ -573,6 +578,15 @@ internal sealed partial class VectorScene
             out contours);
     }
 
+    internal TextPaintContours[] GetTextWorldPaintContours(int objectIndex)
+    {
+        if (!TryGetTextObjectData(objectIndex, out var data)) return [];
+        return TextGeometry.CreateWorldPaintContours(data,
+            new PointF(X[objectIndex], Y[objectIndex]),
+            new SizeF(Width[objectIndex], Height[objectIndex]),
+            Angle[objectIndex]);
+    }
+
     internal int[] BreakApartTextObjects(IEnumerable<int> objectIndices)
     {
         ArgumentNullException.ThrowIfNull(objectIndices);
@@ -595,7 +609,8 @@ internal sealed partial class VectorScene
                 {
                     throw new InvalidDataException("The text object is missing its editable payload.");
                 }
-                if (!TryGetTextWorldContours(sourceObject, out var contours) || contours.Length == 0)
+                var paint = GetTextWorldPaintContours(sourceObject);
+                if (paint.Length == 0)
                 {
                     throw new InvalidOperationException("Text without drawable glyphs cannot be broken apart.");
                 }
@@ -603,24 +618,24 @@ internal sealed partial class VectorScene
                 var layer = ObjectLayer[sourceObject];
                 var keyframe = ObjectKeyframeFrame[sourceObject];
                 var order = ObjectOrder[sourceObject];
-                var subOrder = ObjectSubOrder[sourceObject];
+                var subOrders = paint.Length == 1 ? [ObjectSubOrder[sourceObject]] : ReplacementSubOrders(sourceObject, paint.Length);
                 EditFrame = keyframe;
-                var created = AppendPathObjectContours(
-                    layer,
-                    contours,
-                    0,
-                    Color.FromArgb(Argb[sourceObject]),
-                    Color.Transparent,
-                    AtomCount[sourceObject]);
-                if (created < 0)
+                for (var part = 0; part < paint.Length; part++)
                 {
-                    throw new InvalidOperationException("Text break-apart produced invalid outline geometry.");
-                }
+                    var contours = paint[part].Contours;
+                    if (TryGetObjectDistortions(sourceObject, out var distortions))
+                        contours = MapTextContours(contours, distortions);
+                    var created = AppendPathObjectContours(layer, contours, 0,
+                        paint[part].ResolveColor(Argb[sourceObject]), Color.Transparent,
+                        Math.Max(3u, AtomCount[sourceObject] / (uint)paint.Length));
+                    if (created < 0)
+                        throw new InvalidOperationException("Text break-apart produced invalid outline geometry.");
 
-                ObjectKeyframeFrame[created] = keyframe;
-                ObjectOrder[created] = order;
-                ObjectSubOrder[created] = subOrder;
-                producedKeys.Add((layer, keyframe, order, subOrder));
+                    ObjectKeyframeFrame[created] = keyframe;
+                    ObjectOrder[created] = order;
+                    ObjectSubOrder[created] = subOrders[part];
+                    producedKeys.Add((layer, keyframe, order, subOrders[part]));
+                }
             }
 
             RemoveObjects(targets);
@@ -1542,10 +1557,15 @@ internal sealed partial class VectorScene
         preview.ObjectOrder[0] = ++preview._nextObjectOrder;
         preview.ObjectSubOrder[0] = 0;
         preview.VirtualAtomCount = preview.AtomCount[0];
-        preview.MaxHalfExtent = Math.Max(128f, Math.Max(preview.Width[0], preview.Height[0]) * 0.5f);
         preview.SynchronizeAllKeyframeContentKinds();
-        preview.RebuildGeometryIndex();
-        preview.RebuildSummaries();
+        // The preview starts empty, so one append supplies its complete index and LOD counts.
+        preview.AppendObjectToSpatialIndex(0);
+        Array.Fill(preview.TileArgb, Color.FromArgb(24, 36, 40, 42).ToArgb());
+        Array.Fill(preview.OverviewArgb, Color.FromArgb(24, 36, 40, 42).ToArgb());
+        var shape = preview.ShapeKind[0];
+        preview.AddObjectToSummariesIncremental(0,
+            Color.FromArgb(shape is VectorAnimationEngine.ShapeKind.Line or VectorAnimationEngine.ShapeKind.Freeform
+                ? preview.StrokeArgb[0] : preview.Argb[0]));
         return preview;
     }
 
@@ -1567,7 +1587,8 @@ internal sealed partial class VectorScene
         return copy;
     }
 
-    internal int AppendClipboardObject(VectorScene source, int sourceIndex, int layer, PointF offset)
+    internal int AppendClipboardObject(VectorScene source, int sourceIndex, int layer, PointF offset,
+        bool detachFromBlockGrid = false, IReadOnlyDictionary<string, string>? assetIds = null)
     {
         if ((uint)sourceIndex >= source.ObjectCount) throw new ArgumentOutOfRangeException(nameof(sourceIndex));
         // Allocate through the normal append path so held exposures and Auto Key retain
@@ -1578,6 +1599,11 @@ internal sealed partial class VectorScene
         var keyframe = ObjectKeyframeFrame[index];
         var order = ObjectOrder[index];
         CopyObjectDataFrom(source, sourceIndex, index);
+        if (_bitmapObjects.TryGetValue(index, out var bitmap)
+            && (assetIds is not null || detachFromBlockGrid && bitmap.BlockGridKey.HasValue))
+            _bitmapObjects[index] = bitmap.AsIndependentArtwork(assetIds?[bitmap.ImageAssetId] ?? bitmap.ImageAssetId);
+        if (assetIds is not null && _importedSvgAssetIds.TryGetValue(index, out var svgAssetId))
+            _importedSvgAssetIds[index] = assetIds[svgAssetId];
         ObjectLayer[index] = destinationLayer;
         ObjectKeyframeFrame[index] = keyframe;
         ObjectOrder[index] = order;

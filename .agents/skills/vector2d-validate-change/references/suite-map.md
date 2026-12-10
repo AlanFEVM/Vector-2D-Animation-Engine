@@ -13,6 +13,7 @@
 | Explicit GPU optical shading, pixel comparison, swap-chain resize/presentation | `GpuOptics` plus affected `Render` checks |
 | Focused large-selection frame-time and spike budgets | `SelectionPerf` (also reached by `Render`) |
 | Realistic-scale (50–1,000 mixed objects with layer effects) pan/zoom/drag/playback frame-time data at 1080p and 4K | `RealisticInteraction` |
+| Minecraft terrain combined with other scene artwork, camera and timeline editing, or animation export | `Minecraft` |
 | Source launcher, dotnet watch, restart-token or development-launcher behavior | `Launcher` |
 | `release-manager/`, release manifest/version sources, distribution bootstrap, or publishing scripts | `Release` |
 | Non-Stage panel/control layout | affected build suite plus UI screenshot/manual matrix |
@@ -32,8 +33,11 @@
 | `GpuOptics` | `--bench-gpu-optics` | hardware GPU/CPU optical comparison, alpha, resize/presentation; requires a hardware Direct3D device |
 | `SelectionPerf` | `--bench-selection-perf` | focused large-selection frame-time and spike budgets |
 | `RealisticInteraction` | `--bench-realistic-interaction` | diagnostic frame-time table for 50/200/500/1,000 objects at 1080p and 4K across pan, zoom, selection drag and playback |
+| `Minecraft` | `--bench-minecraft` | Minecraft terrain playback, camera and playhead interactions, cross-document layer editing, mixed artwork and effects, Direct2D seam capture, PNG export, and MP4 with FFmpeg |
 
 `All` includes `GpuOptics`; unsupported hardware is a failure, not a skipped pass. `SelectionPerf` is available separately but is not repeated by `All`, because `Render` already calls it. `RealisticInteraction` is a measurement entry point and does not fail on an over-budget tier; it prints `budget_met` per action for comparison. `--bench-collision` remains an external-fixture manual probe.
+
+`All` also includes `Minecraft`. Its time budgets always fail the suite when exceeded. Run it serially on a Windows desktop with the Minecraft extension and hardware Direct2D. Record the actual viewport and renderer. The interactive P95 target is 33.3 ms at 30 fps. The logs include first, average and maximum times, and independent budgets for playback gaps, single actions and export. The MP4 case runs when FFmpeg is installed. Set `VECTOR_BENCH_MINECRAFT_SCRUB_PROJECT` to a local `.v2d` document to add camera and playhead checks on real terrain. The package is loaded for measurement without saving it.
 
 `GpuOptics` rejects `VECTOR_BENCH_SCENE_PERFORMANCE=1`: that variable replaces the optical checks with a separate manual scene benchmark. The GPU colour delta is currently diagnostic; only its existing assertions are enforced. A successful suite does not establish a new colour-error tolerance.
 

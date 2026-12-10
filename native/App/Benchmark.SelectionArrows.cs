@@ -865,6 +865,22 @@ internal static partial class Benchmark
         var settings = (ApplicationSettings)settingsField.GetValue(form)!;
         settingsField.SetValue(form, settings with { SelectionArrows = new SelectionArrowSettings() });
         var activate = RequireMethod(typeof(MainForm), "ActivateTool", [typeof(ToolMode)]);
+        foreach (var tool in new[] { ToolMode.ObjectSelect, ToolMode.Select })
+        {
+            activate.Invoke(form, [tool]);
+            foreach (var rotation in new[] { 0f, 0.22f })
+            {
+                stage.SetCanvasRotation(rotation);
+                Marquee(new PointF(-2600, -1800), new PointF(-2300, -1100));
+                AssertTimeline(stage.SelectedObjects.Count == 0, $"{tool} marquee selected a bitmap outside the marquee.");
+                var geometryRevision = scene.GeometryRevision;
+                Marquee(new PointF(-2400, -1800), new PointF(-1650, -1100));
+                AssertTimeline(stage.SelectedObjects.SequenceEqual([index]) && stage.SelectedElements.Count == 0
+                    && scene.ObjectCount == 1 && scene.GeometryRevision == geometryRevision,
+                    $"{tool} marquee did not select a touched intact bitmap, or changed its geometry.");
+            }
+        }
+        stage.SetCanvasRotation(0);
         activate.Invoke(form, [ToolMode.ObjectSelect]);
         var select = RequireMethod(typeof(MainForm), "SetSelection", [typeof(int), typeof(bool)]);
         select.Invoke(form, [index, false]);
@@ -881,10 +897,7 @@ internal static partial class Benchmark
             .Invoke(form, [hit, false]);
         AssertTimeline(stage.SelectedElements.Count == 1 && stage.GetSelectedFillPartContours(hit).Length == 2,
             "Click selection discarded the bitmap fill or its hole.");
-        var start = Point.Round(stage.WorldToScreen(-2500, -2000));
-        var end = Point.Round(stage.WorldToScreen(0, 2000));
-        RequireField(typeof(MainForm), "_marqueeStart").SetValue(form, start);
-        RequireMethod(typeof(MainForm), "CompleteMarqueeSelection").Invoke(form, [end]);
+        Marquee(new PointF(-2500, -2000), new PointF(0, 2000));
         AssertTimeline(scene.ObjectCount == 2 && stage.SelectedObjects.Count == 1
             && stage.ObjectArrowSelectedFills().Count() == 1,
             "A crossing marquee failed to select and stipple just the detached bitmap region.");
@@ -898,5 +911,13 @@ internal static partial class Benchmark
         AssertTimeline(stage.ObjectSelectionMode && stage.ObjectArrowSelectedFills().Any(),
             "Bitmap stipple did not follow the configured arrow role.");
         Console.WriteLine("bitmap_break_apart_selection=stipple,click_fill,crossing_marquee,cancel,arrow_settings");
+
+        void Marquee(PointF worldStart, PointF worldEnd)
+        {
+            var start = Point.Round(stage.WorldToScreen(worldStart.X, worldStart.Y));
+            var end = Point.Round(stage.WorldToScreen(worldEnd.X, worldEnd.Y));
+            RequireField(typeof(MainForm), "_marqueeStart").SetValue(form, start);
+            RequireMethod(typeof(MainForm), "CompleteMarqueeSelection").Invoke(form, [end]);
+        }
     }
 }

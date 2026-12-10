@@ -249,6 +249,7 @@ internal static partial class Benchmark
                 new BitmapObjectData { ImageAssetId = asset.Id, PlacedSize = new SizeF(32, 24) });
             var path = Path.Combine(directory, "images.V2DSymbol");
             DrawingObjectSymbolPackageService.Export(project, root.Id, path);
+            RunProjectTabClipboardRegression(project, sourcePath, asset);
             File.Delete(sourcePath);
             var package = DrawingObjectSymbolPackage.Read(path);
             AssertTimeline(package.ImageAssets.Length == 1, "Shared image dependencies were not deduplicated.");
@@ -260,12 +261,13 @@ internal static partial class Benchmark
             AssertTimeline(image.Id != asset.Id && image.ImportSettings == settings && File.Exists(image.SourcePath)
                 && bitmap.ImageAssetId == image.Id && bitmap.VisibleContours![0].SequenceEqual(contours[0]),
                 "Image package import lost its owned bytes, import settings, id remapping or erased contour.");
-            DrawingObjectSymbolPackageService.Import(target, package);
-            AssertTimeline(target.ImageAssets.Count == 2 && target.ImageAssets.Select(item => item.Id).Distinct().Count() == 2,
-                "Repeated image package import reused resource identity.");
+            var second = DrawingObjectSymbolPackageService.Import(target, package);
+            AssertTimeline(second.Id != imported.Id && target.ImageAssets.Count == 1
+                && second.Scene.CreateSnapshot().BitmapObjects.Values.Single().ImageAssetId == image.Id,
+                "Repeated package import did not create an independent symbol that reuses the same image.");
             var manifest = ProjectVaultStore.Save(target, Path.Combine(directory, "target", "Images.v2dProject"));
             var reopened = ProjectVaultStore.Load(manifest);
-            AssertTimeline(reopened.ImageAssets.Count == 2 && reopened.ImageAssets.All(item => File.Exists(item.SourcePath)),
+            AssertTimeline(reopened.ImageAssets.Count == 1 && File.Exists(reopened.ImageAssets.Single().SourcePath),
                 "Packaged images did not survive project save and reopen.");
             var data = package.ImageAssets[0].Data;
             data[0] ^= 1;
@@ -273,11 +275,98 @@ internal static partial class Benchmark
             ExpectInvalidData(() => DrawingObjectSymbolPackageService.Import(target, package),
                 "An image package with a damaged checksum was accepted.");
             data[0] ^= 1;
-            AssertTimeline(target.DrawingObjects.Count == initialCount && target.ImageAssets.Count == 2,
+            AssertTimeline(target.DrawingObjects.Count == initialCount && target.ImageAssets.Count == 1,
                 "Rejected image package import changed the live project.");
             Console.WriteLine("symbol_package_images=ok");
         }
         finally { DeleteTemporaryDirectory(directory); }
+    }
+
+    private static void RunProjectTabClipboardRegression(VectorProject source, string sourcePath, ImageAssetDefinition image)
+    {
+        var sourceArt = source.Scenes[0].DrawingScene;
+        source.Scenes[0].BlockGrid = new SceneBlockGrid(new()
+        {
+            Columns = 32, Rows = 1, CellPixels = 16,
+            Layers = new() { [0] = sourceArt.LayerIds[0] }, Palette = [new("stone", image.Id, true)],
+            Positions = [0, 1, 16], Materials = [0, 0, 0]
+        });
+        var appearance = new BitmapObjectData
+        {
+            ImageAssetId = image.Id, PlacedSize = new SizeF(400, 400), BlockGridKey = 0,
+            BiomeTintArgb = Color.ForestGreen.ToArgb(), BiomeTintGrassSide = true,
+            ShadowCorners = 0x12345678, WarmLightCorners = 0x23456789, LeafTextureVariant = 7
+        };
+        var index = sourceArt.AddBitmapObject(0, new PointF(20, 30), appearance);
+        var adjacent = sourceArt.AddBitmapObject(0, new PointF(420, 430), new BitmapObjectData
+        {
+            ImageAssetId = image.Id, PlacedSize = appearance.PlacedSize, BlockGridKey = 1
+        });
+        var otherChunk = sourceArt.AddBitmapObject(0, new PointF(1120, 30), new BitmapObjectData
+        {
+            ImageAssetId = image.Id, PlacedSize = appearance.PlacedSize, BlockGridKey = 16
+        });
+        var target = VectorProject.CreateEmpty();
+        AssertTimeline(target.TryAddImageAssetFromSource("Same pixels, different filter", sourcePath, image.Sha256,
+            image.PixelWidth, image.PixelHeight, image.NaturalPixelsPerUnit,
+            image.ImportSettings with { FilterMode = ImageFilterMode.Bilinear }, out var other),
+            "Project clipboard fixture could not create the alternate sampling settings.");
+
+        static EditorRestartState State(VectorProject project, int[] selected) => new()
+        {
+            Project = project, Workspace = WorkspaceView.SceneEditor, SelectedObjects = selected,
+            ActiveSceneIndex = 0, ActiveDrawingObjectIndex = 0, Frame = 0,
+            WindowBounds = new Rectangle(-30_000, -30_000, 1280, 800), WindowState = FormWindowState.Normal,
+            StageView = default(StageViewState) with { Zoom = 1, ReferenceDistance = 1000, ReferenceZoomScale = 1 }
+        };
+
+        using var form = MainForm.CreateForRestart(State(source, []) with { InactiveProjects = [State(target, [])] });
+        RequireMethod(typeof(MainForm), "ChangeBlockSceneEditingMode").Invoke(form, [true]);
+        RequireMethod(typeof(MainForm), "SetSelection", [typeof(IEnumerable<int>), typeof(bool), typeof(bool), typeof(bool)])
+            .Invoke(form, [new[] { index, adjacent, otherChunk }, false, false, false]);
+        var copy = RequireMethod(typeof(MainForm), "CopySelectedObjects");
+        var paste = RequireMethod(typeof(MainForm), "PasteCopiedObjects");
+        var selectTab = RequireMethod(typeof(MainForm), "SelectProjectTab");
+        var targetArt = target.Scenes[0].DrawingScene;
+        AssertTimeline(copy.Invoke(form, null) is true, "Project clipboard fixture could not copy the bitmap.");
+        selectTab.Invoke(form, [1]);
+        AssertTimeline(paste.Invoke(form, null) is true && targetArt.ObjectCount == 3 && target.ImageAssets.Count == 2
+            && targetArt.TryGetBitmapObjectData(0, out var placed) && placed.ImageAssetId != other!.Id
+            && placed.BlockGridKey is null && placed.AlignTileEdges && placed.BiomeTintArgb == appearance.BiomeTintArgb
+            && placed.BiomeTintGrassSide && placed.LeafTextureVariant == appearance.LeafTextureVariant
+            && placed.ShadowCorners == appearance.ShadowCorners && placed.WarmLightCorners == appearance.WarmLightCorners,
+            "Cross-tab paste changed the bitmap appearance, matched different settings or copied the source block key.");
+        AssertTimeline(paste.Invoke(form, null) is true && targetArt.ObjectCount == 6 && target.ImageAssets.Count == 2
+            && sourceArt.ObjectCount == 3, "Repeated cross-tab paste duplicated the matching texture or changed the source scene.");
+        RequireMethod(typeof(MainForm), "SetSelection", [typeof(int), typeof(bool)]).Invoke(form, [0, false]);
+        var selected = (List<int>)RequireField(typeof(MainForm), "_selectedObjects").GetValue(form)!;
+        AssertTimeline(selected.SequenceEqual(new[] { 0, 1 }) && targetArt.GetImportedComponent(0) > 0
+            && targetArt.GetImportedComponent(2) > 0 && targetArt.GetImportedComponent(2) != targetArt.GetImportedComponent(0),
+            "Picking one pasted block included another source chunk or another paste.");
+        AssertTimeline(RequireMethod(typeof(MainForm), "UndoLastEdit").Invoke(form, null) is true
+            && targetArt.ObjectCount == 3 && target.ImageAssets.Count == 2,
+            "Cross-tab paste did not undo the last placement while retaining the imported texture.");
+
+        var stage = (StageControl)RequireField(typeof(MainForm), "_stage").GetValue(form)!;
+        stage.RestoreViewState(stage.CaptureViewState() with { CameraX = 0, CameraY = 0, Zoom = 1 });
+        RequireMethod(typeof(MainForm), "ActivateTool", [typeof(ToolMode)]).Invoke(form, [ToolMode.Select]);
+        var before = Enumerable.Range(0, 3).Select(i => new PointF(targetArt.X[i], targetArt.Y[i])).ToArray();
+        var start = Point.Round(stage.WorldToScreen(before[0].X, before[1].Y));
+        var end = new Point(start.X - 25, start.Y + 15);
+        AssertTimeline(!targetArt.HitTestElement(stage.ScreenToWorld(start), stage.Frame, 0).IsValid,
+            "The pasted terrain drag fixture needs an empty point inside the first component outline.");
+        Pointer("StageMouseDown", start);
+        AssertTimeline(stage.SelectedObjects.ToHashSet().SetEquals(new[] { 0, 1 }),
+            "Pressing the empty area inside the pasted terrain outline did not select that component.");
+        Pointer("StageMouseMove", end);
+        Pointer("StageMouseUp", end);
+        AssertTimeline(targetArt.X[0] != before[0].X && targetArt.X[1] != before[1].X
+            && new PointF(targetArt.X[2], targetArt.Y[2]) == before[2],
+            "Dragging a pasted terrain outline moved the wrong objects.");
+
+        void Pointer(string method, Point point) =>
+            RequireMethod(typeof(MainForm), method, [typeof(object), typeof(MouseEventArgs)])
+                .Invoke(form, [stage, new MouseEventArgs(MouseButtons.Left, 1, point.X, point.Y, 0)]);
     }
 
     private static void RunSymbolPackageDropRegression(string packagePath)

@@ -12,6 +12,26 @@ internal sealed record BlockGridMaterial(string Name, string? AssetId, bool Occl
         && (name.EndsWith("_log", StringComparison.Ordinal) || name.EndsWith("_wood", StringComparison.Ordinal)
             || name.EndsWith("_stem", StringComparison.Ordinal) || name.EndsWith("_hyphae", StringComparison.Ordinal)
             || name is "minecraft:bamboo_block" or "minecraft:stripped_bamboo_block");
+    internal static bool IsFoliage(string name) => name.StartsWith("minecraft:", StringComparison.Ordinal)
+        && name.EndsWith("_leaves", StringComparison.Ordinal);
+    internal static bool IsFlatGroundCover(string name) => name is
+        "minecraft:pink_petals" or "pink_petals" or "minecraft:leaf_litter" or "leaf_litter"
+        or "minecraft:wildflowers" or "wildflowers";
+    internal static byte LeafTextureVariant(string name, bool occludes, SceneBlockGrid.Cell cell)
+    {
+        if (occludes || !IsFoliage(name)) return 0;
+        var (x, y, depth) = cell;
+        // Two offsets per projected cell retain gaps in dense foliage. Vary their positions
+        // and separation across the grid so adjacent cells do not share the same cutout shape.
+        var seed = unchecked((uint)x * 0x9E3779B9u ^ (uint)y * 0x85EBCA6Bu);
+        seed = unchecked((seed ^ (seed >> 16)) * 0x7FEB352Du);
+        seed ^= seed >> 15;
+        var offset = seed >> 28;
+        var differenceX = 1 + seed % 3;
+        var differenceY = 1 + (seed >> 8) % 3;
+        if ((depth & 1) != 0) offset ^= differenceX | (differenceY << 2);
+        return (byte)(BitmapObjectData.FirstLeafTextureOffset + offset);
+    }
     public override string ToString() => Name;
 }
 
@@ -260,11 +280,36 @@ internal sealed class SceneBlockGrid
     internal bool HasLayerOffsets => _layerOffsets.Count != 0;
     internal long PlacementRevision { get; private set; }
 
-    internal PointF ArtworkCenter(Cell cell)
+    internal static SizeF FaceSize(float cellSize, bool flatGroundCover) =>
+        new(cellSize, flatGroundCover ? VectorUnits.Quantize(cellSize * (1.52f / 16f)) : cellSize);
+
+    internal static PointF FaceCenter(PointF cellCenter, float cellSize, float faceHeight)
     {
-        var center = Center(cell);
+        if (faceHeight != cellSize)
+        {
+            // Keep the strip at the bottom of its cell, with a slight overlap onto the face below.
+            cellCenter.Y += (cellSize - faceHeight) * .5f + cellSize * (.16f / 16f);
+        }
+        return cellCenter;
+    }
+
+    private bool MatchesFaceSize(SizeF size, bool flatGroundCover) => size == FaceSize(CellSize, flatGroundCover)
+        // Older projects used a full cell for ground cover.
+        || flatGroundCover && size == FaceSize(CellSize, false);
+
+    internal PointF ArtworkCenter(Cell cell, float? faceHeight = null)
+    {
+        var center = FaceCenter(Center(cell), CellSize, faceHeight ?? CellSize);
         var offset = LayerOffset(cell.Depth);
         return new(VectorUnits.Quantize(center.X) + offset.X, VectorUnits.Quantize(center.Y) + offset.Y);
+    }
+
+    internal bool MatchesArtworkFace(VectorScene drawing, int index, Cell cell, SizeF size, bool flatGroundCover)
+    {
+        if (!MatchesFaceSize(size, flatGroundCover) || drawing.Angle[index] != 0
+            || drawing.Width[index] != size.Width || drawing.Height[index] != size.Height) return false;
+        var center = ArtworkCenter(cell, size.Height);
+        return drawing.X[index] == VectorUnits.Quantize(center.X) && drawing.Y[index] == VectorUnits.Quantize(center.Y);
     }
 
     internal bool TrySynchronizeArtworkOffsets(VectorScene drawing, VectorProject project)
@@ -301,11 +346,13 @@ internal sealed class SceneBlockGrid
                 || bitmap.BlockGridKey is not { } key) continue;
             if (!expected.Remove(key, out var asset) || bitmap.ImageAssetId != asset) return false;
             var cell = Decode(key < 0 ? ~key : key);
-            var center = Center(cell);
+            var size = bitmap.PlacedSize;
+            var flatGroundCover = key >= 0 && BlockGridMaterial.IsFlatGroundCover(Palette[Get(cell)].Name);
+            var center = FaceCenter(Center(cell), CellSize, size.Height);
             var layerId = Layers[cell.Depth];
             if (drawing.ObjectLayer[index] != layers[layerId]
-                || drawing.Angle[index] != 0 || drawing.Width[index] != CellSize || drawing.Height[index] != CellSize
-                || bitmap.PlacedSize.Width != CellSize || bitmap.PlacedSize.Height != CellSize
+                || drawing.Angle[index] != 0 || drawing.Width[index] != size.Width || drawing.Height[index] != size.Height
+                || !MatchesFaceSize(size, flatGroundCover)
                 || bitmap.VisibleContours is not null || bitmap.IsBrokenApart || drawing.TryGetObjectDistortionsView(index, out _))
                 return false;
             var offset = new PointF(drawing.X[index] - VectorUnits.Quantize(center.X),
@@ -559,7 +606,8 @@ internal sealed class SceneBlockGrid
                 var cell = new Cell(column % Columns, column / Columns, depth);
                 if (IsDepthHidden(cell)) continue;
                 var info = Palette[material];
-                volume.Set(cell, info.Occludes, info.LightFilter, info.LightEmission, GetLight(cell));
+                volume.Set(cell, info.Occludes, info.LightFilter, info.LightEmission, GetLight(cell),
+                    BlockGridMaterial.IsFoliage(info.Name));
             }
         foreach (var (position, level) in _lights)
         {
@@ -584,7 +632,7 @@ internal sealed class SceneBlockGrid
         var index = IsDepthHidden(cell) ? -1 : Get(cell);
         var material = index >= 0 ? Palette[index] : null;
         _lighting.Relight(cell, material?.Occludes ?? false, material?.LightFilter ?? 0,
-            material?.LightEmission ?? 0, GetLight(cell));
+            material?.LightEmission ?? 0, GetLight(cell), material is not null && BlockGridMaterial.IsFoliage(material.Name));
     }
 
     internal void Set(Cell cell, int material)

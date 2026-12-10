@@ -6,12 +6,12 @@ internal sealed partial class StageControl
     private bool _referenceNavigationPreviewActive;
     private long _referenceNavigationSettleDeadline;
     private long _planarZoomLodSettleDeadline;
-    private long _planarPanHighlightSettleDeadline;
-    private bool _planarPanHighlightPreviewActive;
+    private long _planarHighlightSettleDeadline;
+    private bool _planarHighlightPreviewActive;
     private long _lastPlanarNavigationInput;
     private long _lastSlowBlockNavigationLog;
     internal bool ReferenceNavigationPreviewActive => _referenceNavigationPreviewActive;
-    private bool PlanarNavigationHighlightPreviewActive => ZoomLodPreviewActive || _planarPanHighlightPreviewActive;
+    private bool PlanarNavigationHighlightPreviewActive => ZoomLodPreviewActive || _planarHighlightPreviewActive;
 
     public bool NavigationPreviewEnabled
     {
@@ -35,13 +35,13 @@ internal sealed partial class StageControl
 
     private void PulsePlanarZoomLodPreview() => _planarZoomLodSettleDeadline = PulseZoomLodIdleTimer();
 
-    private void PulsePlanarPanHighlightPreview()
+    private void PulsePlanarHighlightPreview()
     {
         if (!NavigationPreviewEnabled || RendersReferenceProjection
-            || !_planarPanHighlightPreviewActive && !LayerContentHighlightVisible) return;
-        if (!_planarPanHighlightPreviewActive && !HasDenseBitmapLayerHighlight()) return;
-        _planarPanHighlightPreviewActive = true;
-        _planarPanHighlightSettleDeadline = PulseZoomLodIdleTimer();
+            || !_planarHighlightPreviewActive && !LayerContentHighlightVisible) return;
+        if (!_planarHighlightPreviewActive && !HasDenseBitmapLayerHighlight()) return;
+        _planarHighlightPreviewActive = true;
+        _planarHighlightSettleDeadline = PulseZoomLodIdleTimer();
     }
 
     private void ReportSlowBlockNavigation(long presentedAt)
@@ -76,9 +76,9 @@ internal sealed partial class StageControl
     private void TickZoomLodPreviewIdle()
     {
         var now = System.Diagnostics.Stopwatch.GetTimestamp();
-        if (_planarPanHighlightPreviewActive && now >= _planarPanHighlightSettleDeadline)
+        if (_planarHighlightPreviewActive && now >= _planarHighlightSettleDeadline)
         {
-            _planarPanHighlightPreviewActive = false;
+            _planarHighlightPreviewActive = false;
             InvalidateOverlay();
         }
         if (_gdiRasterZoomPreviewActive)
@@ -96,8 +96,8 @@ internal sealed partial class StageControl
         var deadline = _referenceNavigationPreviewActive ? _referenceNavigationSettleDeadline : 0;
         if (_zoomLodPreviewActive || _distortZoomPreviewActive || _selectionZoomPreviewActive)
             deadline = Math.Max(deadline, _planarZoomLodSettleDeadline);
-        if (_planarPanHighlightPreviewActive)
-            deadline = Math.Max(deadline, _planarPanHighlightSettleDeadline);
+        if (_planarHighlightPreviewActive)
+            deadline = Math.Max(deadline, _planarHighlightSettleDeadline);
         var remaining = deadline - now;
         if (remaining > 0)
         {

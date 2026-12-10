@@ -56,16 +56,25 @@ internal static partial class Benchmark
             throw new InvalidOperationException("Timeline frame selection coalescing bridged a gap between disjoint cells.");
         }
 
-        var verticalWheel = TimelineStrip.ResolveWheelScrollDeltas(-120, Keys.None);
-        var horizontalWheel = TimelineStrip.ResolveWheelScrollDeltas(-240, Keys.Shift);
-        var shiftedControlWheel = TimelineStrip.ResolveWheelScrollDeltas(120, Keys.Shift | Keys.Control);
-        if (verticalWheel != (3, 0)
+        var wheelRemainder = 0;
+        var verticalWheel = TimelineStrip.ResolveWheelScrollDeltas(-120, Keys.None, ref wheelRemainder);
+        var horizontalWheel = TimelineStrip.ResolveWheelScrollDeltas(-240, Keys.Shift, ref wheelRemainder);
+        var shiftedControlWheel = TimelineStrip.ResolveWheelScrollDeltas(120, Keys.Shift | Keys.Control, ref wheelRemainder);
+        if (verticalWheel != (1, 0)
             || horizontalWheel != (0, 6)
             || shiftedControlWheel != (0, -3)
-            || TimelineStrip.ResolveWheelScrollDeltas(0, Keys.Shift) != (0, 0))
+            || TimelineStrip.ResolveWheelScrollDeltas(0, Keys.Shift, ref wheelRemainder) != (0, 0))
         {
             throw new InvalidOperationException(
-                "Timeline wheel input did not route vertical scrolling by default and horizontal scrolling through Shift.");
+                "Timeline wheel input did not scroll one layer per notch vertically or route Shift to frame scrolling.");
+        }
+        if (TimelineStrip.ResolveWheelScrollDeltas(-60, Keys.None, ref wheelRemainder) != (0, 0)
+            || TimelineStrip.ResolveWheelScrollDeltas(-60, Keys.None, ref wheelRemainder) != (1, 0)
+            || TimelineStrip.ResolveWheelScrollDeltas(60, Keys.None, ref wheelRemainder) != (0, 0)
+            || TimelineStrip.ResolveWheelScrollDeltas(-60, Keys.None, ref wheelRemainder) != (0, 0)
+            || wheelRemainder != 0)
+        {
+            throw new InvalidOperationException("Timeline wheel input did not accumulate or cancel partial notches.");
         }
 
         if (!TimelineStrip.ShouldMoveLayerOutOfMaskOnDrag(true, TimelineLayerDropPlacement.Before)
@@ -175,6 +184,7 @@ internal static partial class Benchmark
         RunSceneOpticsModelRegression();
         RunSceneOpticsPersistenceRegression();
         RunEditorRestartSnapshotRegression();
+        RunProjectTabSessionRegression();
         RunProjectVaultPersistenceRegression();
         RunPackageSaveFailureRecoveryRegression();
         RunFolderSaveAsFailureRecoveryRegression();
@@ -897,17 +907,17 @@ internal static partial class Benchmark
         using var stageSurface = new Panel { Dock = DockStyle.Fill, BackColor = Color.CornflowerBlue };
         var stagePaints = 0;
         var timelinePaints = 0;
-        var timelinePaintsAtStageResize = 0;
-        var stagePaintsAtTimelinePaint = 0;
-        stageSurface.Paint += (_, _) => stagePaints++;
-        stageSurface.Resize += (_, _) =>
+        var paintingDuringResize = false;
+        var applyingHeight = false;
+        stageSurface.Paint += (_, _) =>
         {
-            timelinePaintsAtStageResize = timelinePaints;
-            stageSurface.Invalidate();
+            paintingDuringResize |= applyingHeight;
+            stagePaints++;
         };
+        stageSurface.Resize += (_, _) => stageSurface.Invalidate();
         strip.Paint += (_, _) =>
         {
-            stagePaintsAtTimelinePaint = stagePaints;
+            paintingDuringResize |= applyingHeight;
             timelinePaints++;
         };
         stageHost.Controls.Add(stageSurface);
@@ -937,25 +947,26 @@ internal static partial class Benchmark
         scene.Timeline.Changed += (_, _) => timelineNotifications++;
         var bottom = strip.Bottom;
         using var observer = new TimelineResizeMessageObserver(strip);
-        RequireMethod(typeof(TimelineStrip), "BeginHeightResize").Invoke(strip, null);
+        RequireMethod(typeof(TimelineStrip), "BeginHeightResize").Invoke(strip, [strip.PointToScreen(Point.Empty).Y]);
         var pendingHeight = RequireField(typeof(TimelineStrip), "_pendingHeightResize");
         var applyPendingHeight = RequireMethod(typeof(TimelineStrip), "ApplyPendingHeightResize");
         foreach (var height in new[] { 224, 360, 460, 300, 192 })
         {
             var previousStagePaints = stagePaints;
             var previousTimelinePaints = timelinePaints;
-            var previousHeight = strip.Height;
             pendingHeight.SetValue(strip, height);
+            applyingHeight = true;
             applyPendingHeight.Invoke(strip, null);
+            applyingHeight = false;
+            AssertTimeline(!paintingDuringResize && stageHost.Bottom == strip.Top,
+                "Timeline height drag painted before the workspace layout was complete.");
+            stageSurface.Update();
+            strip.Update();
             AssertTimeline(stagePaints > previousStagePaints && timelinePaints > previousTimelinePaints
                 && stageHost.Bottom == strip.Top,
-                $"Timeline resize left its nested stage surface or timeline waiting for a later paint message: height={height}, "
+                $"Timeline resize did not repaint its nested stage surface and timeline: height={height}, "
                 + $"stagePaints={stagePaints - previousStagePaints}, timelinePaints={timelinePaints - previousTimelinePaints}, "
                 + $"stageBottom={stageHost.Bottom}, timelineTop={strip.Top}.");
-            AssertTimeline(height < previousHeight
-                ? stagePaintsAtTimelinePaint > previousStagePaints
-                : timelinePaintsAtStageResize > previousTimelinePaints,
-                "Timeline height resize exposed its parent before the growing pane was painted.");
             AssertTimeline(strip.Height == height,
                 "Timeline height drag did not apply the pending size.");
             AssertTimeline(strip.Bottom == bottom && strip.Bottom <= status.Top,
@@ -972,6 +983,7 @@ internal static partial class Benchmark
         AssertTimeline(strip.Height == 192 && strip.Bottom == bottom && escape.Handled
             && !(bool)RequireField(typeof(TimelineStrip), "_draggingHeightResize").GetValue(strip)!,
             "Canceling timeline height drag did not restore its anchored bounds.");
+        stageSurface.Update();
         AssertTimeline(stagePaints > stagePaintsBeforeCancel && stageHost.Bottom == strip.Top,
             "Canceling timeline height drag did not repaint the newly exposed stage band.");
         AssertTimeline(observer.ResizeFlags.Count >= 5 && observer.ResizeFlags.All(flags => (flags & 0x0100) != 0),
@@ -981,7 +993,8 @@ internal static partial class Benchmark
             "Timeline native resizing exposed its parent background before docking completed: expected bottom="
             + bottom + ", bounds=" + string.Join(";", observer.NativeBounds));
         var resizeTimer = (System.Windows.Forms.Timer)RequireField(typeof(TimelineStrip), "_heightResizeTimer").GetValue(strip)!;
-        RequireMethod(typeof(TimelineStrip), "BeginHeightResize").Invoke(strip, null);
+        var idleCursor = strip.Cursor;
+        RequireMethod(typeof(TimelineStrip), "BeginHeightResize").Invoke(strip, [strip.PointToScreen(Point.Empty).Y]);
         pendingHeight.SetValue(strip, 224);
         resizeTimer.Start();
         RequireField(typeof(TimelineStrip), "_lastHeightResizeTimestamp").SetValue(strip, 0L);
@@ -990,11 +1003,13 @@ internal static partial class Benchmark
             "Timeline resize scheduling delayed a ready pending height.");
         RequireMethod(typeof(TimelineStrip), "TickHeightResize").Invoke(strip, null);
         AssertTimeline(!resizeTimer.Enabled, "Idle timeline resize kept its wakeup timer running.");
+        pendingHeight.SetValue(strip, 260);
+        resizeTimer.Start();
         RequireMethod(typeof(TimelineStrip), "EndMouseDrag").Invoke(strip, [false]);
-        AssertTimeline(strip.Height == 224 && pendingHeight.GetValue(strip) is null && !resizeTimer.Enabled
-            && strip.Cursor == Cursors.Default,
+        AssertTimeline(strip.Height == 260 && pendingHeight.GetValue(strip) is null && !resizeTimer.Enabled
+            && !strip.Capture && strip.Cursor == idleCursor,
             "Completing timeline height resize did not flush its last size and stop the timer.");
-        RequireMethod(typeof(TimelineStrip), "BeginHeightResize").Invoke(strip, null);
+        RequireMethod(typeof(TimelineStrip), "BeginHeightResize").Invoke(strip, [strip.PointToScreen(Point.Empty).Y]);
         pendingHeight.SetValue(strip, 300);
         resizeTimer.Start();
         strip.Capture = false;
@@ -1051,7 +1066,7 @@ internal static partial class Benchmark
         AssertTimeline(buttons.Length > 0, "Timeline resize tool-palette regression has no tool buttons.");
         var invalidations = 0;
         foreach (var button in buttons) button.Invalidated += (_, _) => invalidations++;
-        RequireMethod(typeof(TimelineStrip), "BeginHeightResize").Invoke(strip, null);
+        RequireMethod(typeof(TimelineStrip), "BeginHeightResize").Invoke(strip, [strip.PointToScreen(Point.Empty).Y]);
         AssertTimeline(strip.HeightResizeActive, "Timeline resize did not expose its active layout gesture.");
         layout.Invoke(form, null);
         AssertTimeline(!flyout.Visible, "Timeline height dragging retained a stale tool flyout.");
@@ -4165,6 +4180,8 @@ internal static partial class Benchmark
             selectionBounds.Bottom);
         var partialMarqueeMaterialization = selectionScene.MaterializeMarqueeSelectionParts(partialSelectionBounds, 0);
         var partialMarqueeElements = selectionScene.QueryDrawingElementsInsideBounds(partialSelectionBounds, 0);
+        var crossingTextSelection = selectionScene.MaterializeMarqueeSelectionParts(
+            partialSelectionBounds, 0, selectWholeObjectsOnContact: true);
         AssertTimeline(
             selectionScene.HitTest(new PointF(500, -300), 0) == selectedText
             && selectionScene.QueryDrawingObjects(selectionBounds, 0).SequenceEqual([selectedText])
@@ -4182,6 +4199,9 @@ internal static partial class Benchmark
             && !partialMarqueeMaterialization.Changed
             && partialMarqueeMaterialization.SelectedObjects.Length == 0
             && partialMarqueeElements.Length == 0
+            && crossingTextSelection.Success
+            && !crossingTextSelection.Changed
+            && crossingTextSelection.SelectedObjects.SequenceEqual([selectedText])
             && selectionScene.ObjectCount == 1
             && selectionScene.ShapeKind[selectedText] == ShapeKind.Text
             && selectionScene.TryGetTextObjectData(selectedText, out var partialSelectionText)
@@ -4386,12 +4406,39 @@ internal static partial class Benchmark
             && brokenContours.Length > 0
             && !breakApartScene.TryGetTextObjectData(brokenObjects[0], out _),
             "Break Apart did not replace editable text with one compound path while preserving material and order.");
+        var outlineBounds = breakApartScene.GetObjectWorldBounds(brokenObjects[0]);
+        var outlineMarquee = RectangleF.FromLTRB(
+            VectorUnits.Quantize(outlineBounds.Left + outlineBounds.Width * 0.5f),
+            outlineBounds.Top - 20,
+            outlineBounds.Right + 20,
+            outlineBounds.Bottom + 20);
+        var selectedOutline = breakApartScene.MaterializeMarqueeSelectionParts(
+            outlineMarquee, 0, selectWholeObjectsOnContact: true);
+        AssertTimeline(
+            selectedOutline.Success
+            && selectedOutline.Changed
+            && selectedOutline.SelectedObjects.Length == 1
+            && breakApartScene.ObjectCount == 3
+            && breakApartScene.IsObjectGeometryInsideBounds(selectedOutline.SelectedObjects[0], outlineMarquee),
+            "A crossing marquee did not split the broken-apart text outline and select only its inside portion.");
         breakApartScene.RestoreSnapshot(breakApartSnapshot);
         AssertTimeline(
             breakApartScene.ShapeKind[breakApartText] == ShapeKind.Text
             && breakApartScene.TryGetTextObjectData(breakApartText, out var restoredBreakApart)
             && restoredBreakApart.Content == "Break \u62c6\u6563",
             "Undo snapshot did not restore editable text after Break Apart.");
+
+        var formatted = CreateTextData("First\nSecond\nThird")
+            .AlignSelection(7, 2, TextHorizontalAlignment.Right)
+            .ColorSelection(7, 2, Color.Red.ToArgb() & 0xFFFFFF);
+        AssertTimeline(
+            formatted.AlignmentAt(0) == TextHorizontalAlignment.Left
+            && formatted.AlignmentAt(6) == TextHorizontalAlignment.Right
+            && formatted.AlignmentAt(13) == TextHorizontalAlignment.Left,
+            "Partial paragraph selection changed the alignment of untouched paragraphs.");
+        AssertTimeline(breakApartScene.UpdateTextObjectData(breakApartText, formatted)
+            && breakApartScene.GetTextWorldPaintContours(breakApartText).Any(part => part.Rgb == 0xFF0000),
+            "Selected text color did not produce a distinct painted outline.");
 
         var temporaryRoot = Path.Combine(
             Path.GetTempPath(),
@@ -4409,6 +4456,12 @@ internal static partial class Benchmark
                 && restoredSvgText.Content == "Break \u62c6\u6563"
                 && File.ReadAllText(svgPath).Contains("fill-rule=\"evenodd\"", StringComparison.Ordinal),
                 "Drawing-object SVG persistence did not preserve editable text metadata and outline preview.");
+            DrawingObjectSvgCodec.Write(svgPath, drawingObjectId, breakApartScene.CreateSnapshot());
+            var restoredFormatting = DrawingObjectSvgCodec.Read(svgPath, drawingObjectId).TextObjects[breakApartText];
+            AssertTimeline(
+                restoredFormatting.AlignmentAt(6) == TextHorizontalAlignment.Right
+                && restoredFormatting.ColorRanges?.SequenceEqual(formatted.ColorRanges!) == true,
+                "Drawing-object SVG persistence did not preserve paragraph alignment and selected text color.");
         }
         finally
         {
@@ -6321,6 +6374,7 @@ internal static partial class Benchmark
         var authoredBefore = System.Text.Json.JsonSerializer.Serialize(scene.CreateShotSnapshot());
         var timelineBefore = System.Text.Json.JsonSerializer.Serialize(scene.Timeline.CreateSnapshot());
         var shortcut = RequireMethod(typeof(MainForm), "HandleShotWorkspaceShortcut");
+        var togglePlayback = RequireMethod(typeof(MainForm), "TogglePlayback");
         var setFrame = RequireMethod(typeof(MainForm), "SetFrame");
         var stop = RequireMethod(typeof(MainForm), "StopPlayback");
         var update = RequireMethod(typeof(MainForm), "UpdateShotFramingGizmo");
@@ -6344,6 +6398,13 @@ internal static partial class Benchmark
             var applicationSettingsField = RequireField(typeof(MainForm), "_applicationSettings");
             var applicationSettings = (ApplicationSettings)applicationSettingsField.GetValue(form)!;
             applicationSettingsField.SetValue(form, applicationSettings with { EnterPlaybackView = new() });
+            togglePlayback.Invoke(form, null);
+            AssertTimeline(stage.PlaybackActive && stage.ShotPreviewMode == ShotWorkspacePreviewMode.ObserveCamera
+                && panel.PreviewMode == ShotWorkspacePreviewMode.ObserveCamera,
+                "Starting playback through the timeline button forced Camera view with micro motion enabled.");
+            togglePlayback.Invoke(form, null);
+            AssertTimeline(!stage.PlaybackActive && stage.ShotPreviewMode == ShotWorkspacePreviewMode.ObserveCamera,
+                "Pausing through the timeline button changed the Observe view.");
             Enter();
             AssertTimeline(stage.ShotPreviewMode == ShotWorkspacePreviewMode.ObserveCamera,
                 "Default Enter playback unexpectedly forced a camera view.");

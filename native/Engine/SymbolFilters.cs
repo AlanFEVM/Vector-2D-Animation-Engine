@@ -23,6 +23,21 @@ internal readonly record struct SymbolFilters
         && (AdditionalBlurs?.IsValid ?? true)
         && (FlashFilters?.IsValid ?? true)
         && Bevel.IsValid && GradientBevel.IsValid && GradientGlow.IsValid;
+
+    internal SymbolFilters InterpolateAppearance(SymbolFilters target, float progress)
+    {
+        var blur = Blur;
+        if (blur != target.Blur && (blur.Enabled || target.Blur.Enabled)
+            && (!blur.Enabled || !target.Blur.Enabled || blur.FlashCompatible == target.Blur.FlashCompatible))
+        {
+            blur = (blur.Enabled ? blur : target.Blur) with
+            {
+                BlurX = float.Lerp(Blur.Enabled ? Blur.BlurX : 0, target.Blur.Enabled ? target.Blur.BlurX : 0, progress),
+                BlurY = float.Lerp(Blur.Enabled ? Blur.BlurY : 0, target.Blur.Enabled ? target.Blur.BlurY : 0, progress)
+            };
+        }
+        return this with { Blur = blur, ColorTransform = ColorTransform.Interpolate(target.ColorTransform, progress) };
+    }
 }
 
 internal enum SymbolFilterKind { Blur, Glow, Shadow, Bevel, GradientBevel, GradientGlow }
@@ -99,11 +114,15 @@ internal sealed class SymbolGradientStops : IEquatable<SymbolGradientStops>
     public override int GetHashCode() { var hash = new HashCode(); foreach (var item in _items) hash.Add(item); return hash.ToHashCode(); }
 }
 
+internal enum SymbolColorEffectMode { Advanced, None, Brightness, Tint, Alpha }
+
 // Straight RGB affine transform, applied to the isolated source before its filters.
 // Offsets are normalized channel values; zero-alpha pixels remain transparent.
 internal readonly record struct SymbolFlashColorTransform
 {
     public bool Enabled { get; init; }
+    public SymbolColorEffectMode Mode { get; init; }
+    public int TintColorArgb { get; init; }
     public float? AlphaMultiplier { get; init; }
     public float RedMultiplier { get; init; }
     public float GreenMultiplier { get; init; }
@@ -111,8 +130,86 @@ internal readonly record struct SymbolFlashColorTransform
     public float RedOffset { get; init; }
     public float GreenOffset { get; init; }
     public float BlueOffset { get; init; }
-    public bool IsValid => !Enabled || SymbolFilterValidation.Opacity(AlphaMultiplier ?? 1) && Valid(RedMultiplier, RedOffset)
+    public bool IsValid => !Enabled || Enum.IsDefined(Mode) && Mode != SymbolColorEffectMode.None
+        && SymbolFilterValidation.Opacity(AlphaMultiplier ?? 1) && Valid(RedMultiplier, RedOffset)
         && Valid(GreenMultiplier, GreenOffset) && Valid(BlueMultiplier, BlueOffset);
+
+    internal SymbolColorEffectMode EffectMode => Enabled ? Mode : SymbolColorEffectMode.None;
+    internal float Brightness => Math.Clamp(RedMultiplier - 1 + 2 * RedOffset, -1, 1);
+    internal float TintStrength => 1 - RedMultiplier;
+    internal static SymbolFlashColorTransform Identity => new()
+    {
+        Enabled = true, RedMultiplier = 1, GreenMultiplier = 1, BlueMultiplier = 1
+    };
+
+    internal SymbolFlashColorTransform WithMode(SymbolColorEffectMode mode)
+    {
+        if (EffectMode == mode) return this;
+        return mode switch
+        {
+            SymbolColorEffectMode.None => default,
+            SymbolColorEffectMode.Tint => FromTint(unchecked((int)0xffffffff), 0.5f),
+            SymbolColorEffectMode.Advanced when Enabled => this with { Mode = mode, TintColorArgb = 0 },
+            _ => Identity with { Mode = mode }
+        };
+    }
+
+    internal static SymbolFlashColorTransform FromBrightness(float amount)
+    {
+        var multiplier = 1 - MathF.Abs(amount);
+        var offset = Math.Max(0, amount);
+        return new()
+        {
+            Enabled = true, Mode = SymbolColorEffectMode.Brightness,
+            RedMultiplier = multiplier, GreenMultiplier = multiplier, BlueMultiplier = multiplier,
+            RedOffset = offset, GreenOffset = offset, BlueOffset = offset
+        };
+    }
+
+    internal static SymbolFlashColorTransform FromTint(int argb, float strength)
+    {
+        var multiplier = 1 - strength;
+        return new()
+        {
+            Enabled = true, Mode = SymbolColorEffectMode.Tint, TintColorArgb = argb | unchecked((int)0xff000000),
+            RedMultiplier = multiplier, GreenMultiplier = multiplier, BlueMultiplier = multiplier,
+            RedOffset = ((argb >>> 16) & 255) / 255f * strength,
+            GreenOffset = ((argb >>> 8) & 255) / 255f * strength,
+            BlueOffset = (argb & 255) / 255f * strength
+        };
+    }
+
+    internal SymbolFlashColorTransform Interpolate(SymbolFlashColorTransform target, float progress)
+    {
+        if (this == target || progress <= 0) return this;
+        if (progress >= 1) return target;
+        if (!Enabled && !target.Enabled) return this;
+
+        var start = Enabled ? this : Identity;
+        var end = target.Enabled ? target : Identity;
+        var mode = !Enabled ? target.Mode : !target.Enabled || Mode == target.Mode ? Mode : SymbolColorEffectMode.Advanced;
+        if (mode == SymbolColorEffectMode.Brightness)
+            return FromBrightness(float.Lerp(start.Brightness, end.Brightness, progress));
+
+        var mixed = new SymbolFlashColorTransform
+        {
+            Enabled = true, Mode = mode,
+            AlphaMultiplier = float.Lerp(start.AlphaMultiplier ?? 1, end.AlphaMultiplier ?? 1, progress),
+            RedMultiplier = float.Lerp(start.RedMultiplier, end.RedMultiplier, progress),
+            GreenMultiplier = float.Lerp(start.GreenMultiplier, end.GreenMultiplier, progress),
+            BlueMultiplier = float.Lerp(start.BlueMultiplier, end.BlueMultiplier, progress),
+            RedOffset = float.Lerp(start.RedOffset, end.RedOffset, progress),
+            GreenOffset = float.Lerp(start.GreenOffset, end.GreenOffset, progress),
+            BlueOffset = float.Lerp(start.BlueOffset, end.BlueOffset, progress)
+        };
+        if (mode != SymbolColorEffectMode.Tint) return mixed;
+        var strength = mixed.TintStrength;
+        if (strength <= 0) return mixed with { TintColorArgb = (Enabled ? this : target).TintColorArgb };
+        int Channel(float offset) => Math.Clamp((int)MathF.Round(offset / strength * 255), 0, 255);
+        return mixed with { TintColorArgb = unchecked((int)0xff000000)
+            | (Channel(mixed.RedOffset) << 16) | (Channel(mixed.GreenOffset) << 8) | Channel(mixed.BlueOffset) };
+    }
+
     private static bool Valid(float multiplier, float offset) => float.IsFinite(multiplier)
         && multiplier is >= -1 and <= 1 && float.IsFinite(offset) && offset is >= -1 and <= 1;
 }

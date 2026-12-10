@@ -120,7 +120,7 @@ internal sealed class AppHost : ApplicationContext
             _startupProjectPath = null;
             try
             {
-                form.OpenStartupProject(startupProjectPath);
+                form.OpenStartupProject(startupProjectPath, replaceInitialTab: true);
             }
             catch (Exception exception)
             {

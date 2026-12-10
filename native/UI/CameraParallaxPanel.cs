@@ -19,8 +19,8 @@ internal sealed class CameraParallaxLayerEventArgs(string layerId, float depth, 
 
 internal sealed class CameraParallaxPanel : UserControl
 {
-    private readonly Label _heading = InspectorModuleStyle.CreateTextLabel();
-    private readonly ShotDirectorPanel.CameraSectionToggle _disclosure = new("2D parallax", expanded: false);
+    private readonly ShotDirectorPanel.CameraSectionToggle _disclosure = new("2D parallax", expanded: false)
+        { Text = "2D parallax", UseInspectorSectionText = true };
     private readonly Label _enabledCaption = InspectorModuleStyle.CreateFieldLabel("Enabled");
     private readonly ModernToggleSwitch _enabled = new() { AccessibleName = "Enable parallax", AutoSize = false };
     private readonly ModernNumericUpDown _strength = Number("Parallax strength", 0, 200, true);
@@ -39,8 +39,8 @@ internal sealed class CameraParallaxPanel : UserControl
     private readonly CameraDepthDiagram _diagram = new();
     private readonly Button _closer = new() { Text = "Move closer" };
     private readonly Button _farther = new() { Text = "Move farther" };
-    private readonly Label _responseHeading = InspectorModuleStyle.CreateTextLabel();
-    private readonly ShotDirectorPanel.CameraSectionToggle _advanced = new("Parallax response", expanded: false);
+    private readonly ShotDirectorPanel.CameraSectionToggle _advanced = new("Parallax response", expanded: false)
+        { Text = "Parallax response", UseInspectorSectionText = true };
     private readonly ModernNumericUpDown _horizontal = Number("Horizontal response", 0, 200, true);
     private readonly ModernNumericUpDown _vertical = Number("Vertical response", 0, 200, true);
     private readonly Label _dollyCaption = InspectorModuleStyle.CreateFieldLabel("Dolly scaling");
@@ -61,6 +61,8 @@ internal sealed class CameraParallaxPanel : UserControl
     internal event EventHandler<CameraParallaxLayerEventArgs>? LayerChanged;
     internal event Action<string, string>? FramingAlignmentChanged;
 
+    internal bool IsDraggingDepth => _diagram.IsDragging;
+
     private sealed record FramingAlignmentItem(string LayerId, string Label)
     {
         public override string ToString() => Label;
@@ -71,32 +73,18 @@ internal sealed class CameraParallaxPanel : UserControl
         AutoScaleMode = AutoScaleMode.None;
         SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         BackColor = Theme.Panel;
-        Controls.AddRange([_heading, _disclosure, _enabledCaption, _enabled, _keepSizeCaption, _keepSize, _layerTitle, _layerDirection, _layerScope, _constraintHint, _emptyLayers, _layers, _diagram,
-            _closer, _farther, _responseHeading, _advanced, _dollyCaption, _dolly, _hint]);
+        Controls.AddRange([_disclosure, _enabledCaption, _enabled, _keepSizeCaption, _keepSize, _layerTitle, _layerDirection, _layerScope, _constraintHint, _emptyLayers, _layers, _diagram,
+            _closer, _farther, _advanced, _dollyCaption, _dolly, _hint]);
         Theme.StyleToolTip(_help);
         _constraintHint.Text = NormalDepthHint();
         var keepSizeHelp = UiLocalization.T("Preserve layer size at the current camera depth. Dolly scaling can still change size as the camera moves.");
         _help.SetToolTip(_keepSize, keepSizeHelp);
         _help.SetToolTip(_keepSizeCaption, keepSizeHelp);
         _help.SetToolTip(_layerTitle, UiLocalization.T("Layer depths are shared by every camera in this scene."));
-        foreach (var control in new Control[] { _disclosure, _advanced, _closer, _farther })
-            Theme.StyleButton((Button)control);
-        _heading.Text = "2D parallax";
-        _heading.Font = Theme.UiFont(Theme.InspectorSectionFontSize);
-        _responseHeading.Text = "Parallax response";
-        _responseHeading.Font = _heading.Font;
-        _responseHeading.Cursor = Cursors.Hand;
-        _responseHeading.Click += (_, _) =>
-        {
-            _advanced.Focus();
-            _advanced.PerformClick();
-        };
-        _heading.Cursor = Cursors.Hand;
-        _heading.Click += (_, _) =>
-        {
-            _disclosure.Focus();
-            _disclosure.PerformClick();
-        };
+        Theme.StyleToolbarButton(_disclosure);
+        Theme.StyleToolbarButton(_advanced);
+        Theme.StyleButton(_closer);
+        Theme.StyleButton(_farther);
         _disclosure.Click += (_, _) =>
         {
             _diagram.CancelGesture();
@@ -142,6 +130,12 @@ internal sealed class CameraParallaxPanel : UserControl
         UiLocalization.Watch(this);
     }
 
+    internal void SetSectionLayoutHandler(Action<ShotDirectorPanel.CameraSectionToggle, Action> layout)
+    {
+        _disclosure.LayoutSectionChange = layout;
+        _advanced.LayoutSectionChange = layout;
+    }
+
     internal void Bind(string cameraId, int frame, SceneShotSettings settings, CameraParallaxLayer[] layers,
         string framingAlignmentLayerId = "")
     {
@@ -154,7 +148,8 @@ internal sealed class CameraParallaxPanel : UserControl
         _cameraId = cameraId;
         _frame = frame;
         _settings = settings;
-        var updateLayers = !ReferenceEquals(_layerState, layers);
+        var previousLayers = _layerState;
+        var updateLayers = !ReferenceEquals(previousLayers, layers);
         _layerState = layers;
         var rebuildRows = updateLayers && !_rows.Select(row => row.Id).SequenceEqual(layers.Select(layer => layer.Id));
         _updating = true;
@@ -169,16 +164,21 @@ internal sealed class CameraParallaxPanel : UserControl
             _horizontal.Value = (decimal)settings.Parallax.HorizontalResponse * 100;
             _vertical.Value = (decimal)settings.Parallax.VerticalResponse * 100;
             _dolly.Checked = settings.Parallax.DollyScaling;
-            if (updateLayers || _framingAlignment.Items.Count == 0)
+            if (_framingAlignment.Items.Count == 0 || (updateLayers
+                && !previousLayers.Where(layer => layer.Enabled).Select(layer => (layer.Id, layer.Name))
+                    .SequenceEqual(layers.Where(layer => layer.Enabled).Select(layer => (layer.Id, layer.Name)))))
             {
                 _framingAlignment.Items.Clear();
                 _framingAlignment.Items.Add(new FramingAlignmentItem("", "Reference plane"));
                 _framingAlignment.Items.AddRange(layers.Where(layer => layer.Enabled)
                     .Select(layer => new FramingAlignmentItem(layer.Id, layer.Name)).ToArray());
             }
-            var selectedAlignment = _framingAlignment.Items.Cast<FramingAlignmentItem>()
-                .FirstOrDefault(item => item.LayerId == framingAlignmentLayerId);
-            _framingAlignment.SelectedItem = selectedAlignment ?? _framingAlignment.Items[0];
+            if (_framingAlignment.SelectedItem is not FramingAlignmentItem alignment || alignment.LayerId != framingAlignmentLayerId)
+            {
+                var selectedAlignment = _framingAlignment.Items.Cast<FramingAlignmentItem>()
+                    .FirstOrDefault(item => item.LayerId == framingAlignmentLayerId);
+                _framingAlignment.SelectedItem = selectedAlignment ?? _framingAlignment.Items[0];
+            }
             _framingAlignment.Enabled = settings.Parallax.Enabled && _framingAlignment.Items.Count > 1;
             if (rebuildRows)
             {
@@ -192,14 +192,19 @@ internal sealed class CameraParallaxPanel : UserControl
                 {
                     var layer = layers[index];
                     var row = _rows[index];
-                    UiLocalization.SetDataText(row.Name, layer.Name);
-                    _help.SetToolTip(row.Name, layer.Name);
-                    _help.SetToolTip(row.Toggle, layer.Name);
-                    row.Toggle.AccessibleName = layer.Name;
+                    if (rebuildRows || previousLayers[index].Name != layer.Name)
+                    {
+                        UiLocalization.SetDataText(row.Name, layer.Name);
+                        _help.SetToolTip(row.Name, layer.Name);
+                        _help.SetToolTip(row.Toggle, layer.Name);
+                        row.Toggle.AccessibleName = layer.Name;
+                    }
                     row.Toggle.ForeColor = Theme.Text;
                     row.Toggle.Checked = layer.Enabled;
-                    row.Depth.Value = (decimal)layer.Depth;
-                    row.Swatch.BackColor = Color.FromArgb(layer.ColorArgb);
+                    if (!_diagram.IsDragging || rebuildRows || previousLayers[index].Depth != layer.Depth)
+                        row.Depth.Value = (decimal)layer.Depth;
+                    if (rebuildRows || previousLayers[index].ColorArgb != layer.ColorArgb)
+                        row.Swatch.BackColor = Color.FromArgb(layer.ColorArgb);
                 }
             }
             _diagram.Bind(settings.Kind == SceneShotCameraKind.TwoD ? cameraId : "", settings.Z, layers);
@@ -310,7 +315,8 @@ internal sealed class CameraParallaxPanel : UserControl
             : -SceneShotSettings.MaximumPosition;
         var requested = depth;
         depth = Math.Clamp(depth, Math.Max(-SceneShotSettings.MaximumPosition, minimum), SceneShotSettings.MaximumPosition);
-        LayerChanged?.Invoke(this, new CameraParallaxLayerEventArgs(layerId, depth, participates));
+        if (!_diagram.IsDragging || depth != selected.Depth || participates != selected.Enabled)
+            LayerChanged?.Invoke(this, new CameraParallaxLayerEventArgs(layerId, depth, participates));
         ShowDepthConstraint(requested, depth);
     }
 
@@ -368,8 +374,7 @@ internal sealed class CameraParallaxPanel : UserControl
         int Scale(int value) => Math.Max(1, (int)Math.Round(value * DeviceDpi / 96f));
         var width = ClientSize.Width;
         var rowHeight = Scale(Theme.ControlHeight);
-        _heading.SetBounds(0, 0, Math.Max(1, width - Scale(36)), rowHeight);
-        _disclosure.SetBounds(Math.Max(0, width - Scale(28)), 0, Scale(28), Scale(28));
+        _disclosure.SetBounds(0, 0, Math.Max(1, width), Scale(28));
         _disclosure.TabIndex = 0;
         void Toggle(ModernToggleSwitch editor, Label label, int top)
         {
@@ -382,7 +387,7 @@ internal sealed class CameraParallaxPanel : UserControl
         _enabled.TabIndex = 1;
         foreach (Control control in Controls)
         {
-            if (control == _heading || control == _disclosure) continue;
+            if (control == _disclosure) continue;
             var advanced = control == _horizontal || ReferenceEquals(control, _horizontal.Tag)
                 || control == _vertical || ReferenceEquals(control, _vertical.Tag) || control == _dolly || control == _dollyCaption;
             control.Visible = _disclosure.Expanded && (!advanced || _advanced.Expanded)
@@ -415,8 +420,7 @@ internal sealed class CameraParallaxPanel : UserControl
         cursorY += Scale(48);
         _constraintHint.SetBounds(0, cursorY, width, Scale(64));
         cursorY += Scale(72);
-        _responseHeading.SetBounds(0, cursorY, Math.Max(1, width - Scale(36)), Scale(28));
-        _advanced.SetBounds(Math.Max(0, width - Scale(28)), cursorY, Scale(28), Scale(28));
+        _advanced.SetBounds(0, cursorY, Math.Max(1, width), Scale(28));
         _advanced.TabIndex = tabIndex++;
         cursorY += Scale(36);
         if (_advanced.Expanded)
@@ -472,7 +476,7 @@ internal sealed class CameraParallaxPanel : UserControl
     {
         base.OnPaint(eventArgs);
         if (_disclosure.Expanded)
-            InspectorModuleStyle.DrawDivider(this, eventArgs.Graphics, _responseHeading.Top - (int)Math.Round(8 * DeviceDpi / 96f));
+            InspectorModuleStyle.DrawDivider(this, eventArgs.Graphics, _advanced.Top - (int)Math.Round(8 * DeviceDpi / 96f));
     }
 
     private static ModernNumericUpDown Number(string name, decimal? minimum = null, decimal? maximum = null, bool percent = false)

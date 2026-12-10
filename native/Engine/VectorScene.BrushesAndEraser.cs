@@ -649,6 +649,7 @@ internal sealed partial class VectorScene
                         WarmLightCorners = bitmap.WarmLightCorners,
                         BiomeTintArgb = bitmap.BiomeTintArgb,
                         BiomeTintGrassSide = bitmap.BiomeTintGrassSide,
+                        LeafTextureVariant = bitmap.LeafTextureVariant,
                         PlacedSize = bitmap.PlacedSize,
                         IsBrokenApart = bitmap.IsBrokenApart,
                         VisibleContours = regions.SelectMany(region => region.Contours).Select(contour =>
@@ -873,14 +874,14 @@ internal sealed partial class VectorScene
                 var replacementGradientPaint = gradientPaint;
                 if (changedFill && gradientPaint is { Kind: GradientKind.ShapeRadial } shapeGradient)
                 {
-                    // Shape-gradient positions are derived from the owning fill boundary.
-                    // An erased fragment therefore needs its own center and mapping contours.
+                    // Map to the committed fragment boundary, which may reconstruct
+                    // Bézier curves from the temporary clipping contours.
                     var center = ShapeGradientCenter(region.Contours);
                     replacementGradientPaint = shapeGradient with
                     {
                         Start = center,
                         End = ShapeGradientEnd(region.Contours, center),
-                        ShapeMappingContours = region.Contours
+                        ShapeMappingContours = []
                     };
                 }
 

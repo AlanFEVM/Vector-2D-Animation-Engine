@@ -42,10 +42,10 @@ internal static partial class Benchmark
                 $"Projected filter masks lost parent input, inner clipping, or the final group boundary: mode={mode}, shadow={shadow}.");
             AssertTimeline(bitmap.GetPixel(95, sourcePoint.Y).A == 0,
                 "Projected filter output leaked outside the completed group's mask.");
-            var requiresSoftware = typeof(Direct2DStageRenderer).GetMethod("RequiresSoftwareLayerCompositing",
-                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)
-                ?? throw new InvalidOperationException("Missing software layer compositing route.");
-            AssertTimeline(requiresSoftware.Invoke(null, [stage, false]) is true,
+            var requiresSoftware = RequireMethod(typeof(Direct2DStageRenderer), "RequiresSoftwareLayerCompositing",
+                [typeof(StageControl), typeof(SceneShotSettings?)],
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            AssertTimeline(requiresSoftware.Invoke(null, [stage, null]) is true,
                 "Projected filter groups bypassed their existing GDI compositing route.");
         }
         Console.WriteLine("flash_stage_projected_mask_parent_filter_inner_clip_leaf_filter_boundary=ok");

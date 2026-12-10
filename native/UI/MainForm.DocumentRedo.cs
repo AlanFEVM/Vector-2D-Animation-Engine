@@ -8,6 +8,29 @@ internal sealed partial class MainForm
     private bool _replayingDocumentHistory;
     private bool _applyingDocumentRedo;
 
+    internal long NumericEditHistorySequence => _nextUndoSequence;
+
+    internal Keys ResolveNumericHistoryShortcut(Keys keyData)
+    {
+        var profile = ShortcutProfiles.ResolveProfile(
+            _applicationSettings.ActiveShortcutProfileId, _applicationSettings.CustomShortcutProfiles);
+        return ToolShortcutMap.ResolveCommandId(profile, keyData) switch
+        {
+            ShortcutCommandIds.Undo => Keys.Control | Keys.Z,
+            ShortcutCommandIds.Redo => Keys.Control | Keys.Y,
+            _ => Keys.None
+        };
+    }
+
+    internal bool NumericHistoryCommandsBlocked => _materialEditSession is not null || HasActiveCanvasPointerInteraction();
+
+    internal void ReplayNumericDocumentHistory(bool redo)
+    {
+        if (NumericHistoryCommandsBlocked) return;
+        if (redo) RedoLastEdit();
+        else UndoLastEdit();
+    }
+
     private void CaptureDocumentRedo(object before)
     {
         if (_applyingDocumentRedo) return;

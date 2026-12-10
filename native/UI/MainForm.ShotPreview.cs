@@ -10,10 +10,12 @@ internal sealed partial class MainForm
     private ShotPreviewDisplayClock? _shotPreviewDisplayClock;
     private int _shotPreviewClockGeneration;
     private ShotPreviewFrameKey? _shotPreviewFrameKey;
+    internal (int Frame, double CameraTime) LastCapturedShotSample { get; private set; }
+    internal double ShotPreviewDisplayRefreshHz => _shotPreviewDisplayClock?.DisplayRefreshHz ?? 0;
 
     private readonly record struct ShotPreviewFrameKey(
         ShotPreviewSourceState Source, SceneShotSettings Settings, SceneShotSettings ParallaxAnchor,
-        Size Size, string Caption, double TimeSeconds, SceneShotMicroMotionSettings MicroMotion);
+        Size Size, double TimeSeconds, SceneShotMicroMotionSettings MicroMotion, IntPtr OutputWindow);
 
     private void UpdateShotPreviewScheduler()
     {
@@ -53,6 +55,7 @@ internal sealed partial class MainForm
         private string _displayName;
         private int _stopped;
         private bool _captureFailureLogged;
+        private long _displayIntervalTicks = Stopwatch.Frequency / 60;
         private long _lastTickFinishedAt;
         private long _earliestNextTickAt;
 
@@ -68,6 +71,7 @@ internal sealed partial class MainForm
         }
 
         public int Generation { get; }
+        public double DisplayRefreshHz => (double)Stopwatch.Frequency / Interlocked.Read(ref _displayIntervalTicks);
 
         public void RunReservedTick()
         {
@@ -88,9 +92,21 @@ internal sealed partial class MainForm
             {
                 var finishedAt = Stopwatch.GetTimestamp();
                 Interlocked.Exchange(ref _lastTickFinishedAt, finishedAt);
-                // A software capture can exceed the display interval. Allow input and
-                // the main Stage to paint before asking for another complete capture.
-                Interlocked.Exchange(ref _earliestNextTickAt, finishedAt + finishedAt - startedAt);
+                var captureTicks = finishedAt - startedAt;
+                var delayTicks = captureTicks;
+                if (_owner._stage.DeferStagePaintForShotPreview)
+                {
+                    var intervalTicks = Interlocked.Read(ref _displayIntervalTicks);
+                    if (_owner._playing && _owner.ActiveScene()?.FindShot(_owner._activeShotId) is { } shot)
+                    {
+                        var sampleTicks = (long)(Stopwatch.Frequency * PlaybackFrameStepSeconds(shot.PlaybackFps));
+                        intervalTicks = Math.Max(intervalTicks, sampleTicks);
+                    }
+                    // A monitor capture can span multiple refreshes and still finish
+                    // within one camera sample on a high-refresh display.
+                    delayTicks = Math.Max(0, captureTicks - intervalTicks);
+                }
+                Interlocked.Exchange(ref _earliestNextTickAt, finishedAt + delayTicks);
             }
         }
 
@@ -135,6 +151,9 @@ internal sealed partial class MainForm
                         try { output = FindOutput(display); }
                         catch (Exception ex) { AppLog.Warn($"Shot preview display clock unavailable: {ex.Message}"); }
                         fallbackMilliseconds = GetFallbackInterval(display);
+                        Interlocked.Exchange(ref _displayIntervalTicks,
+                            Math.Max(1L, (long)(Stopwatch.Frequency * fallbackMilliseconds / 1000d)));
+                        nextFallbackAt = Stopwatch.GetTimestamp();
                         retryAt = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 2;
                     }
 
@@ -151,15 +170,17 @@ internal sealed partial class MainForm
                             continue;
                         }
                     }
-                    // DXGI can return immediately for an inactive/remote output.
-                    // Keep a display-rate deadline even when WaitForVBlank
-                    // succeeds, and leave the UI pump a gap after a slow tick.
+                    // A hardware pulse near the expected deadline supplies the cadence.
+                    // Applying the fallback delay to that pulse can miss the next vblank.
+                    // An inactive output may return immediately, so still pace early returns.
                     var now = Stopwatch.GetTimestamp();
-                    var interval = Math.Max(1L, (long)(Stopwatch.Frequency * fallbackMilliseconds / 1000d));
-                    nextFallbackAt = Math.Max(nextFallbackAt + interval, now);
+                    var interval = Interlocked.Read(ref _displayIntervalTicks);
+                    var hardwarePulse = output is not null && now >= nextFallbackAt - interval / 4;
+                    var pulseAt = hardwarePulse ? now : Math.Max(nextFallbackAt, now);
+                    nextFallbackAt = pulseAt + interval;
                     var afterUiTick = Interlocked.Read(ref _lastTickFinishedAt)
                         + Math.Max(1L, Stopwatch.Frequency / 1000);
-                    var nextPostAt = Math.Max(Math.Max(nextFallbackAt, afterUiTick),
+                    var nextPostAt = Math.Max(Math.Max(pulseAt, afterUiTick),
                         Interlocked.Read(ref _earliestNextTickAt));
                     var wait = (int)Math.Ceiling((nextPostAt - now) * 1000d / Stopwatch.Frequency);
                     if (wait > 0 && _cancellation.Token.WaitHandle.WaitOne(wait)) break;

@@ -14,6 +14,12 @@ internal sealed class BrushTipPanel : UserControl
     private readonly Label _name = InspectorModuleStyle.CreateTextLabel();
     private readonly ComboBox _preset = new();
     private readonly ModernNumericUpDown _size = new();
+    private readonly Button _applyPreset = new() { Text = "Apply ▾", AccessibleName = "Apply brush preset", AutoEllipsis = true };
+    private readonly SvgIconButton _managePresets = new(SvgIconKind.Settings);
+    private readonly AnimatedContextMenuStrip _presetMenu = new();
+    private BrushPreset[] _brushPresets = [];
+    private BrushPreset? _appliedPreset;
+    private ToolMode _presetTool = ToolMode.Brush;
     private readonly ModernSlider _frequency = new();
     private readonly Label _frequencyValue = InspectorModuleStyle.CreateTextLabel();
     private readonly ModernToggleSwitch _continuous = new();
@@ -70,8 +76,8 @@ internal sealed class BrushTipPanel : UserControl
         };
         Controls.AddRange([_title, _strokeTitle, _preview, _name, _import, _preset]);
 
-        _size.Minimum = 0.1m;
-        _size.Maximum = 128m;
+        _size.Minimum = ApplicationSettings.MinimumBrushSizePoints;
+        _size.Maximum = ApplicationSettings.MaximumBrushSizePoints;
         _size.DecimalPlaces = 1;
         _size.Increment = 0.1m;
         _size.Value = 8m;
@@ -82,6 +88,15 @@ internal sealed class BrushTipPanel : UserControl
             if (!_updating) BrushSizeChanged?.Invoke(this, EventArgs.Empty);
         };
         AddSettingRow("Size", _size);
+        Theme.StyleStandardButton(_applyPreset);
+        UiLocalization.SetDataText(_applyPreset, AppliedPresetCaption);
+        _applyPreset.Click += (_, _) => ShowBrushPresets(manage: false);
+        AddSettingRow("Brush presets", _applyPreset);
+        _managePresets.AccessibleName = "Manage brush presets";
+        Theme.StyleStandardButton(_managePresets);
+        _toolTip.SetToolTip(_managePresets, UiLocalization.T("Manage brush presets"));
+        _managePresets.Click += (_, _) => ShowBrushPresets(manage: true);
+        Controls.Add(_managePresets);
 
         _traditionalTip.DropDownStyle = ComboBoxStyle.DropDownList;
         _traditionalTip.AccessibleName = "Traditional brush tip shape";
@@ -214,10 +229,79 @@ internal sealed class BrushTipPanel : UserControl
     public event EventHandler? HardnessChanged;
     public event EventHandler? PressureSmoothingChanged;
     public event EventHandler? BrushSizeChanged;
+    public event EventHandler? SavePresetRequested;
+    public event EventHandler<BrushPreset>? ApplyPresetRequested;
+    public event EventHandler<BrushPreset>? DeletePresetRequested;
     public event EventHandler? TraditionalSettingsChanged;
     public event EventHandler? PreferredHeightChanged;
 
     public float SizePoints => (float)_size.Value;
+
+    public bool TryCommitSize() => _size.TryCommitInput();
+
+    public void SetBrushPresets(ToolMode tool, BrushPreset[] presets)
+    {
+        if (_appliedPreset is { } applied && (_presetTool != tool || !presets.Contains(applied)))
+            SetAppliedPreset(null);
+        _presetTool = tool;
+        _brushPresets = presets;
+    }
+
+    public void SetAppliedPreset(BrushPreset? preset)
+    {
+        _appliedPreset = preset;
+        _applyPreset.Text = AppliedPresetCaption();
+        _toolTip.SetToolTip(_applyPreset, preset is null ? null : PresetName(preset));
+    }
+
+    private string AppliedPresetCaption() => _appliedPreset is { } preset
+        ? $"{PresetName(preset)} ▾"
+        : UiLocalization.T("Apply ▾");
+
+    private void ShowBrushPresets(bool manage)
+    {
+        foreach (var item in _presetMenu.Items.Cast<ToolStripItem>().ToArray()) item.Dispose();
+        _presetMenu.AccessibleName = UiLocalization.T(manage ? "Manage brush presets" : "Brush presets");
+        var presets = _brushPresets.Where(preset => preset.Settings is null || preset.Settings.Tool == _presetTool).ToArray();
+        if (manage)
+        {
+            var save = new ToolStripMenuItem(UiLocalization.T("Save current brush as preset"));
+            save.Click += (_, _) => BeginInvoke(new Action(() => SavePresetRequested?.Invoke(this, EventArgs.Empty)));
+            _presetMenu.Items.Add(save);
+            var delete = new ToolStripMenuItem(UiLocalization.T("Delete brush preset"))
+            {
+                DropDown = new AnimatedContextMenuStrip(),
+                Enabled = presets.Length > 0
+            };
+            foreach (var preset in presets)
+            {
+                var item = new ToolStripMenuItem(PresetText(preset));
+                item.Click += (_, _) => DeletePresetRequested?.Invoke(this, preset);
+                delete.DropDownItems.Add(item);
+            }
+            _presetMenu.Items.Add(delete);
+        }
+        else
+        {
+            foreach (var preset in presets)
+            {
+                var item = new ToolStripMenuItem(PresetText(preset));
+                item.Click += (_, _) => ApplyPresetRequested?.Invoke(this, preset);
+                _presetMenu.Items.Add(item);
+            }
+            if (presets.Length == 0)
+                _presetMenu.Items.Add(new ToolStripMenuItem(UiLocalization.T("No brush presets saved")) { Enabled = false });
+        }
+
+        var anchor = manage ? (Control)_managePresets : _applyPreset;
+        _toolTip.Hide(anchor);
+        _presetMenu.Show(anchor, new Point(anchor.Width, anchor.Height), ToolStripDropDownDirection.BelowLeft);
+    }
+
+    private static string PresetName(BrushPreset preset) => preset.Name ?? $"{preset.SizePoints:0.#} pt";
+
+    private static string PresetText(BrushPreset preset) => PresetName(preset)
+        .Replace("&", "&&", StringComparison.Ordinal);
     public int Frequency => _frequency.Value;
     public bool Continuous => _continuous.Checked;
     public int Hardness => _hardness.Value;
@@ -227,8 +311,8 @@ internal sealed class BrushTipPanel : UserControl
         : TraditionalBrushTipKind.Round;
     public int TraditionalWidthPercent => (int)_traditionalWidth.Value;
     public int TraditionalDirectionDegrees => _traditionalDirection.Value;
-    public int PreferredHeight => _pressureMode ? ScaleMetric(64 + RowPitch * 8 + 16) : ScaleMetric(SettingsTop + (_compactLayout ? 44 : 0)
-        + RowPitch * (_traditionalRowsVisible ? 8 : 5) + 48);
+    public int PreferredHeight => _pressureMode ? ScaleMetric(64 + RowPitch * 9 + 16) : ScaleMetric(SettingsTop + (_compactLayout ? 44 : 0)
+        + RowPitch * (_traditionalRowsVisible ? 9 : 6) + 48);
 
     public void SetBrushShape(BrushShape brushShape)
     {
@@ -358,7 +442,8 @@ internal sealed class BrushTipPanel : UserControl
             {
                 var traditional = input == _traditionalTip || input == _traditionalWidth || input == _traditionalDirection;
                 var pressureRow = input is ModernSlider slider && _pressureInputs.Contains(slider);
-                var rowVisible = _pressureMode ? input == _size || pressureRow : !pressureRow && (!traditional || _traditionalRowsVisible);
+                var rowVisible = _pressureMode ? input == _size || input == _applyPreset || pressureRow
+                    : !pressureRow && (!traditional || _traditionalRowsVisible);
                 caption.Visible = input.Visible = rowVisible;
                 if (value is not null) value.Visible = rowVisible;
                 if (!rowVisible) continue;
@@ -374,6 +459,13 @@ internal sealed class BrushTipPanel : UserControl
                 var valueWidth = value is null ? 0 : ScaleMetric(38);
                 input.SetBounds(split, cursorY, Math.Max(1, right - split - valueWidth), rowHeight);
                 input.TabIndex = tabIndex++;
+                if (input == _applyPreset)
+                {
+                    var buttonWidth = ScaleMetric(28);
+                    _applyPreset.Width = Math.Max(1, _applyPreset.Width - buttonWidth - ScaleMetric(4));
+                    _managePresets.SetBounds(right - buttonWidth, cursorY, buttonWidth, rowHeight);
+                    _managePresets.TabIndex = tabIndex++;
+                }
                 value?.SetBounds(right - valueWidth, cursorY, valueWidth, rowHeight);
                 cursorY += ScaleMetric(RowPitch);
             }
@@ -403,7 +495,11 @@ internal sealed class BrushTipPanel : UserControl
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) _toolTip.Dispose();
+        if (disposing)
+        {
+            _presetMenu.Dispose();
+            _toolTip.Dispose();
+        }
         base.Dispose(disposing);
     }
 

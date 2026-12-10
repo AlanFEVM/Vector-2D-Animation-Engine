@@ -13,6 +13,7 @@ internal sealed class CameraDepthDiagram : Control
     private int _lastY;
     private readonly ToolTip _help = new();
     internal string SelectedLayerId { get; private set; } = "";
+    internal bool IsDragging => _dragging;
     internal event EventHandler? EditStarted;
     internal event EventHandler? EditCompleted;
     internal event EventHandler? EditCanceled;
@@ -156,9 +157,15 @@ internal sealed class CameraDepthDiagram : Control
             if (_help.GetToolTip(this) != text) _help.SetToolTip(this, text);
             return;
         }
+        UpdateDragDepth(eventArgs.Y);
+    }
+
+    private void UpdateDragDepth(int y)
+    {
+        if (y == _lastY) return;
         var precision = (ModifierKeys & Keys.Shift) != 0 ? 0.1f : 1f;
-        _dragValue += (eventArgs.Y - _lastY) * (_depthRange.Maximum - _depthRange.Minimum) / PlotHeight * precision;
-        _lastY = eventArgs.Y;
+        _dragValue += (y - _lastY) * (_depthRange.Maximum - _depthRange.Minimum) / PlotHeight * precision;
+        _lastY = y;
         DepthChanged?.Invoke(this, new CameraParallaxLayerEventArgs(SelectedLayerId, _dragValue, true));
         _dragValue = SelectedLayerId.Length == 0 ? _cameraZ
             : _layers.FirstOrDefault(layer => layer.Id == SelectedLayerId)?.Depth ?? _dragValue;
@@ -168,6 +175,8 @@ internal sealed class CameraDepthDiagram : Control
     {
         base.OnMouseUp(eventArgs);
         if (!_dragging || eventArgs.Button != MouseButtons.Left) return;
+        UpdateDragDepth(eventArgs.Y);
+        if (!_dragging) return;
         _dragging = false;
         Capture = false;
         EditCompleted?.Invoke(this, EventArgs.Empty);

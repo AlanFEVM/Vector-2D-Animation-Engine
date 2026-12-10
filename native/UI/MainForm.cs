@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 
 namespace VectorAnimationEngine;
 
-internal sealed class EditorRestartState
+internal sealed record EditorRestartState
 {
     public required VectorProject Project { get; init; }
     public string ProjectManifestPath { get; init; } = "";
@@ -20,6 +20,8 @@ internal sealed class EditorRestartState
     public required StageViewState StageView { get; init; }
     public required Rectangle WindowBounds { get; init; }
     public required FormWindowState WindowState { get; init; }
+    public EditorRestartState[] InactiveProjects { get; init; } = [];
+    public int ActiveProjectIndex { get; init; }
 }
 
 internal sealed class EditorRestartRequestedEventArgs(EditorRestartState state) : EventArgs
@@ -166,8 +168,6 @@ internal sealed partial class MainForm : Form, IMessageFilter
     private const int MaxInteractiveLineMergeCandidates = 64;
     private const int MaxInteractiveLineMergeSceneObjects = 512;
     private const double ShapeGradientPreviewIntervalMilliseconds = 33;
-    private const float DefaultTextAreaWidthPixels = 320f;
-    private const float DefaultTextAreaHeightPixels = 64f;
     private const int VaultDrawerExpandedWidth = 306;
     private const double VaultDrawerAnimationMilliseconds = 160;
     private const int InspectorPanelExpandedWidth = 372 + InspectorRailWidth;
@@ -245,8 +245,9 @@ internal sealed partial class MainForm : Form, IMessageFilter
     private IReadOnlyList<DrawingObjectDefinition> _drawingObjects => _project.DrawingObjects;
     private readonly AnimatedToolTip _toolTip = new();
     private readonly WorkspaceTabs _workspaceTabs = new();
+    private readonly ProjectTabs _projectTabStrip = new();
     private readonly Panel _workspaceHeader = new();
-    private readonly TableLayoutPanel _drawingObjectRow = new();
+    private readonly Panel _drawingObjectRow = new();
     private readonly FlowLayoutPanel _drawingObjectTabs = new();
     private readonly DrawSnappingStrip _drawSnappingStrip;
     private readonly TimelineStrip _timeline;
@@ -369,6 +370,8 @@ internal sealed partial class MainForm : Form, IMessageFilter
     private readonly ThemedScrollPanel _sceneEditPage = new();
     private readonly Panel _animationPage = new();
     private readonly FlowLayoutPanel _toolPalette = new();
+    private const int StageActionRowLogicalHeight = 34;
+    private const int StageActionRowBottomPadding = 2;
     private readonly Panel _stageMetrics = new();
     private SvgIconButton? _shapeToolButton;
     private FlowLayoutPanel? _shapeToolFlyout;
@@ -420,14 +423,17 @@ internal sealed partial class MainForm : Form, IMessageFilter
     private TweenCurveEditSession? _tweenCurveEditSession;
     private readonly List<ClipboardObject> _clipboardObjects = new();
     private readonly List<ClipboardDrawingObjectInstance> _clipboardDrawingObjectInstances = new();
-    private readonly TextBox _textEditor = new()
+    private readonly StageTextBox _textEditor = new()
     {
         Visible = false,
+        BackColor = Color.White,
+        ForeColor = Color.Black,
+        BorderStyle = BorderStyle.None,
         Multiline = true,
-        AcceptsReturn = true,
         AcceptsTab = false,
+        DetectUrls = false,
+        ScrollBars = RichTextBoxScrollBars.None,
         WordWrap = true,
-        ScrollBars = ScrollBars.Vertical,
         HideSelection = false,
         ShortcutsEnabled = true,
         MaxLength = TextGeometry.MaximumContentCharacters,
@@ -660,7 +666,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
     private string _stageContextMenuNestedInstanceId = "";
     private int[] _stageContextMenuBreakApartObjects = [];
     private string[] _stageContextMenuBreakApartInstances = [];
-    private readonly EditorRestartState? _restartState;
+    private readonly bool _restoredSession;
     private bool _restartRequested;
     private bool _lineEndpointFillIntersectionsCaptured;
     private bool _fillBoundaryLineLinksCaptured;
@@ -754,6 +760,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
 
     private sealed class InstanceAppearanceEditSession
     {
+        public required int Frame { get; init; }
         public required DrawingObjectInstanceDefinition[] InstanceSnapshot { get; init; }
         public required string[] SelectedInstanceIds { get; init; }
         public required string PrimaryInstanceId { get; init; }
@@ -762,6 +769,8 @@ internal sealed partial class MainForm : Form, IMessageFilter
         public DrawingObjectDefinition? DrawingObject { get; init; }
         public VectorSceneSnapshot? DrawingSceneSnapshot { get; init; }
         public bool Changed { get; set; }
+        public bool RebuildComposition { get; set; }
+        public HashSet<string> PendingColorInstances { get; } = new(StringComparer.Ordinal);
     }
 
     private sealed record MarqueeMaterializationSession(
@@ -902,6 +911,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         public bool QuadraticLineEditing { get; init; }
         public VectorScene? Geometry { get; init; }
         public int GeometryIndex { get; init; }
+        public SceneBlockChunk? BlockChunk { get; init; }
     }
 
     private sealed record ClipboardDrawingObjectInstance(
@@ -956,7 +966,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
 
     private MainForm(EditorRestartState? restartState)
     {
-        _restartState = restartState;
+        _restoredSession = restartState is not null;
         _scene = _project.DrawingObjects[0].Scene;
         _sceneEditStage.CreateEmpty();
         _drawingObjectUnderlayStage.CreateEmpty();
@@ -985,8 +995,6 @@ internal sealed partial class MainForm : Form, IMessageFilter
         };
         _stage.AllowDrop = true;
         BindStageBitmapImageResolvers(_stage);
-        Theme.StyleTextBox(_textEditor);
-        _textEditor.BorderStyle = BorderStyle.FixedSingle;
         BuildStageContextMenu();
         BuildScene3DContextMenu();
         _timeline = new TimelineStrip(_scene) { Dock = DockStyle.Bottom, Height = TimelinePanelDefaultHeight };
@@ -1015,7 +1023,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
             _brushStrokeWidthPoints,
             _drawSettings.PressureBrushSmoothing);
         _mixingBrushSettingsPanel.SetSettings(_drawSettings.MixingBrushSettings);
-        _drawSnappingStrip = new DrawSnappingStrip(_drawSettings);
+        _drawSnappingStrip = new DrawSnappingStrip(_drawSettings, this);
         _drawSettings.Changed += (_, _) => ResetSmartSnapping();
         _shapeFlyoutHideTimer.Interval = 100;
         _shapeFlyoutHideTimer.Tick += (_, _) => UpdateShapeToolFlyoutVisibility();
@@ -1038,24 +1046,30 @@ internal sealed partial class MainForm : Form, IMessageFilter
         UiLocalization.Watch(_menuBar);
         UiLocalization.Watch(_stageContextMenu);
         UiLocalization.Watch(_scene3DContextMenu);
-        if (_restartState is null) CreateNewProject();
-        else RestoreRestartState(_restartState);
+        if (restartState is null) CreateNewProject();
+        else RestoreProjectTabs(restartState);
         UpdateShotDirectorWorkspace();
         RefreshShotDirector(force: true);
         _timer.Tick += (_, _) => Tick();
         _timer.Start();
 
         RefreshShortcutMenuDisplay();
-        if (_restartState is not null)
+        if (restartState is not null)
         {
             StartPosition = FormStartPosition.Manual;
             var workingAreas = Screen.AllScreens
                 .OrderByDescending(screen => screen.Primary)
                 .Select(screen => screen.WorkingArea)
                 .ToArray();
-            Bounds = NormalizeRestartWindowBounds(_restartState.WindowBounds, workingAreas, MinimumSize);
-            AppLog.Info($"Restored main-window bounds to {Bounds} from {_restartState.WindowBounds}.");
-            Shown += (_, _) => RestoreRestartPresentation(_restartState);
+            Bounds = NormalizeRestartWindowBounds(restartState.WindowBounds, workingAreas, MinimumSize);
+            AppLog.Info($"Restored main-window bounds to {Bounds} from {restartState.WindowBounds}.");
+            Shown += RestorePresentation;
+
+            void RestorePresentation(object? sender, EventArgs e)
+            {
+                Shown -= RestorePresentation;
+                RestoreRestartPresentation(restartState);
+            }
         }
     }
 
@@ -1368,11 +1382,6 @@ internal sealed partial class MainForm : Form, IMessageFilter
         top.Controls.Add(close);
         top.Resize += (_, _) => LayoutTopBar();
         _menuBar.Layout += (_, _) => LayoutTopBar();
-        Resize += (_, _) =>
-        {
-            UpdateWindowChromeState();
-            ApplyResponsiveWorkbenchLayout();
-        };
         LayoutTopBar();
         UpdateWindowChromeState();
 
@@ -1380,38 +1389,25 @@ internal sealed partial class MainForm : Form, IMessageFilter
         Controls.Add(body);
         body.BringToFront();
         _workspaceHeader.Dock = DockStyle.Top;
-        _workspaceHeader.Height = 74;
+        _workspaceHeader.Height = WorkspaceTabs.TopNavigationHeight;
         _workspaceHeader.BackColor = Theme.Top;
-        PaintBottomBorder(_workspaceHeader);
         body.Controls.Add(_workspaceHeader);
         _workspaceTabs.Dock = DockStyle.Top;
-        _workspaceTabs.Height = 38;
-        // A localized or resized tab row changes the free area that hosts the symbol controls.
-        _workspaceTabs.WorkbenchActionsChanged += (_, _) => RefreshInlineDrawingObjectRowIfNeeded();
         _workspaceHeader.Controls.Add(_workspaceTabs);
         _drawingObjectRow.Dock = DockStyle.Bottom;
         _drawingObjectRow.Height = 36;
         _drawingObjectRow.BackColor = Theme.Top;
-        _drawingObjectRow.ColumnCount = 2;
-        _drawingObjectRow.RowCount = 1;
-        _drawingObjectRow.Margin = Padding.Empty;
-        _drawingObjectRow.Padding = Padding.Empty;
-        _drawingObjectRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        _drawingObjectRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, DrawSnappingStrip.PreferredStripWidth + 12));
-        _drawingObjectRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         _workspaceHeader.Controls.Add(_drawingObjectRow);
         _drawingObjectTabs.Dock = DockStyle.Fill;
         _drawingObjectTabs.BackColor = Theme.Top;
         _drawingObjectTabs.FlowDirection = FlowDirection.LeftToRight;
         _drawingObjectTabs.WrapContents = false;
-        _drawingObjectTabs.Padding = new Padding(8, 3, 8, 5);
+        _drawingObjectTabs.Padding = new Padding(8, 2, 4, 1);
         _drawingObjectTabs.Margin = Padding.Empty;
         _drawingObjectTabs.AccessibleRole = AccessibleRole.PageTabList;
         _drawingObjectTabs.Controls.Add(_drawingObjectNameLabel);
-        _drawSnappingStrip.Dock = DockStyle.Fill;
         _drawSnappingStrip.Margin = Padding.Empty;
-        _drawingObjectRow.Controls.Add(_drawingObjectTabs, 0, 0);
-        _drawingObjectRow.Controls.Add(_drawSnappingStrip, 1, 0);
+        _drawingObjectRow.Controls.Add(_drawingObjectTabs);
         BuildDrawingObjectTabs();
 
         var vaultDrawer = new Panel
@@ -1450,9 +1446,8 @@ internal sealed partial class MainForm : Form, IMessageFilter
         stagePanel.BringToFront();
         var metrics = _stageMetrics;
         metrics.Dock = DockStyle.Top;
-        metrics.Height = 34;
+        UpdateStageActionRowHeight();
         metrics.BackColor = Theme.Top;
-        PaintBottomBorder(metrics);
         BuildEraserOptionsStrip(metrics);
         Theme.StyleButton(_sceneDimensionButton);
         _sceneDimensionButton.Top = 3;
@@ -1490,27 +1485,42 @@ internal sealed partial class MainForm : Form, IMessageFilter
         metrics.Controls.Add(zoomOut);
         metrics.Controls.Add(_propertiesPanelButton);
         metrics.Controls.Add(_timelinePanelButton);
+        metrics.Controls.Add(_drawSnappingStrip);
+        var viewActions = new[] { _propertiesPanelButton, _timelinePanelButton, zoomOut, zoomIn };
+        var layingOutMetricActions = false;
         void LayoutMetricActions()
         {
+            if (layingOutMetricActions) return;
+            layingOutMetricActions = true;
+            try { PositionMetricActions(); }
+            finally { layingOutMetricActions = false; }
+        }
+
+        void PositionMetricActions()
+        {
             var scale = metrics.DeviceDpi / 96d;
-            // Share the workspace header's right inset so both bars end on one vertical edge.
             var rightInset = ScaleResponsive(8, scale);
-            var actionGap = ScaleResponsive(8, scale);
-            // Zoom and panel toggles form two groups: tight inside a group, wider between groups.
+            var actionGap = ScaleResponsive(12, scale);
             var pairGap = ScaleResponsive(2, scale);
-            var groupGap = ScaleResponsive(12, scale);
-            var side = Math.Max(1, metrics.ClientSize.Height - 2 * ScaleResponsive(3, scale));
-            foreach (var button in new[] { _propertiesPanelButton, _timelinePanelButton, zoomOut, zoomIn })
-                button.SetBounds(button.Left, (metrics.ClientSize.Height - side) / 2, side, side);
+            var groupGap = ScaleResponsive(8, scale);
+            var side = ScaleResponsive(24, scale);
+            var contentHeight = metrics.DisplayRectangle.Height;
+            foreach (var button in viewActions)
+                button.SetBounds(button.Left, (contentHeight - side) / 2, side, side);
             var right = metrics.ClientSize.Width - rightInset;
+            if (_workspaceNavigationMerged) right -= _workspaceTabs.GridControlsWidth + actionGap;
             if (_sceneDimensionButton.Visible)
             {
+                _sceneDimensionButton.Size = new Size(ScaleResponsive(38, scale), side);
+                _sceneDimensionButton.Top = (contentHeight - _sceneDimensionButton.Height) / 2;
                 _sceneDimensionButton.Left = right - _sceneDimensionButton.Width;
                 right = _sceneDimensionButton.Left - pairGap;
             }
 
             if (_sceneProjectionButton.Visible)
             {
+                _sceneProjectionButton.Size = new Size(ScaleResponsive(100, scale), side);
+                _sceneProjectionButton.Top = (contentHeight - _sceneProjectionButton.Height) / 2;
                 _sceneProjectionButton.Left = right - _sceneProjectionButton.Width;
                 right = _sceneProjectionButton.Left - pairGap;
             }
@@ -1527,20 +1537,39 @@ internal sealed partial class MainForm : Form, IMessageFilter
             var contentRight = _propertiesPanelButton.Left - actionGap;
             if (_eraserOptionsStrip.Visible)
             {
-                _eraserOptionsStrip.Left = Math.Max(0, contentRight - _eraserOptionsStrip.Width);
+                var preferred = _eraserOptionsStrip.GetPreferredSize(Size.Empty);
+                _eraserOptionsStrip.SetBounds(Math.Max(0, contentRight - preferred.Width),
+                    Math.Max(0, (contentHeight - preferred.Height) / 2), preferred.Width, preferred.Height);
                 contentRight = _eraserOptionsStrip.Left - actionGap;
             }
+            var inlineSymbol = ReferenceEquals(_drawingObjectTabs.Parent, metrics);
+            var newSymbolWidth = inlineSymbol ? PreferredNewSymbolButtonWidth() : 0;
+            var rowHeight = Math.Max(0, contentHeight - 1);
+            var symbolLeft = _workspaceNavigationMerged ? _workspaceTabs.PreferredNavigationWidth + actionGap : 0;
             if (_drawSnappingStrip.Visible)
             {
-                var compactWidth = ScaleResponsive(DrawSnappingStrip.CompactStripWidth, scale);
-                var overflow = contentRight < compactWidth;
-                var snappingWidth = overflow
-                    ? Math.Min(Math.Max(0, contentRight), ScaleResponsive(DrawSnappingStrip.OverflowStripWidth, scale))
-                    : compactWidth;
-                _drawSnappingStrip.SetCompact(true);
-                _drawSnappingStrip.SetOverflowMode(overflow);
-                _drawSnappingStrip.SetBounds(Math.Max(0, contentRight - snappingWidth), 0,
-                    snappingWidth, metrics.ClientSize.Height);
+                var symbolWidth = inlineSymbol ? InlineSymbolWidth(includeLabels: true, newSymbolWidth) : 0;
+                var minimumSymbolWidth = inlineSymbol ? InlineSymbolWidth(includeLabels: false, newSymbolWidth) : 0;
+                var symbolGap = inlineSymbol ? actionGap : 0;
+                _drawSnappingStrip.Height = rowHeight;
+                var snappingWidth = _drawSnappingStrip.LayoutHeaderControls(
+                    contentRight - symbolLeft - minimumSymbolWidth - symbolGap,
+                    contentRight - symbolLeft - symbolWidth - symbolGap);
+                var rightAlignedLeft = Math.Max(0, contentRight - snappingWidth);
+                var snappingLeft = rightAlignedLeft;
+                if (inlineSymbol)
+                {
+                    var centeredLeft = (metrics.ClientSize.Width - snappingWidth) / 2;
+                    snappingLeft = Math.Clamp(centeredLeft,
+                        Math.Min(symbolLeft + symbolWidth + symbolGap, rightAlignedLeft), rightAlignedLeft);
+                }
+                _drawSnappingStrip.SetBounds(snappingLeft, 0, snappingWidth, rowHeight);
+                contentRight = snappingLeft - symbolGap;
+            }
+            if (inlineSymbol)
+            {
+                _drawingObjectTabs.SetBounds(symbolLeft, 0, Math.Max(0, contentRight - symbolLeft), rowHeight);
+                LayoutInlineSymbolControls(newSymbolWidth);
             }
         }
         metrics.Resize += (_, _) => LayoutMetricActions();
@@ -1551,15 +1580,14 @@ internal sealed partial class MainForm : Form, IMessageFilter
         _eraserOptionsStrip.VisibleChanged += (_, _) => LayoutMetricActions();
         LayoutMetricActions();
         _eraserOptionsStrip.BringToFront();
-        stagePanel.Controls.Add(_stage);
-        _stage.Controls.Add(_textEditor);
-        _textEditor.BringToFront();
-        stagePanel.Controls.Add(metrics);
-        metrics.BringToFront();
+        _projectTabStrip.NewProjectRequested += CreateNewProjectFromCommand;
+        _projectTabStrip.TabSelected += SelectProjectTab;
+        _projectTabStrip.TabClosed += CloseProjectTab;
+        UiComposition.MountVertical(stagePanel, [new(metrics), new(_projectTabStrip)], _stage);
 
         var tools = _toolPalette;
         tools.Left = 6;
-        tools.Top = metrics.Height + 6;
+        tools.Top = _stage.Top + 6;
         tools.Width = 42;
         tools.AutoSize = true;
         tools.AutoSizeMode = AutoSizeMode.GrowAndShrink;
@@ -1608,7 +1636,17 @@ internal sealed partial class MainForm : Form, IMessageFilter
         tools.BringToFront();
         AttachSceneSpatialControls(stagePanel, metrics);
         AttachShotPreviewOverlay(stagePanel, metrics);
-        stagePanel.Resize += (_, _) => LayoutToolPalette();
+        stagePanel.ClientSizeChanged += (_, _) =>
+        {
+            if (!_timeline.HeightResizeActive) RefreshWorkspaceNavigationLayout();
+            LayoutToolPalette();
+        };
+        stagePanel.LocationChanged += (_, _) => LayoutVaultDrawer();
+        _stage.LocationChanged += (_, _) =>
+        {
+            LayoutToolPalette();
+            LayoutVaultDrawer();
+        };
         LayoutToolPalette();
         vaultDrawer.BringToFront();
         body.Resize += (_, _) => LayoutVaultDrawer();
@@ -1616,12 +1654,39 @@ internal sealed partial class MainForm : Form, IMessageFilter
         RefreshToolButtons();
 
         InitializeShotDirector();
+        _timeline.CanStartHeightResize = () => _timelinePanelOpen && !_workspacePanelAnimationTimer.Enabled;
         _timeline.WorkspaceHeightResizeLimit = () => _timeline.Height + stagePanel.ClientSize.Height
-            - (_stageMetrics.Bottom + Theme.IconButtonSize + 24);
+            - (_stage.Top + Theme.IconButtonSize + 24);
+        _timeline.HeightResizeStarted += (_, _) =>
+        {
+            _stage.DeferResizePaint = true;
+            SetTimelineResizeComposition(true);
+            HideToolFlyouts();
+        };
+        _timeline.HeightResizeLayoutCompleted += (_, _) =>
+        {
+            PaintTimelineResizeFrame();
+        };
+        _timeline.HeightResizeCompleted += (_, _) =>
+        {
+            try
+            {
+                RefreshWorkspaceNavigationLayout();
+                PaintTimelineResizeFrame();
+            }
+            finally
+            {
+                _stage.DeferResizePaint = false;
+                SetTimelineResizeComposition(false);
+                _stage.Invalidate();
+            }
+            RefreshShotPreview();
+        };
         Controls.Add(_timeline);
         _timeline.Resize += (_, _) =>
         {
-            LayoutToolPalette();
+            // During the drag, the stage panel lays out the palette once after docking.
+            if (!_timeline.HeightResizeActive) LayoutToolPalette();
             if (_timelinePanelOpen
                 && _timeline.HeightResizeActive
                 && !_workspacePanelAnimationTimer.Enabled
@@ -1633,12 +1698,46 @@ internal sealed partial class MainForm : Form, IMessageFilter
                 _timelinePanelExpandedHeight = _timeline.Height;
             }
         };
-        _timeline.LocationChanged += (_, _) => LayoutToolPalette();
+        _timeline.LocationChanged += (_, _) =>
+        {
+            if (!_timeline.HeightResizeActive) LayoutToolPalette();
+        };
         _timeline.VisibleChanged += (_, _) => LayoutToolPalette();
         LayoutToolPalette();
         BuildStatusBar();
         Controls.Add(_statusBar);
     }
+
+    private void PaintTimelineResizeFrame()
+    {
+        const uint allChildren = 0x0080;
+        const uint updateNow = 0x0100;
+        if (IsHandleCreated && Visible)
+            RedrawWindow(Handle, IntPtr.Zero, IntPtr.Zero, allChildren | updateNow);
+    }
+
+    private void SetTimelineResizeComposition(bool enabled)
+    {
+        const int extendedStyle = -20;
+        const int composited = 0x02000000;
+        if (!IsHandleCreated) return;
+
+        // Present the sibling HWNDs together. With independent redraw, a new Stage
+        // boundary can otherwise appear alongside pixels from the old timeline position.
+        var style = GetWindowLong(Handle, extendedStyle);
+        var nextStyle = enabled ? style | composited : style & ~composited;
+        if (nextStyle != style) SetWindowLong(Handle, extendedStyle, nextStyle);
+    }
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
+    private static extern int GetWindowLong(IntPtr hwnd, int index);
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongW")]
+    private static extern int SetWindowLong(IntPtr hwnd, int index, int value);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool RedrawWindow(IntPtr hwnd, IntPtr updateRect, IntPtr updateRegion, uint flags);
 
     /// <summary>
     /// Zooms whichever camera presents the current view. Basic Drawing and the 2D Front scene view
@@ -1661,14 +1760,10 @@ internal sealed partial class MainForm : Form, IMessageFilter
 
     private void BuildEraserOptionsStrip(Panel metrics)
     {
-        _eraserOptionsStrip.Width = 154;
-        _eraserOptionsStrip.Height = metrics.Height;
-        _eraserOptionsStrip.Top = 0;
-        _eraserOptionsStrip.Anchor = AnchorStyles.Top | AnchorStyles.Right;
         _eraserOptionsStrip.BackColor = Theme.Top;
         _eraserOptionsStrip.FlowDirection = FlowDirection.LeftToRight;
         _eraserOptionsStrip.WrapContents = false;
-        _eraserOptionsStrip.Padding = new Padding(4, 5, 0, 0);
+        _eraserOptionsStrip.Padding = Padding.Empty;
         _eraserOptionsStrip.Margin = Padding.Empty;
         _eraserOptionsStrip.Visible = false;
         _eraserOptionsStrip.Controls.Add(_eraseStrokeOption);
@@ -2053,8 +2148,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
             _applicationSettings.FreeTransformShiftProportionalEnabled,
             _applicationSettings.SimpleSelectionHighlightEnabled,
             _applicationSettings.WindowCornerStyle,
-            _applicationSettings.Experimental3DEnabled,
-            _applicationSettings.ToolbarPosition);
+            _applicationSettings.Experimental3DEnabled);
         dialog.ExperimentalSceneLightingEnabled = _applicationSettings.ExperimentalSceneLightingEnabled;
         dialog.NavigationPreviewEnabled = _applicationSettings.NavigationPreviewEnabled;
         dialog.ImageImportAutoPlaceLimit = _applicationSettings.ImageImportAutoPlaceLimit;
@@ -2446,14 +2540,12 @@ internal sealed partial class MainForm : Form, IMessageFilter
     }
 
     /// <summary>
-    /// Keeps the Vault drawer flush under the workspace header. The header height follows
-    /// the active workspace (the symbol row is hidden outside Basic Drawing), so callers
-    /// that change it must re-run this instead of waiting for a window resize.
+    /// Keeps the Vault drawer flush with the canvas beneath the project tabs.
     /// </summary>
     private void LayoutVaultDrawer()
     {
-        if (_vaultDrawer is not { Parent: { } host } vaultDrawer) return;
-        var top = _workspaceHeader.Bottom;
+        if (_vaultDrawer is not { Parent: { } host } vaultDrawer || _stage.Parent is not { } stagePanel) return;
+        var top = stagePanel.Top + _stage.Top;
         var height = Math.Max(0, host.ClientSize.Height - top);
         if (vaultDrawer.Top == top && vaultDrawer.Height == height) return;
         vaultDrawer.SetBounds(0, top, _vaultDrawerExpandedWidth, height);
@@ -2527,12 +2619,17 @@ internal sealed partial class MainForm : Form, IMessageFilter
     private void UpdateWindowChromeState()
     {
         if (_maximizeButton is null) return;
-        _maximizeButton.Kind = WindowState == FormWindowState.Maximized
+        var maximized = WindowState == FormWindowState.Maximized;
+        var kind = maximized
             ? WindowChromeButtonKind.Restore
             : WindowChromeButtonKind.Maximize;
-        _maximizeButton.AccessibleName = WindowState == FormWindowState.Maximized ? "Restore" : "Maximize";
-        _maximizeButton.Invalidate();
-        Padding = WindowState == FormWindowState.Maximized ? Padding.Empty : new Padding(1);
+        if (_maximizeButton.Kind != kind)
+        {
+            _maximizeButton.Kind = kind;
+            _maximizeButton.AccessibleName = maximized ? "Restore" : "Maximize";
+            _maximizeButton.Invalidate();
+        }
+        Padding = maximized ? Padding.Empty : new Padding(1);
     }
 
     protected override CreateParams CreateParams
@@ -2570,12 +2667,16 @@ internal sealed partial class MainForm : Form, IMessageFilter
             e.Cancel = true;
             return;
         }
-        CompleteFillEdgeBezierSessionForContextChange();
-        if (!_restartRequested && e.CloseReason == CloseReason.UserClosing && !TryContinueAfterUnsavedChanges())
+        if (!_restartRequested && e.CloseReason == CloseReason.UserClosing)
         {
-            e.Cancel = true;
-            return;
+            FinishProjectTabInteraction();
+            if (!TryCloseAllProjectTabs())
+            {
+                e.Cancel = true;
+                return;
+            }
         }
+        else CompleteFillEdgeBezierSessionForContextChange();
 
         CancelRandomFracturePreview();
         StopPlayback();
@@ -2612,6 +2713,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
             _inspectorTransition?.Dispose();
             _lineDragPreviewTimer.Dispose();
             _viewNavigationIdleTimer.Dispose();
+            _textDraftResizeTimer.Dispose();
             _instanceAppearancePreviewTimer.Dispose();
             _referenceCameraKeyboardTimer.Dispose();
             _timer.Dispose();
@@ -2873,12 +2975,6 @@ internal sealed partial class MainForm : Form, IMessageFilter
             }
             UpdateDrawingObjectNamePresentation(drawingObject);
             if (_addDrawingObjectTabButton is null) AddNewDrawingObjectButton();
-            if (_addDrawingObjectTabButton is { } addButton)
-            {
-                addButton.Text = UiLocalization.T("New Symbol…");
-                addButton.Width = TextRenderer.MeasureText(addButton.Text, addButton.Font).Width
-                    + ScaleDrawingObjectTabMetric(48);
-            }
             UpdateSymbolEditingBreadcrumb();
         }
         finally
@@ -2908,10 +3004,9 @@ internal sealed partial class MainForm : Form, IMessageFilter
 
         var height = ScaleDrawingObjectTabMetric(28);
         if (label.Height != height) label.Height = height;
-        var margin = new Padding(0, 0, ScaleDrawingObjectTabMetric(10), 0);
+        var margin = new Padding(0, 0, ScaleDrawingObjectTabMetric(14), 0);
         if (label.Margin != margin) label.Margin = margin;
         var width = MeasureDrawingObjectNameWidth(caption);
-        _drawingObjectNameNaturalWidth = width;
         if (label.Width != width) label.Width = width;
         RefreshDrawingObjectNameVisibility(IsSymbolEditing || ActiveBlockChunkBreadcrumb is not null);
 
@@ -2942,7 +3037,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         {
             Text = drawingObject.Name,
             Height = ScaleDrawingObjectTabMetric(28),
-            Margin = new Padding(0, 0, ScaleDrawingObjectTabMetric(6), 0),
+            Margin = new Padding(0, 0, ScaleDrawingObjectTabMetric(10), 0),
             Tag = drawingObject.Id,
             AutoEllipsis = true,
             AccessibleName = drawingObject.Name,
@@ -2982,6 +3077,11 @@ internal sealed partial class MainForm : Form, IMessageFilter
         };
         Theme.StyleToolbarButton(button);
         button.Click += (_, _) => ShowNewSymbolMenu(button);
+        button.MouseEnter += (_, _) =>
+        {
+            if (button.Text.Length == 0) _toolTip.ShowFor(button, UiLocalization.T("New Symbol…"));
+        };
+        button.MouseLeave += (_, _) => _toolTip.HideTip();
         _addDrawingObjectTabButton = button;
         _drawingObjectTabs.Controls.Add(button);
     }
@@ -3036,7 +3136,13 @@ internal sealed partial class MainForm : Form, IMessageFilter
 
     private static bool CanPreviewCameraOnBlockDrawingSurface(SceneDefinition scene) =>
         scene.BlockGrid is not null && scene.Instances.Count == 0 && scene.Lights.Count == 0
+        // The editable drawing surface has no composition poses for camera parallax.
+        && !scene.Shots.Any(shot => UsesShotParallax(shot.Settings)
+            || shot.StateKeyframes.Any(keyframe => UsesShotParallax(keyframe.Settings)))
         && !scene.Layers.Any(layer => layer.Kind == SceneLayerKind.Mask || !string.IsNullOrWhiteSpace(layer.MaskLayerId));
+
+    private static bool UsesShotParallax(SceneShotSettings settings) =>
+        settings.PinsPlanarRotation && settings.Parallax is { Enabled: true, Strength: > 0 };
 
     private bool DrawingToolsBlocked()
     {
@@ -3606,9 +3712,9 @@ internal sealed partial class MainForm : Form, IMessageFilter
         else _stage.Invalidate();
     }
 
-    private bool SceneCompositionSourcesMatch(SceneDefinition? sceneDefinition)
+    private bool SceneCompositionSourcesMatch(SceneDefinition? sceneDefinition, bool allowDrawingUnderlay = false)
     {
-        if (IsSceneDrawingContext()) return false;
+        if (!allowDrawingUnderlay && IsSceneDrawingContext()) return false;
         if (!_sceneCompositionCacheValid
             || _sceneInstancePreviewDirty
             || !ReferenceEquals(_sceneCompositionCacheScene, sceneDefinition)
@@ -3675,13 +3781,18 @@ internal sealed partial class MainForm : Form, IMessageFilter
 
     private void InvalidateSceneCompositionCache()
     {
-        ClearPreparedWorkspaceFrames();
-        _sceneFrameCompositions.Clear();
+        InvalidateCachedSceneFrames();
         _sceneCompositionCacheValid = false;
-        _lastSceneCompositionReused = false;
         _sceneCompositionCacheScene = null;
         _sceneCompositionSourceRevisions = [];
         _sceneCompositionMaskRevisions = [];
+    }
+
+    private void InvalidateCachedSceneFrames()
+    {
+        ClearPreparedWorkspaceFrames();
+        _sceneFrameCompositions.Clear();
+        _lastSceneCompositionReused = false;
     }
 
     private void RebuildEditableInstanceComposition()
@@ -3719,6 +3830,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         RebuildOnionSkinPreview();
         UpdateSceneInstanceSelectionOverlay();
         UpdateTransformOverlay();
+        RefreshStageLayerContentHighlight();
     }
 
     private void RebuildOnionSkinPreview()

@@ -3,12 +3,9 @@ namespace VectorAnimationEngine;
 internal sealed partial class ShotDirectorPanel
 {
     private readonly Label _sceneCamerasCaption = DesignCaption("Scene cameras", true);
-    private readonly Label _lensHeading = DesignCaption("Lens settings");
-    private readonly Label _transformHeading = DesignCaption("Transform");
-    private readonly Label _displayHeading = DesignCaption("Display & preview");
-    private readonly CameraSectionToggle _lensDisclosure = new("Lens settings");
-    private readonly CameraSectionToggle _transformDisclosure = new("Transform");
-    private readonly CameraSectionToggle _displayDisclosure = new("Display & preview");
+    private readonly CameraSectionToggle _lensDisclosure = new("Lens settings") { Text = "Lens settings" };
+    private readonly CameraSectionToggle _transformDisclosure = new("Transform") { Text = "Transform" };
+    private readonly CameraSectionToggle _displayDisclosure = new("Display & preview") { Text = "Display & preview" };
     private readonly Label _styleCaption = DesignCaption("Camera style", true);
     private readonly ComboBox _designStyleEditor = new() { DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "Camera style" };
     private bool _updatingStyleSelection;
@@ -23,6 +20,9 @@ internal sealed partial class ShotDirectorPanel
         InspectorModuleStyle.StylePageTitle(_title);
         _inspectorTitle.Visible = false;
         _inspector.ShowScrollBar = true;
+        _inspector.ScrollOverClosedSelectors = true;
+        _inspector.AnimateFocusScroll = true;
+        ParallaxEditor.SetSectionLayoutHandler(LayoutCameraSectionChange);
         _simpleCameraStyle.Visible = false;
         _designStyleEditor.Items.AddRange([new CameraStyleItem("Simplified"), new CameraStyleItem("Standard")]);
         Theme.StyleComboBox(_designStyleEditor);
@@ -39,15 +39,10 @@ internal sealed partial class ShotDirectorPanel
             try { _designStyleEditor.SelectedIndex = _simpleCameraStyle.Checked ? 0 : 1; }
             finally { _updatingStyleSelection = false; }
         };
-        _inspector.Content.Controls.AddRange([_lensHeading, _transformHeading, _displayHeading,
-            _lensDisclosure, _transformDisclosure, _displayDisclosure, _styleCaption, _designStyleEditor]);
-        foreach (var (heading, disclosure) in new[]
-        {
-            (_lensHeading, _lensDisclosure),
-            (_transformHeading, _transformDisclosure),
-            (_displayHeading, _displayDisclosure)
-        })
-            InitializeDesignedSection(heading, disclosure);
+        _inspector.Content.Controls.AddRange([_lensDisclosure, _transformDisclosure, _displayDisclosure,
+            _styleCaption, _designStyleEditor]);
+        foreach (var disclosure in new[] { _lensDisclosure, _transformDisclosure, _displayDisclosure })
+            InitializeDesignedSection(disclosure);
         Controls.AddRange([_sceneCamerasCaption, _cameraStatus, _emptyCameras,
             _addShotButton, _locateButton, _moveUpButton, _moveDownButton, _removeButton]);
         _emptyCameras.TextAlign = ContentAlignment.MiddleCenter;
@@ -61,25 +56,26 @@ internal sealed partial class ShotDirectorPanel
         _removeButton.TabIndex = 5;
         _previewButton.TabIndex = 6;
         _inspector.TabIndex = 7;
-        _inspector.Content.SizeChanged += (_, _) => PerformLayout();
         _inspector.Content.Paint += (_, e) =>
         {
-            foreach (var top in new[] { _transformHeading.Top, _displayHeading.Top, ParallaxEditor.Visible ? ParallaxEditor.Top : -1 })
+            foreach (var top in new[] { _transformDisclosure.Top, _displayDisclosure.Top, ParallaxEditor.Visible ? ParallaxEditor.Top : -1 })
                 if (top > ScaleMetric(12)) InspectorModuleStyle.DrawDivider(_inspector.Content, e.Graphics, top - ScaleMetric(10));
         };
         _designedCameraInitialized = true;
     }
 
-    private void InitializeDesignedSection(Label heading, CameraSectionToggle disclosure)
+    private void InitializeDesignedSection(CameraSectionToggle disclosure)
     {
-        Theme.StyleButton(disclosure);
-        heading.Cursor = Cursors.Hand;
-        heading.Click += (_, _) =>
-        {
-            disclosure.Focus();
-            disclosure.PerformClick();
-        };
+        disclosure.UseInspectorSectionText = true;
+        Theme.StyleToolbarButton(disclosure);
+        disclosure.LayoutSectionChange = LayoutCameraSectionChange;
         disclosure.Click += (_, _) => PerformLayout();
+    }
+
+    private void LayoutCameraSectionChange(CameraSectionToggle disclosure, Action layout)
+    {
+        var openingHeight = disclosure.Expanded ? 0 : ScaleMetric(36 + RowStep * 2);
+        _inspector.LayoutSectionChange(disclosure, openingHeight, layout);
     }
 
     private void LayoutDesignedCamera()
@@ -123,14 +119,13 @@ internal sealed partial class ShotDirectorPanel
             ? $"{shot.Name} · {UiLocalization.T(shot.Framing.Kind == SceneShotCameraKind.TwoD ? "2D Camera" : "3D Camera")}" : UiLocalization.T("No camera yet");
         _cameraStatus.SetBounds(inset, Math.Max(inspectorTop, Height - footerHeight), width, footerHeight);
 
-        var right = Math.Max(inset + 1, _inspector.Content.ClientSize.Width - inset);
+        var right = Math.Max(inset + 1, _inspector.ContentViewportWidth - inset);
         var fieldWidth = Math.Max(1, right - inset);
         var y = ScaleMetric(6);
         var tabIndex = 0;
-        void Heading(Label label, CameraSectionToggle disclosure, int actionWidth = 0)
+        void Heading(CameraSectionToggle disclosure, int actionWidth = 0)
         {
-            label.SetBounds(inset, y, Math.Max(1, fieldWidth - ScaleMetric(36) - actionWidth), ScaleMetric(28));
-            disclosure.SetBounds(right - ScaleMetric(28), y, ScaleMetric(28), ScaleMetric(28));
+            disclosure.SetBounds(inset, y, Math.Max(1, fieldWidth - actionWidth), ScaleMetric(28));
             disclosure.TabIndex = tabIndex++;
             y += ScaleMetric(36);
         }
@@ -155,7 +150,7 @@ internal sealed partial class ShotDirectorPanel
             LayoutAxisRow(y, right, editors);
             y += group.Height + ScaleMetric(FieldGap);
         }
-        Heading(_lensHeading, _lensDisclosure);
+        Heading(_lensDisclosure);
         Field(_nameEditor, _lensDisclosure.Expanded);
         Field(_aspectRatioEditor, _lensDisclosure.Expanded);
         Field(_cameraPlaybackFps, _lensDisclosure.Expanded);
@@ -166,15 +161,15 @@ internal sealed partial class ShotDirectorPanel
         Field(_focalLength, _lensDisclosure.Expanded && (_experimental3DEnabled || !orthographic));
         Field(_orthographicSize, _lensDisclosure.Expanded && (_experimental3DEnabled || orthographic));
         y += ScaleMetric(8);
-        _resetCameraButton.SetBounds(right - ScaleMetric(124), y, ScaleMetric(88), ScaleMetric(28));
-        Heading(_transformHeading, _transformDisclosure, ScaleMetric(96));
+        _resetCameraButton.SetBounds(right - ScaleMetric(88), y, ScaleMetric(88), ScaleMetric(28));
+        Heading(_transformDisclosure, ScaleMetric(96));
         _resetCameraButton.TabIndex = tabIndex++;
         _resetCameraButton.BringToFront();
         AxisRow(_positionX, _positionY, _positionZ);
         AxisRow(_rotationX, _rotationY, _rotationZ);
         Field(_zoomEditor, _transformDisclosure.Expanded && !_experimental3DEnabled);
         y += ScaleMetric(8);
-        Heading(_displayHeading, _displayDisclosure);
+        Heading(_displayDisclosure);
         Field(_designStyleEditor, _displayDisclosure.Expanded, _styleCaption);
         Field(_previewModeEditor, _displayDisclosure.Expanded);
         y += ScaleMetric(8);
@@ -255,6 +250,7 @@ internal sealed partial class ShotDirectorPanel
         }
 
         public bool Expanded { get; private set; }
+        internal Action<CameraSectionToggle, Action>? LayoutSectionChange { get; set; }
 
         /// <summary>Opens or closes the section without relying on the control being selectable.</summary>
         internal void SetExpanded(bool expanded)
@@ -265,10 +261,16 @@ internal sealed partial class ShotDirectorPanel
 
         protected override void OnClick(EventArgs e)
         {
-            Expanded = !Expanded;
-            Icon = Expanded ? SvgIconKind.ChevronDown : SvgIconKind.ChevronRight;
-            base.OnClick(e);
-            Invalidate();
+            void Toggle()
+            {
+                Expanded = !Expanded;
+                Icon = Expanded ? SvgIconKind.ChevronDown : SvgIconKind.ChevronRight;
+                base.OnClick(e);
+                Invalidate();
+            }
+
+            if (LayoutSectionChange is { } layout) layout(this, Toggle);
+            else Toggle();
             AccessibilityNotifyClients(AccessibleEvents.StateChange, -1);
         }
 

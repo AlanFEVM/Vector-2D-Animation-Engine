@@ -48,6 +48,7 @@ internal static partial class Benchmark
         try
         {
             Environment.SetEnvironmentVariable("VECTOR_DISABLE_EXPLICIT_GPU", null);
+            RunBlockChunkDragRegression();
             RunBitmapAssetIdentityLifetimeRegression();
             RunBitmapOpaqueOcclusionRegression();
             RunBitmapOriginCacheRegression();
@@ -61,19 +62,13 @@ internal static partial class Benchmark
             Console.Out.Flush();
             RunOverlappingSelectionBuildRegressionCore();
             Console.Out.Flush();
-            RunComplexArtworkInteractionLodRegression();
+            RunComplexArtworkNavigationRegression();
             RunLargeMarqueeSelectionRegression();
             Console.Out.Flush();
         }
         finally { Environment.SetEnvironmentVariable("VECTOR_DISABLE_EXPLICIT_GPU", previousGpuPolicy); }
     }
 
-    /// <summary>
-    /// Overlapping selections are the pathological shape for highlight occlusion: every
-    /// selected object sits under hundreds of opaque fills. Resolving each selected
-    /// outline against every covering fill used to cost seconds, so this fixture pins the
-    /// cold selection build and the pan frames right after it.
-    /// </summary>
     /// <summary>
     /// Repaints the stage once and fails when the repaint was skipped, so a coalesced
     /// invalidation can never be reported as an impossible frame time.
@@ -83,7 +78,7 @@ internal static partial class Benchmark
         var frames = stage.RenderedFrameCount;
         stage.Refresh();
         if (stage.RenderedFrameCount != frames) return;
-        stage.Invalidate();
+        ((Control)stage).Invalidate();
         stage.Update();
         // Windows may validate an obscured HWND without delivering WM_PAINT.
         // Explicitly execute the same paint on its real render target; never
@@ -133,9 +128,7 @@ internal static partial class Benchmark
         using var stage = new StageControl(scene) { Dock = DockStyle.Fill };
         host.Controls.Add(stage);
         host.Show();
-        // Wide enough that the scene itself renders through the tile LOD, so the frame
-        // cost measured here belongs to the selection overlay and not to 2,000 detail
-        // object draws.
+        // Keep the entire stack visible while measuring the added cost of selection.
         stage.SetVisibleWorldWidth(12_000);
         Application.DoEvents();
 
@@ -143,9 +136,7 @@ internal static partial class Benchmark
         stage.Capture = true;
         try
         {
-            // Same scene and view without a selection: the clustered tile LOD, not the
-            // highlight, is what an extreme stack of objects costs to draw, so the
-            // highlight regression is measured as the delta over this baseline.
+            // Measure the same scene and view before selection to isolate highlight cost.
             var basePanTimings = new List<double>(24);
             for (var frame = 0; frame < 24; frame++)
             {
@@ -160,7 +151,7 @@ internal static partial class Benchmark
             var basePanP95 = basePanTimings[(int)Math.Ceiling(basePanTimings.Count * 0.95) - 1];
             var buildStarted = Stopwatch.GetTimestamp();
             stage.SetSelectionState(owners, owners[^1], hits, hits[^1]);
-            stage.Refresh();
+            PaintStage(stage);
             var buildMilliseconds = Stopwatch.GetElapsedTime(buildStarted).TotalMilliseconds;
             var panTimings = new List<double>(32);
             var panCommandMilliseconds = 0d;
@@ -210,13 +201,10 @@ internal static partial class Benchmark
     }
 
     /// <summary>
-    /// An imported artwork broken apart into a thousand curve-heavy paths carries folder
-    /// layers, so it kept the exact object pass at every frame and panned at roughly
-    /// 25 FPS with nothing selected. This fixture pins the interaction LOD for that class:
-    /// moving frames use the stage mosaic, the settled frame restores the exact objects,
-    /// and a full selection replays instead of rebuilding.
+    /// Broken-apart artwork retains structural folder layers. Exercise full-resolution
+    /// drawing during navigation and verify that the selection overlay replays.
     /// </summary>
-    private static void RunComplexArtworkInteractionLodRegression()
+    private static void RunComplexArtworkNavigationRegression()
     {
         var scene = new VectorScene();
         scene.CreateEmpty();
@@ -264,7 +252,7 @@ internal static partial class Benchmark
         try
         {
             // Baseline: the same camera move without a selection, so the numbers below
-            // attribute the frame cost to the overlay instead of to the mosaic blit.
+            // attribute the added frame cost to the overlay.
             for (var baseWarmup = 0; baseWarmup < 4; baseWarmup++)
             {
                 stage.Pan(2, 0);
@@ -299,7 +287,9 @@ internal static partial class Benchmark
             }
 
             var panTimings = new List<double>(32);
-            var lodPaths = new HashSet<string>();
+            var movingPaths = new HashSet<string>();
+            var minDrawn = int.MaxValue;
+            var usedTiles = false;
             var panCommand = 0d;
             var panPresent = 0d;
             var panSelection = 0d;
@@ -309,7 +299,9 @@ internal static partial class Benchmark
                 stage.Pan(frame % 2 == 0 ? 3 : -3, 0);
                 PaintStage(stage);
                 panTimings.Add(Stopwatch.GetElapsedTime(started).TotalMilliseconds);
-                lodPaths.Add(stage.LastDirect2DSceneDrawPath);
+                movingPaths.Add(stage.LastDirect2DSceneDrawPath);
+                minDrawn = Math.Min(minDrawn, stage.LastStats.DrawnObjects);
+                usedTiles |= stage.LastStats.TileLod;
                 panCommand += renderer.LastCommandMilliseconds;
                 panPresent += renderer.LastPresentMilliseconds;
                 panSelection += stage.LastDirect2DSelectionMilliseconds;
@@ -318,11 +310,8 @@ internal static partial class Benchmark
             panTimings.Sort();
             var panAverage = panTimings.Average();
             var panP95 = panTimings[(int)Math.Ceiling(panTimings.Count * 0.95) - 1];
-            var panTiles = stage.LastStats.TileDraws;
             var commandBuilds = renderer.SelectionCommandBuilds;
             var commandReuses = renderer.SelectionCommandReuses;
-            // The first frame after the last pan still counts as moving; the second sees an
-            // unchanged camera and must draw the exact objects again.
             PaintStage(stage);
             var firstSettledPath = stage.LastDirect2DSceneDrawPath;
             PaintStage(stage);
@@ -333,7 +322,7 @@ internal static partial class Benchmark
                 + $"drawn={settledDrawn},motion={stage.CameraInMotion}");
             Console.WriteLine(
                 $"complex_artwork_build_ms={buildMilliseconds:F1},pan_avg_ms={panAverage:F3},pan_p95_ms={panP95:F3},"
-                + $"pan_fps={1000 / panAverage:F1},moving_paths={string.Join("|", lodPaths)},tiles={panTiles},"
+                + $"pan_fps={1000 / panAverage:F1},moving_paths={string.Join("|", movingPaths)},min_drawn={minDrawn},"
                 + $"settled_path={settledPath},settled_drawn={settledDrawn},objects={scene.ObjectCount},"
                 + $"d2d={stage.LastFrameUsedDirect2D},commands={commandBuilds}/{commandReuses},"
                 + $"command_ms={panCommand / 32:F3},present_ms={panPresent / 32:F3},"
@@ -343,13 +332,8 @@ internal static partial class Benchmark
             AssertTimeline(stage.LastFrameUsedDirect2D, "The complex artwork fixture did not use the Direct2D backend.");
             AssertTimeline(buildMilliseconds <= OverlappingSelectionBuildBudgetMilliseconds,
                 $"Building the complex artwork selection took {buildMilliseconds:F1} ms.");
-            AssertTimeline(lodPaths.SetEquals(["interaction-tiles"]),
-                $"Moving frames drew the complex artwork through {string.Join("|", lodPaths)} instead of the interaction LOD.");
-            AssertTimeline(panTiles > 0, "The interaction LOD drew no tiles for the complex artwork.");
-            // The interaction LOD must remove the per-object scene work from moving frames.
-            // The overlay's own GPU cost is pinned by the overlapping fixture, so this one
-            // asserts the scene pass and the recording side, which do not depend on the
-            // compositor the benchmark happens to run behind.
+            AssertTimeline(!usedTiles && minDrawn == ComplexArtworkObjectCount,
+                $"Moving frames retained only {minDrawn} of {ComplexArtworkObjectCount} exact object draws.");
             AssertTimeline(baseAverage <= ComplexArtworkPanBudgetMilliseconds,
                 $"The complex artwork moved {baseAverage:F2} ms per frame at baseline.");
             AssertTimeline(panCommand / 32 <= ComplexArtworkMovingCommandBudgetMilliseconds,
@@ -358,8 +342,8 @@ internal static partial class Benchmark
                 $"The complex artwork overlay recorded {panSelection / 32:F3} ms per frame.");
             AssertTimeline(commandReuses > 16 && commandBuilds <= 2,
                 $"The complex artwork selection rebuilt {commandBuilds} times across 36 pan frames ({commandReuses} replays).");
-            AssertTimeline(settledPath == "detail-objects" && settledDrawn >= ComplexArtworkObjectCount / 2,
-                $"The settled frame kept the interaction LOD ({settledPath}, {settledDrawn} objects).");
+            AssertTimeline(!stage.LastStats.TileLod && settledDrawn == ComplexArtworkObjectCount,
+                $"The settled frame drew {settledDrawn} of {ComplexArtworkObjectCount} exact objects via {settledPath}.");
             Console.WriteLine(
                 $"complex_artwork_pan_avg_ms={panAverage:F3},p95_ms={panP95:F3},"
                 + $"fps={1000 / panAverage:F1},present_ms={panPresent / 32:F3}");
@@ -370,7 +354,7 @@ internal static partial class Benchmark
             host.Close();
         }
 
-        Console.WriteLine("complex_artwork_interaction_lod=ok");
+        Console.WriteLine("complex_artwork_navigation=ok");
     }
 
     /// <summary>
@@ -541,16 +525,7 @@ internal static partial class Benchmark
                 $"{action} took {measured.P95:F2} ms at p95.");
         }
 
-        void Paint()
-        {
-            var frames = stage.RenderedFrameCount;
-            stage.Refresh();
-            if (stage.RenderedFrameCount != frames) return;
-            // A skipped paint would be measured as an impossible frame time.
-            stage.Invalidate();
-            stage.Update();
-            AssertTimeline(stage.RenderedFrameCount != frames, "The benchmark frame did not paint the stage.");
-        }
+        void Paint() => PaintStage(stage);
 
         (double Average, double P95, double Max, double Fps) MeasurePan(string label)
         {

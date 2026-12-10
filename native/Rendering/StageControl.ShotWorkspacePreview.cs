@@ -33,7 +33,9 @@ internal sealed partial class StageControl
         _shotPreviewTimeSeconds = time;
         if (!ShotWorkspacePreviewActive || !_shotPreviewMicroMotion.Enabled) return;
         ClearGdiBaseFrameCache();
-        Invalidate();
+        // Shot view always draws its own camera pass. Its time changes do not
+        // invalidate the editor's base scene geometry or reference render plan.
+        InvalidateOverlay();
     }
 
     internal ShotWorkspacePreviewMode ShotPreviewMode { get; private set; }
@@ -54,12 +56,21 @@ internal sealed partial class StageControl
         {
             if (_expandedShotPreviewVisible == value) return;
             _expandedShotPreviewVisible = value;
-            if (!value && PlaybackActive) Invalidate();
+            if (!value && (PlaybackActive || ShotMonitorScrubbing)) Invalidate();
         }
     }
 
     private bool _expandedShotPreviewVisible;
-    internal bool DeferStagePaintForShotPreview => PlaybackActive && ExpandedShotPreviewVisible && CanPreviewPlanarShot;
+    internal bool ShotMonitorScrubbing { get; private set; }
+    internal bool DeferStagePaintForShotPreview => (PlaybackActive || ShotMonitorScrubbing)
+        && ExpandedShotPreviewVisible && CanPreviewPlanarShot;
+
+    internal void SetShotMonitorScrubbing(bool value)
+    {
+        if (ShotMonitorScrubbing == value) return;
+        ShotMonitorScrubbing = value;
+        if (!value) Invalidate();
+    }
 
     internal void SetShotWorkspacePreviewMode(ShotWorkspacePreviewMode mode, bool reanchor = false)
     {
@@ -190,19 +201,21 @@ internal sealed partial class StageControl
     }
 
     internal bool RenderingCanvasOutput => _renderingCanvasOutput;
+    internal bool RenderingPlanarShot { get; private set; }
 
     internal RenderStats RenderShotPreviewScene(SceneShotSettings settings, Size size,
         SceneShotSettings? parallaxAnchor, Func<Matrix, IReadOnlyDictionary<string, Matrix4x4>?, RenderStats> render) => RenderPlanarShotScene(
             settings, RectangleCorners(new RectangleF(PointF.Empty, size)), size,
             clipToCamera: true, drawGrid: false, render, parallaxAnchor);
 
+    internal SceneShotSettings ShotWorkspaceRenderSettings => _shotPreviewMicroMotion.ApplyTo(_shotFramingSettings,
+        _shotPreviewTimeSeconds, CanvasWorldWidth, CanvasWorldHeight);
+
     internal RenderStats RenderShotWorkspaceScene(Func<Matrix, IReadOnlyDictionary<string, Matrix4x4>?, RenderStats> render)
     {
         if (!TryGetShotWorkspaceFrame(out var corners)) return default;
         var fitted = ShotPreviewMode == ShotWorkspacePreviewMode.CameraView;
-        var settings = _shotPreviewMicroMotion.ApplyTo(_shotFramingSettings,
-            _shotPreviewTimeSeconds, CanvasWorldWidth, CanvasWorldHeight);
-        return RenderPlanarShotScene(settings, corners, ClientSize, fitted, !fitted, render);
+        return RenderPlanarShotScene(ShotWorkspaceRenderSettings, corners, ClientSize, fitted, !fitted, render);
     }
 
     private RenderStats RenderPlanarShotScene(SceneShotSettings settings,
@@ -244,9 +257,11 @@ internal sealed partial class StageControl
             var projectedGeometry = _reference3DProjectedGeometry;
             var gpuOptics = Reference3DGpuOpticsEnabled;
             var renderingCanvasOutput = _renderingCanvasOutput;
+            var renderingPlanarShot = RenderingPlanarShot;
             try
             {
                 _renderingCanvasOutput = clipToCamera && !drawGrid;
+                RenderingPlanarShot = true;
                 CameraX = (left + right) * 0.5f;
                 CameraY = (top + bottom) * 0.5f;
                 Zoom = Math.Min(Width / VectorUnits.ToPixels(right - left), Height / VectorUnits.ToPixels(bottom - top));
@@ -282,6 +297,7 @@ internal sealed partial class StageControl
                 }
                 Reference3DGpuOpticsEnabled = gpuOptics;
                 _renderingCanvasOutput = renderingCanvasOutput;
+                RenderingPlanarShot = renderingPlanarShot;
             }
         }
     }
@@ -302,13 +318,15 @@ internal sealed partial class StageControl
     ];
 
     private bool TryCapturePlanarShotPreview(SceneShotSettings settings, Size targetSize, out Bitmap? bitmap,
-        SceneShotSettings? parallaxAnchor)
+        SceneShotSettings? parallaxAnchor, (IntPtr Window, Size Viewport)? gpuOutput)
     {
         bitmap = null;
         if (Width <= 8 || Height <= 8) return false;
         var bounds = FitPlanarShotFrame(settings, new RectangleF(0, 0,
             Math.Clamp(targetSize.Width, 8, 4096), Math.Clamp(targetSize.Height, 8, 4096)));
         var size = new Size(Math.Max(1, (int)MathF.Round(bounds.Width)), Math.Max(1, (int)MathF.Round(bounds.Height)));
+        if (gpuOutput is { } output && _direct2DRenderer.TryPresentPlanarShotPreview(this, settings, size,
+            parallaxAnchor, output.Window, output.Viewport)) return true;
         if (_direct2DRenderer.TryCapturePlanarShotPreview(this, settings, size, parallaxAnchor, out bitmap))
             return true;
         var result = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppPArgb);

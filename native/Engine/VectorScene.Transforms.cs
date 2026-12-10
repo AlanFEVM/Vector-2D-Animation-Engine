@@ -71,7 +71,8 @@ internal sealed partial class VectorScene
             session.LinkedBoundaries,
             transform,
             convertPrimitivesToPaths,
-            rebuildGeometryIndex);
+            rebuildGeometryIndex,
+            session);
     }
 
     internal bool ApplyTranslationSessionForPreview(
@@ -119,11 +120,7 @@ internal sealed partial class VectorScene
             var translationX = nextX - source.X[sourceObject];
             var translationY = nextY - source.Y[sourceObject];
             var nextDistortions = source._objectDistortions.TryGetValue(sourceObject, out var sourceDistortions)
-                ? sourceDistortions
-                    .Select(distortion => distortion.Transform(point => new PointF(
-                        point.X + translationX,
-                        point.Y + translationY)))
-                    .ToArray()
+                ? TranslateDistortionStack(sourceDistortions, translationX, translationY)
                 : [];
             var distortionsChanged = _objectDistortions.TryGetValue(targetObject, out var targetDistortions)
                 ? !DistortionsEqual(targetDistortions, nextDistortions)
@@ -174,13 +171,14 @@ internal sealed partial class VectorScene
         IReadOnlyList<FillBoundaryLineLink> linkedBoundaries,
         Func<PointF, PointF> transform,
         bool convertPrimitivesToPaths,
-        bool rebuildGeometryIndex)
+        bool rebuildGeometryIndex,
+        TransformSession? session = null)
     {
         foreach (var objectIndex in targets)
         {
             var shape = ShapeKind[objectIndex];
             if (shape == VectorAnimationEngine.ShapeKind.Bitmap
-                && TryTransformBitmapWithDistortion(objectIndex, transform))
+                && TryTransformBitmapWithDistortion(objectIndex, transform, session))
             {
                 continue;
             }
@@ -386,16 +384,21 @@ internal sealed partial class VectorScene
     private bool TranslateObjectDistortionsForPreview(int objectIndex, float dx, float dy)
     {
         if (!_objectDistortions.TryGetValue(objectIndex, out var current)) return false;
+        var transformed = TranslateDistortionStack(current, dx, dy);
+        if (DistortionsEqual(current, transformed)) return false;
+        _objectDistortions[objectIndex] = transformed;
+        return true;
+    }
+
+    private static DistortWarp[] TranslateDistortionStack(DistortWarp[] current, float dx, float dy)
+    {
         var transform = System.Numerics.Matrix3x2.CreateTranslation(dx, dy);
         var transformed = new DistortWarp[current.Length];
         for (var index = 0; index < current.Length; index++)
         {
             transformed[index] = current[index].AffineTransform(transform);
         }
-
-        if (DistortionsEqual(current, transformed)) return false;
-        _objectDistortions[objectIndex] = transformed;
-        return true;
+        return transformed;
     }
 
     public void ShearObjects(
@@ -609,7 +612,7 @@ internal sealed partial class VectorScene
         return region.Vertices.Length > 0 ? region.Vertices[^1].Argb : Color.Transparent.ToArgb();
     }
 
-    private bool TryTransformBitmapWithDistortion(int objectIndex, Func<PointF, PointF> transform)
+    private bool TryTransformBitmapWithDistortion(int objectIndex, Func<PointF, PointF> transform, TransformSession? session)
     {
         var center = new PointF(X[objectIndex], Y[objectIndex]);
         var transformedCenter = transform(center);
@@ -626,33 +629,45 @@ internal sealed partial class VectorScene
             return false;
         }
 
-        TryGetObjectDistortionsView(objectIndex, out var distortions);
-        _objectDistortions[objectIndex] = TransformBitmapDistortions(
-            GetRawObjectWorldBounds(objectIndex), distortions, transform);
+        if (TryGetObjectDistortionsView(objectIndex, out var distortions))
+        {
+            _objectDistortions[objectIndex] = TransformExistingBitmapDistortions(distortions, transform);
+            return true;
+        }
+
+        // A transform session restores each object to the same captured geometry
+        // before applying a pointer update. Reuse its straight starting envelope
+        // instead of generating and validating four new corner IDs each time.
+        Dictionary<int, DistortWarp>? warps = null;
+        if (session is not null) warps = session.BitmapIdentityWarps ??= [];
+        if (warps is null || !warps.TryGetValue(objectIndex, out var identity))
+        {
+            identity = DistortWarp.FromBounds(GetRawObjectWorldBounds(objectIndex));
+            if (warps is not null) warps.Add(objectIndex, identity);
+        }
+        _objectDistortions[objectIndex] = [TransformBitmapWarp(identity, transform)];
         return true;
     }
 
     internal static DistortWarp[] TransformBitmapDistortions(
         RectangleF bounds,
         IReadOnlyList<DistortWarp> distortions,
-        Func<PointF, PointF> transform)
+        Func<PointF, PointF> transform) => distortions.Count == 0
+        ? [TransformBitmapWarp(DistortWarp.FromBounds(bounds), transform)]
+        : TransformExistingBitmapDistortions(distortions, transform);
+
+    private static DistortWarp[] TransformExistingBitmapDistortions(
+        IReadOnlyList<DistortWarp> distortions, Func<PointF, PointF> transform)
     {
-        if (distortions.Count == 0)
-        {
-            var identity = DistortWarp.FromBounds(bounds);
-            return [new DistortWarp(identity.Source, identity.Envelope.Transform(transform))];
-        }
-        if (distortions.Count == 1)
-        {
-            var only = distortions[0];
-            return [new DistortWarp(only.Source, only.Envelope.Transform(transform))];
-        }
+        if (distortions.Count == 1) return [TransformBitmapWarp(distortions[0], transform)];
 
         var result = CloneDistortions(distortions);
-        var last = result[^1];
-        result[^1] = new DistortWarp(last.Source, last.Envelope.Transform(transform));
+        result[^1] = TransformBitmapWarp(result[^1], transform);
         return result;
     }
+
+    private static DistortWarp TransformBitmapWarp(DistortWarp warp, Func<PointF, PointF> transform) =>
+        new(warp.Source, warp.Envelope.Transform(transform));
 
     private void TransformObject(int objectIndex, Func<PointF, PointF> transform)
     {

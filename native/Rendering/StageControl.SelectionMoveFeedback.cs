@@ -44,27 +44,28 @@ internal sealed partial class StageControl
         ClearSelectionFillDragFront(invalidate: false);
         BitmapMoveSelectionRevision++;
         if (UsesReferenceProjection) return;
-        var ordered = objectIndices.Distinct()
-            .Where(index => (uint)index < Scene.ObjectCount && Scene.IsObjectActive(index, Frame))
-            .OrderByDescending(index => Scene.ObjectLayer[index])
-            .ThenBy(index => Scene.ObjectOrder[index]).ThenBy(index => Scene.ObjectSubOrder[index]).ToArray();
+        var active = objectIndices.Where(index => (uint)index < Scene.ObjectCount && Scene.IsObjectActive(index, Frame));
+        var ordered = objectIndices.TryGetNonEnumeratedCount(out var count) && count <= 1
+            ? active.ToArray()
+            : active.Distinct().OrderByDescending(index => Scene.ObjectLayer[index])
+                .ThenBy(index => Scene.ObjectOrder[index]).ThenBy(index => Scene.ObjectSubOrder[index]).ToArray();
         // One immutable snapshot for ordinary bitmaps avoids allocating a full
         // spatial index and LOD grid for every selected image on pointer down.
         // Keep source-to-snapshot indices explicit; clips and ordering still
         // belong to each original object, including across interleaved shapes.
-        var bitmaps = ordered.Where(index => Scene.ShapeKind[index] == ShapeKind.Bitmap
+        var bitmaps = ordered.Length <= 1 ? [] : ordered.Where(index => Scene.ShapeKind[index] == ShapeKind.Bitmap
             && !Scene.TryGetObjectDistortionsView(index, out _)
             && Scene.LayerOpacity[Scene.ObjectLayer[index]] == 1f
             && Scene.IsLayerEffectivelyVisible(Scene.ObjectLayer[index])
             && !Scene.IsLayerEffectivelyOutlined(Scene.ObjectLayer[index])
             && !Scene.GetLayerSymbolFilters(Scene.ObjectLayer[index]).HasEnabled).ToArray();
         var bitmapScene = bitmaps.Length > 1 ? Scene.CreateClipboardScene(bitmaps) : null;
-        var bitmapIndices = bitmaps.Select((source, index) => (source, index))
+        var bitmapIndices = bitmapScene is null ? null : bitmaps.Select((source, index) => (source, index))
             .ToDictionary(item => item.source, item => item.index);
         foreach (var objectIndex in ordered)
         {
             SelectionMoveOrigin origin;
-            if (bitmapScene is not null && bitmapIndices.TryGetValue(objectIndex, out var bitmapIndex))
+            if (bitmapScene is not null && bitmapIndices!.TryGetValue(objectIndex, out var bitmapIndex))
                 origin = new(bitmapScene, bitmapIndex, true);
             else
             {

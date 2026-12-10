@@ -214,10 +214,11 @@ internal sealed partial class MainForm : Form
             return;
         }
 
+        if (!canvasNavigation && TryBeginSelectedBlockChunkMove(e)) return;
+        if (!canvasNavigation && TrySelectBlockSceneLayerChunk(e)) return;
         var extensionHandled = false;
         if (!canvasNavigation) HandleNativeExtensionStageClick(e, ref extensionHandled);
         if (extensionHandled) return;
-        if (!canvasNavigation && TrySelectBlockSceneLayerChunk(e)) return;
 
         if (IsLassoTool(_tool) && BeginLassoPointer(e)) return;
 
@@ -334,7 +335,11 @@ internal sealed partial class MainForm : Form
 
         if (_tool == ToolMode.Text)
         {
-            BeginTextToolEdit(e);
+            if (e.Button == MouseButtons.Left && !DrawingToolsBlocked())
+            {
+                _textDraftDragStart = e.Location;
+                _stage.Capture = true;
+            }
             return;
         }
 

@@ -190,6 +190,9 @@ internal static partial class Benchmark
         stageScene.AddObject(0, PointF.Empty, new SizeF(2_000, 2_000), 0, 0, Color.Coral, Color.Transparent, 12, ShapeKind.Rectangle);
         stageScene.AddObject(stageLowerLayer, PointF.Empty, new SizeF(4_000, 3_000), 0, 0, Color.CornflowerBlue, Color.Transparent, 12, ShapeKind.Rectangle);
         stageScene.SetLayerBlendMode(0, LayerBlendMode.Multiply);
+        var backdropTrack = stageScene.Timeline.FindTrackByTargetId(stageScene.LayerIds[stageLowerLayer])!;
+        if (!stageScene.Timeline.InsertBlankKeyframe(backdropTrack.Id, 2))
+            throw new InvalidOperationException("Could not add the blank compositing exposure.");
         using (var stage = new StageControl(stageScene) { ClientSize = new Size(320, 240), WorldGridOpacity = 0 })
         using (var stageBitmap = new Bitmap(stage.ClientSize.Width, stage.ClientSize.Height))
         using (var stageGraphics = Graphics.FromImage(stageBitmap))
@@ -218,8 +221,14 @@ internal static partial class Benchmark
                 throw new InvalidOperationException("An unchanged isolated 2D frame was not reused faithfully.");
             stage.Frame = 1;
             drawFrame.Invoke(stage, [stageGraphics]);
-            if (stage.LastGdiBaseFrameCacheBuilds != 1)
-                throw new InvalidOperationException("A frame change reused stale software composition.");
+            if (stage.LastGdiBaseFrameCacheReuses != 1
+                || firstFrame.GetPixel(lowerOnlyPoint.X, lowerOnlyPoint.Y) != stageBitmap.GetPixel(lowerOnlyPoint.X, lowerOnlyPoint.Y))
+                throw new InvalidOperationException("A held exposure did not reuse the software composition faithfully.");
+            stage.Frame = 2;
+            drawFrame.Invoke(stage, [stageGraphics]);
+            if (stage.LastGdiBaseFrameCacheBuilds != 1
+                || firstFrame.GetPixel(lowerOnlyPoint.X, lowerOnlyPoint.Y) == stageBitmap.GetPixel(lowerOnlyPoint.X, lowerOnlyPoint.Y))
+                throw new InvalidOperationException("An exposure change reused stale software composition.");
 
             stage.Frame = 0;
             stage.SetSceneCompositionResult(new SceneCompositionResult(
@@ -326,6 +335,41 @@ internal static partial class Benchmark
                     "A zero-opacity projected layer retained render, occlusion, or hit-test items.");
             }
         }
+
+        RunExplicitGpuRegression(() =>
+        {
+            var scene = new VectorScene();
+            scene.CreateEmpty();
+            var lowerLayer = scene.AddLayer("Blend backdrop");
+            // These RGB channels are exactly representable after 2/3 premultiplication.
+            var foreground = Color.FromArgb(170, 96, 189, 240);
+            scene.AddObject(lowerLayer, PointF.Empty, new SizeF(4000, 3200), 0, 0,
+                backdrop, Color.Transparent, 0, ShapeKind.Rectangle);
+            scene.AddObject(0, PointF.Empty, new SizeF(2000, 1800), 0, 0,
+                foreground, Color.Transparent, 0, ShapeKind.Rectangle);
+            using var host = new Form { ClientSize = new Size(320, 240), ShowInTaskbar = false };
+            using var stage = new StageControl(scene) { Dock = DockStyle.Fill, WorldGridOpacity = 0 };
+            host.Controls.Add(stage);
+            host.Show();
+            var sample = Point.Round(stage.WorldToScreen(0, 0));
+            var offset = (sample.Y * stage.Width + sample.X) * 4;
+            var seed = LayerBlendCompositor.GetDissolveSeed(scene, 0);
+            foreach (var mode in new[] { LayerBlendMode.Dissolve, LayerBlendMode.ColorBurn, LayerBlendMode.DarkerColor,
+                LayerBlendMode.ColorDodge, LayerBlendMode.LighterColor, LayerBlendMode.SoftLight, LayerBlendMode.VividLight,
+                LayerBlendMode.LinearLight, LayerBlendMode.PinLight, LayerBlendMode.HardMix, LayerBlendMode.Hue,
+                LayerBlendMode.Saturation, LayerBlendMode.Color, LayerBlendMode.Luminosity, LayerBlendMode.Divide, LayerBlendMode.Invert })
+            {
+                scene.SetLayerBlendMode(0, mode);
+                stage.Invalidate();
+                PaintStage(stage);
+                var pixels = CaptureStageGpuPixels(stage);
+                var actual = Color.FromArgb(255, pixels[offset + 2], pixels[offset + 1], pixels[offset]);
+                var expected = LayerBlendCompositor.CompositeColorForRegression(backdrop, foreground, mode,
+                    dissolveSeed: seed, x: sample.X, y: sample.Y);
+                AssertColorNear(actual, expected, $"Direct2D {mode}");
+            }
+            Console.WriteLine("planar_blend_cpu_formula_direct2d_pixels=ok");
+        });
 
         static void AssertColorNear(Color actual, Color expected, string mode)
         {
@@ -8617,7 +8661,7 @@ internal static partial class Benchmark
         RunZoomLodPreviewRegression();
         RunWorkspacePanelAnimationRegression();
         RunWorldGridRegression();
-        RunDenseOverlapLodRegression();
+        RunDenseOverlapRenderRegression();
         RunLinkedFillBoundaryRegression();
         RunFillBoundaryCubicDistortionFollowRegression();
         RunShapeToolRegression();
@@ -9586,6 +9630,7 @@ internal static partial class Benchmark
                 ShapeKind.Rectangle);
         }
         tiledUnderlay.CompleteDeferredBuild();
+        var expectedObjectDraws = tiledUnderlayObjectCount + editable.ObjectCount;
 
         stage.BindUnderlayScene(tiledUnderlay);
         stage.ZoomAt(new Point(stage.Width / 2, stage.Height / 2), 0.1f);
@@ -9593,14 +9638,12 @@ internal static partial class Benchmark
         Application.DoEvents();
 
         if (!stage.LastFrameUsedDirect2D
-            || !stage.LastStats.TileLod
-            || stage.LastStats.TileDraws <= 0
-            || stage.LastStats.VisibleObjects != 2
-            || stage.LastStats.DrawnObjects != 2)
+            || stage.LastStats.TileLod
+            || stage.LastStats.VisibleObjects != expectedObjectDraws
+            || stage.LastStats.DrawnObjects != expectedObjectDraws)
         {
-            throw new InvalidOperationException("Mixed object and tile LOD rendering produced inconsistent statistics.");
+            throw new InvalidOperationException($"Zoomed-out Direct2D underlay rendering omitted artwork: expected={expectedObjectDraws}, stats={stage.LastStats}.");
         }
-        var mixedLodTileDraws = stage.LastStats.TileDraws;
 
         if (stage.HasCachedDirect2DFreehandGeometry(underlay))
         {
@@ -9612,28 +9655,22 @@ internal static partial class Benchmark
         Application.DoEvents();
         stage.InvalidateOverlay();
         stage.Update();
-        var expectedObjectDraws = tiledUnderlayObjectCount + editable.ObjectCount;
         if (stage.LastStats.TileLod
             || stage.LastStats.VisibleObjects != expectedObjectDraws
             || stage.LastStats.DrawnObjects != expectedObjectDraws)
         {
-            throw new InvalidOperationException($"The shared object budget did not return unused editable capacity to the underlay: expected={expectedObjectDraws}, stats={stage.LastStats}, zoom={stage.Zoom}, visible={stage.VisibleWorldBounds()}.");
+            throw new InvalidOperationException($"The fitted underlay omitted artwork: expected={expectedObjectDraws}, stats={stage.LastStats}, zoom={stage.Zoom}, visible={stage.VisibleWorldBounds()}.");
         }
 
         var stressScene = new VectorScene();
         stressScene.Generate(1000, 100000, 100000000);
         stage.BindScene(stressScene);
         stage.Fit();
-        stage.Update();
-        Application.DoEvents();
-        if (!stage.LastFrameUsedDirect2D
-            || !stage.LastStats.TileLod
-            || stage.LastStats.TileDraws <= 0
-            || stage.LastStats.DrawnObjects != 0
-            || stage.LastDirect2DLodBitmapSubmissions != 1)
-        {
-            throw new InvalidOperationException("Fit Stage did not submit the stress scene as one cached LOD bitmap.");
-        }
+        PaintStage(stage);
+        var stressObjectCount = stressScene.GetActiveObjectIndices(stage.Frame).Length;
+        AssertTimeline(stage.LastFrameUsedDirect2D && !stage.LastStats.TileLod
+            && stressObjectCount > 0 && stage.LastStats.DrawnObjects == stressObjectCount,
+            $"Fit Stage did not draw the full stress scene: expected={stressObjectCount}, stats={stage.LastStats}.");
 
         var fillEdgeDragSummaryRevision = stressScene.SummaryRevision;
         var denseDetailObject = Enumerable.Range(0, stressScene.ObjectCount)
@@ -9644,26 +9681,18 @@ internal static partial class Benchmark
         }
         stage.SetSelection([denseDetailObject], denseDetailObject);
         stage.SetFillEdgeBezierPointerEditing(true);
-        stage.Update();
-        Application.DoEvents();
-        if (!stage.LastFrameUsedDirect2D
-            || !stage.LastStats.TileLod
-            || stage.LastDirect2DLodBitmapSubmissions != 1
-            || stage.LastDirect2DLodDetailObjectDraws != 1
-            || stressScene.SummaryRevision != fillEdgeDragSummaryRevision)
-        {
-            throw new InvalidOperationException(
-                $"Dense fill-edge dragging did not retain cached LOD with one live detail object: " +
-                $"tileLod={stage.LastStats.TileLod}, bitmaps={stage.LastDirect2DLodBitmapSubmissions}, " +
-                $"details={stage.LastDirect2DLodDetailObjectDraws}, summary={stressScene.SummaryRevision}/{fillEdgeDragSummaryRevision}.");
-        }
+        PaintStage(stage);
+        PaintStage(stage);
+        AssertTimeline(stage.LastFrameUsedDirect2D && !stage.LastStats.TileLod
+            && stage.LastStats.DrawnObjects == stressObjectCount
+            && stressScene.SummaryRevision == fillEdgeDragSummaryRevision,
+            "The dense fill-edge overlay changed artwork or rebuilt its spatial summary.");
         const int denseFillEdgeSamples = 12;
         var denseFillEdgeCommandMilliseconds = 0d;
         for (var sample = 0; sample < denseFillEdgeSamples; sample++)
         {
-            stage.Invalidate();
-            stage.Update();
-            Application.DoEvents();
+            stage.InvalidateOverlay();
+            PaintStage(stage);
             denseFillEdgeCommandMilliseconds += stage.LastDirect2DCommandMilliseconds;
         }
         var denseFillEdgeAverageCommandMilliseconds = denseFillEdgeCommandMilliseconds / denseFillEdgeSamples;
@@ -9674,18 +9703,15 @@ internal static partial class Benchmark
         }
         stage.SetFillEdgeBezierPointerEditing(false);
         stage.SetSelection([], -1);
-        stage.Update();
-        Application.DoEvents();
-        if (!stage.LastFrameUsedDirect2D || !stage.LastStats.TileLod)
-        {
-            throw new InvalidOperationException("The Stage did not restore normal LOD rendering after fill-edge dragging ended.");
-        }
+        PaintStage(stage);
+        AssertTimeline(stage.LastFrameUsedDirect2D && !stage.LastStats.TileLod
+            && stage.LastStats.DrawnObjects == stressObjectCount,
+            "The Stage did not retain all artwork after fill-edge editing ended.");
 
         const int renderSamples = 24;
         for (var warmup = 0; warmup < 4; warmup++)
         {
-            stage.Invalidate();
-            stage.Update();
+            PaintStage(stage);
         }
         var completedFrames = 0;
         EventHandler rendered = (_, _) => completedFrames++;
@@ -9695,26 +9721,26 @@ internal static partial class Benchmark
         double presentMilliseconds = 0;
         double frameMilliseconds = 0;
         double cacheMaintenanceMilliseconds = 0;
-        var lodBitmapBuilds = 0;
+        var fitBaseFrameReuses = 0;
         for (var sample = 0; sample < renderSamples; sample++)
         {
-            stage.Invalidate();
-            stage.Update();
+            stage.InvalidateOverlay();
+            PaintStage(stage);
             commandMilliseconds += stage.LastDirect2DCommandMilliseconds;
             presentMilliseconds += stage.LastDirect2DPresentMilliseconds;
             frameMilliseconds += stage.LastFrameRenderMilliseconds;
             cacheMaintenanceMilliseconds += stage.LastDirect2DCacheMaintenanceMilliseconds;
-            lodBitmapBuilds += stage.LastDirect2DLodBitmapBuilds;
+            fitBaseFrameReuses += stage.LastDirect2DBaseFrameCacheReuses;
         }
         renderWatch.Stop();
         stage.FrameRendered -= rendered;
         if (completedFrames != renderSamples
             || !stage.LastFrameUsedDirect2D
-            || !stage.LastStats.TileLod
-            || stage.LastDirect2DLodBitmapSubmissions != 1
-            || lodBitmapBuilds != 0)
+            || stage.LastStats.TileLod
+            || stage.LastStats.DrawnObjects != stressObjectCount
+            || fitBaseFrameReuses != renderSamples)
         {
-            throw new InvalidOperationException("The repeated stress-scene render sample did not complete through the Direct2D LOD path.");
+            throw new InvalidOperationException("Repeated stress-scene overlay paints did not all use the complete Direct2D base frame.");
         }
         var fitStageRenderFps = renderSamples / renderWatch.Elapsed.TotalSeconds;
         var averageCommandMilliseconds = commandMilliseconds / renderSamples;
@@ -9748,12 +9774,10 @@ internal static partial class Benchmark
         Console.WriteLine($"polar_grid_zoomed_gdi_frame_ms={polarGdiFrameMilliseconds:0.000}");
         Console.WriteLine("polar_grid_zoomed_budget_met=true");
         Console.WriteLine($"visible_objects={layeredVisibleObjects}");
-        Console.WriteLine($"mixed_lod_tiles={mixedLodTileDraws}");
         Console.WriteLine("freehand_cache_switch=ok");
         Console.WriteLine($"shared_object_draws={expectedObjectDraws}");
-        Console.WriteLine($"fit_stage_lod_tiles={stage.LastStats.TileDraws}");
-        Console.WriteLine($"fit_stage_lod_bitmap_submissions={stage.LastDirect2DLodBitmapSubmissions}");
-        Console.WriteLine($"fit_stage_lod_bitmap_rebuilds={lodBitmapBuilds}");
+        Console.WriteLine($"fit_stage_objects={stressObjectCount}");
+        Console.WriteLine($"fit_stage_base_frame_reuses={fitBaseFrameReuses}");
         Console.WriteLine($"fit_stage_offscreen_present_fps={fitStageRenderFps:0.0}");
         Console.WriteLine($"fit_stage_command_avg_ms={averageCommandMilliseconds:0.000}");
         Console.WriteLine($"fit_stage_command_budget_ms={RenderCollectBudgetMilliseconds:0.000}");

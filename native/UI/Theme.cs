@@ -332,6 +332,7 @@ internal static partial class Theme
         ThemePalette nextPalette,
         bool nativeThemeChanged)
     {
+        if (control is StageTextBox or StageTextBox.DraftFrame) return;
         if (control is not StageControl)
         {
             control.BackColor = IsFieldControl(control)
@@ -1229,15 +1230,17 @@ internal static partial class Theme
             FillUiRectangle(e.Graphics, fill, bounds);
         }
 
-        var text = e.Index >= 0 && e.Index < box.Items.Count
-            ? box.GetItemText(box.Items[e.Index])
-            : box.Text;
-        text = UiLocalization.T(text);
+        var item = e.Index >= 0 && e.Index < box.Items.Count ? box.Items[e.Index] : null;
+        var text = UiLocalization.T(item is null ? box.Text : box.GetItemText(item));
+        using var itemFont = item is not null && StyledComboBoxes.TryGetValue(box, out var styled)
+            && styled is ComboBoxSurfaceAdapter adapter
+                ? adapter.CreateItemFont?.Invoke(item, box.Font.SizeInPoints)
+                : null;
         var textBounds = Rectangle.Inflate(e.Bounds, -(int)Math.Round(12f * box.DeviceDpi / 96f), 0);
         TextRenderer.DrawText(
             e.Graphics,
             text,
-            box.Font,
+            itemFont ?? box.Font,
             textBounds,
             highContrast
                 ? box.Enabled ? selected ? SystemColors.HighlightText : SystemColors.WindowText : SystemColors.GrayText

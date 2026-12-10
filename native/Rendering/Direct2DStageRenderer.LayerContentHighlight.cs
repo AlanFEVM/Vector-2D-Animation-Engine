@@ -31,6 +31,7 @@ internal sealed partial class Direct2DStageRenderer
         int Frame,
         long VisibilityHash,
         long OcclusionState,
+        bool InstanceSelectionVisible,
         float Rotation,
         System.Drawing.Size Size,
         StageViewState? BitmapView);
@@ -64,6 +65,7 @@ internal sealed partial class Direct2DStageRenderer
             stage.Frame,
             ComputeLayerContentHighlightVisibilityHash(stage),
             stage.HighlightOcclusionState,
+            stage.DrawingObjectSelectionVisible,
             stage.PlanarCanvasRotation,
             stage.Size,
             objects.Any(index => (uint)index < stage.Scene.ObjectCount && stage.Scene.ShapeKind[index] == ShapeKind.Bitmap)
@@ -157,13 +159,23 @@ internal sealed partial class Direct2DStageRenderer
         ID2D1SolidColorBrush line)
     {
         var shape = stage.Scene.ShapeKind[objectIndex];
+        if (shape == ShapeKind.Bitmap && stage.Scene.Angle[objectIndex] == 0
+            && stage.PlanarCanvasRotation == 0
+            && stage.Scene.TryGetBitmapObjectData(objectIndex, out var bitmap) && !bitmap.IsBrokenApart
+            && !stage.TryGetObjectDistortionsForRendering(stage.Scene, objectIndex, out _))
+        {
+            var bounds = stage.Scene.GetObjectWorldBounds(objectIndex);
+            var viewport = stage.VisibleWorldBounds();
+            var padding = stage.ScreenLengthToWorld(8);
+            viewport.Inflate(padding, padding);
+            // Only the perimeter is highlighted. A large bitmap can cover the
+            // viewport without its outline producing any visible pixels.
+            if (!bounds.IntersectsWith(viewport) || bounds.Contains(viewport)) return;
+        }
         var occlusion = stage.GetHighlightOcclusionContours(objectIndex);
         if (occlusion.Length > 0)
         {
-            if (stage.ClipHighlightPolylines(objectIndex,
-                stage.GetLayerContentHighlightWorldContours(objectIndex),
-                closed: shape is not (ShapeKind.Line or ShapeKind.MixingStroke) && !IsFreehandShape(shape)
-                    && !(shape == ShapeKind.Path && !stage.Scene.HasFill(objectIndex)), clipToView: true).Length == 0) return;
+            if (!stage.HasVisibleLayerHighlightOutline(objectIndex, shape, occlusion)) return;
             using var mask = SelectionMoveMask(stage, occlusion, outside: true);
             var previousMask = _maskedLayerHighlight;
             try

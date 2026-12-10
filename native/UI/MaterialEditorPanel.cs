@@ -413,9 +413,13 @@ internal sealed class MaterialEditorPanel : UserControl
 
     public void SetTextObjectMode(bool enabled)
     {
+        if (enabled)
+        {
+            SetGradientPreviewTarget(strokeTarget: false);
+            _editingGradientTarget = GradientColorTarget.None;
+        }
         if (_textObjectMode == enabled || _content is null || _targetRow is null || _materialSettings is null) return;
         _textObjectMode = enabled;
-        if (enabled) SetGradientPreviewTarget(strokeTarget: false);
 
         _content.SuspendLayout();
         _targetRow.SuspendLayout();
@@ -446,7 +450,7 @@ internal sealed class MaterialEditorPanel : UserControl
     public void SetGradient(GradientKind kind, IReadOnlyList<GradientStop> stops)
     {
         var normalized = NormalizeGradientStops(stops);
-        var nextGradientTarget = kind == GradientKind.Solid
+        var nextGradientTarget = _textObjectMode || kind == GradientKind.Solid
             ? GradientColorTarget.None
             : GradientColorTarget.Stop;
         if (_gradientKind == kind
@@ -1669,7 +1673,7 @@ internal sealed class MaterialEditorPanel : UserControl
         _gradientKind = state.Kind;
         _gradientStops = state.Stops.ToArray();
         _selectedGradientStop = Math.Clamp(_selectedGradientStop, 0, _gradientStops.Length - 1);
-        _editingGradientTarget = _gradientKind == GradientKind.Solid
+        _editingGradientTarget = _textObjectMode || _gradientKind == GradientKind.Solid
             ? GradientColorTarget.None
             : GradientColorTarget.Stop;
     }
@@ -1815,6 +1819,13 @@ internal sealed class MaterialEditorPanel : UserControl
     {
         if (_updating) return;
         var alpha = (int)Math.Clamp(MathF.Round(opacity * 255f), 0f, 255f);
+        if (_textObjectMode)
+        {
+            if (alpha == _fill.A) return;
+            ApplyMaterial(Color.FromArgb(alpha, _fill), _stroke, StrokeWidth, alpha / 255f, raiseEvent: false);
+            RaiseMaterialChanged(opacityChanged: true);
+            return;
+        }
         if (_gradientKind != GradientKind.Solid)
         {
             _updating = true;
@@ -2252,7 +2263,9 @@ internal sealed class MaterialEditorPanel : UserControl
             }
             else
             {
-                RaiseMaterialChanged(fillChanged: _editingFill, strokeChanged: !_editingFill);
+                var rgbChanged = (current.ToArgb() & 0xFFFFFF) != (color.ToArgb() & 0xFFFFFF);
+                RaiseMaterialChanged(fillChanged: _editingFill && (!_textObjectMode || rgbChanged),
+                    strokeChanged: !_editingFill, opacityChanged: _textObjectMode && current.A != color.A);
             }
         }
         finally

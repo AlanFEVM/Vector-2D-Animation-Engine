@@ -1,6 +1,6 @@
 # Benchmark Partial Map
 
-`native/App/Program.cs` exposes seven routed benchmark entry points plus the manual `--bench-collision` project probe. `Benchmark.cs` coordinates the default stress path; feature regressions belong in focused partials.
+`native/App/Program.cs` routes the benchmark entry points, including the manual `--bench-collision` project probe. `Benchmark.cs` coordinates the default stress path. Feature regressions belong in focused partials.
 
 | Partial | Primary suite(s) | Contract |
 | --- | --- | --- |
@@ -12,6 +12,9 @@
 | `Benchmark.BezierGeometry.cs` | `Freehand` | Bezier geometry/editing |
 | `Benchmark.BitmapTransforms.cs` | `Render` | bitmap affine transforms and free-transform pointer interaction |
 | `Benchmark.BitmapGpuWarp.cs` | `Render` | hardware 2D warp preview, premultiplied pixels and clip holes, 150 FPS average and P95 budget at 1080p |
+| `Benchmark.BitmapLayerCommands.cs` | `Render` | GPU bitmap-layer commands, terrain batching, camera captures, navigation and held exposures. Native and pasted opaque adjacent tiles must not leak background at shared edges in uncached Direct2D, cached Direct2D, or GDI. |
+| `Benchmark.BitmapHighlight.cs`, `Benchmark.BitmapOrigins.cs` | `Render`, `SelectionPerf` | bitmap layer highlight coverage and selection movement origin caches |
+| `Benchmark.BlockChunkDrag.cs` | `Render`, `SelectionPerf` | three continuous 100-chunk pointer drags, retained tile uploads, commit/undo and 90 FPS worst-frame budget. Set `VECTOR_BENCH_BLOCK_CHUNK_DRAG_PROJECT` to also measure an existing project with a block scene. |
 | `Benchmark.BrushSuite.cs` | `Pressure`, `Freehand`, `Render` | brush/pressure/eraser shared checks |
 | `Benchmark.CameraNavigation.cs` | `Render` | reference camera keyboard and middle-button navigation; queued key-up waits for actual timer settlement within a bounded deadline, then verifies the camera remains stopped |
 | `Benchmark.CameraTransitions.cs` | `Render` | reference camera transitions |
@@ -31,6 +34,8 @@
 | `Benchmark.ImageDrop.cs`, `Benchmark.LibraryStagePlacement.cs` | `Timeline` | clipboard image paste, file classification, import progress, batch auto-place threshold, library multi-selection placement/drop and single-step undo |
 | `Benchmark.InstanceSkewPreview.cs` | `Freehand` | instance skew preview and transform behavior |
 | `Benchmark.MotionTrack.cs` | `Timeline`, `Render` | motion track lifecycle, editing, availability and scene interaction |
+| `Extensions/MinecraftScene/Benchmark.MinecraftPerformance.cs` | `Minecraft` | strict time budgets for terrain and mixed artwork, cross-document copy in layer mode, timeline group scrolling and reordering, bitmap import, movement, zoom, color effects, blends, brush, Direct2D seam capture and native PNG/MP4 export |
+| `Extensions/MinecraftScene/Benchmark.MinecraftCameraScrub.cs` | `Timeline` with Minecraft extension | ruler drag in Shots and All and held terrain cache reuse. Depth-diagram drag over overlapping tinted terrain checks Direct2D, render-plan reuse, monitor refresh, one undo step and cancel. Continuous camera playback counts timeline and expanded-monitor paints. Set `VECTOR_BENCH_MINECRAFT_SCRUB_PROJECT` to also sample ruler dragging in a local `.v2d` package with a Minecraft scene and a camera. |
 | `Benchmark.SelectionPerformance.cs` | `Render`, focused `SelectionPerf` | large and overlapping artwork selection, marquee and interaction budgets; focused entry runs the large-selection frame-rate regression |
 | `Benchmark.SelectionArrows.cs`, `Benchmark.HighlightOcclusion.cs` | `Freehand`, `Render` | selection-arrow cursors, arc editing, marquee hover lifetime, move-only selection, origin/occlusion feedback and fill overwrite; highlight stacking across vector/text/SVG/bitmap targets, opaque/transparent coverage, GDI and Direct2D pixels; pointer-derived marquee bounds and exact premultiplied reference pixels |
 | `Benchmark.MarqueeCurvePerformance.cs` | `Freehand`, `Render` | indexed versus exhaustive curve matching, dense partial brush marquee latency, exact split coverage/holes/materials, UI feedback and undo |
@@ -43,6 +48,10 @@
 | `Benchmark.ProjectCompression.cs` | `Timeline` | compressed project storage, legacy migration, bounded decoding |
 | `Benchmark.PackageSaveSafety.cs`, `Benchmark.FolderSaveSafety.cs` | `Timeline` | package write failure preserves asset bindings; failed folder Save As preserves package target, dirty state and retry |
 | `Benchmark.FlashImport.cs` | `Timeline` | Flash / Animate XFL import, geometry and exposures, nested symbols, safe input rejection, legacy conversion bridge and V2D save/reopen |
+| `Benchmark.FlashNativeLibrary.cs`, `Benchmark.FlashEmptyTimeline.cs`, `Benchmark.FlashDuplicateIncludes.cs`, `Benchmark.FlashVisualArchive.cs` | `Timeline` | native library structure, empty timelines, repeated symbol includes and visual archive compatibility |
+| `Benchmark.FlashFillGaps.cs`, `Benchmark.FlashIndexedBitmap.cs`, `Benchmark.FlashBitmapFill.cs` | `Timeline` | fill gap tolerance, indexed bitmap decoding, bitmap fill persistence and sampling |
+| `Benchmark.FlashSharedMasks.cs`, `Benchmark.FlashNestedMasks.cs`, `Benchmark.FlashStageMasks.cs` | `Timeline` | shared and nested mask models, composition and Stage pixel checks |
+| `Benchmark.FlashDragMasks.cs`, `Benchmark.FlashOnionMasks.cs`, `Benchmark.FlashPlaybackMasks.cs`, `Benchmark.FlashSvgMasks.cs`, `Benchmark.FlashTextMasks.cs` | `Timeline` | mask behavior during drag, onion skin and playback, plus SVG and text coverage |
 | `Benchmark.RandomFracture.cs` | `Freehand`, `Timeline` | fracture geometry, gradients and timeline commands |
 | `Benchmark.RealisticInteraction.cs` | `RealisticInteraction` | day-to-day 50/200/500/1,000 mixed-object scenes with one blurred and one Multiply layer; 1080p and 4K pan/zoom/selection-drag/playback frame statistics, render path and compositor rebuild counts |
 | `Benchmark.RegressionHelpers.cs` | shared | assertions, temporary fixtures, reflection, GC preparation, window/pixel sampling and native cursor capture onto an opaque GDI bitmap; no standalone entrypoint |

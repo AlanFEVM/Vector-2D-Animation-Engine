@@ -8,9 +8,10 @@ internal sealed partial class Direct2DStageRenderer
 {
     private ID2D1BitmapRenderTarget? _bitmapOriginTarget;
     private ID2D1Bitmap? _bitmapOriginImage;
+    private Rectangle _bitmapOriginBounds;
     private long _bitmapOriginBytes;
     private BitmapOriginKey _bitmapOriginKey;
-    private readonly List<(string Asset, BitmapImageRasterKey Key, BitmapSampling Sampling)> _bitmapOriginSources = [];
+    private readonly Dictionary<string, (BitmapImageRasterKey Key, BitmapSampling Sampling)> _bitmapOriginSources = new(StringComparer.Ordinal);
     private readonly record struct BitmapOriginKey(StageControl Stage, VectorScene Scene, long Session,
         StageViewState View, Size Size, long Generation, int Frame);
     internal long BitmapOriginBuilds { get; private set; }
@@ -28,8 +29,8 @@ internal sealed partial class Direct2DStageRenderer
             stage.CaptureViewState(), new Size(_targetSize.Width, _targetSize.Height), _targetGeneration, stage.Frame);
         var valid = _bitmapOriginImage is not null && key == _bitmapOriginKey;
         if (valid)
-            foreach (var (asset, sourceKey, sampling) in _bitmapOriginSources)
-                if (!stage.TryGetBitmapImageKey(asset, out var current) || current != sourceKey
+            foreach (var (asset, (sourceKey, sampling)) in _bitmapOriginSources)
+                if (!TryResolveBlockSourceKey(stage, asset, out var current) || current != sourceKey
                     || stage.BitmapImageSampling(asset) != sampling) { valid = false; break; }
         if (!valid)
         {
@@ -52,20 +53,31 @@ internal sealed partial class Direct2DStageRenderer
                 var rendered = TryDrawAffineBitmapLayer(stage, scene, objects, 0);
                 var result = target.EndDraw(); drawing = false;
                 if (!rendered || result.Failure) return false;
-                foreach (var (index, frame, _) in _affineBitmapLayer)
+                var viewport = new Rectangle(0, 0, stage.Width, stage.Height);
+                var occupied = Rectangle.Empty;
+                foreach (var (index, frame, _, _, data) in _affineBitmapLayer)
                 {
                     // A covered/outside object cannot affect this frozen view.
                     // Its occluders are validated below, so revealing it forces
                     // a rebuild before the cached image can be reused.
-                    if (_coveredBitmaps.Contains(index)
-                        || !frame.Bounds.IntersectsWith(new RectangleF(0, 0, stage.Width, stage.Height))) continue;
-                    if (!scene.TryGetBitmapObjectData(index, out var data)
-                        || !stage.TryGetBitmapImageKey(data.ImageAssetId, out var sourceKey)) return false;
-                    _bitmapOriginSources.Add((data.ImageAssetId, sourceKey, stage.BitmapImageSampling(data.ImageAssetId)));
+                    if (_coveredBitmaps.Contains(index)) continue;
+                    var visible = RectangleF.Intersect(frame.Bounds, viewport);
+                    if (visible.IsEmpty) continue;
+                    // Copy the same one-to-one pixels from the transparent group.
+                    // Keep the entire affine footprint and a margin for edge coverage.
+                    var pixels = Rectangle.Intersect(Rectangle.FromLTRB(
+                        (int)MathF.Floor(visible.Left) - 2, (int)MathF.Floor(visible.Top) - 2,
+                        (int)MathF.Ceiling(visible.Right) + 2, (int)MathF.Ceiling(visible.Bottom) + 2), viewport);
+                    occupied = occupied.IsEmpty ? pixels : Rectangle.Union(occupied, pixels);
+                    if (data is null) return false;
+                    if (_bitmapOriginSources.ContainsKey(data.ImageAssetId)) continue;
+                    if (!TryResolveBlockSourceKey(stage, data.ImageAssetId, out var sourceKey)) return false;
+                    _bitmapOriginSources.Add(data.ImageAssetId, (sourceKey, stage.BitmapImageSampling(data.ImageAssetId)));
                 }
                 _bitmapOriginImage = target.Bitmap;
                 _bitmapOriginTarget = target;
                 _bitmapOriginKey = key;
+                _bitmapOriginBounds = occupied;
                 BitmapOriginBuilds++;
             }
             finally
@@ -76,8 +88,11 @@ internal sealed partial class Direct2DStageRenderer
             }
         }
         else BitmapOriginReuses++;
-        _target.DrawBitmap(_bitmapOriginImage!, Rect(0, 0, _targetSize.Width, _targetSize.Height), 1f,
-            BitmapInterpolationMode.NearestNeighbor, Rect(0, 0, _targetSize.Width, _targetSize.Height));
+        if (!_bitmapOriginBounds.IsEmpty)
+        {
+            var pixels = Rect(_bitmapOriginBounds.X, _bitmapOriginBounds.Y, _bitmapOriginBounds.Width, _bitmapOriginBounds.Height);
+            _target.DrawBitmap(_bitmapOriginImage!, pixels, 1f, BitmapInterpolationMode.NearestNeighbor, pixels);
+        }
         return true;
     }
 
@@ -85,6 +100,7 @@ internal sealed partial class Direct2DStageRenderer
     {
         _bitmapOriginImage?.Dispose(); _bitmapOriginImage = null;
         _bitmapOriginTarget?.Dispose(); _bitmapOriginTarget = null;
+        _bitmapOriginBounds = default;
         _bitmapOriginSources.Clear(); _bitmapOriginKey = default;
         _bitmapOriginBytes = 0;
     }

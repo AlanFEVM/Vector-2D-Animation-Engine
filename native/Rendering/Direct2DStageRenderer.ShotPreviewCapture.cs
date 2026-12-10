@@ -17,6 +17,20 @@ internal sealed partial class Direct2DStageRenderer
     private Size _shotPreviewCaptureSize;
     private bool _capturingShotPreview;
     private bool _shotPreviewCaptureFailed;
+    private ShotPreviewGpuOutput? _shotPreviewOutput;
+    private IntPtr _failedShotPreviewWindow;
+
+    internal bool HasShotPreviewOutput(IntPtr window) => _shotPreviewOutput?.Window == window;
+
+    internal void ReleaseShotPreviewOutput()
+    {
+        var output = _shotPreviewOutput;
+        _shotPreviewOutput = null;
+        _failedShotPreviewWindow = IntPtr.Zero;
+        if (output is null) return;
+        output.Dispose();
+        _gpuDevice?.ImmediateContext.Flush();
+    }
 
     internal void InitializeAnimationShotTarget(StageControl stage)
     {
@@ -39,12 +53,50 @@ internal sealed partial class Direct2DStageRenderer
         _shotPreviewCaptureSize = Size.Empty;
     }
 
+    internal bool TryPresentPlanarShotPreview(StageControl stage, SceneShotSettings settings, Size size,
+        SceneShotSettings? parallaxAnchor, IntPtr window, Size viewport)
+    {
+        if (_gpuDevice is null || window == IntPtr.Zero || _failedShotPreviewWindow == window
+            || viewport.Width <= 0 || viewport.Height <= 0
+            || RequiresSoftwareLayerCompositing(stage, settings)) return false;
+        try
+        {
+            if (_shotPreviewOutput is not { } output || output.Window != window || output.Size != viewport)
+            {
+                ReleaseShotPreviewOutput();
+                _shotPreviewOutput = new ShotPreviewGpuOutput(_gpuDevice, window, viewport);
+            }
+            return TryCaptureShotBitmap(stage, size, settings, parallaxAnchor, out _, _shotPreviewOutput);
+        }
+        catch (Exception exception)
+        {
+            ReleaseShotPreviewOutput();
+            _failedShotPreviewWindow = window;
+            AppLog.Warn($"Camera monitor GPU output unavailable: {exception.Message}");
+            return false;
+        }
+    }
+
     internal bool TryCapturePlanarShotPreview(StageControl stage, SceneShotSettings settings, Size size,
         SceneShotSettings? parallaxAnchor, out Bitmap? bitmap)
     {
         bitmap = null;
+        return !RequiresSoftwareLayerCompositing(stage, settings)
+            && TryCaptureShotBitmap(stage, size, settings, parallaxAnchor, out bitmap);
+    }
+
+    internal bool TryCaptureTerrainReferenceSource(StageControl stage, out Bitmap? bitmap)
+    {
+        bitmap = null;
+        return stage.UsesSpatialFrontProjection && stage.Scene.HasSymbolFilters && CanDrawTerrainReferenceBlends(stage)
+            && TryCaptureShotBitmap(stage, stage.ClientSize, settings: null, parallaxAnchor: null, out bitmap);
+    }
+
+    private bool TryCaptureShotBitmap(StageControl stage, Size size, SceneShotSettings? settings,
+        SceneShotSettings? parallaxAnchor, out Bitmap? bitmap, ShotPreviewGpuOutput? gpuOutput = null)
+    {
+        bitmap = null;
         if (_disabled || _capturingShotPreview || _shotPreviewCaptureFailed || _target is not ID2D1DeviceContext context
-            || RequiresSoftwareLayerCompositing(stage, allowShotBlends: true)
             || RequiresSoftwareDistortion(stage, allowGpuBitmaps: false)) return false;
         using var previousTarget = context.Target;
         var previousTransform = context.Transform;
@@ -52,16 +104,13 @@ internal sealed partial class Direct2DStageRenderer
         var drawing = false;
         try
         {
-            if (_shotPreviewCaptureSize != size || _shotPreviewCaptureTarget is null
-                || _shotPreviewCaptureReadback is null)
+            var format = new Vortice.DCommon.PixelFormat(Format.B8G8R8A8_UNorm,
+                Vortice.DCommon.AlphaMode.Premultiplied);
+            if (gpuOutput is null && (_shotPreviewCaptureSize != size || _shotPreviewCaptureTarget is null))
             {
                 ReleaseShotPreviewCaptureResources();
-                var format = new Vortice.DCommon.PixelFormat(Format.B8G8R8A8_UNorm,
-                    Vortice.DCommon.AlphaMode.Premultiplied);
                 _shotPreviewCaptureTarget = context.CreateBitmap(new SizeI(size.Width, size.Height), IntPtr.Zero, 0,
                     new BitmapProperties1(format, 96, 96, BitmapOptions.Target));
-                _shotPreviewCaptureReadback = context.CreateBitmap(new SizeI(size.Width, size.Height), IntPtr.Zero, 0,
-                    new BitmapProperties1(format, 96, 96, BitmapOptions.CpuRead | BitmapOptions.CannotDraw));
                 _shotPreviewCaptureSize = size;
             }
             _capturingShotPreview = true;
@@ -72,30 +121,68 @@ internal sealed partial class Direct2DStageRenderer
             context.BeginDraw();
             drawing = true;
             var transform = Matrix3x2.Identity;
-            stage.RenderShotPreviewScene(settings, size, parallaxAnchor, (projection, layerTransforms) =>
+            if (settings is { } planarCamera)
             {
-                var elements = projection.Elements;
-                transform = new Matrix3x2(elements[0], elements[1], elements[2], elements[3], elements[4], elements[5]);
-                return DrawShotPreviewScene(stage, layerTransforms, outputTransform: transform);
-            });
+                stage.RenderShotPreviewScene(planarCamera, size, parallaxAnchor, (projection, layerTransforms) =>
+                {
+                    var elements = projection.Elements;
+                    transform = new Matrix3x2(elements[0], elements[1], elements[2], elements[3], elements[4], elements[5]);
+                    return DrawShotPreviewScene(stage, layerTransforms);
+                });
+            }
+            else
+            {
+                stage.BeginScenePassOrder();
+                if (stage.CanvasPresentation is null) DrawGrid(stage);
+                DrawTerrainReferenceBlends(stage, transforms: null, shotPreview: false);
+            }
             var result = context.EndDraw();
             drawing = false;
             result.CheckError();
             commands.Close().CheckError();
-            context.Target = _shotPreviewCaptureTarget;
+            var outputTarget = gpuOutput?.Target ?? _shotPreviewCaptureTarget
+                ?? throw new InvalidOperationException("The shot preview output target is unavailable.");
+            context.Target = outputTarget;
             context.Transform = Matrix3x2.Identity;
             context.BeginDraw();
             drawing = true;
-            var clear = ToD2D(stage.SolidShotBackgroundArgb is { } solidBackground ? Color.FromArgb(solidBackground)
-                : stage.CanvasPresentation is null ? stage.BackColor : Color.Transparent);
-            context.Clear(in clear);
-            context.Transform = transform;
-            context.DrawImage(commands);
+            var background = settings is not null && stage.SolidShotBackgroundArgb is { } solidBackground
+                ? Color.FromArgb(solidBackground) : stage.CanvasPresentation is null ? stage.BackColor : Color.Transparent;
+            if (gpuOutput is null)
+            {
+                var clear = ToD2D(background);
+                context.Clear(in clear);
+                context.Transform = transform;
+                context.DrawImage(commands);
+            }
+            else
+            {
+                var clear = ToD2D(Theme.App);
+                context.Clear(in clear);
+                var x = (gpuOutput.Size.Width - size.Width) / 2;
+                var y = (gpuOutput.Size.Height - size.Height) / 2;
+                var bounds = Rect(x, y, size.Width, size.Height);
+                context.PushAxisAlignedClip(bounds, AntialiasMode.Aliased);
+                try
+                {
+                    if (background.A != 0) context.FillRectangle(bounds, BrushFor(background.ToArgb()));
+                    context.Transform = transform * Matrix3x2.CreateTranslation(x, y);
+                    context.DrawImage(commands);
+                }
+                finally { context.PopAxisAlignedClip(); }
+            }
             result = context.EndDraw();
             drawing = false;
             result.CheckError();
             context.Target = previousTarget;
-            _shotPreviewCaptureReadback.CopyFromBitmap(_shotPreviewCaptureTarget).CheckError();
+            if (gpuOutput is not null)
+            {
+                gpuOutput.Present();
+                return true;
+            }
+            _shotPreviewCaptureReadback ??= context.CreateBitmap(new SizeI(size.Width, size.Height), IntPtr.Zero, 0,
+                new BitmapProperties1(format, 96, 96, BitmapOptions.CpuRead | BitmapOptions.CannotDraw));
+            _shotPreviewCaptureReadback.CopyFromBitmap(outputTarget).CheckError();
             var mapped = _shotPreviewCaptureReadback.Map(MapOptions.Read);
             try
             {
@@ -125,6 +212,7 @@ internal sealed partial class Direct2DStageRenderer
         {
             bitmap?.Dispose();
             bitmap = null;
+            if (gpuOutput is not null) throw;
             _shotPreviewCaptureFailed = ReferenceEquals(_target, context) && context.NativePointer != IntPtr.Zero;
             AppLog.Warn($"GPU shot preview capture failed; using GDI: {exception.Message}");
             return false;
@@ -154,14 +242,13 @@ internal sealed partial class Direct2DStageRenderer
     }
 
     private RenderStats DrawShotPreviewScene(StageControl stage,
-        IReadOnlyDictionary<string, Matrix4x4>? layerTransforms, bool drawGrid = false,
-        Matrix3x2? outputTransform = null)
+        IReadOnlyDictionary<string, Matrix4x4>? layerTransforms, bool drawGrid = false)
     {
         stage.BeginScenePassOrder();
         if (drawGrid) DrawGrid(stage);
         if (stage.SolidShotBackgroundArgb is null) DrawCanvasBackground(stage);
-        if (stage.Scene.RequiresIsolatedLayerCompositing && CanDrawTerrainShotBlends(stage))
-            return DrawTerrainShotBlends(stage, layerTransforms, outputTransform);
+        if (stage.Scene.RequiresIsolatedLayerCompositing && CanDrawTerrainReferenceBlends(stage))
+            return DrawTerrainReferenceBlends(stage, layerTransforms, shotPreview: true);
         // Shot projection is scoped to this pass. Keep its terrain cache separate from the
         // editor view, which can show a focused slab or use a different projection.
         if (PrepareBlockTiles(stage, shotPreview: true, layered: layerTransforms is not null) is { } tiles
@@ -169,12 +256,19 @@ internal sealed partial class Direct2DStageRenderer
             && (layerTransforms is null || layerTransforms.Values.All(transform => scale * transform.M11 * tiles.CellSize >= 1)))
         {
             stage.RecordEditableScenePass();
-            var terrain = DrawShotBlockTiles(stage, tiles, origin, scale, layerTransforms, outputTransform);
-            if (stage.RendersReferenceProjection && tiles.ReferenceOverlayLayers.Length > 0)
+            if (stage.RendersReferenceProjection
+                && (tiles.ReferenceOverlayLayers.Length > 0 || tiles.ReferenceBackdropLayers.Length > 0))
             {
-                using var overlayParallax = stage.BeginShotParallax(layerTransforms, tiles.OverlayLayerEnd);
-                return RenderStats.Combine(terrain, DrawReference3DCurrentScene(stage, tiles.ReferenceOverlayLayers));
+                using var overlayParallax = stage.BeginShotParallax(layerTransforms,
+                    (tiles.OverlayLayerEnd, tiles.TerrainLayerEnd));
+                var backdrop = tiles.ReferenceBackdropLayers.Length == 0 ? default
+                    : TryDrawReferenceBitmapLayers(stage, tiles.ReferenceBackdropLayers, out var bitmaps)
+                        ? bitmaps : DrawReference3DCurrentScene(stage, tiles.ReferenceBackdropLayers);
+                var tiled = RenderStats.Combine(backdrop, DrawShotBlockTiles(stage, tiles, origin, scale, layerTransforms));
+                return tiles.ReferenceOverlayLayers.Length > 0
+                    ? RenderStats.Combine(tiled, DrawReference3DCurrentScene(stage, tiles.ReferenceOverlayLayers)) : tiled;
             }
+            var terrain = DrawShotBlockTiles(stage, tiles, origin, scale, layerTransforms);
             if (tiles.OverlayLayerEnd > 0)
                 return RenderStats.Combine(terrain, DrawBlockTileOverlay(stage, tiles.OverlayLayerEnd));
             return terrain;

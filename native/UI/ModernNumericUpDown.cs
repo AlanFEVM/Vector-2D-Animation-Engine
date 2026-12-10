@@ -23,6 +23,18 @@ internal sealed class ModernNumericUpDown : UserControl
     public bool UseSecondaryText { get; set; }
     public bool TrimTrailingZeros { get; set; }
     internal bool GroupedAppearance { get; set; }
+    private bool _useAccentText;
+    internal bool UseAccentText
+    {
+        get => _useAccentText;
+        set
+        {
+            if (_useAccentText == value) return;
+            _useAccentText = value;
+            RetargetVisual();
+        }
+    }
+
     private bool _lightweightAppearance;
     internal bool LightweightAppearance
     {
@@ -39,6 +51,7 @@ internal sealed class ModernNumericUpDown : UserControl
     private const int LogicalDeadZonePixels = 4;
     private const int LogicalPixelsPerIncrement = 4;
     private const int LogicalStepperWidth = 18;
+    private const int MaxLocalUndoEntries = 32;
 
     private readonly NumericEditorTextBox _editor = new()
     {
@@ -77,18 +90,30 @@ internal sealed class ModernNumericUpDown : UserControl
     private string _suffix = string.Empty;
     private bool _showSuffix;
     private Rectangle _suffixBounds;
-    private readonly ErrorProvider _validation = new() { BlinkStyle = ErrorBlinkStyle.NeverBlink };
-    private decimal _keyboardStartValue;
+    private ErrorProvider? _validation;
     private bool _mixedValue;
     private string _inputError = "";
-    private readonly ToolTip _inputHelp = new();
-    private bool _keyboardStartMixed;
+    private ToolTip? _inputHelp;
     private bool _draftStartedMixed;
+    private readonly List<decimal> _localUndo = new();
+    private readonly List<decimal> _localRedo = new();
+    private long? _localHistorySequence;
+    private bool _applyingKeyboardValue;
+
+    internal MainForm? HistoryOwner { get; set; }
+    private MainForm? FindHistoryOwner() => HistoryOwner ?? FindForm() as MainForm;
 
     public bool MixedValue
     {
         get => _mixedValue;
-        set { if (_mixedValue == value) return; _mixedValue = value; _draftStartedMixed = false; UpdateEditorText(); }
+        set
+        {
+            if (_mixedValue == value) return;
+            if (!_applyingKeyboardValue) ClearLocalHistory();
+            _mixedValue = value;
+            _draftStartedMixed = false;
+            UpdateEditorText();
+        }
     }
 
     public ModernNumericUpDown()
@@ -115,9 +140,7 @@ internal sealed class ModernNumericUpDown : UserControl
         _editor.MouseWheel += HandleChildMouseWheel;
         _editor.MouseEnter += (_, _) => UpdateHoverState();
         _editor.MouseLeave += (_, _) => UpdateHoverState();
-        _validation.ContainerControl = this;
-        Theme.StyleToolTip(_inputHelp);
-        _editor.GotFocus += (_, _) => { _keyboardStartValue = Value; _keyboardStartMixed = MixedValue; RetargetVisual(); };
+        _editor.GotFocus += (_, _) => RetargetVisual();
         _editor.TextChanged += (_, _) =>
         {
             if (_updatingEditorText) return;
@@ -128,6 +151,7 @@ internal sealed class ModernNumericUpDown : UserControl
         _editor.LostFocus += (_, _) =>
         {
             CommitEditorText();
+            if (FindHistoryOwner() is not null) ClearLocalHistory();
             RetargetVisual();
         };
         _editor.KeyDown += HandleEditorKeyDown;
@@ -214,6 +238,7 @@ internal sealed class ModernNumericUpDown : UserControl
                 return;
             }
 
+            if (!_applyingKeyboardValue) ClearLocalHistory();
             _value = next;
             SetInputError("");
             UpdateEditorText();
@@ -312,6 +337,7 @@ internal sealed class ModernNumericUpDown : UserControl
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
+        if (!_editor.Focused && ContainsFocus && HandleEditorHistoryKey(keyData)) return true;
         if (keyData == Keys.Escape && !IsScrubbing && !_stepperInteracting && _editor.Focused
             && (_inputError.Length > 0 || _draftStartedMixed || _editor.Text != FormattedValue()))
         {
@@ -333,6 +359,51 @@ internal sealed class ModernNumericUpDown : UserControl
         return base.ProcessCmdKey(ref msg, keyData);
     }
 
+    private bool HandleEditorHistoryKey(Keys keyData)
+    {
+        if ((keyData & (Keys.Control | Keys.Alt)) == Keys.None) return false;
+        var host = FindHistoryOwner();
+        var command = host?.ResolveNumericHistoryShortcut(keyData) ?? Keys.None;
+        var localCommand = command != Keys.None ? command : keyData;
+        if (localCommand == (Keys.Control | Keys.Shift | Keys.Z)) localCommand = Keys.Control | Keys.Y;
+        if (localCommand is not ((Keys.Control | Keys.Z) or (Keys.Control | Keys.Y))) return false;
+        if (IsScrubbing || _stepperInteracting || host?.NumericHistoryCommandsBlocked == true) return true;
+
+        var redo = localCommand == (Keys.Control | Keys.Y);
+        if (_inputError.Length > 0 || _draftStartedMixed || _editor.Text != FormattedValue())
+        {
+            if (!redo) RestoreKeyboardDraft();
+            return true;
+        }
+
+        var source = redo ? _localRedo : _localUndo;
+        var target = redo ? _localUndo : _localRedo;
+        if (_localHistorySequence != host?.NumericEditHistorySequence) ClearLocalHistory();
+        if (source.Count > 0)
+        {
+            var next = source[^1];
+            if (next < Minimum || next > Maximum)
+            {
+                ClearLocalHistory();
+                return true;
+            }
+            source.RemoveAt(source.Count - 1);
+            target.Add(Value);
+            ApplyKeyboardValue(next, recordLocalHistory: false);
+        }
+        else if (command != Keys.None)
+        {
+            host?.ReplayNumericDocumentHistory(redo);
+        }
+        return true;
+    }
+
+    private void ClearLocalHistory()
+    {
+        _localUndo.Clear();
+        _localRedo.Clear();
+    }
+
     protected override void OnPaint(PaintEventArgs e)
     {
         using var fill = new SolidBrush(ResolveVisualColor());
@@ -342,7 +413,8 @@ internal sealed class ModernNumericUpDown : UserControl
                 : _inputError.Length > 0 ? Theme.Danger : Theme.ControlOutline,
             Math.Max(1f, DeviceDpi / 96f));
         e.Graphics.Clear(Parent?.BackColor ?? Theme.Panel);
-        if ((GroupedAppearance || LightweightAppearance && !_hovered) && !ContainsFocus && !SystemInformation.HighContrast && _inputError.Length == 0)
+        if (!SystemInformation.HighContrast && (IsLightweightIdle
+            || GroupedAppearance && !ContainsFocus && _inputError.Length == 0))
             e.Graphics.FillRectangle(fill, ClientRectangle);
         else
             Theme.PaintUiSurface(e.Graphics, fill, border, ClientRectangle);
@@ -350,7 +422,7 @@ internal sealed class ModernNumericUpDown : UserControl
         {
             TextRenderer.DrawText(e.Graphics, Suffix, Font, _suffixBounds,
                 SystemInformation.HighContrast ? ForeColor
-                    : Theme.ReadableText(ResolveVisualColor(), Enabled ? Theme.Muted : Theme.DisabledText),
+                    : Theme.ReadableText(fill.Color, Enabled ? UseAccentText ? Theme.AccentLabel : Theme.Muted : Theme.DisabledText),
                 TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding
                 | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
         }
@@ -360,8 +432,8 @@ internal sealed class ModernNumericUpDown : UserControl
     {
         if (disposing)
         {
-            _validation.Dispose();
-            _inputHelp.Dispose();
+            _validation?.Dispose();
+            _inputHelp?.Dispose();
             RestoreScrubCursor();
             _editor.PointerMouseDown -= HandleEditorMouseDown;
             _editor.PointerMouseMove -= HandleEditorMouseMove;
@@ -393,11 +465,12 @@ internal sealed class ModernNumericUpDown : UserControl
             : Rectangle.Empty;
         var availableHeight = Math.Max(2, ClientSize.Height - stepperInset * 2);
         var increaseHeight = Math.Max(1, availableHeight / 2);
+        var editorHeight = Math.Max(1, TextRenderer.MeasureText("0", Font).Height);
         _editor.SetBounds(
             border + ScaleLogicalPixels(4),
-            Math.Max(border, (ClientSize.Height - TextRenderer.MeasureText("0", Font).Height) / 2),
+            Math.Max(border, (ClientSize.Height - editorHeight) / 2),
             Math.Max(1, buttonLeft - suffixWidth - border - ScaleLogicalPixels(4)),
-            Math.Max(1, TextRenderer.MeasureText("0", Font).Height));
+            editorHeight);
         _increaseButton.SetBounds(buttonLeft, stepperInset, buttonWidth, increaseHeight);
         _decreaseButton.SetBounds(buttonLeft, stepperInset + increaseHeight, buttonWidth, Math.Max(1, availableHeight - increaseHeight));
     }
@@ -515,6 +588,22 @@ internal sealed class ModernNumericUpDown : UserControl
         TryAdjustFromMouseWheel(e, incrementOverride);
     }
 
+    private ThemedScrollPanel? FindScrollHost()
+    {
+        for (var parent = Parent; parent is not null; parent = parent.Parent)
+        {
+            if (parent is ThemedScrollPanel scroll) return scroll;
+        }
+
+        return null;
+    }
+
+    private void FocusFromPointer(Control target)
+    {
+        if (FindScrollHost() is { } scroll) scroll.FocusContentFromPointer(target);
+        else target.Focus();
+    }
+
     private bool TryAdjustFromMouseWheel(MouseEventArgs e, decimal? incrementOverride)
     {
         if (e is HandledMouseEventArgs { Handled: true }) return true;
@@ -522,14 +611,10 @@ internal sealed class ModernNumericUpDown : UserControl
         {
             // Child text editors consume wheel input, so forward it explicitly to the
             // surrounding inspector instead of relying on WinForms event bubbling.
-            for (Control? parent = Parent; parent is not null; parent = parent.Parent)
-            {
-                if (parent is not ThemedScrollPanel scroll) continue;
-                scroll.ScrollWheel(e.Delta);
-                if (e is HandledMouseEventArgs handledScroll) handledScroll.Handled = true;
-                return true;
-            }
-            return false;
+            if (FindScrollHost() is not { } scroll) return false;
+            scroll.ScrollWheel(e.Delta);
+            if (e is HandledMouseEventArgs handledScroll) handledScroll.Handled = true;
+            return true;
         }
         if (!Enabled || e.Delta == 0 || IsScrubbing || _stepperInteracting) return false;
 
@@ -679,8 +764,6 @@ internal sealed class ModernNumericUpDown : UserControl
         var args = new NumericInteractionEventArgs(initialValue, finalValue, canceled ? changed : finalValue != initialValue);
         if (canceled) InteractionCanceled?.Invoke(this, args);
         else InteractionCompleted?.Invoke(this, args);
-        _keyboardStartValue = Value;
-        _keyboardStartMixed = MixedValue;
     }
 
     private void BeginStepperInteraction()
@@ -729,18 +812,23 @@ internal sealed class ModernNumericUpDown : UserControl
         var args = new NumericInteractionEventArgs(initialValue, finalValue, canceled ? changed : finalValue != initialValue);
         if (canceled) InteractionCanceled?.Invoke(this, args);
         else InteractionCompleted?.Invoke(this, args);
-        _keyboardStartValue = Value;
-        _keyboardStartMixed = MixedValue;
     }
 
     internal bool TryCommitInput() => CommitEditorText();
 
     private void SetInputError(string message)
     {
+        if (string.Equals(_inputError, message, StringComparison.Ordinal)) return;
         _inputError = message;
-        _validation.SetError(_editor, message);
-        _inputHelp.SetToolTip(_editor, message);
-        _inputHelp.SetToolTip(this, message);
+        if (message.Length > 0 && _validation is null)
+        {
+            _validation = new ErrorProvider(this) { BlinkStyle = ErrorBlinkStyle.NeverBlink };
+            _inputHelp = new ToolTip();
+            Theme.StyleToolTip(_inputHelp);
+        }
+        _validation?.SetError(_editor, message);
+        _inputHelp?.SetToolTip(_editor, message);
+        _inputHelp?.SetToolTip(this, message);
         if (message.Length > 0) _editor.AccessibleDescription = message;
         else UpdateEditorAccessibility();
         Invalidate();
@@ -748,7 +836,7 @@ internal sealed class ModernNumericUpDown : UserControl
 
     private bool CommitEditorText()
     {
-        if (_updatingEditorText) return true;
+        if (_updatingEditorText || _applyingKeyboardValue) return true;
         if (_mixedValue && string.IsNullOrWhiteSpace(_editor.Text)) return true;
         if (!decimal.TryParse(_editor.Text, NumberStyles.Number, CultureInfo.CurrentCulture, out var parsed))
         {
@@ -760,23 +848,56 @@ internal sealed class ModernNumericUpDown : UserControl
             SetInputError(string.Format(UiLocalization.T("Enter a value from {0} to {1}."), Minimum, Maximum));
             return false;
         }
-        _mixedValue = false;
-        SetInputError("");
-        var applyMixedPrimary = _draftStartedMixed && QuantizeAndClamp(parsed) == Value;
-        _draftStartedMixed = false;
-        Value = parsed;
-        if (applyMixedPrimary) ValueChanged?.Invoke(this, EventArgs.Empty);
-        _keyboardStartValue = Value;
-        _keyboardStartMixed = false;
+        ApplyKeyboardValue(QuantizeAndClamp(parsed), recordLocalHistory: true);
         return true;
+    }
+
+    private void ApplyKeyboardValue(decimal next, bool recordLocalHistory)
+    {
+        var initialValue = Value;
+        var initialMixed = _draftStartedMixed || MixedValue;
+        _draftStartedMixed = false;
+        SetInputError("");
+        if (next == initialValue && !initialMixed)
+        {
+            UpdateEditorText();
+            return;
+        }
+
+        // A bound panel may record a document edit during the interaction callbacks.
+        // Keep a field-local entry only when those callbacks didn't record one.
+        var host = FindHistoryOwner();
+        var sequence = host?.NumericEditHistorySequence;
+        _applyingKeyboardValue = true;
+        try
+        {
+            InteractionStarted?.Invoke(this, new NumericInteractionEventArgs(initialValue, initialValue, changed: false));
+            _mixedValue = false;
+            Value = next;
+            UpdateEditorText();
+            if (next == initialValue) ValueChanged?.Invoke(this, EventArgs.Empty);
+            InteractionCompleted?.Invoke(this, new NumericInteractionEventArgs(initialValue, Value, changed: true));
+        }
+        finally
+        {
+            _applyingKeyboardValue = false;
+        }
+
+        if (sequence != host?.NumericEditHistorySequence || _localHistorySequence != sequence) ClearLocalHistory();
+        if (recordLocalHistory && sequence == host?.NumericEditHistorySequence && !initialMixed)
+        {
+            _localHistorySequence = sequence;
+            _localRedo.Clear();
+            if (_localUndo.Count == MaxLocalUndoEntries) _localUndo.RemoveAt(0);
+            _localUndo.Add(initialValue);
+        }
     }
 
     private void RestoreKeyboardDraft()
     {
         SetInputError("");
-        Value = _keyboardStartValue;
+        _mixedValue |= _draftStartedMixed;
         _draftStartedMixed = false;
-        MixedValue = _keyboardStartMixed;
         UpdateEditorText();
     }
 
@@ -876,10 +997,13 @@ internal sealed class ModernNumericUpDown : UserControl
         RetargetVisual();
     }
 
+    private bool IsLightweightIdle => LightweightAppearance && !ContainsFocus && !_hovered
+        && !IsScrubbing && !_stepperInteracting && _inputError.Length == 0;
+
     private Color ResolveVisualColor()
     {
         if (SystemInformation.HighContrast) return Enabled ? SystemColors.Window : SystemColors.Control;
-        if (LightweightAppearance && !ContainsFocus && !_hovered && !IsScrubbing && _inputError.Length == 0)
+        if (IsLightweightIdle)
             return Parent?.BackColor ?? Theme.Panel;
         if (!Enabled) return Theme.DisabledSurface;
         if (IsScrubbing || _stepperInteracting) return Theme.Mix(Theme.Field, Theme.AccentSurface, 0.72f);
@@ -892,9 +1016,10 @@ internal sealed class ModernNumericUpDown : UserControl
     {
         var background = ResolveVisualColor();
         if (BackColor != background) BackColor = background;
+        var preferredText = UseAccentText ? Theme.AccentLabel : UseSecondaryText ? Theme.SecondaryText : Theme.Text;
         var foreground = SystemInformation.HighContrast
             ? Enabled ? SystemColors.WindowText : SystemColors.GrayText
-            : Theme.ReadableText(background, Enabled ? UseSecondaryText ? Theme.SecondaryText : Theme.Text : Theme.DisabledText);
+            : Theme.ReadableText(background, Enabled ? preferredText : Theme.DisabledText);
         if (ForeColor != foreground) ForeColor = foreground;
         if (_editor.BackColor != background) _editor.BackColor = background;
         if (_editor.ForeColor != foreground) _editor.ForeColor = foreground;
@@ -941,11 +1066,18 @@ internal sealed class ModernNumericUpDown : UserControl
         public event EventHandler<MouseEventArgs>? PointerMouseMove;
         public event EventHandler<MouseEventArgs>? PointerMouseUp;
 
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            return Parent is ModernNumericUpDown owner && owner.HandleEditorHistoryKey(keyData)
+                || base.ProcessCmdKey(ref msg, keyData);
+        }
+
         protected override void WndProc(ref Message message)
         {
             if (Enabled && message.Msg is WmLeftButtonDown or WmLeftButtonDoubleClick)
             {
-                Focus();
+                if (Parent is ModernNumericUpDown owner) owner.FocusFromPointer(this);
+                else Focus();
                 Capture = true;
                 PointerMouseDown?.Invoke(this, MouseEvent(message, MouseButtons.Left));
                 return;
@@ -1002,6 +1134,7 @@ internal sealed class ModernNumericUpDown : UserControl
                 ControlStyles.ResizeRedraw |
                 ControlStyles.UserPaint,
                 true);
+            SetStyle(ControlStyles.Selectable, false);
             AccessibleRole = AccessibleRole.PushButton;
             TabStop = false;
             _repeatTimer.Tick += HandleRepeatTick;
@@ -1030,7 +1163,7 @@ internal sealed class ModernNumericUpDown : UserControl
         {
             base.OnMouseDown(e);
             if (!Enabled || e.Button != MouseButtons.Left) return;
-            Parent?.Focus();
+            if (Parent is ModernNumericUpDown owner) owner.FocusFromPointer(owner);
             Capture = true;
             _pressed = true;
             _repeatArmed = false;

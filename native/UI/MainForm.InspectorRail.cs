@@ -196,6 +196,11 @@ internal sealed partial class MainForm
     {
         if (_inspectorCategory != InspectorCategory.Tools || _drawingToolPaint is not null
             || !(ToolContextPanel.ShowsFillSwatch(_tool) || ToolContextPanel.ShowsStrokeSwatch(_tool))) return;
+        if (_tool == ToolMode.Text)
+        {
+            _textToolSettingsPanel.SetFillPreview(!IsTextEditActive() && IsDrawingInspectorContext(), _materialEditor.Fill);
+            return;
+        }
         _toolContextPanel.SetPaintPreview(_materialEditor.CapturePaintState());
     }
 
@@ -334,6 +339,8 @@ internal sealed partial class MainForm
         _materialEditor.Visible = color && !showInstanceAppearance;
         _materialEditor.Enabled = _colorMaterialAvailable && drawingContext;
         _appearanceInspectorSummary.Text = showInstanceAppearance ? ""
+            : !drawingContext && IsSceneCompositionContext()
+                ? UiLocalization.T("Select a symbol instance to edit its color effects and filters.")
             : !drawingContext ? UiLocalization.TranslateKnownText("Drawing defaults (read-only in this view)")
             : !_colorMaterialAvailable ? UiLocalization.T("This selection has no editable fill or stroke.")
             : _selectedObjects.Count == 0 && !_selectedElement.IsValid
@@ -350,8 +357,11 @@ internal sealed partial class MainForm
         _shotDirectorPanel.Visible = camera && !unavailable;
         var extension = _inspectorCategory == InspectorCategory.Extension ? _extensionInspectorPage : null;
         if (_extensionInspectorPage is { } extensionPage) extensionPage.Visible = extension is not null;
-        _layerBlendModePanel.Visible = properties && !document;
-        _objectInspector.Visible = properties && !document;
+        var showObjectSummary = properties && !document
+            && !(drawingContext && (IsTextEditActive() || TryGetSelectedTextObject(out _, out _)
+                || (_selectedSceneInstanceIds.Count == 0 && IsBitmapInspectorSelection(_selectedObjects))));
+        _layerBlendModePanel.Visible = showObjectSummary;
+        _objectInspector.Visible = showObjectSummary;
         if (unavailable)
         {
             _inspectorUnavailableMessage.Text = UiLocalization.T(requiredWorkspace == WorkspaceView.SceneEditor
@@ -657,7 +667,7 @@ internal sealed partial class MainForm
         InspectorCategory.Physics => SvgIconKind.InspectorPhysics,
         InspectorCategory.Camera => SvgIconKind.InspectorCamera,
         InspectorCategory.Scene => SvgIconKind.InspectorScene,
-        InspectorCategory.Extension => SvgIconKind.SceneSlate,
+        InspectorCategory.Extension => SvgIconKind.MinecraftScene,
         _ => SvgIconKind.InspectorSettings
     };
 }

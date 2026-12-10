@@ -1130,6 +1130,7 @@ internal static partial class Benchmark
         stage.SetVisibleWorldWidth(36000);
         stage.SetSelectionState(indices, indices[^1], [], default);
         Application.DoEvents();
+        var renderer = (Direct2DStageRenderer)RequireField(typeof(StageControl), "_direct2DRenderer").GetValue(stage)!;
         stage.Capture = true;
         try
         {
@@ -1162,6 +1163,20 @@ internal static partial class Benchmark
                 var average = timings.Average();
                 var p95 = timings[94];
                 var maximum = timings[^1];
+                var previousDraws = renderer.BitmapSpriteDraws;
+                var actualPixels = CaptureStageGpuPixels(stage);
+                if (renderer.BitmapSpriteDraws != previousDraws)
+                {
+                    renderer.DisableBitmapSpritesForRegression = true;
+                    try
+                    {
+                        var expectedPixels = CaptureStageGpuPixels(stage);
+                        var maximumDelta = actualPixels.Zip(expectedPixels, (a, b) => Math.Abs(a - b)).Max();
+                        AssertTimeline(maximumDelta <= 1, $"The affine bitmap batch changed {action} by {maximumDelta} channel levels.");
+                        Console.WriteLine($"bitmap_sprite_test action={action} maximum_delta={maximumDelta}");
+                    }
+                    finally { renderer.DisableBitmapSpritesForRegression = false; }
+                }
                 Console.WriteLine(FormattableString.Invariant(
                     $"bitmap_1000_{action}_viewport=1920x1080 source=64x64 distinct_assets=1000 selected=1000 warmup=8 samples=100 average_ms={average:0.###} p95_ms={p95:0.###} max_ms={maximum:0.###} fps={1000 / average:0.###}"));
                 Console.WriteLine($"bitmap_1000_{action}_budget_met={(average < budget && p95 < budget && maximum < budget).ToString().ToLowerInvariant()}");

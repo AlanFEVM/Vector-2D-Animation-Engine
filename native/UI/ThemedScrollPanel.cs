@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 
 namespace VectorAnimationEngine;
 
@@ -8,6 +9,12 @@ namespace VectorAnimationEngine;
 /// </summary>
 internal sealed class ThemedScrollPanel : UserControl
 {
+    private const int RevealDurationMilliseconds = 280;
+    // Allow for message dispatch within a 16.7 ms frame at 60 Hz.
+    private const int ScrollFrameIntervalMilliseconds = 14;
+    private const int ScrollFrameMessage = 0x8000 + 0x26;
+    private const uint TimePeriodic = 0x0001;
+    private const uint TimeKillSynchronous = 0x0100;
     private const int ScrollRailWidth = 12;
     private const int ScrollRailInset = 3;
     private const int MinimumThumbHeight = 28;
@@ -22,9 +29,18 @@ internal sealed class ThemedScrollPanel : UserControl
     private int _scrollOffset;
     private int _dragOffset;
     private System.Windows.Forms.Timer? _wheelTimer;
+    private ScrollTimerCallback? _scrollTimerCallback;
+    private uint _scrollTimerId;
+    private nint _scrollTimerWindow;
+    private nint _scrollTimerGeneration;
+    private int _scrollFramePending;
     private double _wheelTarget;
     private double _wheelAnimatedOffset;
     private long _lastWheelTick;
+    private long _revealStarted;
+    private int _revealStartOffset;
+    private bool _layingOutSection;
+    private int _pointerFocusDepth;
 
     public ThemedScrollPanel()
     {
@@ -84,6 +100,11 @@ internal sealed class ThemedScrollPanel : UserControl
 
     public Panel Content => _content;
 
+    public int ContentViewportWidth => Math.Max(0, ClientSize.Width - (ShowScrollBar ? ScrollRailWidth : 0));
+
+    public bool ScrollOverClosedSelectors { get; set; }
+    public bool AnimateFocusScroll { get; set; }
+
     public Padding ContentPadding
     {
         get => _content.Padding;
@@ -119,6 +140,55 @@ internal sealed class ThemedScrollPanel : UserControl
         SetScrollPosition(position);
     }
 
+    internal void FocusContentFromPointer(Control control)
+    {
+        // Let a section collapse finish returning to the new scroll range.
+        if (_scrollOffset <= MaximumScroll) CancelWheelScroll();
+        _pointerFocusDepth++;
+        try { control.Focus(); }
+        finally { _pointerFocusDepth--; }
+    }
+
+    public void LayoutSectionChange(Control heading, int openingHeight, Action layout)
+    {
+        CancelWheelScroll();
+        _layingOutSection = true;
+        SuspendContentLayout();
+        try
+        {
+            layout();
+        }
+        finally
+        {
+            try { ResumeContentLayout(performLayout: true); }
+            finally { _layingOutSection = false; }
+        }
+
+        var position = _scrollOffset;
+        if (openingHeight > 0 && heading.Visible && heading.IsHandleCreated && _viewport.IsHandleCreated)
+        {
+            var top = _viewport.PointToClient(heading.PointToScreen(Point.Empty)).Y;
+            var height = Math.Min(openingHeight, _viewport.ClientSize.Height);
+            position += top < 0 ? top : Math.Max(0, top + height - _viewport.ClientSize.Height);
+        }
+        AnimateScrollTo(position);
+    }
+
+    private void AnimateScrollTo(int position)
+    {
+        var target = Math.Clamp(position, 0, MaximumScroll);
+        if (!Visible || !IsHandleCreated || !UiMotion.AnimationsEnabled || target == _scrollOffset)
+        {
+            SetScrollPosition(target);
+            return;
+        }
+
+        _wheelTarget = target;
+        _revealStartOffset = _scrollOffset;
+        _revealStarted = Stopwatch.GetTimestamp();
+        StartScrollTimer();
+    }
+
     protected override void OnBackColorChanged(EventArgs e)
     {
         base.OnBackColorChanged(e);
@@ -137,6 +207,25 @@ internal sealed class ThemedScrollPanel : UserControl
         base.OnVisibleChanged(e);
         if (Visible) UpdateScrollMetrics();
         else CancelWheelScroll();
+    }
+
+    protected override void OnHandleDestroyed(EventArgs e)
+    {
+        CancelWheelScroll();
+        base.OnHandleDestroyed(e);
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg != ScrollFrameMessage)
+        {
+            base.WndProc(ref m);
+            return;
+        }
+
+        if (_scrollTimerId == 0 || m.WParam != _scrollTimerGeneration) return;
+        Interlocked.Exchange(ref _scrollFramePending, 0);
+        AnimateWheelScroll();
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -297,11 +386,15 @@ internal sealed class ThemedScrollPanel : UserControl
 
     private void EnsureFocusedControlVisible(object? sender, EventArgs e)
     {
-        if (sender is not Control { Visible: true } control || !control.CanSelect
+        if (_layingOutSection || _pointerFocusDepth > 0 || sender is not Control { Visible: true } control || !control.CanSelect
             || control.Height > _viewport.Height || !IsHandleCreated || !control.IsHandleCreated) return;
         var bounds = _viewport.RectangleToClient(control.RectangleToScreen(control.ClientRectangle));
-        if (bounds.Top < 0) SetScrollPosition(_scrollOffset + bounds.Top - 8);
-        else if (bounds.Bottom > _viewport.Height) SetScrollPosition(_scrollOffset + bounds.Bottom - _viewport.Height + 8);
+        var position = _scrollOffset;
+        if (bounds.Top < 0) position += bounds.Top - 8;
+        else if (bounds.Bottom > _viewport.Height) position += bounds.Bottom - _viewport.Height + 8;
+        if (position == _scrollOffset) return;
+        if (AnimateFocusScroll) AnimateScrollTo(position);
+        else SetScrollPosition(position);
     }
 
     private void DescendantControlRemoved(object? sender, ControlEventArgs e)
@@ -313,6 +406,7 @@ internal sealed class ThemedScrollPanel : UserControl
     {
         if (disposing)
         {
+            CancelWheelScroll();
             _wheelTimer?.Dispose();
             _wheelTimer = null;
             foreach (Control child in _content.Controls)
@@ -329,8 +423,13 @@ internal sealed class ThemedScrollPanel : UserControl
     private void ContentMouseWheel(object? sender, MouseEventArgs e)
     {
         if (e is HandledMouseEventArgs { Handled: true }) return;
-        if (sender is TextBoxBase or ComboBox or NumericUpDown or ListBox or ListView or TreeView) return;
-        if (MaximumScroll <= 0 || e.Delta == 0) return;
+        if (sender is ComboBox combo)
+        {
+            if (!ScrollOverClosedSelectors || combo.DroppedDown || combo.DropDownStyle != ComboBoxStyle.DropDownList) return;
+            if (e is HandledMouseEventArgs selectorWheel) selectorWheel.Handled = true;
+        }
+        if (sender is TextBoxBase or NumericUpDown or ListBox or ListView or TreeView) return;
+        if (e.Delta == 0 || (MaximumScroll <= 0 && _scrollOffset == 0)) return;
 
         ScrollWheel(e.Delta);
         // Stop the gesture here: letting it bubble would scroll an outer scroll panel
@@ -342,9 +441,10 @@ internal sealed class ThemedScrollPanel : UserControl
     /// that lands on controls outside this panel (e.g. overlay buttons).</summary>
     public void ScrollWheel(int delta)
     {
-        if (delta == 0 || _draggingThumb || MaximumScroll <= 0) return;
+        if (delta == 0 || _draggingThumb || (MaximumScroll <= 0 && _scrollOffset == 0)) return;
         var lines = SystemInformation.MouseWheelScrollLines;
         if (lines == 0) return;
+        if (_revealStarted != 0) CancelWheelScroll();
         var amount = lines == -1
             ? Math.Max(ScrollLineHeight, _viewport.ClientSize.Height - ScrollLineHeight)
             : lines * WheelLineHeight * (DeviceDpi / 96d);
@@ -353,31 +453,64 @@ internal sealed class ThemedScrollPanel : UserControl
         var target = (int)Math.Round(_wheelTarget);
         if (!UiMotion.AnimationsEnabled || !Visible || !IsHandleCreated || target == _scrollOffset)
         {
-            _wheelTimer?.Stop();
+            StopScrollTimer();
             ApplyScrollPosition(target);
             return;
         }
 
-        if (_wheelTimer is null)
-        {
-            _wheelTimer = new System.Windows.Forms.Timer { Interval = 16 };
-            _wheelTimer.Tick += AnimateWheelScroll;
-        }
-        if (_wheelTimer.Enabled) return;
+        if (ScrollTimerRunning) return;
         _wheelAnimatedOffset = _scrollOffset;
         _lastWheelTick = Stopwatch.GetTimestamp();
+        StartScrollTimer();
+    }
+
+    private void StartScrollTimer()
+    {
+        if (ScrollTimerRunning) return;
+        _scrollTimerWindow = Handle;
+        _scrollTimerGeneration++;
+        _scrollTimerCallback ??= QueueScrollFrame;
+        _scrollTimerId = timeSetEvent(ScrollFrameIntervalMilliseconds, 1, _scrollTimerCallback,
+            _scrollTimerGeneration, TimePeriodic | TimeKillSynchronous);
+        if (_scrollTimerId != 0) return;
+
+        if (_wheelTimer is null)
+        {
+            _wheelTimer = new System.Windows.Forms.Timer { Interval = ScrollFrameIntervalMilliseconds };
+            _wheelTimer.Tick += (_, _) => AnimateWheelScroll();
+        }
         _wheelTimer.Start();
     }
 
-    private void AnimateWheelScroll(object? sender, EventArgs e)
+    private bool ScrollTimerRunning => _scrollTimerId != 0 || _wheelTimer is { Enabled: true };
+
+    private void QueueScrollFrame(uint timerId, uint message, nint generation, nint param1, nint param2)
+    {
+        // Keep at most one frame queued when the UI thread is busy. The next frame uses elapsed time.
+        if (Interlocked.Exchange(ref _scrollFramePending, 1) != 0) return;
+        if (!PostMessage(_scrollTimerWindow, ScrollFrameMessage, generation, 0))
+            Interlocked.Exchange(ref _scrollFramePending, 0);
+    }
+
+    private void AnimateWheelScroll()
     {
         var target = (int)Math.Round(_wheelTarget);
-        var timeScale = UiMotion.GetTimeScale(ref _lastWheelTick, _wheelTimer!.Interval);
+        if (_revealStarted != 0)
+        {
+            var progress = Math.Min(1, Stopwatch.GetElapsedTime(_revealStarted).TotalMilliseconds / RevealDurationMilliseconds);
+            var animationsEnabled = UiMotion.AnimationsEnabled;
+            var eased = progress * progress * (3 - 2 * progress);
+            ApplyScrollPosition(!animationsEnabled ? target :
+                (int)Math.Round(_revealStartOffset + (target - _revealStartOffset) * eased));
+            if (progress >= 1 || !animationsEnabled) CancelWheelScroll();
+            return;
+        }
+        var timeScale = UiMotion.GetTimeScale(ref _lastWheelTick, ScrollFrameIntervalMilliseconds);
         var blend = 1 - Math.Pow(0.5, timeScale);
         _wheelAnimatedOffset += (target - _wheelAnimatedOffset) * blend;
         if (Math.Abs(target - _wheelAnimatedOffset) < 0.5 || !UiMotion.AnimationsEnabled)
         {
-            _wheelTimer.Stop();
+            StopScrollTimer();
             ApplyScrollPosition(target);
             return;
         }
@@ -387,9 +520,31 @@ internal sealed class ThemedScrollPanel : UserControl
 
     private void CancelWheelScroll()
     {
-        _wheelTimer?.Stop();
+        _revealStarted = 0;
+        StopScrollTimer();
         _wheelTarget = _scrollOffset;
     }
+
+    private void StopScrollTimer()
+    {
+        _wheelTimer?.Stop();
+        if (_scrollTimerId == 0) return;
+        timeKillEvent(_scrollTimerId);
+        _scrollTimerId = 0;
+        Interlocked.Exchange(ref _scrollFramePending, 0);
+    }
+
+    private delegate void ScrollTimerCallback(uint timerId, uint message, nint generation, nint param1, nint param2);
+
+    [DllImport("winmm.dll", ExactSpelling = true)]
+    private static extern uint timeSetEvent(uint delay, uint resolution, ScrollTimerCallback callback, nint user, uint flags);
+
+    [DllImport("winmm.dll", ExactSpelling = true)]
+    private static extern uint timeKillEvent(uint timerId);
+
+    [DllImport("user32.dll", EntryPoint = "PostMessageW", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool PostMessage(nint window, uint message, nint wParam, nint lParam);
 
     private void UpdateScrollMetrics()
     {
@@ -403,7 +558,7 @@ internal sealed class ThemedScrollPanel : UserControl
         _updatingLayout = true;
         try
         {
-            _viewport.Bounds = new Rectangle(0, 0, Math.Max(0, ClientSize.Width - (ShowScrollBar ? ScrollRailWidth : 0)), ClientSize.Height);
+            _viewport.Bounds = new Rectangle(0, 0, ContentViewportWidth, ClientSize.Height);
             var viewportSize = _viewport.ClientSize;
             if (viewportSize.Width <= 0 || viewportSize.Height <= 0) return;
 
@@ -421,9 +576,10 @@ internal sealed class ThemedScrollPanel : UserControl
             }
 
             _wheelTarget = Math.Clamp(_wheelTarget, 0, MaximumScroll);
-            _wheelAnimatedOffset = Math.Clamp(_wheelAnimatedOffset, 0, MaximumScroll);
-            ApplyScrollPosition(_scrollOffset, invalidate: false);
-            if ((int)Math.Round(_wheelTarget) == _scrollOffset) _wheelTimer?.Stop();
+            // A collapse near the end can leave the current offset beyond the new
+            // range. Keep the heading in place while animating back into range.
+            if (!_layingOutSection && _revealStarted == 0 && !ScrollTimerRunning)
+                ApplyScrollPosition(Math.Min(_scrollOffset, MaximumScroll), invalidate: false);
             Invalidate(ScrollTrackBounds());
         }
         finally
@@ -477,28 +633,22 @@ internal sealed class ThemedScrollPanel : UserControl
         var travel = track.Height - height;
         var top = MaximumScroll <= 0 || travel <= 0
             ? track.Top
-            : track.Top + (int)Math.Round(travel * (_scrollOffset / (double)MaximumScroll));
+            : track.Top + (int)Math.Round(travel * (Math.Min(_scrollOffset, MaximumScroll) / (double)MaximumScroll));
         return new Rectangle(track.Left, top, track.Width, height);
     }
 
     private void SetScrollPosition(int position)
     {
-        ApplyScrollPosition(position);
+        ApplyScrollPosition(Math.Clamp(position, 0, MaximumScroll));
         CancelWheelScroll();
     }
 
     private void ApplyScrollPosition(int position, bool invalidate = true)
     {
-        var next = Math.Clamp(position, 0, MaximumScroll);
-        if (_scrollOffset == next)
-        {
-            _content.Location = new Point(0, -next);
-            return;
-        }
-
-        _scrollOffset = next;
-        _content.Location = new Point(0, -next);
-        if (invalidate) Invalidate(ScrollTrackBounds());
+        var changed = _scrollOffset != position;
+        _scrollOffset = position;
+        if (_content.Top != -position) _content.Top = -position;
+        if (changed && invalidate && ShowScrollBar) Invalidate(ScrollTrackBounds());
     }
 
     private void EndThumbDrag()

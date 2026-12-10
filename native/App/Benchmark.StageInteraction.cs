@@ -100,7 +100,8 @@ internal static partial class Benchmark
         var refreshToolButtons = RequireMethod(typeof(MainForm), "RefreshToolButtons");
         var tryActivateShortcut = RequireMethod(typeof(MainForm), "TryActivateConfiguredToolShortcut");
         var handleSpatialTransformShortcut = RequireMethod(typeof(MainForm), "HandleSpatialTransformShortcut");
-        var handleSceneLayerEditingContextChanged = RequireMethod(typeof(MainForm), "HandleSceneLayerEditingContextChanged");
+        var handleSceneLayerEditingContextChanged = RequireMethod(typeof(MainForm),
+            "HandleSceneLayerEditingContextChanged", [typeof(bool)]);
         var addTimelineMaskLayer = RequireMethod(typeof(MainForm), "AddTimelineMaskLayer");
         var undoLastEdit = RequireMethod(typeof(MainForm), "UndoLastEdit");
         var invalidateSceneCompositionCache = RequireMethod(typeof(MainForm), "InvalidateSceneCompositionCache");
@@ -331,9 +332,7 @@ internal static partial class Benchmark
 
             form.Show();
             Application.DoEvents();
-            var basicPaletteSize = palette.Size;
-            var basicPaletteAutoSize = palette.AutoSize;
-            var basicPaletteWrapContents = palette.WrapContents;
+            var basicToolSize = palette.Controls.OfType<SvgIconButton>().First(button => button.Visible).Size;
             if (workspaceTabs.SelectedView != WorkspaceView.BasicDrawing
                 || !HasFullDrawingPalette(VisiblePaletteTools())
                 || !ToolFlyoutsMatch(drawingTransformTools)
@@ -357,7 +356,10 @@ internal static partial class Benchmark
 
             workspaceTabs.SelectedView = WorkspaceView.SceneEditor;
             Application.DoEvents();
-            var scenePaletteSize = palette.Size;
+            var paletteFits = palette.Parent?.ClientRectangle.Contains(palette.Bounds) == true
+                && palette.Controls.Cast<Control>().Where(control => control.Visible)
+                    .All(control => palette.ClientRectangle.Contains(control.Bounds));
+            var sceneToolSize = palette.Controls.OfType<SvgIconButton>().First(button => button.Visible).Size;
             var projectionScene = project.Scenes[0];
             if (workspaceTabs.SelectedView != WorkspaceView.SceneEditor
                 || !HasScenePalette(VisiblePaletteTools())
@@ -373,9 +375,8 @@ internal static partial class Benchmark
                 || cameraProjection.SelectedIndex != 1
                 || projectionButton.Right >= dimensionButton.Left
                 || shapeFlyout.Visible
-                || palette.AutoSize != basicPaletteAutoSize
-                || palette.WrapContents != basicPaletteWrapContents
-                || scenePaletteSize.Height != basicPaletteSize.Height)
+                || !paletteFits
+                || sceneToolSize != basicToolSize)
             {
                 throw new InvalidOperationException(
                     "Scene Building 2D did not retain the full drawing palette or close flyouts: "
@@ -389,8 +390,8 @@ internal static partial class Benchmark
                     + $"inspectorProjection={cameraProjection.SelectedIndex}, "
                     + $"projectionRight={projectionButton.Right}, dimensionLeft={dimensionButton.Left}, "
                     + $"flyout={shapeFlyout.Visible}, autoSize={palette.AutoSize}, "
-                    + $"wrap={palette.WrapContents}, sceneHeight={scenePaletteSize.Height}, "
-                    + $"basicHeight={basicPaletteSize.Height}.");
+                    + $"wrap={palette.WrapContents}, palette={palette.Bounds}, host={palette.Parent?.ClientRectangle}, "
+                    + $"buttonsFit={paletteFits}, sceneToolSize={sceneToolSize}, basicToolSize={basicToolSize}.");
             }
 
             projectionButton.PerformClick();
@@ -466,8 +467,9 @@ internal static partial class Benchmark
             var spatialTransformExpectedMargin = Math.Max(
                 8,
                 (int)MathF.Round(12f * spatialTransformHost.DeviceDpi / 96f));
-            var spatialTransformRightInset = spatialTransformHost.ClientSize.Width - spatialTransformPanel.Right;
-            var spatialTransformTopInset = spatialTransformPanel.Top - stageMetrics.Bottom;
+            // The project tabs sit between the metrics bar and the Stage viewport.
+            var spatialTransformRightInset = stage.Right - spatialTransformPanel.Right;
+            var spatialTransformTopInset = spatialTransformPanel.Top - stage.Top;
             if (dimensionButton.Text != "3D"
                 || !HasScenePalette(VisiblePaletteTools())
                 || !ToolFlyoutsMatch(ToolMode.Transform3D)
@@ -495,7 +497,10 @@ internal static partial class Benchmark
                 || transformParentButton.Icon != SvgIconKind.Transform3D)
             {
                 throw new InvalidOperationException(
-                    "Scene Building 3D did not keep the Transform panel hidden until selection or synchronize its tools and shortcuts.");
+                    "Scene Building 3D did not keep the Transform panel hidden until selection or synchronize its tools and shortcuts. "
+                    + $"dimension={dimensionButton.Text}, tool={toolField.GetValue(form)}, "
+                    + $"stage={stage.Bounds}, transform={spatialTransformPanel.Bounds}, visible={spatialTransformPanel.Visible}, "
+                    + $"topInset={spatialTransformTopInset}, rightInset={spatialTransformRightInset}, margin={spatialTransformExpectedMargin}.");
             }
 
             if (!projectionButton.Visible
@@ -539,8 +544,8 @@ internal static partial class Benchmark
             var regularFormSize = form.Size;
             form.Size = new Size(form.MinimumSize.Width, regularFormSize.Height);
             Application.DoEvents();
-            spatialTransformRightInset = spatialTransformHost.ClientSize.Width - spatialTransformPanel.Right;
-            spatialTransformTopInset = spatialTransformPanel.Top - stageMetrics.Bottom;
+            spatialTransformRightInset = stage.Right - spatialTransformPanel.Right;
+            spatialTransformTopInset = spatialTransformPanel.Top - stage.Top;
             if (!projectionButton.Visible
                 || projectionButton.Right >= dimensionButton.Left
                 || zoomOutButton.Right >= projectionButton.Left
@@ -1060,7 +1065,7 @@ internal static partial class Benchmark
                 36,
                 TextFontStyle.Bold,
                 TextHorizontalAlignment.Center);
-            applyTextSettingsChange.Invoke(form, null);
+            applyTextSettingsChange.Invoke(form, [TextHorizontalAlignment.Center]);
             Application.DoEvents();
             if (!maskScene.TryGetTextObjectData(maskTextObject, out var updatedMaskText)
                 || Math.Abs(updatedMaskText.FontSizePoints - 36) > 0.001f
@@ -1138,7 +1143,7 @@ internal static partial class Benchmark
             }
 
             activeScene.SetActiveLayer(contentLayer.Id);
-            handleSceneLayerEditingContextChanged.Invoke(form, null);
+            handleSceneLayerEditingContextChanged.Invoke(form, [false]);
             Application.DoEvents();
             if (!dimensionButton.Enabled
                 || dimensionButton.Text != "3D"
@@ -4324,6 +4329,10 @@ internal static partial class Benchmark
         mouseDown.Invoke(
             form,
             [stage, new MouseEventArgs(MouseButtons.Left, 1, lasso[0].X, lasso[0].Y, 0)]);
+        var hover = ScreenPoint(new PointF(-4_500, -4_500));
+        mouseMove.Invoke(form, [stage, new MouseEventArgs(MouseButtons.None, 0, hover.X, hover.Y, 0)]);
+        AssertTimeline(stage.LassoPreviewPoints.SequenceEqual(new[] { lasso[0] }),
+            "A buttonless move added a vertex to the active freehand lasso.");
         for (var index = 1; index < lasso.Length; index++)
         {
             mouseMove.Invoke(
@@ -4662,7 +4671,14 @@ internal static partial class Benchmark
             if (!SelectedAt(new Point(center.X - 50, center.Y))
                 || !SelectedAt(new Point(center.X + 100, center.Y))
                 || SelectedAt(new Point(center.X + 110, center.Y + 55)))
-                throw new InvalidOperationException($"Shift {tool} did not preserve exactly the two overlapping fill selections.");
+                throw new InvalidOperationException($"Shift {tool} did not preserve exactly the two overlapping fill selections. "
+                    + $"Left={SelectedAt(new Point(center.X - 50, center.Y))}, "
+                    + $"right={SelectedAt(new Point(center.X + 100, center.Y))}, "
+                    + $"outside={SelectedAt(new Point(center.X + 110, center.Y + 55))}, "
+                    + $"selected=[{string.Join(',', combined)}], objects={scene.ObjectCount}. "
+                    + $"Right probe={stage.ScreenToWorld(new Point(center.X + 100, center.Y))}. "
+                    + string.Join(" | ", Enumerable.Range(0, scene.ObjectCount).Where(scene.HasFill)
+                        .Select(index => $"{index}={scene.GetObjectWorldBounds(index)}")));
             Call(form, "CancelStageSelection");
             if (scene.ObjectCount != 1 || scene.ShapeKind[0] != originalShape)
                 throw new InvalidOperationException($"Cancelling additive {tool} left temporary fill fragments.");
@@ -7824,7 +7840,14 @@ internal static partial class Benchmark
         try
         {
             Environment.SetEnvironmentVariable("VECTOR_DISABLE_EXPLICIT_GPU", null);
-            using var form = new MainForm { ClientSize = new Size(1920, 1080), ShowInTaskbar = false };
+            using var form = new MainForm
+            {
+                ClientSize = new Size(1920, 1080), ShowInTaskbar = false,
+                StartPosition = FormStartPosition.Manual, Location = new Point(-30_000, -30_000)
+            };
+            var settingsField = RequireField(typeof(MainForm), "_applicationSettings");
+            var settings = (ApplicationSettings)settingsField.GetValue(form)!;
+            settingsField.SetValue(form, settings with { SelectionArrows = new SelectionArrowSettings() });
             var scene = (VectorScene)RequireField(typeof(MainForm), "_scene").GetValue(form)!;
             scene.CreateEmpty();
             var owners = new List<int>();
@@ -7841,16 +7864,21 @@ internal static partial class Benchmark
             }
             scene.CompleteDeferredBuild();
             form.Show();
+            Application.DoEvents();
             var stage = (StageControl)RequireField(typeof(MainForm), "_stage").GetValue(form)!;
             RequireMethod(typeof(MainForm), "ActivateTool", [typeof(ToolMode)]).Invoke(form, [ToolMode.Select]);
             stage.BindScene(scene);
             stage.SetVisibleWorldWidth(14000);
+            stage.SimpleSelectionHighlightEnabled = false;
             stage.SetSelectionState(owners, owners[^1], hits, hits[^1]);
             stage.Refresh();
-            Application.DoEvents();
             var wheel = typeof(Control).GetMethod("OnMouseWheel", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
             var anchor = new Point(stage.Width / 2 + 40, stage.Height / 2 - 20);
             var renderer = (Direct2DStageRenderer)RequireField(typeof(StageControl), "_direct2DRenderer").GetValue(stage)!;
+            AssertTimeline(stage.LastFrameUsedDirect2D && renderer.SelectionCommandBuilds > 0
+                && !stage.UsesObjectSelectionOverlay && stage.SelectionHighlightAnimating,
+                "Dense wheel zoom did not start with cached, animated path selection.");
+            var pulse = stage.SelectionHighlightPulse;
             var builds = renderer.SelectionGeometryBuilds;
             var selectionCommandBuilds = renderer.SelectionCommandBuilds;
             var selectionCommandReuses = renderer.SelectionCommandReuses;
@@ -7871,6 +7899,9 @@ internal static partial class Benchmark
                 previewRetainedContent &= stage.LastStats.DrawnObjects == owners.Count;
                 var refreshMilliseconds = Stopwatch.GetElapsedTime(overlayStarted).TotalMilliseconds;
                 Application.DoEvents();
+                AssertTimeline(stage.SelectionZoomPreviewActive && !stage.SelectionHighlightAnimating
+                    && stage.SelectionHighlightPulse == pulse,
+                    "Dense wheel zoom did not keep the selection highlight paused.");
                 var totalMilliseconds = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
                 if (frame == 12)
                 {
@@ -7890,16 +7921,18 @@ internal static partial class Benchmark
             Console.WriteLine($"dense_line_wheel:avg_ms={timings.Average():F3},p95_ms={timings[56]:F3},max_ms={timings[^1]:F3},input_avg_ms={inputTimings.Average():F3},drawn={stage.LastStats.DrawnObjects},size={stage.Width}x{stage.Height},gpu={renderer.GpuAdapterName}");
             Console.WriteLine($"dense_line_wheel_first_frame:total_ms={firstFrameTotalMilliseconds:F3},input_ms={firstFrameInputMilliseconds:F3},render_ms={firstFrameRenderMilliseconds:F3}");
             Console.WriteLine($"dense_line_wheel_geometry_builds={renderer.SelectionGeometryBuilds - builds},reuses={renderer.SelectionGeometryReuses}");
+            Console.WriteLine($"dense_line_wheel_command_builds={renderer.SelectionCommandBuilds - selectionCommandBuilds},reuses={renderer.SelectionCommandReuses - selectionCommandReuses}");
             AssertTimeline(previewRetainedContent && renderer.SelectionGeometryBuilds == builds,
                 "Dense wheel zoom omitted scene content or rebuilt stable selection geometry.");
             AssertTimeline(renderer.SelectionCommandBuilds == selectionCommandBuilds
                 && renderer.SelectionCommandReuses - selectionCommandReuses >= 60,
                 "Dense wheel zoom rebuilt its selection command instead of reusing the cached overlay.");
-            RequireMethod(typeof(StageControl), "EndZoomLodPreview").Invoke(stage, [false]);
-            stage.Invalidate();
+            RequireMethod(typeof(StageControl), "CancelSmoothZoom").Invoke(stage, null);
+            RequireMethod(typeof(StageControl), "EndZoomLodPreview").Invoke(stage, [true]);
             stage.Refresh();
             AssertTimeline(stage.LastFrameUsedDirect2D && stage.LastStats.DrawnObjects == 373 && !stage.LastStats.TileLod,
                 "Wheel zoom did not restore the full-detail Direct2D scene after preview.");
+            AssertTimeline(stage.SelectionHighlightAnimating, "Wheel zoom did not resume the selection highlight.");
         }
         finally { Environment.SetEnvironmentVariable("VECTOR_DISABLE_EXPLICIT_GPU", previousGpuPolicy); }
     }
@@ -8108,6 +8141,7 @@ internal static partial class Benchmark
         var tool = RequireField(typeof(MainForm), "_tool");
         var active = RequireField(typeof(MainForm), "_transientViewNavigationActive");
         var pending = RequireField(typeof(MainForm), "_pendingHoverScreen");
+        var lastInput = RequireField(typeof(MainForm), "_lastViewNavigationInput");
         var wheel = RequireMethod(typeof(Control), "OnMouseWheel");
         var move = RequireMethod(typeof(MainForm), "StageMouseMove");
         var tick = RequireMethod(typeof(MainForm), "TickViewNavigationIdle");
@@ -8144,10 +8178,15 @@ internal static partial class Benchmark
                         "Wheel zoom moved its world anchor.");
                 }
                 AssertTimeline(Math.Abs(IntendedZoom() - view.Zoom) < 0.001f, "Reverse wheel steps changed the zoom target.");
+                lastInput.SetValue(form, Stopwatch.GetTimestamp());
                 tick.Invoke(form, null);
                 AssertSuspended("early idle tick");
-                RequireField(typeof(MainForm), "_lastViewNavigationInput").SetValue(form,
-                    Stopwatch.GetTimestamp() - Stopwatch.Frequency);
+                Scroll(120);
+                AssertTimeline(stage.SmoothZoomActive, "The wheel test must start a smooth zoom.");
+                lastInput.SetValue(form, Stopwatch.GetTimestamp() - Stopwatch.Frequency);
+                tick.Invoke(form, null);
+                AssertSuspended("idle tick during smooth zoom");
+                stage.RestoreViewState(view);
                 tick.Invoke(form, null);
                 AssertTimeline(active.GetValue(form) is false, "Wheel idle did not release tool feedback.");
             }
@@ -8520,7 +8559,7 @@ internal static partial class Benchmark
                 var before = stage.ScreenToWorld(anchor);
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 stage.ZoomAt(anchor, frame % 2 == 0 ? 1.12f : 1f / 1.12f, interactivePreview: true);
-                stage.Refresh();
+                PaintStage(stage);
                 RequireMethod(typeof(StageControl), "TickSelectionHighlight").Invoke(stage, null);
                 AssertTimeline(stage.SelectionHighlightPulse == zoomPulse, "Interactive zoom changed selection pulse.");
                 if (frame >= 12)
@@ -8574,10 +8613,15 @@ internal static partial class Benchmark
                 AssertTimeline(error <= 8 && (double)total / (fastPixels.Length * 4) <= 0.001,
                     "Zoom command replay changed selection stroke width or coverage.");
             }
+            // Use an individual outline so this exercises the per-element world geometry cache.
+            var editHit = hits[hits.Count / 2];
+            var editOwner = editHit.Key.ObjectIndex;
+            stage.SetSelectionState([editOwner], editOwner, [editHit], editHit);
+            PaintStage(stage);
             var editBuilds = renderer.SelectionGeometryBuilds;
-            scene.X[owners[0]] += 40;
+            scene.X[editOwner] += 40;
             stage.Invalidate();
-            stage.Refresh();
+            PaintStage(stage);
             AssertTimeline(renderer.SelectionGeometryBuilds > editBuilds, "Raw object edits retained stale world geometry.");
             stage.SetSelectionState(owners.Take(100), owners[99], hits.Take(200));
             stage.Refresh();
@@ -9128,6 +9172,7 @@ internal static partial class Benchmark
         AssertTimeline(PointsWithin(firstControl, new PointF(scene.CurveControlX[cubic], scene.CurveControlY[cubic]), 0.001f)
             && !scene.IsQuadraticLine(cubic), "Editing a cubic second control rewrote its first control or degree.");
 
+        stage.SimpleSelectionHighlightEnabled = false;
         using var bitmap = new Bitmap(stage.Width, stage.Height);
         using (var graphics = Graphics.FromImage(bitmap))
         {
@@ -9399,13 +9444,23 @@ internal static partial class Benchmark
             "Releasing at the press position did not restore the original line.");
 
         RestoreLine();
-        var control = Screen(PointF.Empty);
+        scene.SetLineQuadraticControl(line, new PointF(0, -80));
+        AssertTimeline(scene.TryGetLineQuadraticControl(line, out var initialControl),
+            "The release-only fixture did not create a quadratic control.");
+        var control = Screen(initialControl);
         release = new Point(control.X + 13, control.Y - 23);
+        undoBefore = (int)undoCount.GetValue(undoStack)!;
         Pointer(down, control);
+        AssertTimeline(RequireField(typeof(MainForm), "_activeHandle").GetValue(form) is EditHandleKind.BezierControl,
+            "Pressing the visible quadratic control did not start control editing.");
         Pointer(up, release);
+        var expectedReleaseControl = VectorUnits.Quantize(MainForm.MoveHandleWithPointer(
+            initialControl, stage.ScreenToWorld(control), stage.ScreenToWorld(release)));
         AssertTimeline(scene.TryGetLineQuadraticControl(line, out var finalControl)
-            && PointsWithin(finalControl, VectorUnits.Quantize(stage.ScreenToWorld(release)), 0.01f),
-            "The curve control ignored a release position without a move event.");
+            && PointsWithin(finalControl, expectedReleaseControl, 0.01f),
+            $"The curve control ignored a release position without a move event. Expected {expectedReleaseControl}, got {finalControl}.");
+        AssertTimeline((int)undoCount.GetValue(undoStack)! == undoBefore + 1,
+            "Release-only control editing did not create exactly one undo entry.");
 
         RestoreLine();
         RequireMethod(typeof(MainForm), "ClearSelection").Invoke(form, [false]);
@@ -9668,7 +9723,6 @@ internal static partial class Benchmark
         }
 
         using var fallbackStage = new StageControl(scene) { Size = new Size(640, 420) };
-        fallbackStage.SetMarquee(new Point(40, 50), new Point(420, 300));
         using (var gdiBitmap = new Bitmap(fallbackStage.ClientSize.Width, fallbackStage.ClientSize.Height))
         using (var gdiGraphics = Graphics.FromImage(gdiBitmap))
         {
@@ -9677,11 +9731,20 @@ internal static partial class Benchmark
                 "DrawGdi",
                 System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
             drawGdi.Invoke(fallbackStage, [gdiGraphics]);
+            var baseline = fallbackStage.LastStats;
+            var inside = gdiBitmap.GetPixel(200, 150);
+            var outside = gdiBitmap.GetPixel(20, 20);
+            fallbackStage.SetMarquee(new Point(40, 50), new Point(420, 300));
+            drawGdi.Invoke(fallbackStage, [gdiGraphics]);
             if (fallbackStage.MarqueeOverlayActive
                 || !fallbackStage.MarqueeLodPreviewActive
-                || !fallbackStage.LastStats.TileLod)
+                || fallbackStage.LastStats.TileLod
+                || baseline.DrawnObjects <= 0
+                || fallbackStage.LastStats.DrawnObjects != baseline.DrawnObjects
+                || gdiBitmap.GetPixel(200, 150) == inside
+                || gdiBitmap.GetPixel(20, 20) != outside)
             {
-                throw new InvalidOperationException("An unavailable marquee overlay did not preserve the GDI fallback.");
+                throw new InvalidOperationException("The GDI fallback did not draw the marquee over the complete artwork.");
             }
         }
         fallbackStage.ClearMarquee();

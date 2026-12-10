@@ -23,6 +23,21 @@ internal sealed partial class Direct2DStageRenderer
             if (stage.DrawingObjectSelectionVisible) DrawObjectArrowAdornments(stage);
             return;
         }
+        if (stage.UsesOnlyBlockChunkBoxes)
+        {
+            var chunkOutline = BrushFor(Theme.Accent.ToArgb());
+            var chunkWidth = stage.SelectionArrows.OutlineWidth * stage.DeviceDpi / 96f;
+            foreach (var bounds in stage.BlockChunkSelectionBoxes())
+            {
+                var (topLeft, topRight, bottomRight, bottomLeft) = stage.BlockChunkScreenCorners(bounds);
+                _target!.DrawLine(ToVector(topLeft), ToVector(topRight), chunkOutline, chunkWidth);
+                _target.DrawLine(ToVector(topRight), ToVector(bottomRight), chunkOutline, chunkWidth);
+                _target.DrawLine(ToVector(bottomRight), ToVector(bottomLeft), chunkOutline, chunkWidth);
+                _target.DrawLine(ToVector(bottomLeft), ToVector(topLeft), chunkOutline, chunkWidth);
+            }
+            if (!_recordingSelectionCommands) DrawObjectArrowAdornments(stage);
+            return;
+        }
         stage.PrepareSelectedOutlineOccluders();
         var outline = BrushFor(Theme.Accent.ToArgb());
         var width = stage.SelectionArrows.OutlineWidth * stage.DeviceDpi / 96f;

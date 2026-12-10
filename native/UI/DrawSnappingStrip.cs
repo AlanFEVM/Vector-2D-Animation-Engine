@@ -2,10 +2,9 @@ namespace VectorAnimationEngine;
 
 internal sealed class DrawSnappingStrip : UserControl
 {
-    public const int PreferredStripWidth = 372;
-    public const int CompactStripWidth = 212;
-    /// <summary>Width used when the header folds every snapping control into one menu button.</summary>
-    public const int OverflowStripWidth = 40;
+    private const int ToggleWidth = 24;
+    private const int GridSizeWidth = 72;
+    private const int AngleStepWidth = 62;
     private readonly DrawSettings _settings;
     private readonly ToolTip _toolTip = new();
     private readonly SvgToggleButton _snap = Toggle("Snap", SvgIconKind.Snap);
@@ -59,21 +58,20 @@ internal sealed class DrawSnappingStrip : UserControl
         AccessibleName = "Angle snap degrees"
     };
     private bool _updating;
+    private readonly FlowLayoutPanel _strip = new();
+    private readonly Panel _separator = new();
     private readonly AnimatedContextMenuStrip _snapOptions = new();
     private readonly SvgIconButton _overflowButton = new(SvgIconKind.Snap)
     {
         AccessibleName = "Snap",
         Visible = false
     };
-    private bool _overflowMode;
     private UiLanguage? _helpLanguage;
 
-    public DrawSnappingStrip(DrawSettings settings)
+    public DrawSnappingStrip(DrawSettings settings, MainForm? historyOwner = null)
     {
         _settings = settings;
-        Width = PreferredStripWidth;
-        Height = 36;
-        MinimumSize = new Size(0, 36);
+        Height = 31;
         BackColor = Theme.Top;
         ForeColor = Theme.Text;
         Font = Theme.UiFont();
@@ -85,6 +83,11 @@ internal sealed class DrawSnappingStrip : UserControl
         BuildUi();
         BuildSnapOptions();
         BuildOverflowButton();
+        Width = LayoutHeaderControls(int.MaxValue, int.MaxValue);
+        foreach (var grid in new[] { _gridSize, _menuGridSize })
+            TrackSetting(grid, () => _settings.GridSize, value => _settings.GridSize = value);
+        foreach (var angle in new[] { _angleStep, _menuAngleStep })
+            TrackSetting(angle, () => _settings.AngleSnapDegrees, value => _settings.AngleSnapDegrees = value);
         foreach (var control in new Control[] { _snap, _snapGrid, _snapObjects, _adhesion, _alignment, _angleSnap, _gridSize, _angleStep })
         {
             control.MouseEnter += (_, _) => RefreshHelp();
@@ -92,6 +95,27 @@ internal sealed class DrawSnappingStrip : UserControl
         }
         ReadSettings();
         _settings.Changed += HandleSettingsChanged;
+
+        void TrackSetting(ModernNumericUpDown editor, Func<float> read, Action<float> write)
+        {
+            if (historyOwner is null) return;
+            editor.HistoryOwner = historyOwner;
+            float initialValue = 0;
+            editor.InteractionStarted += (_, _) => initialValue = read();
+            editor.InteractionCompleted += (_, _) =>
+            {
+                var previous = initialValue;
+                var current = read();
+                if (previous != current)
+                    historyOwner.RecordSnappingSettingEdit(() => Apply(previous), () => Apply(current));
+            };
+
+            void Apply(float value)
+            {
+                write(value);
+                _settings.NotifyChanged();
+            }
+        }
     }
 
     protected override void Dispose(bool disposing)
@@ -117,63 +141,55 @@ internal sealed class DrawSnappingStrip : UserControl
         };
         _toolTip.SetToolTip(_overflowButton, UiLocalization.T("Snap"));
         Controls.Add(_overflowButton);
-        PositionOverflowButton();
-        Resize += (_, _) =>
+    }
+
+    public int LayoutHeaderControls(int availableWidth, int widthForNumericControls)
+    {
+        var side = ScaleLogical(ToggleWidth);
+        var gap = ScaleLogical(2);
+        var inset = ScaleLogical(3);
+        var top = Math.Max(0, (ClientSize.Height - side) / 2);
+        var toggleWidth = 6 * (side + gap) + 2 * inset;
+        var expandedWidth = toggleWidth + ScaleLogical(GridSizeWidth) + ScaleLogical(AngleStepWidth)
+            + ScaleLogical(1) + 3 * gap;
+        var expanded = widthForNumericControls >= expandedWidth;
+        var overflow = availableWidth < toggleWidth;
+        var width = expanded ? expandedWidth : overflow ? side + 2 * inset : toggleWidth;
+
+        _strip.SuspendLayout();
+        try
         {
-            if (_overflowMode) PositionOverflowButton();
-        };
-    }
-
-    private void PositionOverflowButton()
-    {
-        _overflowButton.SetBounds(
-            Math.Max(1, (ClientSize.Width - _overflowButton.Width) / 2),
-            Math.Max(1, (ClientSize.Height - _overflowButton.Height) / 2),
-            _overflowButton.Width,
-            _overflowButton.Height);
-    }
-
-    public void SetCompact(bool compact)
-    {
-        _gridSize.Visible = !compact;
-        _angleStep.Visible = !compact;
-        foreach (var separator in Controls[0].Controls.OfType<Panel>())
-            separator.Visible = !compact;
-    }
-
-    /// <summary>
-    /// Folds the whole snapping bar into a single menu button when the header row has no room
-    /// for the toggles. Every toggle and numeric value stays available in the menu.
-    /// </summary>
-    public void SetOverflowMode(bool overflow)
-    {
-        if (_overflowMode == overflow)
-        {
-            if (overflow) PositionOverflowButton();
-            return;
+            _strip.Padding = new Padding(inset, top, inset, 0);
+            foreach (var toggle in _strip.Controls.OfType<SvgToggleButton>())
+            {
+                toggle.Size = new Size(side, side);
+                toggle.Margin = new Padding(0, 0, gap, 0);
+            }
+            _gridSize.MinimumSize = new Size(0, side);
+            _gridSize.Size = new Size(ScaleLogical(GridSizeWidth), side);
+            _gridSize.Margin = new Padding(0, 0, gap, 0);
+            _angleStep.MinimumSize = new Size(0, side);
+            _angleStep.Size = new Size(ScaleLogical(AngleStepWidth), side);
+            _separator.Size = new Size(ScaleLogical(1), ScaleLogical(16));
+            _separator.Margin = new Padding(gap, ScaleLogical(4), gap, 0);
+            _gridSize.Visible = expanded;
+            _angleStep.Visible = expanded;
+            _separator.Visible = expanded;
         }
-
-        _overflowMode = overflow;
-        Controls[0].Visible = !overflow;
+        finally { _strip.ResumeLayout(true); }
+        _strip.Visible = !overflow;
+        _overflowButton.SetBounds(inset, top, side, side);
         _overflowButton.Visible = overflow;
-        if (overflow)
-        {
-            PositionOverflowButton();
-            _overflowButton.BringToFront();
-        }
+        return width;
     }
 
     private void BuildUi()
     {
-        var strip = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            BackColor = Theme.Top,
-            FlowDirection = FlowDirection.LeftToRight,
-            WrapContents = false,
-            Padding = new Padding(6, 4, 6, 4),
-            Margin = Padding.Empty
-        };
+        var strip = _strip;
+        strip.Dock = DockStyle.Fill;
+        strip.BackColor = Theme.Top;
+        strip.WrapContents = false;
+        strip.Margin = Padding.Empty;
         Controls.Add(strip);
 
         AddToggle(strip, _snap);
@@ -181,7 +197,8 @@ internal sealed class DrawSnappingStrip : UserControl
         AddToggle(strip, _snapObjects);
         AddToggle(strip, _adhesion);
         AddToggle(strip, _alignment);
-        AddSeparator(strip);
+        _separator.BackColor = Theme.Border;
+        strip.Controls.Add(_separator);
 
         Theme.StyleNumeric(_gridSize);
         _gridSize.Height = 28;
@@ -250,17 +267,6 @@ internal sealed class DrawSnappingStrip : UserControl
         toggle.CheckedChanged += (_, _) => UpdateSettings();
         _toolTip.SetToolTip(toggle, toggle.AccessibleName);
         parent.Controls.Add(toggle);
-    }
-
-    private static void AddSeparator(FlowLayoutPanel parent)
-    {
-        parent.Controls.Add(new Panel
-        {
-            Width = 1,
-            Height = 18,
-            BackColor = Theme.Border,
-            Margin = new Padding(3, 5, 4, 5)
-        });
     }
 
     private void HandleSettingsChanged(object? sender, EventArgs e) => ReadSettings();

@@ -94,8 +94,10 @@ internal sealed partial class Direct2DStageRenderer
         // Validation-only switch used to compare the batched output against the
         // per-object path pixel for pixel.
         if (Environment.GetEnvironmentVariable("VECTOR_DISABLE_BATCH_2D") == "1") return false;
-        if (scene.HasDisplayLayerEffects) return false;
         if (stage.HasSceneCompositionMaskClips(scene)) return false;
+
+        if (TryDrawIntegerPannedLayer(stage, scene, layer, objects)) return true;
+        if (scene.HasDisplayLayerEffects) return false;
 
         var key = (scene, layer);
         if (_batch2DRejectedObjects.TryGetValue(key, out var rejected))
@@ -502,6 +504,7 @@ internal sealed partial class Direct2DStageRenderer
 
     private void ClearBatch2DLayerCache()
     {
+        ClearIntegerPannedLayers();
         foreach (var cached in _batch2DLayerCache.Values) cached.Dispose();
         _batch2DLayerCache.Clear();
         _batch2DRejectedObjects.Clear();

@@ -41,6 +41,15 @@ internal static partial class Benchmark
             AssertTimeline(stage.ClipHighlightPolylines(selected, stage.GetLayerContentHighlightWorldContours(selected), shape != ShapeKind.Line).Length > 0,
                 $"Transparent content hid the {shape} highlight.");
             scene.Argb[cover] = Color.Blue.ToArgb();
+            if (shape == ShapeKind.Bitmap)
+            {
+                scene.TransformObjects([cover], point => new PointF(point.X + 3500, point.Y));
+                var occlusion = stage.GetHighlightOcclusionContours(selected);
+                var outline = stage.GetLayerContentHighlightWorldContours(selected);
+                AssertTimeline(occlusion.Length > 0 && stage.HasVisibleLayerHighlightOutline(selected, shape, occlusion)
+                    && stage.ClipHighlightPolylines(selected, outline, closed: true, clipToView: true).Length > 0,
+                    "A partially covered bitmap lost its visible highlight edge.");
+            }
             scene.TransformObjects([cover], point => new PointF(point.X + 10000, point.Y));
             scene.RebuildGeometryIndex();
             AssertTimeline(stage.ClipHighlightPolylines(selected, stage.GetLayerContentHighlightWorldContours(selected), shape != ShapeKind.Line).Length > 0,
@@ -84,6 +93,27 @@ internal static partial class Benchmark
         var partial = gpuStage.ClipHighlightPolylines(lower, gpuStage.GetLayerContentHighlightWorldContours(lower), true);
         AssertTimeline(partial.Length > 0 && partial.SelectMany(contour => contour).All(point => point.X <= -99.9f),
             "Partially covered highlights crossed into an opaque bitmap.");
+
+        var terrain = new VectorScene(); terrain.CreateEmpty();
+        var behindTerrain = terrain.AddBitmapObject(0, PointF.Empty,
+            new BitmapObjectData { ImageAssetId = "opaque", PlacedSize = new SizeF(4200, 4200) });
+        var tile = new BitmapObjectData { ImageAssetId = "opaque", PlacedSize = new SizeF(2000, 2000), AlignTileEdges = true };
+        terrain.AddBitmapObject(0, PointF.Empty, tile);
+        terrain.AddBitmapObject(0, new PointF(700, 500), tile);
+        using var terrainStage = new StageControl(terrain)
+        {
+            Size = new Size(400, 280), BitmapImageKeyResolver = _ => raster.Key,
+            BitmapImageOpacityProvider = (_, _) => true
+        };
+        terrainStage.SetVisibleWorldWidth(8000);
+        using (var mask = new System.Drawing.Drawing2D.GraphicsPath(System.Drawing.Drawing2D.FillMode.Alternate))
+        {
+            foreach (var contour in terrainStage.GetHighlightOcclusionContours(behindTerrain, local: true))
+                mask.AddPolygon(contour);
+            AssertTimeline(mask.IsVisible(-900, -900) && mask.IsVisible(0, 0) && mask.IsVisible(1600, 1400)
+                && !mask.IsVisible(1600, -900) && !mask.IsVisible(-900, 1400),
+                "Overlapping terrain tiles did not form an exact highlight mask.");
+        }
         // Camera-only changes must retain exact world-space occlusion, while
         // source opacity and placement changes must invalidate it.
         var cacheScene = new VectorScene(); cacheScene.CreateEmpty();

@@ -57,6 +57,7 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
         (Label Caption, Control Editor)[] Fields, Control[] FullWidthRows);
 
     private MinecraftSectionImport.Plan? PreparedPlan { get; set; }
+    private Task? _loadEditorBlockNames;
     internal event Action<MinecraftSectionImport.Plan>? GenerateRequested;
     internal event Action? ExitChunkRequested;
     // Locate is what the black and white arrows do inside a chunk; the panel list and the toolbar
@@ -225,6 +226,8 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
             _palette.Bind(grid, RasterResolver);
             _editStatus.Text = "";
             UpdateBlockControls();
+            if (grid is not null && !MinecraftBlockNames.IsLoaded)
+                _loadEditorBlockNames ??= LoadEditorBlockNamesAsync(_lifetime.Token);
         }
         UiLocalization.SetDataText(_editTarget, layerName ?? "-");
     }
@@ -324,7 +327,7 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
-        SvgIcons.Draw(e.Graphics, SvgIconKind.SceneSlate,
+        SvgIcons.Draw(e.Graphics, SvgIconKind.MinecraftScene,
             new Rectangle(ScaleMetric(16), ScaleMetric(21), ScaleMetric(18), ScaleMetric(18)), Theme.PanelSecondaryText);
         InspectorModuleStyle.DrawDivider(this, e.Graphics, ScaleMetric(InspectorModuleStyle.PageHeaderHeight));
     }
@@ -521,6 +524,17 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
         SetLocalizedToolTip(_generate, _generate.Enabled ? "Generate Scene" : "Check the scene first.");
     }
 
+    private async Task LoadEditorBlockNamesAsync(CancellationToken token)
+    {
+        try
+        {
+            await MinecraftBlockNames.EnsureLoadedAsync(token);
+            if (!IsDisposed && !token.IsCancellationRequested && MinecraftBlockNames.IsLoaded)
+                _palette.RefreshNames();
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+    }
+
     private async Task InspectAsync()
     {
         if (_busy || !_size.TryCommitInput()) return;
@@ -534,6 +548,7 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
         try
         {
             var plan = await Task.Run(() => MinecraftSectionImport.Prepare(source, textures, map, size, lighting, token, editable, quality, nightVision), token);
+            if (!MinecraftBlockNames.IsLoaded) await LoadEditorBlockNamesAsync(token);
             if (IsDisposed || token.IsCancellationRequested) return;
             if (source != _source.Text || textures != _textures.Text || map != _mapping.Text
                 || size != (int)_size.Value || lighting != _lighting.Checked || editable != _editable.Checked

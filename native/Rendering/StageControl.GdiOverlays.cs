@@ -16,6 +16,14 @@ internal sealed partial class StageControl : Control
             DrawObjectArrowSelection(g);
             return;
         }
+        if (BlockChunkDragActive)
+        {
+            foreach (var bounds in BlockChunkSelectionBoxes()) DrawSelectionBoundsBox(g, bounds);
+            DrawDrawingObjectSelectionOverlay(g);
+            DrawTransformOverlay(g);
+            DrawDistortOverlay(g);
+            return;
+        }
         if ((SelectedObject < 0 || SelectedObject >= Scene.ObjectCount)
             && SelectedObjects.Count == 0
             && !IsValidEditableBezierHit(_hoveredLineElement)
@@ -149,7 +157,10 @@ internal sealed partial class StageControl : Control
 
     private void DrawOccludedSelection(Graphics graphics, int objectIndex, Action draw)
     {
-        var contours = GetHighlightOcclusionContours(objectIndex);
+        // GDI constructs a screen-space clip on each draw. Shapes outside this
+        // outline's bounds cannot affect it and would inflate every clip region.
+        var contours = GetHighlightOcclusionContours(objectIndex,
+            local: !HasDistortPreview && !RendersReferenceProjection && !Scene.HasNonBitmapDistortions);
         if (contours.Length == 0) { draw(); return; }
         var state = graphics.Save();
         try

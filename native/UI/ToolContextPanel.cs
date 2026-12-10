@@ -160,7 +160,7 @@ internal sealed class ToolContextPanel : UserControl
         or ToolMode.FreehandLasso or ToolMode.Transform or ToolMode.Transform3D or ToolMode.Distort;
 
     internal static bool ShowsFillSwatch(ToolMode tool) => MainForm.IsShapeTool(tool)
-        || tool is ToolMode.Brush or ToolMode.PressureBrush or ToolMode.MixingBrush;
+        || tool is ToolMode.Brush or ToolMode.PressureBrush or ToolMode.MixingBrush or ToolMode.Text;
 
     internal static bool ShowsStrokeSwatch(ToolMode tool) => MainForm.IsShapeTool(tool)
         || tool is ToolMode.Line or ToolMode.Pen or ToolMode.SimplePen or ToolMode.Pencil;

@@ -96,8 +96,14 @@ internal sealed partial class MainForm
                 _stage.Invalidate();
                 return GetCodexSettings();
             case "project_open":
-                RequireCodexProjectReplacement(arguments);
                 var path = CodexProjectPath(arguments.GetProperty("path").GetString()!);
+                var openTab = FindOpenProjectTab(path, includeActive: true);
+                if (openTab >= 0)
+                {
+                    SelectProjectTab(openTab);
+                    return GetCodexProjectInfo();
+                }
+                RequireCodexProjectReplacement(arguments);
                 StopPlayback();
                 FinishPointerInteractionForFrameChange();
                 if (ProjectPackageStore.IsPackagePath(path))
@@ -111,6 +117,7 @@ internal sealed partial class MainForm
                     LoadProjectDocument(ProjectVaultStore.Load(path), path);
                     _projectPackagePath = "";
                 }
+                UpdateProjectTitle();
                 return GetCodexProjectInfo();
             case "project_new":
                 RequireCodexProjectReplacement(arguments);
@@ -125,6 +132,7 @@ internal sealed partial class MainForm
                 var destination = arguments.TryGetProperty("path", out var supplied)
                     ? supplied.GetString()! : defaultDestination;
                 destination = CodexProjectPath(destination);
+                EnsureProjectDestinationAvailable(destination);
                 StopPlayback();
                 FinishPointerInteractionForFrameChange();
                 RefreshPendingSceneLightTweenMaterializations();
@@ -141,6 +149,7 @@ internal sealed partial class MainForm
                     _projectPackagePath = "";
                 }
                 SetProjectDirty(false);
+                UpdateProjectTitle();
                 CaptureActiveSceneOpticsSaveCheckpoint();
                 return GetCodexProjectInfo();
             default: throw new ArgumentException("Unknown tool.");

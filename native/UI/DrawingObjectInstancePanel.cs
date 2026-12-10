@@ -46,7 +46,7 @@ internal sealed class DrawingObjectAppearanceChangedEventArgs(
     }
 }
 
-internal sealed class DrawingObjectInstancePanel : Panel
+internal sealed partial class DrawingObjectInstancePanel : Panel
 {
     // Logical field geometry. Convert every row and label together when the panel is laid out,
     // including after WinForms scales a hidden panel for a different monitor.
@@ -142,7 +142,7 @@ internal sealed class DrawingObjectInstancePanel : Panel
         Minimum = 0, Maximum = 100, Value = 100, DecimalPlaces = 2, Increment = 0.1m,
         Suffix = "%", ShowSuffix = true, AccessibleName = "Symbol alpha percentage"
     };
-    private readonly ColorTargetButton _tint = new("Tint")
+    private readonly ColorTargetButton _tint = new("Multiply Tint")
     {
         SwatchColor = Color.White,
         DetailText = "#FFFFFF",
@@ -224,6 +224,7 @@ internal sealed class DrawingObjectInstancePanel : Panel
         Controls.Add(_alphaValue);
         Controls.Add(_tint);
         Controls.Add(_restoreSize);
+        BuildColorEffects();
         string[] sectionNames = ["Playback settings", "Source anchor", "Appearance"];
         for (var index = 0; index < _sections.Length; index++)
         {
@@ -284,7 +285,8 @@ internal sealed class DrawingObjectInstancePanel : Panel
         bool tintMixed = false,
         bool filtersMixed = false,
         bool blendModeMixed = false,
-        bool fpsMixed = false, bool playbackModeMixed = false, bool holdFrameMixed = false)
+        bool fpsMixed = false, bool playbackModeMixed = false, bool holdFrameMixed = false,
+        IReadOnlyList<SymbolFlashColorTransform>? selectedColorEffects = null)
     {
         _updating = true;
         try
@@ -311,6 +313,7 @@ internal sealed class DrawingObjectInstancePanel : Panel
             _alphaMixed = alphaMixed;
             _tintMixed = tintMixed;
             _filters.SetFilters(state.Filters, filtersMixed);
+            BindColorEffect(state.Filters.ColorTransform, selectedColorEffects ?? []);
             for (var index = _blendMode.Items.Count - 1; index >= 0; index--)
                 if (_blendMode.Items[index] is not BlendModeItem) _blendMode.Items.RemoveAt(index);
             _blendMode.SelectedIndex = blendModeMixed ? _blendMode.Items.Add(UiLocalization.T("Mixed"))
@@ -575,7 +578,7 @@ internal sealed class DrawingObjectInstancePanel : Panel
     private void LayoutFields()
     {
         // Resize can run during base construction, before this panel's children exist.
-        if (_title is null || _sectionHeaders[2] is null || _layingOut) return;
+        if (_title is null || _sectionHeaders[2] is null || _layingOut || _changingColorEffectMode) return;
         _layingOut = true;
         SuspendLayout();
         try
@@ -598,11 +601,18 @@ internal sealed class DrawingObjectInstancePanel : Panel
         void Field(int labelIndex, Control editor, bool visible)
         {
             var label = _fieldLabels[labelIndex].Label;
-            label.Visible = editor.Visible = visible;
-            if (!visible) return;
+            if (!visible)
+            {
+                label.Hide();
+                editor.Hide();
+                return;
+            }
             editor.TabIndex = tabIndex++;
             label.SetBounds(left, ScaleLayout(y), Math.Max(1, valueLeft - left - ScaleLayout(8)), fieldHeight);
             editor.SetBounds(valueLeft, ScaleLayout(y), valueWidth, fieldHeight);
+            // Set the final bounds before newly visible fields create their native handles.
+            label.Show();
+            editor.Show();
             y += FieldPitch;
         }
         Heading(0);
@@ -626,6 +636,7 @@ internal sealed class DrawingObjectInstancePanel : Panel
             y += FieldPitch;
         }
         Field(6, _blendMode, _sections[2].Expanded);
+        LayoutColorEffects(Field, _sections[2].Expanded);
         if (_sections[2].Expanded)
         {
             _tint.TabIndex = tabIndex++;
@@ -636,8 +647,9 @@ internal sealed class DrawingObjectInstancePanel : Panel
             y += FiltersButtonHeight;
         }
         _preferredLogicalHeight = y + 10;
-        MinimumSize = new Size(0, PreferredPanelHeight);
-        Height = PreferredPanelHeight;
+        var preferredHeight = PreferredPanelHeight;
+        if (MinimumSize.Height != preferredHeight) MinimumSize = new Size(0, preferredHeight);
+        if (Height != preferredHeight) Height = preferredHeight;
         }
         finally { ResumeLayout(true); _layingOut = false; }
     }

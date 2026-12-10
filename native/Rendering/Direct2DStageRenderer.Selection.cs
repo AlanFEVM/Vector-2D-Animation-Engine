@@ -15,6 +15,21 @@ internal sealed partial class Direct2DStageRenderer
 
     private void DrawSelection(StageControl stage)
     {
+        if (stage.BlockChunkDragActive && !stage.SelectionFeedbackSuppressed)
+        {
+            if (stage.UsesObjectSelectionOverlay)
+            {
+                DrawObjectArrowSelection(stage);
+                return;
+            }
+            _simpleSelectionHighlightEnabled = stage.SimpleSelectionHighlightEnabled;
+            _selectionHighlightPulse = stage.SelectionHighlightPulse;
+            foreach (var bounds in stage.BlockChunkSelectionBoxes()) DrawSelectionBoundsRect(stage, bounds);
+            DrawDrawingObjectSelectionOverlay(stage);
+            DrawTransformOverlay(stage);
+            DrawDistortOverlay(stage);
+            return;
+        }
         if (TryDrawCachedSelection(stage))
         {
             if (stage.UsesObjectSelectionOverlay) DrawObjectArrowAdornments(stage);
@@ -45,7 +60,8 @@ internal sealed partial class Direct2DStageRenderer
         _simpleSelectionHighlightEnabled = stage.SimpleSelectionHighlightEnabled;
         _selectionHighlightPulse = stage.SelectionHighlightPulse;
         PrepareSelectionElementGeometry(stage);
-        stage.PrepareSelectedOutlineOccluders();
+        if (stage.HasPotentialHighlightOccluder) stage.PrepareSelectedOutlineOccluders();
+        else stage.Scene.ClearSelectionOccluderCandidates();
         _mergedSelectionObjects.Clear();
         if (stage.SelectedElements.Count >= MergedSelectionOutlineThreshold)
         {
@@ -229,7 +245,9 @@ internal sealed partial class Direct2DStageRenderer
 
     private void DrawOccludedSelection(StageControl stage, int objectIndex, Action draw)
     {
-        var contours = stage.GetHighlightOcclusionContours(objectIndex);
+        var contours = stage.GetHighlightOcclusionContours(objectIndex,
+            local: !stage.UsesReferenceProjection && !stage.RendersReferenceProjection
+                && !stage.HasDistortPreview && !stage.Scene.HasNonBitmapDistortions);
         if (contours.Length == 0) { draw(); return; }
         using var mask = SelectionMoveMask(stage, contours, outside: true);
         DrawSelectionMoveOpacity(1, mask, draw);

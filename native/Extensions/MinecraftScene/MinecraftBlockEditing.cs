@@ -3,10 +3,11 @@ namespace VectorAnimationEngine;
 internal static class MinecraftBlockEditing
 {
     private readonly record struct Stamp(SceneBlockGrid.Cell Cell, string? AssetId, uint ShadowCorners = 0, uint Warmth = 0,
-        int? BiomeTintArgb = null, bool BiomeTintGrassSide = false)
+        int? BiomeTintArgb = null, bool BiomeTintGrassSide = false, byte LeafVariant = 0, bool FlatGroundCover = false)
     {
         internal bool HasSameAppearance(Stamp other) => AssetId == other.AssetId
-            && BiomeTintArgb == other.BiomeTintArgb && BiomeTintGrassSide == other.BiomeTintGrassSide;
+            && BiomeTintArgb == other.BiomeTintArgb && BiomeTintGrassSide == other.BiomeTintGrassSide
+            && LeafVariant == other.LeafVariant && FlatGroundCover == other.FlatGroundCover;
     }
 
     /// <summary>
@@ -51,37 +52,41 @@ internal static class MinecraftBlockEditing
         Add(drawing, grid, layer, grid.Encode(cell), BlockStamp(cell, grid.Palette[grid.Get(cell)], shadowCorners, warmth));
 
     private static Stamp BlockStamp(SceneBlockGrid.Cell cell, BlockGridMaterial material, uint shadows, uint warmth) =>
-        new(cell, material.AssetId, shadows, warmth, material.BiomeTintArgb, material.BiomeTintGrassSide);
+        new(cell, material.AssetId, shadows, warmth, material.BiomeTintArgb, material.BiomeTintGrassSide,
+            BlockGridMaterial.LeafTextureVariant(material.Name, material.Occludes, cell),
+            BlockGridMaterial.IsFlatGroundCover(material.Name));
 
     internal static int RefreshLighting(SceneDefinition scene)
     {
-        if (scene.BlockGrid is not { LightDepth: > 0 } grid) return 0;
+        if (scene.BlockGrid is not { } grid) return 0;
         grid.EnsureTreeHorizons();
         var drawing = scene.DrawingScene;
-        var volume = grid.Lighting(rebuild: true);
-        var edits = new List<(int Index, uint Shadows, uint Warmth)>();
+        var volume = grid.LightDepth > 0 ? grid.Lighting(rebuild: true) : null;
+        var edits = new List<(int Index, uint Shadows, uint Warmth, byte LeafVariant)>();
+        var area = (long)grid.Columns * grid.Rows;
         for (var index = 0; index < drawing.ObjectCount; index++)
         {
             if (drawing.ObjectKeyframeFrame[index] != 0 || !drawing.TryGetBitmapObjectData(index, out var bitmap)
                 || bitmap.BlockGridKey is not { } key || key < 0
-                || key >= (long)grid.Columns * grid.Rows * grid.LightDepth
+                || key / area > int.MaxValue
                 || bitmap.VisibleContours is not null || bitmap.IsBrokenApart) continue;
             var cell = grid.Decode(key);
             var material = grid.Get(cell);
-            if (material < 0 || grid.IsDepthHidden(cell)
-                || !grid.Layers.TryGetValue(cell.Depth, out var layerId)
+            if (!grid.Layers.TryGetValue(cell.Depth, out var layerId) || grid.IsDepthHidden(cell)
+                || material < 0
                 || drawing.ObjectLayer[index] != Array.IndexOf(drawing.LayerIds, layerId)
-                || bitmap.ImageAssetId != grid.Palette[material].AssetId
-                || drawing.Angle[index] != 0
-                || bitmap.PlacedSize.Width != grid.CellSize || bitmap.PlacedSize.Height != grid.CellSize) continue;
-            var center = grid.ArtworkCenter(cell);
-            if (drawing.X[index] != VectorUnits.Quantize(center.X)
-                || drawing.Y[index] != VectorUnits.Quantize(center.Y)) continue;
-            var face = volume.Shade(cell, grid.IsCrossSectionCell(cell));
-            if (bitmap.ShadowCorners != face.Shadows || bitmap.WarmLightCorners != face.Warmth)
-                edits.Add((index, face.Shadows, face.Warmth));
+                || bitmap.ImageAssetId != grid.Palette[material].AssetId) continue;
+            var info = grid.Palette[material];
+            if (!grid.MatchesArtworkFace(drawing, index, cell, bitmap.PlacedSize,
+                    BlockGridMaterial.IsFlatGroundCover(info.Name))) continue;
+            var face = volume?.Shade(cell, grid.IsCrossSectionCell(cell))
+                ?? new SceneBlockLightVolume.Face(bitmap.ShadowCorners, bitmap.WarmLightCorners);
+            var leafVariant = BlockGridMaterial.LeafTextureVariant(info.Name, info.Occludes, cell);
+            if (bitmap.ShadowCorners != face.Shadows || bitmap.WarmLightCorners != face.Warmth
+                || bitmap.LeafTextureVariant != leafVariant)
+                edits.Add((index, face.Shadows, face.Warmth, leafVariant));
         }
-        if (edits.Count > 0) drawing.UpdateBlockLighting(edits);
+        if (edits.Count > 0) drawing.UpdateBlockAppearance(edits);
         grid.LightingProjectionCurrent = true;
         return edits.Count;
     }
@@ -103,7 +108,7 @@ internal static class MinecraftBlockEditing
         var transmissionChanged = opacityChanged || (from?.LightFilter ?? 0) != (to?.LightFilter ?? 0);
         var emissionChanged = (from?.LightEmission ?? 0) != (to?.LightEmission ?? 0);
         var affected = grid.LightDepth == 0 ? SceneBlockLighting.AffectedColumns(grid, cell, opacityChanged)
-            : AffectedColumns(grid, cell, transmissionChanged, emissionChanged);
+            : AffectedColumns(grid, cell, transmissionChanged, emissionChanged, IsFoliage(from) != IsFoliage(to));
         var originalCutFace = grid.CutFaceOverride(cell);
         return ApplyChange(project, scene, grid, affected, () => grid.Set(cell, material), () =>
         {
@@ -196,12 +201,10 @@ internal static class MinecraftBlockEditing
         {
             if (!drawing.TryGetBitmapObjectData(index, out var bitmap)
                 || !projection.TryGetValue(bitmap.BlockGridKey!.Value, out var stamp)) return false;
-            var center = grid.ArtworkCenter(stamp.Cell);
             return bitmap.ImageAssetId == stamp.AssetId && bitmap.ShadowCorners == stamp.ShadowCorners
                 && bitmap.WarmLightCorners == stamp.Warmth && bitmap.BiomeTintArgb == stamp.BiomeTintArgb
-                && bitmap.BiomeTintGrassSide == stamp.BiomeTintGrassSide && drawing.Angle[index] == 0
-                && drawing.X[index] == VectorUnits.Quantize(center.X) && drawing.Y[index] == VectorUnits.Quantize(center.Y)
-                && drawing.Width[index] == grid.CellSize && drawing.Height[index] == grid.CellSize
+                && bitmap.BiomeTintGrassSide == stamp.BiomeTintGrassSide && bitmap.LeafTextureVariant == stamp.LeafVariant
+                && grid.MatchesArtworkFace(drawing, index, stamp.Cell, bitmap.PlacedSize, stamp.FlatGroundCover)
                 && bitmap.VisibleContours is null && !bitmap.IsBrokenApart;
         }
     }
@@ -234,7 +237,7 @@ internal static class MinecraftBlockEditing
             var emissionChanged = (from?.LightEmission ?? 0) != (to?.LightEmission ?? 0);
             IEnumerable<(int X, int Y)> columns = grid.LightDepth == 0
                 ? SceneBlockLighting.AffectedColumns(grid, cell, opacityChanged)
-                : AffectedColumns(grid, cell, transmissionChanged, emissionChanged);
+                : AffectedColumns(grid, cell, transmissionChanged, emissionChanged, IsFoliage(from) != IsFoliage(to));
             foreach (var column in columns) affected.Add(column);
             accepted.Add((new(cell, original, originalCutFace), new(cell, material, cutFace)));
         }
@@ -273,17 +276,20 @@ internal static class MinecraftBlockEditing
             () => grid.SetLight(cell, level), () => grid.SetLight(cell, original));
     }
 
+    private static bool IsFoliage(BlockGridMaterial? material) => material is { Occludes: false }
+        && BlockGridMaterial.IsFoliage(material.Name);
+
     private static IEnumerable<(int X, int Y)> AffectedColumns(SceneBlockGrid grid, SceneBlockGrid.Cell cell,
-        bool transmission, bool emission)
+        bool transmission, bool emission, bool foliage = false)
     {
-        if (!transmission && !emission) { yield return (cell.X, cell.Y); yield break; }
         var sampleReach = transmission ? grid.LightQuality switch
         {
             SceneBlockLightQuality.High => SceneBlockLightVolume.HighFaceSampleReach,
             SceneBlockLightQuality.HighDetailed => Math.Max(SceneBlockLightVolume.HighFaceSampleReach, SceneBlockLightVolume.DetailedOcclusionReach),
             _ => 1
-        } : 1;
-        var radius = SceneBlockLightVolume.Reach + sampleReach;
+        } : emission ? 1 : 0;
+        var radius = transmission || emission ? SceneBlockLightVolume.Reach + sampleReach
+            : foliage ? SceneBlockLightVolume.FoliageOcclusionReach : 0;
         var left = transmission ? 0 : Math.Max(0, cell.X - radius);
         var right = transmission ? grid.Columns - 1 : Math.Min(grid.Columns - 1, cell.X + radius);
         var top = Math.Max(0, cell.Y - radius);
@@ -303,7 +309,8 @@ internal static class MinecraftBlockEditing
         for (var index = 0; index < drawing.ObjectCount; index++)
             if (drawing.ObjectKeyframeFrame[index] == 0 && drawing.TryGetBitmapObjectData(index, out var bitmap)
                 && bitmap.BlockGridKey is { } key && before.TryGetValue(key, out var stamp))
-                before[key] = stamp with { ShadowCorners = bitmap.ShadowCorners, Warmth = bitmap.WarmLightCorners };
+                before[key] = stamp with { ShadowCorners = bitmap.ShadowCorners, Warmth = bitmap.WarmLightCorners,
+                    LeafVariant = bitmap.LeafTextureVariant };
         try
         {
             apply();
@@ -377,13 +384,12 @@ internal static class MinecraftBlockEditing
                     if (additions.Contains(key)) throw EditConflict();
                     continue;
                 }
-                var center = grid.ArtworkCenter(stamp.Cell);
-                if (drawing.ObjectLayer[index] != layers[stamp.Cell.Depth] || drawing.Angle[index] != 0
-                    || drawing.X[index] != VectorUnits.Quantize(center.X) || drawing.Y[index] != VectorUnits.Quantize(center.Y)
+                if (drawing.ObjectLayer[index] != layers[stamp.Cell.Depth]
+                    || !grid.MatchesArtworkFace(drawing, index, stamp.Cell, bitmap.PlacedSize, stamp.FlatGroundCover)
                     || bitmap.ImageAssetId != stamp.AssetId || bitmap.VisibleContours is not null || bitmap.IsBrokenApart
                     || bitmap.ShadowCorners != stamp.ShadowCorners || bitmap.WarmLightCorners != stamp.Warmth
                     || bitmap.BiomeTintArgb != stamp.BiomeTintArgb || bitmap.BiomeTintGrassSide != stamp.BiomeTintGrassSide
-                    || bitmap.PlacedSize.Width != grid.CellSize || bitmap.PlacedSize.Height != grid.CellSize
+                    || bitmap.LeafTextureVariant != stamp.LeafVariant
                     || !indices.TryAdd(key, index)) throw EditConflict();
             }
             if (indices.Count != remove.Count) throw EditConflict();
@@ -421,12 +427,13 @@ internal static class MinecraftBlockEditing
             WarmLightCorners = stamp.Warmth,
             BiomeTintArgb = stamp.BiomeTintArgb,
             BiomeTintGrassSide = stamp.BiomeTintGrassSide,
+            LeafTextureVariant = stamp.LeafVariant,
             ImageAssetId = stamp.AssetId ?? throw EditConflict(),
-            PlacedSize = new(grid.CellSize, grid.CellSize)
+            PlacedSize = SceneBlockGrid.FaceSize(grid.CellSize, stamp.FlatGroundCover)
         };
         if (grid.SectionDepth > 0)
             drawing.AddChunkBlockBitmap(layer, grid, stamp.Cell, bitmap);
-        else drawing.AddBitmapObject(layer, grid.ArtworkCenter(stamp.Cell), bitmap);
+        else drawing.AddBitmapObject(layer, grid.ArtworkCenter(stamp.Cell, bitmap.PlacedSize.Height), bitmap);
     }
 
     private static InvalidOperationException EditConflict() => Error("These scene blocks were changed outside the block editor.");

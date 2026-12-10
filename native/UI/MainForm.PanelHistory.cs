@@ -2,7 +2,8 @@ namespace VectorAnimationEngine;
 
 internal sealed partial class MainForm
 {
-    private sealed record PanelCommandHistory(VectorProject Project, Action Undo, Action Redo, long MemoryBytes = 0);
+    private sealed record PanelCommandHistory(VectorProject Project, Action Undo, Action Redo,
+        long MemoryBytes = 0, bool AffectsProject = true);
     private readonly Stack<PanelCommandHistory> _panelCommandUndo = new();
 
     private void PushPanelHistory(PanelCommandHistory entry)
@@ -18,8 +19,11 @@ internal sealed partial class MainForm
         _panelCommandUndo.Clear();
         foreach (var item in retained) _panelCommandUndo.Push(item);
         PruneUndoSequenceEntries();
-        MarkProjectDirty();
+        if (entry.AffectsProject) MarkProjectDirty();
     }
+
+    internal void RecordSnappingSettingEdit(Action undo, Action redo) =>
+        PushPanelHistory(new(_project, undo, redo, AffectsProject: false));
 
     private bool TryUndoPanelCommand(long latestSequence)
     {

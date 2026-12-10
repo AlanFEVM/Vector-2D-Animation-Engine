@@ -37,14 +37,16 @@ internal sealed partial class Direct2DStageRenderer
         IReadOnlyList<int> objects, int start)
     {
         if (Environment.GetEnvironmentVariable("VECTOR_DISABLE_BITMAP_LAYER_COMMANDS") == "1"
-            || _target is not ID2D1DeviceContext context || _capturingShotPreview
+            || _target is not ID2D1DeviceContext context || _capturingShotPreview || _recordingPlanarColorGroup
             || start != 0 || objects.Count == 0 || stage.UsesReferenceProjection || scene.HasDisplayLayerEffects
-            || stage.SelectionMoveFeedbackActive || stage.SelectionDragPreviewActive
+            || stage.SelectionMoveFeedbackActive || stage.SelectionDragPreviewActive || stage.BlockChunkDragActive
             || stage.RequiresObjectRendererForDragPreview(scene)
             || stage.SceneHasDistortionsForRendering(scene)
             || stage.HasSceneCompositionMaskClips(scene)) return false;
 
         var key = (scene, layer);
+        if (stage.RenderingPlanarShot && _bitmapLayerCommands.TryGetValue(key, out var editorCommands)
+            && editorCommands.HasBlockBitmaps) return false;
         var scale = stage.WorldLengthToScreen(1);
         var view = (stage.CameraX, stage.CameraY, stage.Zoom, stage.ClientSize);
         // Rescaling recorded device coordinates can move a nearest-neighbor
@@ -89,7 +91,8 @@ internal sealed partial class Direct2DStageRenderer
                     || stage.BitmapImageSampling(data.ImageAssetId) != BitmapSampling.Point
                     || !stage.TryGetBitmapImageKey(data.ImageAssetId, out var source)) return false;
                 if (source.PixelWidth > 64 || source.PixelHeight > 64) return false;
-                hasBlockBitmaps |= data.BlockGridKey is not null;
+                hasBlockBitmaps |= data.UsesAlignedTileEdges;
+                if (hasBlockBitmaps && stage.RenderingPlanarShot) return false;
                 minimumExtent = Math.Min(minimumExtent, Math.Min(scene.Width[index], scene.Height[index]));
                 sources[data.ImageAssetId] = source;
                 textures.Add(BitmapImageRasterizer.ObjectAppearanceKey(source, data));

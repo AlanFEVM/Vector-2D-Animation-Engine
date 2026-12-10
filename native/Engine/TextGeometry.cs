@@ -11,6 +11,13 @@ internal readonly record struct TextAreaResizeResult(
     PointF Center,
     SizeF DisplaySize);
 
+internal readonly record struct TextPaintContours(int? Rgb, PointF[][] Contours)
+{
+    internal Color ResolveColor(int defaultArgb) => Rgb is { } rgb
+        ? Color.FromArgb((defaultArgb & unchecked((int)0xFF000000)) | rgb)
+        : Color.FromArgb(defaultArgb);
+}
+
 internal static class TextGeometry
 {
     internal const string FallbackFontFamilyName = "Segoe UI";
@@ -31,7 +38,10 @@ internal static class TextGeometry
     {
         var normalized = NormalizeStoredData(data);
         var measuredHeight = MeasureLayoutHeight(normalized);
-        return normalized with { LayoutSize = new SizeF(normalized.LayoutSize.Width, measuredHeight) };
+        return normalized with
+        {
+            LayoutSize = new SizeF(normalized.LayoutSize.Width, Math.Max(measuredHeight, normalized.MinimumLayoutHeight))
+        };
     }
 
     internal static TextObjectData NormalizeStoredData(TextObjectData data)
@@ -74,6 +84,14 @@ internal static class TextGeometry
             throw new ArgumentException("Text alignment is invalid.", nameof(data));
         }
         ValidateLayoutSize(data.LayoutSize, nameof(data));
+        if (data.MinimumLayoutHeight != 0 && !IsValidLayoutDimension(data.MinimumLayoutHeight))
+        {
+            throw new ArgumentOutOfRangeException(nameof(data), "Minimum text layout height is outside the supported range.");
+        }
+        if (!HasValidFormatting(data, content))
+        {
+            throw new ArgumentException("Text formatting ranges are invalid.", nameof(data));
+        }
 
         return data with
         {
@@ -102,7 +120,32 @@ internal static class TextGeometry
         }
 
         return IsValidLayoutDimension(data.LayoutSize.Width)
-            && IsValidLayoutDimension(data.LayoutSize.Height);
+            && IsValidLayoutDimension(data.LayoutSize.Height)
+            && (data.MinimumLayoutHeight == 0 || IsValidLayoutDimension(data.MinimumLayoutHeight))
+            && HasValidFormatting(data, data.Content);
+    }
+
+    private static bool HasValidFormatting(TextObjectData data, string content)
+    {
+        var end = 0;
+        if (data.ColorRanges is { } colors)
+        {
+            foreach (var range in colors)
+            {
+                if (range.Start < end || range.Length <= 0 || range.Start > content.Length - range.Length
+                    || (uint)range.Rgb > 0xFFFFFF) return false;
+                end = range.End;
+            }
+        }
+        if (data.ParagraphAlignments is { } alignments)
+        {
+            foreach (var (start, alignment) in alignments)
+            {
+                if ((uint)start > content.Length || start > 0 && content[start - 1] != '\n'
+                    || !Enum.IsDefined(alignment)) return false;
+            }
+        }
+        return true;
     }
 
     internal static uint EstimateAtomCount(TextObjectData data)
@@ -217,7 +260,7 @@ internal static class TextGeometry
 
         try
         {
-            var canonicalContours = GetCanonicalContours(data);
+            var canonicalContours = GetCanonicalGeometry(data).Contours;
             if (canonicalContours.Length == 0) return false;
 
             var scaleX = displaySize.Width / data.LayoutSize.Width;
@@ -230,29 +273,8 @@ internal static class TextGeometry
                 return false;
             }
 
-            var cosine = MathF.Cos(angle);
-            var sine = MathF.Sin(angle);
-            var halfWidth = data.LayoutSize.Width * 0.5f;
-            var halfHeight = data.LayoutSize.Height * 0.5f;
-            var result = new List<PointF[]>(canonicalContours.Length);
-            foreach (var canonicalContour in canonicalContours)
-            {
-                var world = new List<PointF>(canonicalContour.Length);
-                foreach (var point in canonicalContour)
-                {
-                    var localX = (point.X - halfWidth) * scaleX;
-                    var localY = (point.Y - halfHeight) * scaleY;
-                    var transformed = VectorUnits.Quantize(new PointF(
-                        center.X + localX * cosine - localY * sine,
-                        center.Y + localX * sine + localY * cosine));
-                    if (world.Count == 0 || world[^1] != transformed) world.Add(transformed);
-                }
-
-                if (world.Count > 2 && world[0] == world[^1]) world.RemoveAt(world.Count - 1);
-                if (world.Count >= 3 && Math.Abs(PolygonArea(world)) >= 0.5f) result.Add(world.ToArray());
-            }
-
-            contours = result.ToArray();
+            contours = TransformContours(canonicalContours, center, data.LayoutSize, scaleX, scaleY,
+                MathF.Cos(angle), MathF.Sin(angle));
             return contours.Length > 0;
         }
         catch (Exception exception) when (exception is ArgumentException
@@ -267,30 +289,73 @@ internal static class TextGeometry
         }
     }
 
-    private static PointF[][] GetCanonicalContours(TextObjectData data)
+    private static PointF[][] TransformContours(
+        PointF[][] contours, PointF center, SizeF layout, float scaleX, float scaleY, float cosine, float sine)
     {
-        return CanonicalContourCache.GetValue(
-            data,
-            static key => new CanonicalContourCacheEntry(key)).Contours;
+        var halfWidth = layout.Width * 0.5f;
+        var halfHeight = layout.Height * 0.5f;
+        var result = new List<PointF[]>(contours.Length);
+        foreach (var contour in contours)
+        {
+            var world = new List<PointF>(contour.Length);
+            foreach (var point in contour)
+            {
+                var localX = (point.X - halfWidth) * scaleX;
+                var localY = (point.Y - halfHeight) * scaleY;
+                var transformed = VectorUnits.Quantize(new PointF(
+                    center.X + localX * cosine - localY * sine,
+                    center.Y + localX * sine + localY * cosine));
+                if (world.Count == 0 || world[^1] != transformed) world.Add(transformed);
+            }
+
+            if (world.Count > 2 && world[0] == world[^1]) world.RemoveAt(world.Count - 1);
+            if (world.Count >= 3 && Math.Abs(PolygonArea(world)) >= 0.5f) result.Add(world.ToArray());
+        }
+        return result.ToArray();
     }
 
-    private static PointF[][] BuildCanonicalContours(TextObjectData data)
+    internal static TextPaintContours[] CreateWorldPaintContours(
+        TextObjectData data, PointF center, SizeF displaySize, float angle)
+    {
+        if (data.ColorRanges is null)
+        {
+            return TryCreateWorldContours(data, center, displaySize, angle, out var contours)
+                ? [new TextPaintContours(null, contours)] : [];
+        }
+
+        if (!TryCreateWorldContours(data, center, displaySize, angle, out _)) return [];
+        var cos = MathF.Cos(angle);
+        var sin = MathF.Sin(angle);
+        var scaleX = displaySize.Width / data.LayoutSize.Width;
+        var scaleY = displaySize.Height / data.LayoutSize.Height;
+        return GetCanonicalGeometry(data).Paint
+            .Select(part => new TextPaintContours(part.Rgb, TransformContours(
+                part.Contours, center, data.LayoutSize, scaleX, scaleY, cos, sin)))
+            .Where(part => part.Contours.Length > 0)
+            .ToArray();
+    }
+
+    private sealed record CanonicalGeometry(PointF[][] Contours, TextPaintContours[] Paint);
+
+    private static CanonicalGeometry GetCanonicalGeometry(TextObjectData data) =>
+        CanonicalContourCache.GetValue(data, static key => new CanonicalContourCacheEntry(key)).Geometry;
+
+    private static CanonicalGeometry BuildCanonicalContours(TextObjectData data)
     {
         Interlocked.Increment(ref _canonicalContourBuildCount);
-        if (data.Content.Length == 0) return Array.Empty<PointF[]>();
+        if (data.Content.Length == 0) return new CanonicalGeometry([], []);
 
         var style = ToGdiFontStyle(data.FontStyle);
         using var family = ResolveFontFamily(data.FontFamilyName, style);
         using var format = CreateStringFormat(data.Alignment);
         using var path = new GraphicsPath(FillMode.Winding);
         var emSize = PointsToVectorUnits(data.FontSizePoints);
-        path.AddString(
-            data.Content,
-            family,
-            (int)style,
-            emSize,
-            new RectangleF(0, 0, data.LayoutSize.Width, data.LayoutSize.Height),
-            format);
+        var paintClips = new Dictionary<int, Paths64>();
+        if (data.ParagraphAlignments is not null || data.ColorRanges is not null)
+            AddFormattedParagraphs(data, path, family, style, emSize, paintClips);
+        else
+            path.AddString(data.Content, family, (int)style, emSize,
+                new RectangleF(0, 0, data.LayoutSize.Width, data.LayoutSize.Height), format);
         // Imported Flash boxes can be shorter than the line metrics of the
         // locally substituted font. LineLimit then suppresses every glyph.
         // Preserve the authored width/alignment and allow the measured height
@@ -306,12 +371,12 @@ internal static class TextGeometry
             path.AddString(data.Content, family, (int)style, emSize,
                 new RectangleF(0, 0, data.LayoutSize.Width, fallbackHeight), format);
         }
-        if (path.PointCount == 0) return Array.Empty<PointF[]>();
+        if (path.PointCount == 0) return new CanonicalGeometry([], []);
 
         var flatteningTolerance = Math.Max(0.5f, emSize / 1024f);
         path.Flatten(null, flatteningTolerance);
         var sourceContours = ReadClosedContours(path);
-        if (sourceContours.Count == 0) return Array.Empty<PointF[]>();
+        if (sourceContours.Count == 0) return new CanonicalGeometry([], []);
 
         var input = new Paths64(sourceContours.Count);
         foreach (var contour in sourceContours)
@@ -330,10 +395,27 @@ internal static class TextGeometry
                 input.Add(clipperPath);
             }
         }
-        if (input.Count == 0) return Array.Empty<PointF[]>();
+        if (input.Count == 0) return new CanonicalGeometry([], []);
 
         var union = Clipper.Union(input, FillRule.NonZero);
-        return union
+        var contours = ReadCanonicalPaths(union);
+        if (paintClips.Count == 0) return new CanonicalGeometry(contours, [new TextPaintContours(null, contours)]);
+
+        var remaining = union;
+        var paint = new List<TextPaintContours>(paintClips.Count + 1);
+        foreach (var (rgb, clips) in paintClips)
+        {
+            var colored = Clipper.Intersect(remaining, clips, FillRule.NonZero);
+            if (colored.Count == 0) continue;
+            paint.Add(new TextPaintContours(rgb, ReadCanonicalPaths(colored)));
+            remaining = Clipper.Difference(remaining, clips, FillRule.NonZero);
+        }
+        if (remaining.Count != 0) paint.Insert(0, new TextPaintContours(null, ReadCanonicalPaths(remaining)));
+        return new CanonicalGeometry(contours, paint.ToArray());
+    }
+
+    private static PointF[][] ReadCanonicalPaths(Paths64 paths) =>
+        paths
             .Where(path => path.Count >= 3)
             .Select(path => path
                 .Select(point => new PointF(
@@ -344,20 +426,80 @@ internal static class TextGeometry
             .ThenBy(contour => contour.Min(point => point.Y))
             .ThenBy(contour => contour.Min(point => point.X))
             .ToArray();
+
+    private static void AddFormattedParagraphs(
+        TextObjectData data, GraphicsPath path, FontFamily family, FontStyle style,
+        float emSize, Dictionary<int, Paths64> paintClips)
+    {
+        using var bitmap = new Bitmap(1, 1);
+        bitmap.SetResolution(TypographyDpi, TypographyDpi);
+        using var graphics = Graphics.FromImage(bitmap);
+        graphics.PageUnit = GraphicsUnit.Pixel;
+        graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+        using var font = new Font(family, data.FontSizePoints, style, GraphicsUnit.Point);
+        using var scanTransform = new Matrix();
+        var unitsPerPixel = VectorUnits.UnitsPerPixel;
+        var width = data.LayoutSize.Width / unitsPerPixel;
+        var y = 0f;
+        var colorIndex = 0;
+        var colors = data.ColorRanges;
+        foreach (var start in data.ParagraphStarts())
+        {
+            var end = data.Content.IndexOf('\n', start);
+            if (end < 0) end = data.Content.Length;
+            var paragraph = data.Content[start..end];
+            using var format = CreateStringFormat(data.AlignmentAt(start));
+            format.FormatFlags &= ~StringFormatFlags.LineLimit;
+            format.FormatFlags |= StringFormatFlags.NoClip;
+            var height = string.IsNullOrEmpty(paragraph) ? font.GetHeight(TypographyDpi)
+                : graphics.MeasureString(paragraph, font,
+                    new SizeF(width, MaximumLayoutDimension / unitsPerPixel), format).Height;
+            if (!string.IsNullOrWhiteSpace(paragraph))
+            {
+                path.AddString(paragraph, family, (int)style, emSize,
+                    new RectangleF(0, y * unitsPerPixel, data.LayoutSize.Width, height * unitsPerPixel), format);
+                while (colors is not null && colorIndex < colors.Count && colors[colorIndex].Start < end)
+                {
+                    var color = colors[colorIndex];
+                    var from = Math.Max(start, color.Start);
+                    var to = Math.Min(end, color.End);
+                    if (to > from)
+                    {
+                        format.SetMeasurableCharacterRanges([new CharacterRange(from - start, to - from)]);
+                        var regions = graphics.MeasureCharacterRanges(paragraph, font,
+                            new RectangleF(0, y, width, height), format);
+                        using var region = regions[0];
+                        if (!paintClips.TryGetValue(color.Rgb, out var clips))
+                            paintClips.Add(color.Rgb, clips = []);
+                        foreach (var rectangle in region.GetRegionScans(scanTransform))
+                        {
+                            var left = ToClipperCoordinate(rectangle.Left * unitsPerPixel);
+                            var top = ToClipperCoordinate(rectangle.Top * unitsPerPixel);
+                            var right = ToClipperCoordinate(rectangle.Right * unitsPerPixel);
+                            var bottom = ToClipperCoordinate(rectangle.Bottom * unitsPerPixel);
+                            clips.Add([new(left, top), new(right, top), new(right, bottom), new(left, bottom)]);
+                        }
+                    }
+                    if (color.End > end) break;
+                    colorIndex++;
+                }
+            }
+            y += height;
+        }
     }
 
     private sealed class CanonicalContourCacheEntry
     {
-        private readonly Lazy<PointF[][]> _contours;
+        private readonly Lazy<CanonicalGeometry> _geometry;
 
         public CanonicalContourCacheEntry(TextObjectData data)
         {
-            _contours = new Lazy<PointF[][]>(
+            _geometry = new Lazy<CanonicalGeometry>(
                 () => BuildCanonicalContours(data),
                 LazyThreadSafetyMode.ExecutionAndPublication);
         }
 
-        public PointF[][] Contours => _contours.Value;
+        public CanonicalGeometry Geometry => _geometry.Value;
     }
 
     private static float MeasureLayoutHeight(TextObjectData data)
@@ -365,6 +507,9 @@ internal static class TextGeometry
         var style = ToGdiFontStyle(data.FontStyle);
         using var family = ResolveFontFamily(data.FontFamilyName, style);
         using var font = new Font(family, data.FontSizePoints, style, GraphicsUnit.Point);
+        if (data.Content.Length == 0)
+            return MathF.Ceiling(VectorUnits.FromPixels(font.GetHeight(TypographyDpi)));
+
         using var format = CreateStringFormat(data.Alignment);
         using var bitmap = new Bitmap(1, 1);
         bitmap.SetResolution(TypographyDpi, TypographyDpi);
@@ -372,7 +517,7 @@ internal static class TextGeometry
         graphics.PageUnit = GraphicsUnit.Pixel;
         graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
 
-        var measuredContent = data.Content.Length == 0 || data.Content.EndsWith('\n')
+        var measuredContent = data.Content.EndsWith('\n')
             ? data.Content + " "
             : data.Content;
         var maximumPixelHeight = MaximumLayoutDimension * VectorUnits.PixelsPerUnit;
@@ -422,7 +567,7 @@ internal static class TextGeometry
         return format;
     }
 
-    private static FontFamily ResolveFontFamily(string requestedName, FontStyle style)
+    internal static FontFamily ResolveFontFamily(string requestedName, FontStyle style)
     {
         if (TryCreateFontFamily(requestedName, style, out var requested)) return requested;
         if (TryCreateFontFamily(FallbackFontFamilyName, style, out var fallback)) return fallback;
@@ -446,7 +591,7 @@ internal static class TextGeometry
         return false;
     }
 
-    private static FontStyle ToGdiFontStyle(TextFontStyle style)
+    internal static FontStyle ToGdiFontStyle(TextFontStyle style)
     {
         return style switch
         {

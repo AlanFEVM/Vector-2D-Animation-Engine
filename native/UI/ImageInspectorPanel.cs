@@ -24,11 +24,10 @@ internal sealed class ImageSettingsRequestedEventArgs(string assetId) : EventArg
 internal sealed class ImageInspectorPanel : UserControl
 {
     private readonly Label _title = new();
-    private readonly Label _name = InspectorModuleStyle.CreateTextLabel();
-    private readonly ShotDirectorPanel.CameraSectionToggle _sourceDisclosure = new("Source file");
-    private readonly ShotDirectorPanel.CameraSectionToggle _settingsDisclosure = new("Image Import Settings", expanded: false);
-    private readonly Control _sourceTitle;
-    private readonly Control _settingsTitle;
+    private readonly ShotDirectorPanel.CameraSectionToggle _sourceDisclosure = new("Source file")
+        { Text = "Source file", UseInspectorSectionText = true };
+    private readonly ShotDirectorPanel.CameraSectionToggle _settingsDisclosure = new("Image Import Settings", expanded: false)
+        { Text = "Image Import Settings", UseInspectorSectionText = true };
     private int _preferredLogicalHeight = 512;
     private readonly List<(Label Caption, Label Value)> _rows = [];
     private readonly ComboBox _displayMode = new() { DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "Image display" };
@@ -55,10 +54,12 @@ internal sealed class ImageInspectorPanel : UserControl
         AccessibleName = "Image";
         InspectorModuleStyle.StylePageTitle(_title);
         _title.Text = "Image";
-        _name.Font = Theme.UiFont(Theme.InspectorSectionFontSize);
-        _sourceTitle = InspectorModuleStyle.CreateSectionHeader("Source file", _sourceDisclosure, () => PerformLayout());
-        _settingsTitle = InspectorModuleStyle.CreateSectionHeader("Image Import Settings", _settingsDisclosure, () => PerformLayout());
-        Controls.AddRange([_title, _sourceTitle, _name, _settingsTitle, _edit]);
+        foreach (var header in new[] { _sourceDisclosure, _settingsDisclosure })
+        {
+            Theme.StyleToolbarButton(header);
+            header.Click += (_, _) => PerformLayout();
+        }
+        Controls.AddRange([_title, _sourceDisclosure, _settingsDisclosure, _edit]);
         foreach (var (caption, description) in new[]
         {
             ("Source file", "Source file"), ("Original size", "Source resolution"),
@@ -114,11 +115,17 @@ internal sealed class ImageInspectorPanel : UserControl
             _displayMode.Enabled = state is { CanEdit: true };
         }
         finally { _updating = false; }
-        SetText(_name, state?.Name ?? UiLocalization.T("None"));
-        var values = new[] { state?.SourcePath, state?.SourceResolution, state?.DisplayMode,
+        var sourceName = Path.GetFileName(state?.SourcePath);
+        var values = new[] { string.IsNullOrWhiteSpace(sourceName) ? state?.Name : sourceName, state?.SourceResolution, state?.DisplayMode,
             state?.PixelsPerUnit, state?.MaximumResolution, state?.DecodedResolution, state?.KeepTransparency,
             state?.Crop, state?.FlipHorizontal, state?.FlipVertical };
-        for (var index = 0; index < _rows.Count; index++) SetText(_rows[index].Value, values[index] ?? "–");
+        for (var index = 0; index < _rows.Count; index++)
+        {
+            var text = values[index] ?? "–";
+            if (index == 0 && state is not null) UiLocalization.SetDataText(_rows[index].Value, text);
+            SetText(_rows[index].Value, text);
+        }
+        if (state is { SourcePath.Length: > 0 }) _toolTip.SetToolTip(_rows[0].Value, state.SourcePath);
         _edit.Text = UiLocalization.T("Image Import Settings");
         _edit.Enabled = state is { CanEdit: true };
     }
@@ -142,21 +149,15 @@ internal sealed class ImageInspectorPanel : UserControl
             var split = (int)Math.Round(width * 0.48);
             _title.SetBounds(inset + ScaleMetric(24), ScaleMetric(16), Math.Max(1, width - ScaleMetric(24)), ScaleMetric(28));
             var top = 66;
-            LayoutHeader(_sourceTitle, ref top);
-            _name.Visible = _sourceDisclosure.Expanded;
-            if (_sourceDisclosure.Expanded)
-            {
-                _name.SetBounds(inset, ScaleMetric(top), width, ScaleMetric(32));
-                top += 40;
-            }
+            LayoutHeader(_sourceDisclosure, ref top);
             for (var index = 0; index < 2; index++) LayoutRow(index, _sourceDisclosure.Expanded, ref top);
             top += 8;
-            LayoutHeader(_settingsTitle, ref top);
+            LayoutHeader(_settingsDisclosure, ref top);
             for (var index = 2; index < _rows.Count; index++) LayoutRow(index, _settingsDisclosure.Expanded, ref top);
             _displayMode.Visible = _settingsDisclosure.Expanded;
             _displayMode.TabStop = _settingsDisclosure.Expanded;
-            _sourceTitle.TabIndex = 0;
-            _settingsTitle.TabIndex = 1;
+            _sourceDisclosure.TabIndex = 0;
+            _settingsDisclosure.TabIndex = 1;
             _displayMode.TabIndex = 2;
             _edit.TabIndex = 3;
             _edit.Visible = _settingsDisclosure.Expanded;

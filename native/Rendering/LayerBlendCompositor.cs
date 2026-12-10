@@ -594,7 +594,7 @@ internal sealed class LayerBlendCompositor : IDisposable
         }
     }
 
-    private static int CompositePixel(
+    internal static int CompositePixel(
         int backdropArgb,
         int sourceArgb,
         LayerBlendMode mode,
@@ -840,6 +840,8 @@ internal sealed class LayerBlendCompositor : IDisposable
         var blueByte = Math.Min(alphaByte, (int)MathF.Round(Math.Clamp(blue, 0f, 1f) * 255f));
         return (alphaByte << 24) | (redByte << 16) | (greenByte << 8) | blueByte;
     }
+
+    internal static uint GetDissolveSeed(VectorScene scene, int layer) => StableSeed(DissolveKey(scene, layer));
 
     private static uint StableSeed(string value)
     {

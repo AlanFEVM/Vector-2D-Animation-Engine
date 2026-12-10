@@ -147,14 +147,20 @@ internal sealed partial class Direct2DStageRenderer
     // Reserve one streaming upload, and protect textures needed later in the
     // same layer. A sequential scan larger than the budget must not evict every
     // reusable texture merely to retain the last photograph in that scan.
-    private void PrepareBitmapRegionRetention(StageControl stage, VectorScene scene)
+    private void PrepareBitmapRegionRetention(StageControl stage)
     {
         _protectedBitmapRegions.Clear();
+        if (_exposedBitmapRegions.Count == 0)
+        {
+            EvictBitmapTextures(0);
+            _bitmapRegionPersistentLimit = MaxBitmapObjectCacheBytes - _bitmapOriginBytes;
+            return;
+        }
         var largest = 0L;
-        foreach (var (index, frame, warps) in _affineBitmapLayer)
+        foreach (var (index, frame, warps, _, data) in _affineBitmapLayer)
         {
             if (warps is not null || _coveredBitmaps.Contains(index) || !_exposedBitmapRegions.TryGetValue(index, out var regions)
-                || !scene.TryGetBitmapObjectData(index, out var data)
+                || data is null
                 || !stage.TryGetBitmapImageKey(data, out var source)) continue;
             var visible = regions.Select(region => RectangleF.Intersect(region,
                 new RectangleF(0, 0, stage.Width, stage.Height))).Where(region => region.Width > 0 && region.Height > 0).ToArray();

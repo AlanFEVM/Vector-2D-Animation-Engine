@@ -55,6 +55,7 @@ internal class SvgIconButton : Button
 
     // Disclosure headers express expansion through the chevron, not a selected toolbar surface.
     public bool IsDisclosureHeader { get; set; }
+    public bool UseInspectorSectionText { get; set; }
     public bool IsInspectorPageHeader { get; set; }
 
     public bool IsOverlayIcon { get; set; }
@@ -120,12 +121,15 @@ internal class SvgIconButton : Button
             ? parentBack
             : fillsButton ? BackColor : parentBack;
         var disclosureEmphasized = IsDisclosureHeader && ((!IsInspectorPageHeader && active) || hover > 0.01f || Capture);
+        var disclosureText = UseInspectorSectionText
+            ? Theme.Mix(Theme.PanelSecondaryText, Theme.PanelValueText, 0.8f)
+            : Theme.PanelSecondaryText;
         var foreground = SystemInformation.HighContrast
             ? IsDisclosureHeader
                 ? !available ? SystemColors.GrayText : disclosureEmphasized ? SystemColors.HotTrack : SystemColors.ControlText
                 : available ? ForeColor : SystemColors.GrayText
             : available
-                ? Theme.ReadableText(actualBackground, IsDisclosureHeader ? disclosureEmphasized ? Theme.AccentLabel : Theme.PanelSecondaryText : ForeColor)
+                ? Theme.ReadableText(actualBackground, IsDisclosureHeader ? disclosureEmphasized ? Theme.AccentLabel : disclosureText : ForeColor)
                 : Theme.ReadableText(actualBackground, Theme.DisabledText);
         if (!IsDisclosureHeader && toolbar && Theme.IsLight && !active && available && !SystemInformation.HighContrast)
         {

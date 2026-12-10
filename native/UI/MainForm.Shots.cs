@@ -41,19 +41,18 @@ internal sealed partial class MainForm
         _shotDirectorPanel.CameraPreviewRequested += (_, _) => ToggleShotPreview();
         _shotDirectorPanel.PreviewModeChanged += (_, _) =>
         {
+            var requestedMode = _shotDirectorPanel.PreviewMode;
             if (HasActiveCanvasPointerInteraction())
             {
                 _shotDirectorPanel.SetPreviewMode(_stage.ShotPreviewMode, _stage.CanPreviewPlanarShot);
                 return;
             }
             CompleteSceneShotEdit();
-            _shotPlaybackPreviewRestoreMode = null;
             _shotPlaybackPreviewOverridden = _playing;
             if (!_enterPlaybackViewActive) _stage.SetEnterPlaybackViewSettings(null);
-            _stage.SetShotWorkspacePreviewMode(_shotDirectorPanel.PreviewMode);
+            _stage.SetShotWorkspacePreviewMode(requestedMode);
             _shotDirectorPanel.SetPreviewMode(_stage.ShotPreviewMode, _stage.CanPreviewPlanarShot);
             ClearSelection();
-            _stage.Focus();
         };
         _shotDirectorPanel.SetSimpleCameraStyle(_applicationSettings.SimpleCameraStyleEnabled);
         _shotDirectorPanel.CameraStyleChanged += (_, _) =>
@@ -109,6 +108,7 @@ internal sealed partial class MainForm
         stagePanel.Controls.Add(_shotPreviewOverlay);
         _shotPreviewOverlay.BringToFront();
         _shotPreviewOverlay.PreviewToggleRequested += (_, _) => ToggleShotPreview();
+        _shotPreviewOverlay.GpuWindowDestroyed += (_, _) => _stage.ReleaseShotPreviewOutput();
         _shotPreviewOverlay.SizeChanged += (_, _) =>
         {
             if (_shotPreviewOverlay.IsResizing) LayoutShotPreviewOverlay();

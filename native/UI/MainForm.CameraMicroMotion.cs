@@ -2,33 +2,6 @@ namespace VectorAnimationEngine;
 
 internal sealed partial class MainForm
 {
-    private ShotWorkspacePreviewMode? _shotPlaybackPreviewRestoreMode;
-    private bool _shotPlaybackPreviewOverridden;
-
-    private void UpdateShotMicroMotionPlaybackPreview(SceneShotDefinition? shot = null)
-    {
-        if (_enterPlaybackViewActive)
-        {
-            UpdateEnterPlaybackPreview();
-            return;
-        }
-        if (!_playing || _shotPlaybackPreviewOverridden || shot?.MicroMotion.Enabled != true
-            || !_stage.CanPreviewPlanarShot)
-        {
-            if (_shotPlaybackPreviewRestoreMode is { } restoreMode)
-            {
-                _shotPlaybackPreviewRestoreMode = null;
-                _shotDirectorPanel.SetPreviewMode(restoreMode, _stage.CanPreviewPlanarShot);
-            }
-            return;
-        }
-
-        if (_shotPlaybackPreviewRestoreMode.HasValue
-            || _shotDirectorPanel.PreviewMode != ShotWorkspacePreviewMode.ObserveCamera) return;
-        _shotPlaybackPreviewRestoreMode = _shotDirectorPanel.PreviewMode;
-        _shotDirectorPanel.SetPreviewMode(ShotWorkspacePreviewMode.CameraView, enabled: true);
-    }
-
     private void ApplySceneShotMicroMotion(ShotDirectorMicroMotionEventArgs eventArgs)
     {
         var scene = ActiveScene();

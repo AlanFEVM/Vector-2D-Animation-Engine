@@ -446,6 +446,7 @@ internal sealed class TimelineTabGroupOrderDialog : ModernDialogForm
             FlowDirection = FlowDirection.LeftToRight, Padding = new Padding(2, 6, 2, 6), Margin = Padding.Empty
         };
         private int _offset;
+        private int _wheelPixelRemainder;
         private bool _dragging;
         private bool _hover;
         private int _grab;
@@ -464,8 +465,21 @@ internal sealed class TimelineTabGroupOrderDialog : ModernDialogForm
             _viewport.Controls.Add(Items);
             Controls.Add(_viewport);
             Items.SizeChanged += (_, _) => { ScrollTo(_offset); Parent?.PerformLayout(); };
-            Items.MouseWheel += (_, e) => ScrollTo(_offset - Math.Sign(e.Delta) * 64);
-            _viewport.MouseWheel += (_, e) => ScrollTo(_offset - Math.Sign(e.Delta) * 64);
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            base.OnMouseWheel(e);
+            if (Maximum == 0 || e.Delta == 0 || e is HandledMouseEventArgs { Handled: true }) return;
+
+            // Wheel messages from the tags and viewport reach this common parent.
+            if (e is HandledMouseEventArgs handled) handled.Handled = true;
+            var pixelsPerNotch = (int)Math.Round(64 * DeviceDpi / 96d);
+            var deltaPerNotch = SystemInformation.MouseWheelScrollDelta;
+            var distance = _wheelPixelRemainder - e.Delta * pixelsPerNotch;
+            var pixels = distance / deltaPerNotch;
+            _wheelPixelRemainder = distance % deltaPerNotch;
+            if (pixels != 0) ScrollTo(_offset + pixels);
         }
 
         public override Size GetPreferredSize(Size proposedSize)

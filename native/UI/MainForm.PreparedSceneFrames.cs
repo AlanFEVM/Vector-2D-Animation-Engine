@@ -50,8 +50,7 @@ internal sealed partial class MainForm
             ClearPreparedWorkspaceFrames();
         if (_workspacePreparation is null)
         {
-            var start = _playbackSettings.StartFrame;
-            var end = Math.Min(_playbackSettings.EndFrame, _timeline.Context.FrameCount - 1);
+            var (start, end) = GetActivePlaybackRange();
             var count = (long)end - start + 1;
             if (count <= 0 || count > 32
                 || count * _stage.Width * _stage.Height * 4 > 128L * 1024 * 1024) return false;

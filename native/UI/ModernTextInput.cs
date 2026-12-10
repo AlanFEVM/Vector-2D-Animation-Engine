@@ -73,6 +73,18 @@ internal sealed class ModernTextInput : UserControl
     public string PlaceholderText { get => _editor.PlaceholderText; set => _editor.PlaceholderText = value; }
 
     public int MaxLength { get => _editor.MaxLength; set => _editor.MaxLength = value; }
+    public bool Multiline
+    {
+        get => _editor.Multiline;
+        set
+        {
+            if (_editor.Multiline == value) return;
+            _editor.Multiline = value;
+            _editor.AutoSize = !value;
+            _editor.AcceptsReturn = value;
+            PerformLayout();
+        }
+    }
     public CharacterCasing CharacterCasing { get => _editor.CharacterCasing; set => _editor.CharacterCasing = value; }
     public bool ReadOnly { get => _editor.ReadOnly; set => _editor.ReadOnly = value; }
     public bool UseSystemPasswordChar { get => _editor.UseSystemPasswordChar; set => _editor.UseSystemPasswordChar = value; }
@@ -103,7 +115,8 @@ internal sealed class ModernTextInput : UserControl
         if (_editor is null) return;
         var inset = Math.Max(2, (int)Math.Round(8f * DeviceDpi / 96f));
         _editor.Font = Font;
-        var editorHeight = Math.Min(_editor.PreferredHeight, Math.Max(1, ClientSize.Height - 4));
+        var editorHeight = _editor.Multiline ? Math.Max(1, ClientSize.Height - inset * 2)
+            : Math.Min(_editor.PreferredHeight, Math.Max(1, ClientSize.Height - 4));
         var leftInset = SearchAppearance ? (int)Math.Ceiling(32f * DeviceDpi / 96f) : inset;
         if (!SearchAppearance && _prefixText.Length > 0)
             leftInset += TextRenderer.MeasureText(_prefixText, Font, Size.Empty,

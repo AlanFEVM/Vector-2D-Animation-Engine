@@ -383,11 +383,13 @@ internal sealed partial class StageControl
         return new Cursor(bitmap.GetHicon());
     }
 
-    internal void SetBlockLayerHighlight(SceneBlockGrid grid, string layerId, int? depth, SceneBlockChunk? chunk, Color color)
+    internal void SetBlockLayerHighlight(SceneBlockGrid grid, string layerId, int? depth, SceneBlockChunk? chunk,
+        Color color, bool preserveLayerOutline = false)
     {
+        if (!preserveLayerOutline) ClearLayerContentOutline();
         var next = (grid, layerId, depth, chunk);
         if (_blockLayerHighlight == next && _blockLayerBaseColor.ToArgb() == color.ToArgb()) return;
-        ClearLayerContentHighlight();
+        ClearBlockLayerHighlight();
         _blockLayerHighlight = next;
         _blockLayerHighlightKey = null;
         _blockLayerBaseColor = Color.FromArgb(255, color);
@@ -473,7 +475,7 @@ internal sealed partial class StageControl
         InvalidateOverlay();
     }
 
-    private void ClearBlockLayerHighlight()
+    internal void ClearBlockLayerHighlight()
     {
         StopBlockOccludedPulse();
         _blockBrushHoldUntil = 0;

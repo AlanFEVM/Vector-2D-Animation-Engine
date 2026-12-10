@@ -503,6 +503,7 @@ internal class DrawingObjectInstanceDefinition
             ScalePivot = Vector3.Lerp(source.ScalePivot, target.ScalePivot, progress),
             Alpha = Lerp(source.Alpha, target.Alpha, progress),
             TintArgb = LerpArgb(source.TintArgb, target.TintArgb, progress),
+            Filters = source.Filters.InterpolateAppearance(target.Filters, progress),
             BlendMode = source.BlendMode,
             Distortion = source.Distortion?.DeepClone()
         };

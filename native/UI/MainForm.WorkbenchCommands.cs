@@ -8,6 +8,7 @@ namespace VectorAnimationEngine;
 internal sealed partial class MainForm : Form
 {
     private int _playbackDiagnosticTickCount;
+    private bool _playheadScrubPaintQueued;
 
     private void ActivateTool(ToolMode tool)
     {
@@ -46,7 +47,7 @@ internal sealed partial class MainForm : Form
         RestoreDrawingToolPaint();
         _inspectorToolContextActive = true;
         _tool = tool;
-        if (tool is ToolMode.Transform or ToolMode.Distort) SelectCurrentBlockSceneLayerContents(preserveChunkSelection: true);
+        if (tool is ToolMode.Transform or ToolMode.Distort) SelectCurrentBlockSceneLayerContents(preserveGroupedSelection: true);
         if (tool is ToolMode.Brush or ToolMode.PressureBrush) ClearSelection();
         RefreshStageLayerContentHighlight();
         RefreshSelectionArrowPresentation();
@@ -118,33 +119,49 @@ internal sealed partial class MainForm : Form
 
     private bool IsTextEditActive()
     {
-        return _textEditData is not null && _textEditor.Visible;
+        return _textEditData is not null;
     }
 
-    private void BeginTextToolEdit(MouseEventArgs e)
+    private void TryEditExistingTextAt(Point location)
     {
-        if (e.Button != MouseButtons.Left || DrawingToolsBlocked()) return;
-
-        var world = _stage.ScreenToWorld(e.Location);
+        var world = _stage.ScreenToWorld(location);
         var hit = _scene.HitTestElement(world, _frame, SelectionToleranceWorld());
-        if (hit.IsValid
-            && (uint)hit.Key.ObjectIndex < _scene.ObjectCount
-            && _scene.ShapeKind[hit.Key.ObjectIndex] == ShapeKind.Text
-            && _scene.IsObjectSelectable(hit.Key.ObjectIndex, _frame))
+        TryBeginExistingTextEdit(hit);
+    }
+
+    private bool TryBeginExistingTextEdit(DrawingElementHit hit)
+    {
+        if (!hit.IsValid || !CanActivateTool(ToolMode.Text)) return false;
+        var objectIndex = hit.Key.ObjectIndex;
+        if (!_scene.IsObjectSelectable(objectIndex, _frame)
+            || !_scene.TryGetTextObjectData(objectIndex, out var data)) return false;
+
+        if (_tool != ToolMode.Text)
         {
-            BeginExistingTextEdit(hit.Key.ObjectIndex);
-            return;
+            var key = new DrawingStackKey(_scene.ObjectOrder[objectIndex], _scene.ObjectSubOrder[objectIndex]);
+            _pendingClickSelection = DrawingElementHit.None;
+            _marqueeSelecting = false;
+            _marqueeStart = null;
+            _stage.ClearMarquee();
+            FinishPointerInteraction();
+            ActivateTool(ToolMode.Text);
+
+            // Pointer cleanup can restore a marquee snapshot and change object indices.
+            objectIndex = FindActiveObjectByStackKey(key);
+            if (_tool != ToolMode.Text || !_scene.IsObjectSelectable(objectIndex, _frame)
+                || !_scene.TryGetTextObjectData(objectIndex, out data)) return true;
         }
 
-        BeginNewTextEdit(world);
+        BeginExistingTextEdit(objectIndex, data, focusStageEditor: true);
+        return true;
     }
 
-    private void BeginExistingTextEdit(int objectIndex)
+    private void BeginExistingTextEdit(int objectIndex, TextObjectData data, bool focusStageEditor,
+        string? panelContent = null)
     {
-        if (!_scene.TryGetTextObjectData(objectIndex, out var data)) return;
-
+        var draft = panelContent is null ? data : TextGeometry.NormalizeForAuthoring(data.ReplaceContent(panelContent));
         _textEditScene = _scene;
-        _textEditData = data;
+        _textEditData = draft;
         _textEditObject = objectIndex;
         _textEditLayer = _scene.ObjectLayer[objectIndex];
         _textEditStackKey = new DrawingStackKey(_scene.ObjectOrder[objectIndex], _scene.ObjectSubOrder[objectIndex]);
@@ -152,31 +169,26 @@ internal sealed partial class MainForm : Form
         _textEditTopLeft = null;
         _textEditScaleX = Math.Max(float.Epsilon, _scene.Width[objectIndex] / data.LayoutSize.Width);
         _textEditScaleY = Math.Max(float.Epsilon, _scene.Height[objectIndex] / data.LayoutSize.Height);
+        _textDraftMinimumHeight = data.MinimumLayoutHeight;
+        _textEditTopLeft = OffsetTextEditorWorld(_textEditCenter,
+            -_scene.Width[objectIndex] * 0.5f, -_scene.Height[objectIndex] * 0.5f);
         _textEditColor = Color.FromArgb(_scene.Argb[objectIndex]);
-        SetSelection(objectIndex);
+        if (focusStageEditor) SetSelection(objectIndex);
         _textSettingsPanel.SetSettings(data.FontFamilyName, data.FontSizePoints, data.FontStyle, data.Alignment);
-        SetTextEditorContent(data.Content);
+        SetTextEditorContent(draft.Content);
         _stage.SetEditingTextObject(objectIndex);
-        ShowTextEditor();
+        ShowTextEditor(focusStageEditor);
     }
 
-    private void BeginNewTextEdit(PointF topLeft)
+    private void BeginNewTextEdit(PointF topLeft, SizeF size)
     {
-        var width = Math.Clamp(
-            _stage.ScreenLengthToWorld(DefaultTextAreaWidthPixels),
-            1f,
-            TextGeometry.MaximumLayoutDimension);
-        var initialHeight = Math.Clamp(
-            _stage.ScreenLengthToWorld(DefaultTextAreaHeightPixels),
-            1f,
-            TextGeometry.MaximumLayoutDimension);
         var data = TextGeometry.NormalizeForAuthoring(new TextObjectData(
-            "",
+            _textToolSettingsPanel.Content,
             _textToolSettingsPanel.FontFamilyName,
             _textToolSettingsPanel.FontSizePoints,
             _textToolSettingsPanel.FontStyle,
             _textToolSettingsPanel.Alignment,
-            new SizeF(width, initialHeight)));
+            size));
 
         _textEditScene = _scene;
         _textEditData = data;
@@ -184,6 +196,8 @@ internal sealed partial class MainForm : Form
         _textEditLayer = _scene.ActiveLayer;
         _textEditStackKey = null;
         _textEditTopLeft = topLeft;
+        _textDraftAwaitingInput = data.Content.Length == 0;
+        _textDraftMinimumHeight = size.Height;
         _textEditScaleX = 1f;
         _textEditScaleY = 1f;
         _textEditCenter = new PointF(
@@ -191,20 +205,57 @@ internal sealed partial class MainForm : Form
             topLeft.Y + data.LayoutSize.Height * 0.5f);
         _textEditColor = ActiveColor();
         ClearSelection();
-        SetTextEditorContent("");
+        SetTextEditorContent(data.Content);
         ShowTextEditor();
     }
 
-    private void ShowTextEditor()
+    private void ShowTextEditor(bool focusStageEditor = true)
     {
-        _textEditor.Visible = true;
-        _textEditor.BringToFront();
+        _textDraftFrame.BringToFront();
         RequestObjectInspectorForSelection();
         UpdateInspector();
         UpdateTextEditorPresentation();
-        _textEditor.Focus();
-        _textEditor.SelectionStart = _textEditor.TextLength;
-        _textEditor.SelectionLength = 0;
+        _textEditor.Visible = true;
+        _textDraftFrame.Visible = true;
+        ShowTextDraftHandles(_textDraftFrame.Bounds);
+        _textEditor.Select(_textEditor.TextLength, 0);
+        if (focusStageEditor) _textEditor.Focus();
+        UpdateTextEditorBounds();
+    }
+
+    private void ApplyTextPanelContent()
+    {
+        var content = _textSettingsPanel.Content;
+        if (!IsTextEditActive())
+        {
+            if (!TryGetSelectedTextObject(out var objectIndex, out var data) || !CanEditTextContent(objectIndex)) return;
+            if (data.Content != content)
+                BeginExistingTextEdit(objectIndex, data, focusStageEditor: false, panelContent: content);
+            return;
+        }
+        if (_textEditData?.Content == content) return;
+
+        SetTextEditorContent(content);
+        _textEditor.Select(_textEditor.TextLength, 0);
+        UpdateTextDraftFromEditor();
+    }
+
+    private bool CanEditTextContent(int objectIndex) => IsEditableDrawingContext() && !_playing
+        && _scene.IsObjectSelectable(objectIndex, _frame)
+        && !_scene.IsLayerEffectivelyLocked(_scene.ObjectLayer[objectIndex]);
+
+    private bool HandleTextEditKey(Keys keyData)
+    {
+        if (!IsTextEditActive()) return false;
+        if (keyData == (Keys.Control | Keys.Enter))
+        {
+            if (CommitTextEdit()) _stage.Focus();
+            return true;
+        }
+        if (keyData != Keys.Escape) return false;
+        CancelTextEdit();
+        _stage.Focus();
+        return true;
     }
 
     private void SetTextEditorContent(string content)
@@ -213,6 +264,7 @@ internal sealed partial class MainForm : Form
         try
         {
             _textEditor.Text = content;
+            _textEditor.ResetTextFormatting();
         }
         finally
         {
@@ -220,29 +272,39 @@ internal sealed partial class MainForm : Form
         }
     }
 
-    private void UpdateTextDraftFromEditor()
+    private void UpdateTextDraftFromEditor(bool typographyChanged = false)
     {
         if (_updatingTextEditor || _textEditData is not { } current) return;
+        var content = _textEditor.Text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
+        if (!typographyChanged && content == current.Content) return;
 
         try
         {
-            var updated = TextGeometry.NormalizeForAuthoring(current with
+            var updated = TextGeometry.NormalizeForAuthoring(current.ReplaceContent(content));
+            if (_textEditTopLeft.HasValue && _textDraftResize is null)
             {
-                Content = _textEditor.Text
-            });
+                if (_textDraftAwaitingInput && content.Length > 0)
+                {
+                    _textDraftAwaitingInput = false;
+                    _textDraftMinimumHeight = 0;
+                }
+            }
             _textEditData = updated;
-            UpdateNewTextCenter(updated);
+            _textSettingsPanel.SetContent(updated.Content, readOnly: false);
             UpdateTextEditorPresentation();
+            RefreshTextDraftSelection();
         }
         catch (Exception exception) when (exception is ArgumentException or InvalidOperationException)
         {
             AppLog.Error("Unable to update the text edit preview", exception);
             SetTextEditorContent(current.Content);
+            _textSettingsPanel.SetContent(current.Content, readOnly: false);
+            UpdateTextEditorPresentation();
             _textEditor.SelectionStart = _textEditor.TextLength;
         }
     }
 
-    private void ApplyTextSettingsChange()
+    private void ApplyTextSettingsChange(TextHorizontalAlignment? alignment = null)
     {
         if (!IsDrawingInspectorContext()) return;
         if (IsTextEditActive())
@@ -250,15 +312,19 @@ internal sealed partial class MainForm : Form
             var currentDraft = _textEditData!;
             try
             {
+                if (alignment is { } paragraphAlignment)
+                {
+                    var (start, length) = TextEditorSelection(currentDraft);
+                    currentDraft = currentDraft.AlignSelection(start, length, paragraphAlignment);
+                }
                 var updatedDraft = TextGeometry.NormalizeForAuthoring(currentDraft with
                 {
                     FontFamilyName = _textSettingsPanel.FontFamilyName,
                     FontSizePoints = _textSettingsPanel.FontSizePoints,
-                    FontStyle = _textSettingsPanel.FontStyle,
-                    Alignment = _textSettingsPanel.Alignment
+                    FontStyle = _textSettingsPanel.FontStyle
                 });
                 _textEditData = updatedDraft;
-                UpdateTextDraftFromEditor();
+                UpdateTextDraftFromEditor(typographyChanged: true);
             }
             catch (Exception exception) when (exception is ArgumentException or InvalidOperationException)
             {
@@ -280,7 +346,8 @@ internal sealed partial class MainForm : Form
                 FontFamilyName = _textSettingsPanel.FontFamilyName,
                 FontSizePoints = _textSettingsPanel.FontSizePoints,
                 FontStyle = _textSettingsPanel.FontStyle,
-                Alignment = _textSettingsPanel.Alignment
+                Alignment = alignment ?? current.Alignment,
+                ParagraphAlignments = alignment.HasValue ? null : current.ParagraphAlignments
             });
         }
         catch (Exception exception) when (exception is ArgumentException or InvalidOperationException)
@@ -323,21 +390,50 @@ internal sealed partial class MainForm : Form
         if (!IsTextEditActive()) return false;
         if (material.ApplyAll || material.FillChanged || material.OpacityChanged)
         {
-            var color = material.ApplyAll || material.FillChanged
-                ? material.Fill
-                : _textEditColor;
+            var data = _textEditData!;
+            var (start, length) = TextEditorSelection(data);
+            var color = _textEditColor;
+            if (material.ApplyAll || material.FillChanged)
+            {
+                if (length > 0)
+                {
+                    _textEditData = data.ColorSelection(start, length, material.Fill.ToArgb() & 0xFFFFFF);
+                }
+                else
+                {
+                    color = Color.FromArgb(color.A, material.Fill);
+                    _textEditData = data with { ColorRanges = null };
+                }
+            }
             if (material.ApplyAll || material.OpacityChanged)
             {
-                color = Color.FromArgb((int)Math.Clamp(material.Opacity * 255, 0, 255), color);
+                color = Color.FromArgb((int)Math.Clamp(MathF.Round(material.Opacity * 255), 0, 255), color);
             }
             _textEditColor = color;
             UpdateTextEditorPresentation();
+            RefreshTextDraftAppearance();
         }
         return true;
     }
 
+    private (int Start, int Length) TextEditorSelection(TextObjectData data)
+    {
+        var start = Math.Min(_textEditor.SelectionStart, data.Content.Length);
+        return (start, Math.Min(_textEditor.SelectionLength, data.Content.Length - start));
+    }
+
+    private void RefreshTextDraftSelection()
+    {
+        if (_updatingTextEditor || _textEditData is not { } data) return;
+        var (start, _) = TextEditorSelection(data);
+        _textSettingsPanel.SetSettings(data.FontFamilyName, data.FontSizePoints, data.FontStyle,
+            data.AlignmentAt(data.ParagraphStartAt(start)));
+        RefreshTextDraftAppearance();
+    }
+
     private bool CommitTextEdit()
     {
+        CancelTextDraftDrag();
         if (!IsTextEditActive()) return true;
         if (!ReferenceEquals(_textEditScene, _scene) || _textEditData is null)
         {
@@ -345,9 +441,15 @@ internal sealed partial class MainForm : Form
             return true;
         }
 
+        EndTextDraftResize();
         UpdateTextDraftFromEditor();
         var data = _textEditData;
         if (data is null) return false;
+        var layout = new SizeF(data.LayoutSize.Width, TextDraftHeight(data));
+        var center = _textEditTopLeft is { } topLeft
+            ? OffsetTextEditorWorld(topLeft, layout.Width * _textEditScaleX * 0.5f, layout.Height * _textEditScaleY * 0.5f)
+            : _textEditCenter;
+        data = data with { LayoutSize = layout, MinimumLayoutHeight = _textDraftMinimumHeight };
         var hasDrawableText = !string.IsNullOrWhiteSpace(data.Content);
 
         if (_textEditObject < 0 && !hasDrawableText)
@@ -362,6 +464,8 @@ internal sealed partial class MainForm : Form
             && hasDrawableText
             && _scene.TryGetTextObjectData(_textEditObject, out var current)
             && current == data
+            && _scene.X[_textEditObject] == VectorUnits.Quantize(center.X)
+            && _scene.Y[_textEditObject] == VectorUnits.Quantize(center.Y)
             && _scene.Argb[_textEditObject] == _textEditColor.ToArgb())
         {
             EndTextEditSession();
@@ -395,7 +499,7 @@ internal sealed partial class MainForm : Form
                 else
                 {
                     _scene.Argb[selectedObject] = _textEditColor.ToArgb();
-                    if (!_scene.UpdateTextObjectData(selectedObject, data))
+                    if (!_scene.UpdateTextObjectData(selectedObject, data, center))
                     {
                         throw new InvalidOperationException("The text object could not be updated.");
                     }
@@ -403,12 +507,13 @@ internal sealed partial class MainForm : Form
             }
             else
             {
-                var center = _textEditCenter;
-                selectedObject = _scene.AddTextObject(
+                selectedObject = _scene.AppendTextObject(
                     _textEditLayer,
                     center,
-                    data,
-                    _textEditColor);
+                    layout,
+                    angle: 0,
+                    data: data,
+                    colorArgb: _textEditColor.ToArgb());
             }
 
             EndTextEditSession();
@@ -450,6 +555,7 @@ internal sealed partial class MainForm : Form
     {
         _stage.ClearEditingTextObject();
         _textEditor.Visible = false;
+        ClearTextDraftResize();
         _textEditScene = null;
         _textEditData = null;
         _textEditObject = -1;
@@ -460,15 +566,14 @@ internal sealed partial class MainForm : Form
         _textEditScaleY = 1f;
     }
 
-    private void UpdateNewTextCenter(TextObjectData data)
+    private void UpdateTextEditorPresentation()
     {
-        if (_textEditTopLeft is not { } topLeft) return;
-        _textEditCenter = new PointF(
-            topLeft.X + data.LayoutSize.Width * _textEditScaleX * 0.5f,
-            topLeft.Y + data.LayoutSize.Height * _textEditScaleY * 0.5f);
+        _textEditor.BeginVisualUpdate();
+        try { UpdateTextEditorPresentationCore(); }
+        finally { _textEditor.EndVisualUpdate(); }
     }
 
-    private void UpdateTextEditorPresentation()
+    private void UpdateTextEditorPresentationCore()
     {
         if (!IsTextEditActive()
             || _textEditData is not { } data
@@ -476,25 +581,6 @@ internal sealed partial class MainForm : Form
         {
             return;
         }
-
-        UpdateNewTextCenter(data);
-        var center = _stage.WorldToScreen(_textEditCenter.X, _textEditCenter.Y);
-        var displayWidth = data.LayoutSize.Width * _textEditScaleX;
-        var displayHeight = data.LayoutSize.Height * _textEditScaleY;
-        var width = Math.Clamp((int)MathF.Ceiling(_stage.WorldLengthToScreen(displayWidth)) + 4, 48, 32_000);
-        var height = Math.Clamp((int)MathF.Ceiling(_stage.WorldLengthToScreen(displayHeight)) + 6, 32, 32_000);
-        _textEditor.SetBounds(
-            (int)MathF.Round(center.X - width * 0.5f),
-            (int)MathF.Round(center.Y - height * 0.5f),
-            width,
-            height);
-        _textEditor.TextAlign = data.Alignment switch
-        {
-            TextHorizontalAlignment.Center => HorizontalAlignment.Center,
-            TextHorizontalAlignment.Right => HorizontalAlignment.Right,
-            _ => HorizontalAlignment.Left
-        };
-        _textEditor.ForeColor = Color.FromArgb(_textEditColor.R, _textEditColor.G, _textEditColor.B);
 
         var dpiScale = 96f / Math.Max(1, _stage.DeviceDpi);
         var fontSize = Math.Clamp(data.FontSizePoints * _textEditScaleY * _stage.Zoom * dpiScale, 1f, 512f);
@@ -510,14 +596,19 @@ internal sealed partial class MainForm : Form
             && _textEditorOwnedFont.Style == style
             && Math.Abs(_textEditorOwnedFont.SizeInPoints - fontSize) < 0.05f)
         {
+            _textEditor.ApplyTextFormatting(data, _textEditColor);
+            _textEditor.AlignTextToLayout();
+            UpdateTextEditorBounds();
             return;
         }
 
         var nextFont = CreateTextEditorFont(data.FontFamilyName, fontSize, style);
         var previousFont = _textEditorOwnedFont;
         _textEditorOwnedFont = nextFont;
-        _textEditor.Font = nextFont;
+        _textEditor.ApplyTextFormatting(data, _textEditColor, nextFont);
         previousFont?.Dispose();
+        _textEditor.AlignTextToLayout();
+        UpdateTextEditorBounds();
     }
 
     private static Font CreateTextEditorFont(string familyName, float sizePoints, FontStyle style)
@@ -617,12 +708,91 @@ internal sealed partial class MainForm : Form
 
     private void SyncBrushTipSettings()
     {
+        _brushTipPanel.SetBrushPresets(_tool, _applicationSettings.BrushPresets);
         _brushTipPanel.SetPressureMode(_tool == ToolMode.PressureBrush, _drawSettings.PressureBrushOptions);
         _brushTipPanel.SetBrushStrokeSettings(
             _drawSettings.BrushFrequency,
             _drawSettings.BrushContinuous,
             ActiveBrushTipSizePoints(),
             _drawSettings.PressureBrushSmoothing);
+    }
+
+    private void SaveBrushPreset()
+    {
+        if (!_brushTipPanel.TryCommitSize()) return;
+        if (!DrawingObjectNameDialog.TryAsk(this, "Save current brush as preset", "Brush preset name", "",
+                out var name, "Save")) return;
+        if (_applicationSettings.BrushPresets.Any(preset => preset.Settings?.Tool == _tool
+                && string.Equals(preset.Name, name, StringComparison.OrdinalIgnoreCase)))
+        {
+            ModernMessageDialog.Show(this, UiLocalization.T("A brush preset with that name already exists."),
+                UiLocalization.T("Brush presets"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        var tip = _tool == ToolMode.PressureBrush ? null : new BrushTipPreset(
+            _brushShape.Name, _brushShape.IsDefaultSoftRound, _brushShape.TraditionalTipKind,
+            _brushShape.TraditionalWidthPercent, _brushShape.TraditionalDirectionDegrees,
+            _brushShape.Hardness, _brushShape.CopyImportedMask());
+        var settings = new BrushPresetSettings(_tool, tip, _drawSettings.BrushFrequency, _drawSettings.BrushContinuous,
+            _drawSettings.PressureBrushSmoothing,
+            _tool == ToolMode.PressureBrush ? _drawSettings.PressureBrushOptions : null,
+            _tool == ToolMode.MixingBrush ? _drawSettings.MixingBrushSettings : null);
+        var preset = new BrushPreset(name, decimal.Round((decimal)_brushTipPanel.SizePoints, 1), settings);
+        PersistBrushPresets([.. _applicationSettings.BrushPresets, preset]);
+    }
+
+    private void ApplyBrushPreset(BrushPreset preset)
+    {
+        var settings = preset.Settings;
+        if (settings is not null && settings.Tool != _tool) return;
+        if (settings?.Tip is { } tip)
+        {
+            var shape = tip.Mask is { } mask ? BrushShape.RestoreImportedMask(tip.Name, mask)
+                : tip.SoftRound ? BrushShape.CreateSoftRound(tip.Hardness)
+                : BrushShape.CreateTraditionalBrush(tip.Kind, Math.Clamp(tip.WidthPercent, 25, 400), tip.DirectionDegrees);
+            if (shape is null)
+            {
+                ModernMessageDialog.Show(this, UiLocalization.T("The saved brush tip could not be loaded."),
+                    UiLocalization.T("Brush presets"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            _brushShape = shape;
+            _brushTipPanel.SetBrushShape(shape);
+            _drawSettings.BrushFrequency = settings.Frequency;
+            _drawSettings.BrushContinuous = settings.Continuous;
+            _drawSettings.PressureBrushSmoothing = settings.Smoothing;
+        }
+        if (settings?.Pressure is { } pressure)
+        {
+            _drawSettings.PressureBrushOptions = pressure.Clamped();
+            _brushTipPanel.SetPressureMode(true, _drawSettings.PressureBrushOptions);
+        }
+        if (settings?.Mixing is { } mixing)
+        {
+            _drawSettings.MixingBrushSettings = mixing;
+            _mixingBrushSettingsPanel.SetSettings(_drawSettings.MixingBrushSettings);
+        }
+        _brushTipPanel.SetBrushStrokeSettings(_drawSettings.BrushFrequency, _drawSettings.BrushContinuous,
+            (float)preset.SizePoints, _drawSettings.PressureBrushSmoothing);
+        UpdateBrushTipSize();
+        _drawSettings.NotifyChanged();
+        _brushTipPanel.SetAppliedPreset(preset);
+    }
+
+    private void PersistBrushPresets(BrushPreset[] presets)
+    {
+        var settings = _applicationSettings with { BrushPresets = presets };
+        if (!ApplicationSettingsStore.TrySave(settings))
+        {
+            ModernMessageDialog.Show(this,
+                UiLocalization.T("The settings could not be saved. See the latest log file for details."),
+                UiLocalization.T("Settings"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        _applicationSettings = settings;
+        _brushTipPanel.SetBrushPresets(_tool, presets);
     }
 
     private void ApplyToolStrokeWidth(ToolMode tool)
@@ -941,6 +1111,17 @@ internal sealed partial class MainForm : Form
 
         _stage.ClearFillToolCursor();
 
+        // A whole-bitmap drag has already claimed the pointer. Testing the
+        // artwork again here can rebuild the hit index invalidated by the move.
+        if (UsesObjectSelection && _activeHandle == EditHandleKind.None
+            && _stage.SelectionMoveFeedbackActive && _selectedMoveStarts.Count == 1
+            && (uint)_selectedObject < _scene.ObjectCount && _scene.ShapeKind[_selectedObject] == ShapeKind.Bitmap)
+        {
+            ClearFillHoverPreview();
+            ApplySelectionArrowCursor(ArrowCursorFeedback.Move);
+            return;
+        }
+
         if (TryGetObjectArrowMoveTarget(screen, out _))
         {
             ClearFillHoverPreview();
@@ -1235,21 +1416,22 @@ internal sealed partial class MainForm : Form
         _drawSettingsPanel.PreferredHeightChanged += (_, _) => UpdateDrawSettingsPanelHeight();
         _brushTipPanel.PressureSmoothingChanged += (_, _) => UpdateBrushStrokeSettings();
         _brushTipPanel.BrushSizeChanged += (_, _) => UpdateBrushTipSize();
+        _brushTipPanel.SetBrushPresets(_tool, _applicationSettings.BrushPresets);
+        _brushTipPanel.SavePresetRequested += (_, _) => SaveBrushPreset();
+        _brushTipPanel.ApplyPresetRequested += (_, preset) => ApplyBrushPreset(preset);
+        _brushTipPanel.DeletePresetRequested += (_, preset) => PersistBrushPresets(
+            _applicationSettings.BrushPresets.Where(item => !ReferenceEquals(item, preset)).ToArray());
         _mixingBrushSettingsPanel.SettingsChanged += (_, _) => UpdateMixingBrushSettings();
         _textSettingsPanel.SettingsChanged += (_, _) => ApplyTextSettingsChange();
+        _textSettingsPanel.AlignmentSelected += alignment => ApplyTextSettingsChange(alignment);
+        _textSettingsPanel.ContentChanged += (_, _) => ApplyTextPanelContent();
+        HookTextDraftResize();
         _textEditor.TextChanged += (_, _) => UpdateTextDraftFromEditor();
+        _textEditor.SelectionChanged += (_, _) => RefreshTextDraftSelection();
         _textEditor.KeyDown += (_, e) =>
         {
-            if (e.Control && e.KeyCode == Keys.Enter)
+            if (HandleTextEditKey(e.KeyData))
             {
-                if (CommitTextEdit()) _stage.Focus();
-                e.Handled = true;
-                e.SuppressKeyPress = true;
-            }
-            else if (e.KeyCode == Keys.Escape)
-            {
-                CancelTextEdit();
-                _stage.Focus();
                 e.Handled = true;
                 e.SuppressKeyPress = true;
             }
@@ -1260,14 +1442,16 @@ internal sealed partial class MainForm : Form
             UpdateTimelineFrameStatus();
             if (_syncingFrame) return;
             StopPlayback();
+            _stage.SetShotMonitorScrubbing(_timeline.IsScrubbingPlayhead && _shotPreviewOverlay.GpuPreviewActive);
             var applied = SetFrame(_timeline.CurrentFrame,
                 refreshScenePanels: !_timeline.IsScrubbingPlayhead);
-            if (applied && _timeline.IsScrubbingPlayhead && _stage.IsHandleCreated && _stage.Visible)
-                _stage.Update();
+            if (applied && _timeline.IsScrubbingPlayhead) QueuePlayheadScrubPaint();
         };
         _timeline.PlayheadScrubCompleted += (_, _) =>
         {
-            if (IsDisposed || Disposing || !IsSceneBuildingContext()) return;
+            if (IsDisposed || Disposing) return;
+            _stage.SetShotMonitorScrubbing(false);
+            if (!IsSceneBuildingContext()) return;
             if (IsSceneDrawingContext()) _stage.HeldBlockScrubFrame = null;
             _hierarchyPanel.BindScene(_scene);
         };
@@ -1513,6 +1697,7 @@ internal sealed partial class MainForm : Form
             CancelInstanceAppearanceEdit();
         _drawingObjectInstancePanel.FiltersPanel.InteractionStarted += (_, _) => BeginInstanceAppearanceEdit();
         _drawingObjectInstancePanel.FiltersPanel.FiltersChanged += (_, e) => ApplySelectedDrawingObjectFilters(e);
+        _drawingObjectInstancePanel.ColorEffectChanged += (_, e) => ApplySelectedDrawingObjectFilters(e);
         _drawingObjectInstancePanel.BlendModeChanged += (_, e) => ApplySelectedDrawingObjectBlendMode(e.BlendMode);
         _drawingObjectInstancePanel.FiltersPanel.InteractionCompleted += (_, _) => CompleteInstanceAppearanceEdit();
         _drawingObjectInstancePanel.FiltersPanel.InteractionCanceled += (_, _) => CancelInstanceAppearanceEdit();
@@ -1520,7 +1705,7 @@ internal sealed partial class MainForm : Form
             RestoreSelectedDrawingObjectOriginalSize();
         _materialEditor.MaterialChanged += (_, e) =>
         {
-            if (!IsEditableDrawingContext()) return;
+            if (!IsEditableDrawingContext() && !IsTextEditActive()) return;
             if (e.FillChanged || e.ApplyAll) _eyedropperSamplesGradient = false;
             if (ApplyMaterialToTextDraft(e)) return;
             if (_drawingToolPaint is null)
@@ -1704,7 +1889,16 @@ internal sealed partial class MainForm : Form
         _stage.MouseWheel += StageMouseWheel;
         _viewNavigationIdleTimer.Tick += (_, _) => TickViewNavigationIdle();
         _stage.FrameRendered += StageFrameRendered;
-        _stage.ViewChanged += (_, _) => UpdateTextEditorPresentation();
+        _stage.ViewChanged += (_, _) =>
+        {
+            if (!IsTextEditActive()) return;
+            _textEditor.BeginVisualUpdate();
+            try
+            {
+                UpdateTextEditorPresentation();
+            }
+            finally { _textEditor.EndVisualUpdate(); }
+        };
         _stage.PenPointerInput += StagePenPointerInput;
         HookReferenceCameraKeyboardNavigation();
         _stage.MouseDown += StageMouseDown;
@@ -1790,8 +1984,9 @@ internal sealed partial class MainForm : Form
     private void CreateNewProject()
     {
         AppLog.Info("Creating new empty project");
-        AssignProjectDocument(VectorProject.CreateEmpty(), "", dirty: false);
         _projectPackagePath = "";
+        _sceneViewDimensions.Clear();
+        AssignProjectDocument(VectorProject.CreateEmpty(), "", dirty: false);
         _libraryVaultPanel.BindProject(_project, () => _frame);
         _sceneEditStage.CreateEmpty();
         _drawingObjectUnderlayStage.CreateEmpty();
@@ -1799,6 +1994,7 @@ internal sealed partial class MainForm : Form
         _drawingObjectUnderlayResult = SceneCompositionResult.Empty;
         _activeSceneIndex = 0;
         _activeDrawingObjectIndex = 0;
+        _frame = 0;
         _scene = _drawingObjects[0].Scene;
         ResetEditHistory();
         BuildDrawingObjectTabs();
@@ -1811,16 +2007,13 @@ internal sealed partial class MainForm : Form
     private void CreateNewProjectFromCommand()
     {
         if (!CommitTextEdit()) return;
-        if (!TryContinueAfterUnsavedChanges()) return;
-        StopPlayback();
-        FinishPointerInteractionForFrameChange();
+        AddProjectTab();
         CreateNewProject();
     }
 
     private void OpenProjectFromDialog()
     {
         if (!CommitTextEdit()) return;
-        if (!TryContinueAfterUnsavedChanges()) return;
 
         using var dialog = new OpenFileDialog
         {
@@ -1836,31 +2029,36 @@ internal sealed partial class MainForm : Form
                 : "";
         if (!string.IsNullOrWhiteSpace(initialDirectory)) dialog.InitialDirectory = initialDirectory;
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
-        OpenProjectFile(dialog.FileName, promptUnsaved: false);
+        OpenProjectFile(dialog.FileName);
     }
 
     /// <summary>
     /// 应用启动或单实例激活时打开命令行/管道传入的工程路径。
     /// </summary>
-    internal void OpenStartupProject(string path)
+    internal void OpenStartupProject(string path, bool replaceInitialTab = false)
     {
         if (string.IsNullOrWhiteSpace(path)) return;
         if (!CommitTextEdit()) return;
-        OpenProjectFile(path, promptUnsaved: true);
+        OpenProjectFile(path, replaceInitialTab);
     }
 
     private bool _openingProjectFile;
 
-    private void OpenProjectFile(string fileName, bool promptUnsaved)
+    private void OpenProjectFile(string fileName, bool replaceInitialTab = false)
     {
         if (_openingProjectFile) return;
-        if (promptUnsaved && !TryContinueAfterUnsavedChanges()) return;
 
         _openingProjectFile = true;
         Cursor = Cursors.WaitCursor;
         try
         {
             var fullPath = Path.GetFullPath(fileName);
+            var openIndex = FindOpenProjectTab(fullPath, includeActive: true);
+            if (openIndex >= 0)
+            {
+                SelectProjectTab(openIndex);
+                return;
+            }
             SessionBreadcrumbs.Record("Project", $"Opening {fullPath}");
             VectorProject? project = null;
             string manifestPath = fullPath;
@@ -1891,8 +2089,9 @@ internal sealed partial class MainForm : Form
                 System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(loadError).Throw();
             if (project is null) throw new InvalidDataException("The project loader returned no document.");
 
-            StopPlayback();
-            FinishPointerInteractionForFrameChange();
+            if (replaceInitialTab && !_restoredSession && _projectTabs.Count == 1
+                && !_projectDirty && string.IsNullOrEmpty(ActiveProjectCaption.Path)) FinishProjectTabInteraction();
+            else AddProjectTab();
             LoadProjectDocument(project, manifestPath);
             _projectPackagePath = packagePath;
             UpdateProjectTitle();
@@ -1999,6 +2198,7 @@ internal sealed partial class MainForm : Form
     {
         if (!SaveProjectTo(manifestPath)) return false;
         _projectPackagePath = "";
+        UpdateProjectTitle();
         return true;
     }
 
@@ -2007,6 +2207,7 @@ internal sealed partial class MainForm : Form
         Cursor = Cursors.WaitCursor;
         try
         {
+            EnsureProjectDestinationAvailable(manifestPath);
             SessionBreadcrumbs.Record("Project", $"Saving {manifestPath}");
             FinishPointerInteractionForFrameChange();
             RefreshPendingSceneLightTweenMaterializations();
@@ -2015,6 +2216,7 @@ internal sealed partial class MainForm : Form
             CaptureActiveSceneOpticsSaveCheckpoint();
             AppLog.Info($"Saved project asset library: {_projectManifestPath}");
             UpdateStatusBar();
+            UpdateProjectTitle();
             return true;
         }
         catch (Exception ex)
@@ -2038,12 +2240,14 @@ internal sealed partial class MainForm : Form
             FinishPointerInteractionForFrameChange();
             RefreshPendingSceneLightTweenMaterializations();
             var fullPackagePath = Path.GetFullPath(packagePath);
+            EnsureProjectDestinationAvailable(fullPackagePath);
             _projectManifestPath = ProjectPackageStore.SavePackage(_project, fullPackagePath);
             _projectPackagePath = fullPackagePath;
             SetProjectDirty(false);
             CaptureActiveSceneOpticsSaveCheckpoint();
             AppLog.Info($"Saved packaged project: {fullPackagePath}");
             UpdateStatusBar();
+            UpdateProjectTitle();
             return true;
         }
         catch (Exception ex)
@@ -2062,6 +2266,8 @@ internal sealed partial class MainForm : Form
     {
         // 默认按文件夹/未保存工程处理；单文件入口会在调用后设置 _projectPackagePath。
         _projectPackagePath = "";
+        _sceneViewDimensions.Clear();
+        project.TrySetLoopPlayback(false);
         AssignProjectDocument(project, manifestPath, dirty: false);
         _libraryVaultPanel.BindProject(_project, () => _frame);
         _sceneEditStage.CreateEmpty();
@@ -2074,7 +2280,8 @@ internal sealed partial class MainForm : Form
         _scene = _drawingObjects[0].Scene;
         ResetEditHistory();
         BuildDrawingObjectTabs();
-        BindActiveDrawingObjectScene(resetView: true);
+        ShowWorkspace(_workspaceTabs.SelectedView);
+        _stage.ResetDefaultView();
         ClearSelection();
         UpdateInspector();
         UpdateStatusBar();
@@ -2107,12 +2314,15 @@ internal sealed partial class MainForm : Form
 
     private void ProjectChanged(object? sender, EventArgs e) => MarkProjectDirty();
 
-    private void MarkProjectDirty()
+    private void MarkProjectDirty() => MarkProjectDirtyCore(preserveCurrentComposition: false);
+
+    private void MarkProjectDirtyCore(bool preserveCurrentComposition)
     {
         if (!_changingCanvasSettings) _canvasSettingsRedo.Clear();
         UpdateCanvasWorkspace();
         if (_playing) StopPlaybackCompositionPreload();
-        InvalidateSceneCompositionCache();
+        if (preserveCurrentComposition) InvalidateCachedSceneFrames();
+        else InvalidateSceneCompositionCache();
         SetProjectDirty(true);
     }
 
@@ -2126,10 +2336,9 @@ internal sealed partial class MainForm : Form
 
     private void UpdateProjectTitle()
     {
-        var name = string.IsNullOrWhiteSpace(_project.Name) ? "Untitled Project" : _project.Name;
-        var dirtySuffix = _projectDirty ? " *" : "";
-        UiLocalization.SetDataText(this, $"{name}{dirtySuffix} - Vector 2D Animation Engine");
-        if (_projectTitleLabel is not null) UiLocalization.SetDataText(_projectTitleLabel, name + dirtySuffix);
+        UiLocalization.SetDataText(this, () => $"{ActiveProjectCaption.Text} - Vector 2D Animation Engine");
+        if (_projectTitleLabel is not null) UiLocalization.SetDataText(_projectTitleLabel, () => ActiveProjectCaption.Text);
+        RefreshProjectTabs();
     }
 
     private bool TryContinueAfterUnsavedChanges()
@@ -2137,7 +2346,7 @@ internal sealed partial class MainForm : Form
         if (!_projectDirty) return true;
         var result = ModernMessageDialog.Show(
             this,
-            UiLocalization.T("Save changes to the current project before continuing?"),
+            string.Format(UiLocalization.T("Save changes to ‘{0}’ before continuing?"), ActiveProjectCaption.DisplayName),
             UiLocalization.T("Unsaved Project"),
             MessageBoxButtons.YesNoCancel,
             MessageBoxIcon.Question);
@@ -2169,8 +2378,8 @@ internal sealed partial class MainForm : Form
     private void RestoreRestartState(EditorRestartState state)
     {
         AppLog.Info("Restoring editor restart session");
-        AssignProjectDocument(state.Project, state.ProjectManifestPath, state.ProjectDirty);
         _projectPackagePath = state.ProjectPackagePath;
+        AssignProjectDocument(state.Project, state.ProjectManifestPath, state.ProjectDirty);
         _libraryVaultPanel.BindProject(_project, () => _frame);
         _sceneEditStage.CreateEmpty();
         _drawingObjectUnderlayStage.CreateEmpty();
@@ -2239,6 +2448,13 @@ internal sealed partial class MainForm : Form
     }
 
     private EditorRestartState CaptureEditorRestartState()
+        => CaptureActiveProjectState() with
+        {
+            InactiveProjects = _projectTabs.OfType<ProjectTabSession>().Select(tab => tab.State).ToArray(),
+            ActiveProjectIndex = _activeProjectTabIndex
+        };
+
+    private EditorRestartState CaptureActiveProjectState()
     {
         var restartWindowState = NormalizeRestartWindowState(WindowState);
         var restartWindowBounds = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
@@ -2270,7 +2486,6 @@ internal sealed partial class MainForm : Form
     {
         _scenePanelHistories.Clear();
         ResetUndoHistory();
-        _clipboardObjects.Clear();
     }
 
     private void ResetUndoHistory()
@@ -2374,8 +2589,7 @@ internal sealed partial class MainForm : Form
         if (!_playing || updateCount <= 0) return 0;
 
         var frameStep = PlaybackFrameStepSeconds(_playbackSettings.Fps);
-        var start = _playbackSettings.StartFrame;
-        var end = _playbackSettings.EndFrame;
+        var (start, end) = GetActivePlaybackRange();
         var processedUpdates = updateCount;
         _playbackAccumulator += updateCount * fixedDeltaSeconds;
         var framesToAdvance = (int)(_playbackAccumulator / frameStep);
@@ -2427,7 +2641,10 @@ internal sealed partial class MainForm : Form
             {
                 _timeline.Update();
                 if (_stage.ShotPreviewMode == ShotWorkspacePreviewMode.ObserveCamera
-                    && !_stage.DeferStagePaintForShotPreview)
+                    && !_stage.DeferStagePaintForShotPreview
+                    // A held, tinted composition can repaint its unchanged artwork from cache.
+                    // A normal paint keeps the camera monitor's capture out of the playback tick.
+                    && !(_stage.HeldBlockPlaybackFrame is not null && _stage.Scene.HasSymbolFilters))
                 {
                     _stage.Update();
                 }
@@ -2481,8 +2698,9 @@ internal sealed partial class MainForm : Form
             FinishPointerInteractionForContextChange();
         }
 
-        if (_frame < _playbackSettings.StartFrame || _frame >= _playbackSettings.EndFrame)
-            SetFrame(_playbackSettings.StartFrame);
+        var (start, end) = GetActivePlaybackRange();
+        if (_frame < start || _frame >= end)
+            SetFrame(start);
         // A drag that still holds the mouse would commit into the document after playback starts.
         _timeline.CancelDragForPlayback();
         StartPlaybackCompositionPreload();
@@ -2628,6 +2846,24 @@ internal sealed partial class MainForm : Form
         if (!string.Equals(item.Text, text, StringComparison.Ordinal)) item.Text = text;
     }
 
+    private void QueuePlayheadScrubPaint()
+    {
+        if (_playheadScrubPaintQueued || !IsHandleCreated || Disposing) return;
+        // Apply the frame for each pointer position, but let the message loop
+        // coalesce paints. A slow paint inside MouseMove starves the next move.
+        _playheadScrubPaintQueued = true;
+        BeginInvoke((Action)(() =>
+        {
+            try
+            {
+                if (IsDisposed || Disposing) return;
+                _timeline.Update();
+                if (!_stage.DeferStagePaintForShotPreview) _stage.PresentPendingInteractiveFrame();
+            }
+            finally { _playheadScrubPaintQueued = false; }
+        }));
+    }
+
     private bool SetFrame(
         int frame,
         bool invalidate = true,
@@ -2709,6 +2945,9 @@ internal sealed partial class MainForm : Form
                     RebuildSceneCompositionPreservingWorkspaceFrameCache(
                         refreshScenePanels,
                         reuseCachedSceneComposition);
+                    // The first frame on a new exposure was just composed, so pin
+                    // it before the first paint builds the viewport and shot caches.
+                    if (_timeline.IsScrubbingPlayhead) TryReuseHeldBlockCompositionForScrub(next);
                 }
                 else
                 {
@@ -2722,7 +2961,8 @@ internal sealed partial class MainForm : Form
             }
             _timeline.CurrentFrame = next;
             TracePlaybackDiagnostic($"set_frame_timeline frame={next}");
-            if (playbackCompositionApplied && _stage.Reference3DPlaybackActive)
+            if (playbackCompositionApplied && _stage.Reference3DPlaybackActive
+                && _playbackCompositionPreloader?.LayersUnderHost != true)
             {
                 _stage.SetReference3DPlaybackFrame(next);
                 _stage.QueueReference3DPlaybackRaster();
@@ -2770,7 +3010,12 @@ internal sealed partial class MainForm : Form
 
         if (invalidate)
         {
-            if (frameChanged) _stage.InvalidatePreservingWorkspaceFrameCache();
+            if (frameChanged)
+            {
+                // Stage.Frame already requested a paint. On a held terrain exposure its
+                // invalidation preserves the render plan for the unchanged scene artwork.
+                if (_stage.HeldBlockScrubFrame is null) _stage.InvalidatePreservingWorkspaceFrameCache();
+            }
             else _stage.Invalidate();
         }
         if (!_playing && IsSceneCompositionContext()) ApplyPreparedWorkspaceBitmap();
@@ -2813,6 +3058,9 @@ internal sealed partial class MainForm : Form
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
+        if (keyData == Keys.Escape && CancelTextDraftDrag()) return true;
+        if (_textSettingsPanel.ContentFocused && HandleTextEditKey(keyData)) return true;
+        if (keyData == Keys.Escape && _timeline.CancelHeightResize()) return true;
         if (keyData == Keys.Escape && _canvasRotationHeld) { EndCanvasRotation(cancel: true); return true; }
         if (_stageNumericMode != '\0' && _stage.ContainsFocus && !ContainsFocusedEditor(this)
             && HandleStageNumericTransformKey(keyData)) return true;
@@ -2967,7 +3215,7 @@ internal sealed partial class MainForm : Form
             {
                 if (_playing || HasActiveCanvasPointerInteraction()) return true;
                 if (TryPasteClipboardImage()) return true;
-                if (_timeline.ContainsFocus) PasteTimelineFrames();
+                if (_timeline.ContainsFocus && !HasForeignStageClipboard) PasteTimelineFrames();
                 else PasteCopiedObjects();
                 return true;
             }
@@ -3069,6 +3317,12 @@ internal sealed partial class MainForm : Form
             if (keyData == Keys.Escape && _distortPreviewChanged)
             {
                 CancelDistortPointerPreview();
+                FinishPointerInteraction();
+                return true;
+            }
+            if (keyData == Keys.Escape && _stage.BlockChunkDragActive)
+            {
+                CompleteBlockChunkMove(cancel: true);
                 FinishPointerInteraction();
                 return true;
             }

@@ -28,7 +28,6 @@ internal sealed partial class SettingsDialog : ModernDialogForm
     private readonly SelectionPreferencesPanel _selectionPreferences = new();
     public SelectionArrowSettings SelectionSettings => _selectionPreferences.SelectedSettings;
     internal void SetSelectionSettings(SelectionArrowSettings settings) => _selectionPreferences.Bind(settings);
-    public ToolbarPosition SelectedToolbarPosition => _operationPreferences.SelectedToolbarPosition;
     private readonly ModernToggleSwitch _ornateSelectionHighlight = new() { Text = "Ornate highlight", Dock = DockStyle.Fill, AutoSize = true, ForeColor = Theme.Text };
     private readonly Button _solidMarqueeBorder = new SegmentedButton { Text = "Solid line" };
     private readonly Button _dashedMarqueeBorder = new SegmentedButton { Text = "Dashed line" };
@@ -129,8 +128,7 @@ internal sealed partial class SettingsDialog : ModernDialogForm
         bool freeTransformShiftProportionalEnabled = true,
         bool simpleSelectionHighlightEnabled = false,
         WindowCornerStyle windowCornerStyle = WindowCornerStyle.Square,
-        bool experimental3DEnabled = false,
-        ToolbarPosition toolbarPosition = ToolbarPosition.Left)
+        bool experimental3DEnabled = false)
         : base("Settings", SettingsDialogSize)
     {
         _shortcutProfiles = new ShortcutProfileEditorPanel(activeShortcutProfileId, customShortcutProfiles)
@@ -138,7 +136,7 @@ internal sealed partial class SettingsDialog : ModernDialogForm
             Dock = DockStyle.Fill,
             Margin = Padding.Empty
         };
-        _operationPreferences = new OperationPreferencesPanel(freeTransformShiftProportionalEnabled, toolbarPosition);
+        _operationPreferences = new OperationPreferencesPanel(freeTransformShiftProportionalEnabled);
         ImageImportAutoPlaceLimit = ApplicationSettings.DefaultImageImportAutoPlaceLimit;
         _ornateSelectionHighlight.Checked = !simpleSelectionHighlightEnabled;
         _experimental3D.Checked = experimental3DEnabled;
@@ -312,7 +310,7 @@ internal sealed partial class SettingsDialog : ModernDialogForm
 
     private Control BuildEditingPage()
     {
-        var content = SettingsPageLayout.CreateContent(28, 120, 40, 36, 40, 348);
+        var content = SettingsPageLayout.CreateContent(28, 80, 40, 36, 40, 348);
         SettingsPageLayout.AddHeading(content, 0, "Operation preferences");
         content.Controls.Add(_operationPreferences, 0, 1);
 

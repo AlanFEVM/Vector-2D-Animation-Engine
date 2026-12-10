@@ -16,6 +16,7 @@ internal readonly record struct BitmapImageRasterKey(string ContentSha256, int P
     public uint WarmLightCorners { get; init; }
     public int? BiomeTintArgb { get; init; }
     public bool BiomeTintGrassSide { get; init; }
+    public byte LeafTextureVariant { get; init; }
 }
 
 /// <summary>
@@ -162,7 +163,8 @@ internal static class BitmapImageRasterizer
             ShadowCorners = data.ShadowCorners,
             WarmLightCorners = data.WarmLightCorners,
             BiomeTintArgb = data.BiomeTintArgb,
-            BiomeTintGrassSide = data.BiomeTintArgb.HasValue && data.BiomeTintGrassSide
+            BiomeTintGrassSide = data.BiomeTintArgb.HasValue && data.BiomeTintGrassSide,
+            LeafTextureVariant = data.LeafTextureVariant
         };
 
     internal static BitmapImageRaster ApplyShadow(BitmapImageRaster source, uint corners, uint warmth = 0)
@@ -193,22 +195,36 @@ internal static class BitmapImageRasterizer
             var hasTint = maskGrassSide || tintRgb != 0x00ffffff;
             // Opaque texels of the bundled 16x16 grass_block_side_overlay, low bit at the left.
             ReadOnlySpan<ushort> grassSideRows = [0xffff, 0xffdf, 0x6f5d, 0x0510];
+            var variant = key.LeafTextureVariant;
+            var legacyFlip = variant < BitmapObjectData.FirstLeafTextureOffset;
+            var flipX = legacyFlip && (variant & 1) != 0;
+            var flipY = legacyFlip && (variant & 2) != 0;
+            var leafOffset = legacyFlip ? 0 : variant - BitmapObjectData.FirstLeafTextureOffset;
+            var shiftX = (leafOffset & 3) * source.PixelWidth / 4;
+            var shiftY = (leafOffset >> 2) * source.PixelHeight / 4;
+            var sourceStep = flipX ? -4 : 4;
             var offset = 0;
             for (var y = 0; y < source.PixelHeight; y++)
             {
+                var sourceY = flipY ? source.PixelHeight - 1 - y : y + shiftY;
+                if (sourceY >= source.PixelHeight) sourceY -= source.PixelHeight;
+                var rowStart = sourceY * source.Stride;
+                var rowEnd = rowStart + source.Stride;
+                var sourceOffset = rowStart + (flipX ? source.PixelWidth - 1 : shiftX) * 4;
                 var grassRow = maskGrassSide ? GrassSideMaskCoordinate(y, source.PixelHeight) : -1;
                 var grassMask = (uint)grassRow < (uint)grassSideRows.Length ? grassSideRows[grassRow] : 0;
                 var v = (2 * y + 1) * 128 / source.PixelHeight;
                 var (left, right) = InterpolateEdges(corners, v);
                 var (warmLeft, warmRight) = InterpolateEdges(warmth, v);
-                for (var x = 0; x < source.PixelWidth; x++, offset += 4)
+                for (var x = 0; x < source.PixelWidth; x++, offset += 4, sourceOffset += sourceStep)
                 {
+                    if (sourceOffset == rowEnd) sourceOffset = rowStart;
                     var u = (2 * x + 1) * 128 / source.PixelWidth;
                     var shade = 255 - ((left * (256 - u) + right * u + 32768) >> 16);
                     var warm = (warmLeft * (256 - u) + warmRight * u + 32768) >> 16;
-                    var b = (int)source.Pixels[offset];
-                    var g = (int)source.Pixels[offset + 1];
-                    var r = (int)source.Pixels[offset + 2];
+                    var b = (int)source.Pixels[sourceOffset];
+                    var g = (int)source.Pixels[sourceOffset + 1];
+                    var r = (int)source.Pixels[sourceOffset + 2];
                     if (hasTint && (!maskGrassSide || (grassMask != 0
                         && (grassMask & (1 << GrassSideMaskCoordinate(x, source.PixelWidth))) != 0)))
                     {
@@ -222,7 +238,7 @@ internal static class BitmapImageRasterizer
                     result.Pixels[offset] = (byte)((b * (shade - shade * warm / 255) + 127) / 255);
                     result.Pixels[offset + 1] = (byte)((g * (shade - shade * warm / 765) + 127) / 255);
                     result.Pixels[offset + 2] = (byte)((r * Math.Min(255, shade + warm / 2) + 127) / 255);
-                    result.Pixels[offset + 3] = source.Pixels[offset + 3];
+                    result.Pixels[offset + 3] = source.Pixels[sourceOffset + 3];
                 }
             }
             EvictFor(result.Pixels.LongLength);
@@ -386,18 +402,17 @@ internal static class BitmapImageRasterizer
         var key = new BitmapImageRasterKey(
             FormattableString.Invariant($"{contentSha256}:{settings.FilterMode}:{settings.AlphaSource}:{settings.CropX:R}:{settings.CropY:R}:{settings.CropWidth:R}:{settings.CropHeight:R}:{settings.FlipHorizontal}:{settings.FlipVertical}"), storedSize.Width, storedSize.Height);
 
+        BitmapImageRaster? raster;
         lock (CacheSync)
         {
-            if (RasterCache.TryGetValue(key, out var cached))
-            {
-                Interlocked.Increment(ref _cacheHitCount);
-                cached.LastUse = ++_useSequence;
-                CacheSource(sourceKey, stamp, key, file, IsOpaque(cached.Raster), asset);
-                return cached.Raster;
-            }
+            raster = RasterCache.TryGetValue(key, out var cached) ? cached.Raster : null;
+        }
 
-            Interlocked.Increment(ref _cacheMissCount);
-            var raster = new BitmapImageRaster(key);
+        // File decoding, pixel conversion, and metadata refresh must not hold the
+        // cache lock that Stage needs for already uploaded terrain textures.
+        if (raster is null)
+        {
+            raster = new BitmapImageRaster(key);
             using (var source = LoadImage(fullPath, validateOnly: false))
             using (var scaled = RenderToSize(source, storedSize, settings))
             using (var bitmap = raster.AcquireBitmap())
@@ -413,7 +428,22 @@ internal static class BitmapImageRasterizer
             }
 
             ApplyAlphaSource(raster.Pixels, settings.AlphaSource);
-            var opaque = IsOpaque(raster);
+        }
+        var opaque = IsOpaque(raster);
+        file.Refresh();
+        var sourceUnchanged = file.Exists && stamp == new SourceStamp(file.Length, file.LastWriteTimeUtc, file.CreationTimeUtc);
+
+        lock (CacheSync)
+        {
+            if (RasterCache.TryGetValue(key, out var cached))
+            {
+                Interlocked.Increment(ref _cacheHitCount);
+                cached.LastUse = ++_useSequence;
+                if (sourceUnchanged) CacheSource(sourceKey, stamp, key, opaque, asset);
+                return cached.Raster;
+            }
+
+            Interlocked.Increment(ref _cacheMissCount);
             if (opaque)
             {
                 if (OpaqueSources.Count >= MaxCacheEntries) OpaqueSources.Remove(OpaqueSources.First());
@@ -424,16 +454,14 @@ internal static class BitmapImageRasterizer
             EvictFor(cacheBytes);
             RasterCache[key] = new CacheEntry(raster, ++_useSequence);
             _cacheBytes += cacheBytes;
-            CacheSource(sourceKey, stamp, key, file, opaque, asset);
+            if (sourceUnchanged) CacheSource(sourceKey, stamp, key, opaque, asset);
             return raster;
         }
     }
 
     private static void CacheSource(SourceCacheKey sourceKey, SourceStamp stamp,
-        BitmapImageRasterKey rasterKey, FileInfo file, bool opaque, ImageAssetDefinition? asset)
+        BitmapImageRasterKey rasterKey, bool opaque, ImageAssetDefinition? asset)
     {
-        file.Refresh();
-        if (!file.Exists || stamp != new SourceStamp(file.Length, file.LastWriteTimeUtc, file.CreationTimeUtc)) return;
         // Retain source stamps for the live pixel working set. Otherwise 1,000
         // small images reread their files even though all pixels fit the budget.
         if (SourceCache.Count >= Math.Max(MaxCacheEntries, RasterCache.Count) && !SourceCache.ContainsKey(sourceKey))

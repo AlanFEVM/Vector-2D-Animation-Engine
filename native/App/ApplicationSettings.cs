@@ -59,6 +59,10 @@ internal sealed record ApplicationSettings
     public ToolShortcutPreset ToolShortcutPreset { get; init; } = ToolShortcutPreset.TraditionalFlash;
     public string ActiveShortcutProfileId { get; init; } = "";
     public ShortcutProfileRecord[] CustomShortcutProfiles { get; init; } = [];
+    public decimal[] BrushSizePresets { get; init; } = [];
+    public BrushPreset[] BrushPresets { get; init; } = [];
+    public const decimal MinimumBrushSizePoints = 0.1m;
+    public const decimal MaximumBrushSizePoints = 128m;
     public UiLanguage Language { get; init; } = UiLanguage.English;
     public ToolbarPosition ToolbarPosition { get; init; } = ToolbarPosition.Left;
     public ApplicationColorTheme ColorTheme { get; init; } = ApplicationColorTheme.Dark;
@@ -214,8 +218,10 @@ internal static class ApplicationSettingsStore
             SymbolEditingVeilOpacityPercent = Math.Clamp(settings.SymbolEditingVeilOpacityPercent, 0, 100),
             ActiveShortcutProfileId = shortcutProfiles.ActiveProfileId,
             CustomShortcutProfiles = shortcutProfiles.CustomProfiles,
+            BrushSizePresets = [],
+            BrushPresets = NormalizeBrushPresets(settings),
             Language = language,
-            ToolbarPosition = Enum.IsDefined(settings.ToolbarPosition) ? settings.ToolbarPosition : ToolbarPosition.Left,
+            ToolbarPosition = ToolbarPosition.Left,
             ColorTheme = colorTheme,
             ThemeHueDegrees = NormalizeHueDegrees(settings.ThemeHueDegrees),
             ThemeSaturationPercent = NormalizeSaturationPercent(settings.ThemeSaturationPercent),
@@ -234,6 +240,16 @@ internal static class ApplicationSettingsStore
             CodexIntegrationPort = Math.Clamp(settings.CodexIntegrationPort, 1024, 65535),
             CodexIntegrationAuthToken = NormalizeAuthToken(settings.CodexIntegrationAuthToken)
         };
+    }
+
+    private static BrushPreset[] NormalizeBrushPresets(ApplicationSettings settings)
+    {
+        var presets = (settings.BrushPresets ?? [])
+            .Concat((settings.BrushSizePresets ?? []).Order().Select(size => new BrushPreset(null, size)))
+            .Where(preset => preset is not null && preset.SizePoints is
+                >= ApplicationSettings.MinimumBrushSizePoints and <= ApplicationSettings.MaximumBrushSizePoints)
+            .Select(preset => preset with { SizePoints = decimal.Round(preset.SizePoints, 1) });
+        return presets.DistinctBy(preset => (preset.Settings?.Tool, preset.Name, preset.Name is null ? preset.SizePoints : 0)).ToArray();
     }
 
     private static string NormalizeAuthToken(string? token)

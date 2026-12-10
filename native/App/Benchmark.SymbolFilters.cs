@@ -337,6 +337,7 @@ internal static partial class Benchmark
     {
         RunSymbolBlendModelRegression();
         RunCustomFilterOrderAndStopsModelRegression();
+        RunInstanceColorEffectTweenRegression();
         var filters = RegressionSymbolFilters with
         {
             ColorTransform = new SymbolFlashColorTransform { Enabled = true, AlphaMultiplier = 0.37f, RedMultiplier = 0.75f,
@@ -463,6 +464,29 @@ internal static partial class Benchmark
         }
         finally { DeleteTemporaryDirectory(directory); }
         Console.WriteLine("symbol_filters_model_snapshot_persistence=ok");
+    }
+
+    private static void RunInstanceColorEffectTweenRegression()
+    {
+        var color = Color.Coral.ToArgb();
+        var tint = SymbolFlashColorTransform.FromTint(color, 0.8f);
+        var start = new InstanceFrameState { Filters = new() { Glow = SymbolGlowFilter.Default } };
+        var end = start with { Filters = new() { ColorTransform = tint,
+            Blur = SymbolBlurFilter.Default with { BlurX = 24, BlurY = 12, Quality = 2 } } };
+        var mid = DrawingObjectInstanceDefinition.InterpolateState(start, end, 0.5f).Filters;
+        AssertTimeline(mid.IsValid && mid.ColorTransform.EffectMode == SymbolColorEffectMode.Tint
+            && mid.ColorTransform.TintColorArgb == color && Math.Abs(mid.ColorTransform.TintStrength - 0.4f) < 0.0001f
+            && mid.Blur.Enabled && mid.Blur.BlurX == 12 && mid.Blur.BlurY == 6 && mid.Blur.Quality == 2
+            && mid.Glow == start.Filters.Glow, "Tween did not fade the tint and blur in from identity or retain the start glow.");
+        var reverse = DrawingObjectInstanceDefinition.InterpolateState(end, start, 0.5f).Filters;
+        AssertTimeline(reverse.Blur == mid.Blur && reverse.ColorTransform == mid.ColorTransform
+            && DrawingObjectInstanceDefinition.InterpolateState(start, end, 1).Filters == end.Filters,
+            "Tween did not fade effects out symmetrically or retain the exact endpoint.");
+        var dark = SymbolFlashColorTransform.FromBrightness(-0.5f);
+        var light = SymbolFlashColorTransform.FromBrightness(0.5f);
+        AssertTimeline(dark.Interpolate(light, 0.5f).Brightness == 0
+            && System.Text.Json.JsonSerializer.Deserialize<SymbolFilters>(System.Text.Json.JsonSerializer.Serialize(end.Filters)) == end.Filters,
+            "Brightness tween did not pass through neutral or color effect authoring settings failed to round-trip.");
     }
 
     private static void RunSymbolFilterQualityRegression()

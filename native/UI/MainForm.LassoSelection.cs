@@ -239,7 +239,7 @@ internal sealed partial class MainForm : Form
         return worldPoints.Length >= 3;
     }
 
-    private void CommitLassoPointer()
+    private void CommitLassoPointer(bool selectWholeObjectsOnContact = false)
     {
         if (!_lassoPointerActive) return;
         var screenPoints = _lassoScreenPoints.ToArray();
@@ -280,7 +280,7 @@ internal sealed partial class MainForm : Form
                 false,
                 Array.Empty<int>(),
                 Enumerable.Range(0, _scene.ObjectCount).ToArray())
-            : _scene.MaterializeLassoSelectionParts(worldPolygon, _frame);
+            : _scene.MaterializeLassoSelectionParts(worldPolygon, _frame, selectWholeObjectsOnContact);
         if (materialized.Changed && snapshot is not null)
         {
             var independentStrokes = materialized.SelectedObjects
@@ -325,7 +325,7 @@ internal sealed partial class MainForm : Form
         IReadOnlyList<DrawingObjectInstanceDefinition> selectedInstances = [];
         if (sceneCompositionContext)
         {
-            selectedInstances = FindLassoInstancesInside(worldPolygon);
+            selectedInstances = FindLassoInstancesInside(worldPolygon, selectWholeObjectsOnContact);
         }
         else
         {
@@ -341,7 +341,7 @@ internal sealed partial class MainForm : Form
                         && (uint)hit.Key.ObjectIndex < _scene.ObjectCount
                         && _scene.IsObjectSelectable(hit.Key.ObjectIndex, _frame)));
 
-            selectedInstances = FindLassoInstancesInside(worldPolygon);
+            selectedInstances = FindLassoInstancesInside(worldPolygon, selectWholeObjectsOnContact);
         }
 
         if (selectedObjects.Length > 0 || selectedElements.Length > 0 || selectedInstances.Count > 0)
@@ -706,15 +706,20 @@ internal sealed partial class MainForm : Form
     }
 
     private IReadOnlyList<DrawingObjectInstanceDefinition> FindLassoInstancesInside(
-        IReadOnlyList<PointF> worldPolygon)
+        PointF[] worldPolygon, bool selectOnContact = false)
     {
-        if (worldPolygon.Count < 3) return [];
+        if (worldPolygon.Length < 3) return [];
         var compositionScene = ActiveInstanceCompositionScene();
         var compositionResult = ActiveInstanceCompositionResult();
         var instances = ActiveEditableInstances();
         if (instances.Count == 0 || compositionScene.ObjectCount == 0) return [];
 
         var useMaskClips = UsesFlatSceneMaskSelectionClipping(compositionScene);
+        if (selectOnContact)
+        {
+            return FindCompositionInstancesTouchingMarquee(compositionScene, compositionResult, instances,
+                worldPolygon, useMaskClips ? _stage.SceneCompositionMaskClips : null);
+        }
         var rootInside = new Dictionary<string, bool>(StringComparer.Ordinal);
         var rootHasVisibleGeometry = new HashSet<string>(StringComparer.Ordinal);
         for (var objectIndex = 0; objectIndex < compositionScene.ObjectCount; objectIndex++)

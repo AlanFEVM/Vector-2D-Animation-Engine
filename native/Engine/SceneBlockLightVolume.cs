@@ -11,11 +11,13 @@ internal sealed class SceneBlockLightVolume
     internal const int Reach = MaximumLevel - 1;
     internal const int HighFaceSampleReach = 2;
     internal const int DetailedOcclusionReach = 2;
+    internal const int FoliageOcclusionReach = 2;
     private readonly int _width, _height, _depth, _slice;
     private readonly SceneBlockLightQuality _quality;
     private readonly bool _nightVision;
     private readonly int[]? _horizon;
     private readonly byte[] _materials, _sky, _block;
+    private System.Collections.BitArray? _foliage;
     private byte[]? _skyVisibility;
     private readonly List<int>[] _levels = Enumerable.Range(0, 16).Select(_ => new List<int>()).ToArray();
 
@@ -47,8 +49,13 @@ internal sealed class SceneBlockLightVolume
     private static int Filter(byte material) => material >> 4 & 7;
     private static int Emission(byte material) => material & 15;
 
-    internal void Set(SceneBlockGrid.Cell cell, bool opaque, int filter, int emission, int point)
-        => _materials[Index(cell)] = (byte)((opaque ? 128 : filter << 4) | Math.Max(emission, opaque ? 0 : point));
+    internal void Set(SceneBlockGrid.Cell cell, bool opaque, int filter, int emission, int point, bool foliage = false)
+    {
+        var index = Index(cell);
+        _materials[index] = (byte)((opaque ? 128 : filter << 4) | Math.Max(emission, opaque ? 0 : point));
+        if (foliage && !opaque) _foliage ??= new System.Collections.BitArray(_materials.Length);
+        if (_foliage is not null) _foliage[index] = foliage && !opaque;
+    }
 
     internal int Sky(SceneBlockGrid.Cell cell) => Contains(cell) ? _sky[Index(cell)] : cell.Y < 0 ? MaximumLevel : 0;
     internal int Block(SceneBlockGrid.Cell cell) => Contains(cell) ? _block[Index(cell)] : 0;
@@ -61,11 +68,11 @@ internal sealed class SceneBlockLightVolume
         Solve(box, sunlight: false, token);
     }
 
-    internal void Relight(SceneBlockGrid.Cell cell, bool opaque, int filter, int emission, int point)
+    internal void Relight(SceneBlockGrid.Cell cell, bool opaque, int filter, int emission, int point, bool foliage = false)
     {
         var index = Index(cell);
         var old = _materials[index];
-        Set(cell, opaque, filter, emission, point);
+        Set(cell, opaque, filter, emission, point, foliage);
         var next = _materials[index];
         if (old == next) return;
         // Direct sky can change all the way down the column. All other paths
@@ -150,6 +157,7 @@ internal sealed class SceneBlockLightVolume
     {
         uint shadows = 0, warmth = 0;
         var opaque = Opaque(cell);
+        var foliage = IsFoliage(cell);
         var buried = opaque && cell.Depth > 0 && CoveredInFront(cell);
         var cutFace = opaque && (buried || (crossSection ?? cell.Depth == 0));
         var detailed = _quality == SceneBlockLightQuality.HighDetailed;
@@ -194,6 +202,8 @@ internal sealed class SceneBlockLightVolume
                 : (coveredSide ? .09f : 0) + (coveredVertical ? .09f : 0) + (coveredDiagonal ? .06f : 0);
             if (detailed && opaque && !cutFace)
                 ao = DetailedOcclusion(p, dx, dy, coveredSide, coveredVertical, coveredDiagonal);
+            if (!cutFace && (opaque || foliage) && _foliage is not null)
+                ao += (1 - ao) * FoliageOcclusion(cell, dx, dy, foliage);
             var dark = (int)MathF.Round(255 * (1 - light * (1 - ao)));
             var warm = (int)MathF.Round(52 * block / MaximumLevel * Math.Max(0, 1 - sky / MaximumLevel));
             shadows |= (uint)dark << (corner * 8);
@@ -350,6 +360,38 @@ internal sealed class SceneBlockLightVolume
                 blockedRays++;
         }
         return contact + (1f - contact) * blockedRays * .06f;
+    }
+
+    private bool IsFoliage(SceneBlockGrid.Cell cell) => _foliage is not null && Contains(cell) && _foliage[Index(cell)];
+
+    // Leaves retain their binary texture alpha and transmissive block light. For display shading,
+    // sample partial occlusion at each face corner so overlapping canopy surfaces read as volumes.
+    private float FoliageOcclusion(SceneBlockGrid.Cell cell, int dx, int dy, bool foliage)
+    {
+        const float leafCoverage = .65f;
+        var shade = .16f * FrontCoverage(0, 0)
+            + .16f * FrontCoverage(dx, 0) + .16f * FrontCoverage(0, dy)
+            + .10f * FrontCoverage(dx, dy);
+        if (foliage)
+        {
+            // The nearby canopy contributes ambient shade even when no leaf projects directly
+            // over the face. Vertical samples also distinguish exposed tops from undersides.
+            shade += .08f * LocalCoverage(dx, 0) + .08f * LocalCoverage(0, dy)
+                + .04f * LocalCoverage(dx, dy);
+            shade += .08f * LocalCoverage(0, -1) + .05f * LocalCoverage(0, -FoliageOcclusionReach);
+        }
+        return Math.Min(.55f, shade);
+
+        float FrontCoverage(int x, int y)
+        {
+            var near = new SceneBlockGrid.Cell(cell.X + x, cell.Y + y, cell.Depth - 1);
+            var coverage = Coverage(near);
+            var farther = near with { Depth = near.Depth - 1 };
+            return Math.Max(coverage, .7f * Coverage(farther));
+        }
+
+        float LocalCoverage(int x, int y) => Coverage(new(cell.X + x, cell.Y + y, cell.Depth));
+        float Coverage(SceneBlockGrid.Cell sample) => IsFoliage(sample) ? leafCoverage : foliage && Opaque(sample) ? 1f : 0f;
     }
 
     // Adjacent cut tiles share the same sky sample at each vertex. This is display

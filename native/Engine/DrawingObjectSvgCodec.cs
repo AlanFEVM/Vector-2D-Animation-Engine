@@ -298,7 +298,8 @@ internal static class DrawingObjectSvgCodec
 
         element.SetAttributeValue("id", $"v2d-object-{index.ToString(CultureInfo.InvariantCulture)}");
         element.SetAttributeValue("data-v2d-object-index", index.ToString(CultureInfo.InvariantCulture));
-        if (shape is not ShapeKind.ImportedSvg and not ShapeKind.MixingStroke and not ShapeKind.Bitmap)
+        if (shape is not ShapeKind.ImportedSvg and not ShapeKind.MixingStroke and not ShapeKind.Bitmap
+            && !(shape == ShapeKind.Text && element.Name == SvgNamespace + "g"))
         {
             ApplyPaint(element, snapshot, index);
         }
@@ -438,18 +439,25 @@ internal static class DrawingObjectSvgCodec
 
     private static XElement? CreateTextPath(VectorSceneSnapshot snapshot, int index)
     {
-        if (!snapshot.TextObjects.TryGetValue(index, out var data)
-            || !TextGeometry.TryCreateWorldContours(
-                data,
-                new PointF(snapshot.X[index], snapshot.Y[index]),
-                new SizeF(snapshot.Width[index], snapshot.Height[index]),
-                snapshot.Angle[index],
-                out var contours))
-        {
-            return null;
-        }
+        if (!snapshot.TextObjects.TryGetValue(index, out var data)) return null;
+        var paint = TextGeometry.CreateWorldPaintContours(data,
+            new PointF(snapshot.X[index], snapshot.Y[index]),
+            new SizeF(snapshot.Width[index], snapshot.Height[index]), snapshot.Angle[index]);
+        if (paint.Length == 0) return null;
+        if (snapshot.ObjectDistortions.TryGetValue(index, out var distortions))
+            paint = paint.Select(part => part with { Contours = VectorScene.MapTextContours(part.Contours, distortions) }).ToArray();
+        if (data.ColorRanges is null) return CreateCompoundPath(paint[0].Contours);
 
-        return CreateCompoundPath(contours);
+        var group = new XElement(SvgNamespace + "g");
+        foreach (var part in paint)
+        {
+            var path = CreateCompoundPath(part.Contours);
+            if (path is null) continue;
+            ApplyPaintValue(path, "fill", snapshot, index, part.ResolveColor(snapshot.Argb[index]).ToArgb(),
+                useGradient: false);
+            group.Add(path);
+        }
+        return group.HasElements ? group : null;
     }
 
     private static XElement? CreateCompoundPath(IReadOnlyList<PointF[]> contours)

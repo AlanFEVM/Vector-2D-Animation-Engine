@@ -4,6 +4,41 @@ namespace VectorAnimationEngine;
 
 internal static partial class Benchmark
 {
+    private static void RunProjectTabSessionRegression()
+    {
+        using var form = new MainForm();
+        var formType = typeof(MainForm);
+        var projectField = RequireField(formType, "_project");
+        var dirtyField = RequireField(formType, "_projectDirty");
+        var historyField = RequireField(formType, "_undoStack");
+        var select = RequireMethod(formType, "SelectProjectTab");
+        var close = RequireMethod(formType, "CloseProjectTab");
+        var capture = RequireMethod(formType, "CaptureEditorRestartState");
+        var first = (VectorProject)projectField.GetValue(form)!;
+        var drawing = first.DrawingObjects[0];
+        RequireMethod(formType, "PushUndoSnapshot").Invoke(form,
+            [drawing.Scene.CreateSnapshot(), drawing, null, null, null, null, null, null, null]);
+
+        RequireMethod(formType, "CreateNewProjectFromCommand").Invoke(form, null);
+        var second = (VectorProject)projectField.GetValue(form)!;
+        var history = (System.Collections.ICollection)historyField.GetValue(form)!;
+        AssertTimeline(!ReferenceEquals(first, second) && history.Count == 0,
+            "A newly added project tab inherited the active project's undo history.");
+        var restart = (EditorRestartState)capture.Invoke(form, null)!;
+        AssertTimeline(restart.ActiveProjectIndex == 1 && restart.InactiveProjects.Length == 1
+            && restart.InactiveProjects[0].ProjectDirty && ReferenceEquals(restart.InactiveProjects[0].Project, first),
+            "Editor restart state omitted the inactive project tab or its unsaved status.");
+
+        select.Invoke(form, [0]);
+        AssertTimeline(ReferenceEquals(projectField.GetValue(form), first) && dirtyField.GetValue(form) is true
+            && history.Count == 1, "Switching tabs lost the original project, its unsaved status, or its undo history.");
+        close.Invoke(form, [1]);
+        restart = (EditorRestartState)capture.Invoke(form, null)!;
+        AssertTimeline(restart.InactiveProjects.Length == 0 && ReferenceEquals(restart.Project, first)
+            && restart.ProjectDirty, "Closing an inactive clean tab changed the active project.");
+        Console.WriteLine("project_tab_sessions=ok");
+    }
+
     private static void RunUiRefreshStabilityRegression()
     {
         RunPanelHistoryWorkflowRegression();
@@ -563,7 +598,7 @@ internal static partial class Benchmark
             AssertTimeline(objectButton.Enabled, "An explicit object action did not restore Object navigation.");
             var defaultsSize = textDefaults.FontSizePoints;
             textProperties.SetSettings(textProperties.FontFamilyName, 36, TextFontStyle.Bold, TextHorizontalAlignment.Center);
-            RequireMethod(typeof(MainForm), "ApplyTextSettingsChange").Invoke(form, null);
+            RequireMethod(typeof(MainForm), "ApplyTextSettingsChange").Invoke(form, [TextHorizontalAlignment.Center]);
             AssertTimeline(drawing.TryGetTextObjectData(text, out var editedText) && editedText.FontSizePoints == 36
                 && textDefaults.FontSizePoints == defaultsSize, "Text object settings overwrote tool defaults.");
             Reveal(6);
@@ -739,6 +774,23 @@ internal static partial class Benchmark
             "Scene instance rotation did not update.");
         AssertTimeline(RequireMethod(typeof(MainForm), "UndoLastEdit").Invoke(form, null) is true,
             "Scene instance transform undo unavailable.");
+        var restoredInstance = project.Scenes[0].Instances.Single(item => item.Id == instance!.Id);
+        select.Invoke(form, [restoredInstance, false]);
+        RequireField(typeof(MainForm), "_inspectorToolContextActive").SetValue(form, true);
+        shortcut.Invoke(form, [Keys.Control | Keys.Alt | Keys.D2]);
+        Application.DoEvents();
+        var instancePanel = (DrawingObjectInstancePanel)RequireField(typeof(MainForm), "_drawingObjectInstancePanel").GetValue(form)!;
+        var appearancePage = (ThemedScrollPanel)RequireField(typeof(MainForm), "_colorInspectorPage").GetValue(form)!;
+        var colorEffect = (ComboBox)RequireField(typeof(DrawingObjectInstancePanel), "_colorEffect").GetValue(instancePanel)!;
+        AssertTimeline(ReferenceEquals(instancePanel.Parent, appearancePage.Content) && colorEffect.Visible && colorEffect.Enabled,
+            "Scene Appearance did not expose the selected instance after tool context activation.");
+        colorEffect.SelectedIndex = 2;
+        AssertTimeline(restoredInstance.EvaluateState(0).Filters.ColorTransform is
+            { EffectMode: SymbolColorEffectMode.Tint, TintStrength: 0.5f },
+            "Scene Appearance did not commit the color effect to the selected instance.");
+        AssertTimeline(RequireMethod(typeof(MainForm), "UndoLastEdit").Invoke(form, null) is true
+            && !project.Scenes[0].Instances.Single(item => item.Id == restoredInstance.Id).EvaluateState(0).Filters.ColorTransform.Enabled,
+            "Scene Appearance color effect did not undo as one edit.");
         tabs.SelectedView = WorkspaceView.BasicDrawing;
         RequireMethod(typeof(MainForm), "ActivateTool", [typeof(ToolMode)]).Invoke(form, [ToolMode.Select]);
         var drawing = (VectorScene)RequireField(typeof(MainForm), "_scene").GetValue(form)!;

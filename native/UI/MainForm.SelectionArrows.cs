@@ -32,10 +32,8 @@ internal sealed partial class MainForm
 
     private bool TryGetObjectArrowMoveTarget(Point screen, out int objectIndex)
     {
+        if (TryGetSelectedBlockChunkMoveTarget(screen, out objectIndex)) return true;
         objectIndex = -1;
-        if (IsSelectionArrow(_tool) && !IsShiftPressed() && !IsAltPressed() && !IsControlPressed()
-            && BlockSceneSelectionGrid() is not null
-            && _stage.TryHitSelectedBlockChunk(_stage.ScreenToWorld(screen), out objectIndex)) return true;
         if (!UsesObjectSelection || _selectionArrowGeometryFeedback
             || !IsEditableDrawingContext() || IsSceneReferenceView()
             || _selectedObjects.Count == 0) return false;
@@ -82,6 +80,26 @@ internal sealed partial class MainForm
             || !TryGetObjectArrowMoveTarget(eventArgs.Location, out var objectIndex)) return false;
         BeginObjectArrowSelectionMove(eventArgs, objectIndex);
         return true;
+    }
+
+    private bool TryBeginSelectedBlockChunkMove(MouseEventArgs e)
+    {
+        if (e.Button != MouseButtons.Left || !TryGetSelectedBlockChunkMoveTarget(e.Location, out var representative))
+            return false;
+        BeginObjectArrowSelectionMove(e, representative, syncTimelineLayer: false);
+        return true;
+    }
+
+    private bool TryGetSelectedBlockChunkMoveTarget(Point screen, out int representative)
+    {
+        representative = -1;
+        if (!IsSelectionArrow(_tool)
+            || IsShiftPressed() || IsAltPressed() || IsControlPressed()
+            || BlockSceneSelectionGrid() is null || !_stage.UsesOnlyBlockChunkBoxes) return false;
+        var world = _stage.ScreenToWorld(screen);
+        if (!_stage.TryHitSelectedBlockChunk(world, out representative)) return false;
+        var hit = _scene.HitTestElement(world, _frame, SelectionToleranceWorld());
+        return !hit.IsValid || _selectedObjects.Contains(hit.Key.ObjectIndex);
     }
 
     private void BeginObjectArrowSelectionMove(MouseEventArgs eventArgs, int objectIndex, bool syncTimelineLayer = true)

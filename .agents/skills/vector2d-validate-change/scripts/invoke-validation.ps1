@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet("Build", "Launcher", "Release", "Timeline", "Pressure", "Freehand", "Stress", "Render", "GpuOptics", "SelectionPerf", "RealisticInteraction", "All")]
+    [ValidateSet("Build", "Launcher", "Release", "Timeline", "Pressure", "Freehand", "Stress", "Render", "GpuOptics", "SelectionPerf", "RealisticInteraction", "Minecraft", "All")]
     [string[]]$Suite = @("Build"),
 
     [switch]$Restore,
@@ -30,6 +30,7 @@ $benchmarkArguments = [ordered]@{
     GpuOptics = "--bench-gpu-optics"
     SelectionPerf = "--bench-selection-perf"
     RealisticInteraction = "--bench-realistic-interaction"
+    Minecraft = "--bench-minecraft"
 }
 
 function Invoke-DotnetChecked {
@@ -58,7 +59,7 @@ function Get-ValidationMutexName {
 }
 
 $selected = if ($Suite -contains "All") {
-    @("Build", "Launcher", "Release", "Timeline", "Pressure", "Freehand", "Stress", "Render", "GpuOptics")
+    @("Build", "Launcher", "Release", "Timeline", "Pressure", "Freehand", "Stress", "Render", "GpuOptics", "Minecraft")
 } else {
     @($Suite | Select-Object -Unique)
 }
@@ -127,6 +128,7 @@ function New-ValidationSummary {
         ReleaseBuild = $shouldValidateRelease
         Restore = [bool]$Restore
         PerformanceBudgetEnforced = [bool]$EnforcePerformanceBudget
+        AlwaysEnforcedPerformanceSuites = @($benchmarkSuites | Where-Object { $_ -eq "Minecraft" })
         ContinueOnFailure = [bool]$ContinueOnFailure
         BenchmarkArguments = $benchmarkArguments
         Status = if ($Mode -eq "Plan") { "Planned" }
@@ -235,7 +237,7 @@ try {
                 }
 
                 if ($failedBudgets.Count -gt 0) {
-                    if ($EnforcePerformanceBudget) {
+                    if ($EnforcePerformanceBudget -or $name -eq "Minecraft") {
                         throw "$name validation exceeded a performance budget: $($failedBudgets -join ', ')"
                     }
                     Write-Warning "$name exceeded a performance budget (not enforced): $($failedBudgets -join ', ')"

@@ -28,13 +28,21 @@ internal static class DrawingObjectSymbolPackageService
         VectorProject project,
         string drawingObjectId)
     {
-        ArgumentNullException.ThrowIfNull(project);
         ArgumentException.ThrowIfNullOrWhiteSpace(drawingObjectId);
+        return CreatePackage(project, [drawingObjectId]);
+    }
 
-        var root = FindDrawingObject(project, drawingObjectId)
-            ?? throw new InvalidOperationException("The symbol is not available in the current project.");
-
-        var closure = CollectClosure(project, root);
+    internal static DrawingObjectSymbolPackage CreatePackage(
+        VectorProject project,
+        IReadOnlyList<string> drawingObjectIds)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+        ArgumentNullException.ThrowIfNull(drawingObjectIds);
+        if (drawingObjectIds.Count == 0) throw new ArgumentException("The package needs at least one symbol.", nameof(drawingObjectIds));
+        var roots = drawingObjectIds.Select(id => FindDrawingObject(project, id)
+            ?? throw new InvalidOperationException("The symbol is not available in the current project.")).ToArray();
+        var root = roots[0];
+        var closure = CollectClosure(project, roots);
         var svgAssets = CaptureSvgAssets(project, closure);
         var imageAssets = CaptureImageAssets(project, closure);
         var tagNames = project.AssetTags.ToDictionary(
@@ -111,6 +119,10 @@ internal static class DrawingObjectSymbolPackageService
     /// </summary>
     /// <exception cref="InvalidDataException">The package is structurally invalid.</exception>
     internal static DrawingObjectDefinition Import(VectorProject project, DrawingObjectSymbolPackage package)
+        => Import(project, package, out _);
+
+    internal static DrawingObjectDefinition Import(VectorProject project, DrawingObjectSymbolPackage package,
+        out IReadOnlyDictionary<string, DrawingObjectDefinition> importedDefinitions)
     {
         ArgumentNullException.ThrowIfNull(project);
         ArgumentNullException.ThrowIfNull(package);
@@ -128,8 +140,6 @@ internal static class DrawingObjectSymbolPackageService
         }
         ValidateSvgAssetReferences(package, geometry.Values);
         ValidateImageAssetReferences(package, geometry.Values);
-        if (project.ImageAssets.Count + package.ImageAssets.Length > VectorProject.MaxImageAssetCount)
-            throw new InvalidDataException("The symbol package would exceed the image library limit.");
 
         // Library metadata is merged next because symbols are placed into folders as
         // they are created. Both merges are additive and idempotent: re-importing the
@@ -139,6 +149,7 @@ internal static class DrawingObjectSymbolPackageService
         var imported = new Dictionary<string, DrawingObjectDefinition>(StringComparer.Ordinal);
         var importedSvgAssets = new Dictionary<string, string>(StringComparer.Ordinal);
         var importedImageAssets = new Dictionary<string, string>(StringComparer.Ordinal);
+        var addedImages = new List<string>();
         try
         {
             var folderIds = MergeFolders(project, package);
@@ -151,7 +162,15 @@ internal static class DrawingObjectSymbolPackageService
             }
             foreach (var asset in package.ImageAssets)
             {
+                var existing = project.FindEquivalentImageAsset(asset.Sha256, asset.PixelWidth, asset.PixelHeight,
+                    asset.NaturalPixelsPerUnit, asset.ImportSettings);
+                if (existing is not null)
+                {
+                    importedImageAssets.Add(asset.Id, existing.Id);
+                    continue;
+                }
                 var importedId = ImportImageAsset(project, asset);
+                addedImages.Add(importedId);
                 importedImageAssets.Add(asset.Id, importedId);
                 ApplyResourceMetadata(project, importedId, asset.FolderPath, asset.TagNames, folderIds, tagIds);
             }
@@ -162,17 +181,7 @@ internal static class DrawingObjectSymbolPackageService
                 foreach (var index in snapshot.BitmapObjects.Keys.ToArray())
                 {
                     var source = snapshot.BitmapObjects[index];
-                    snapshot.BitmapObjects[index] = new BitmapObjectData
-                    {
-                        ImageAssetId = importedImageAssets[source.ImageAssetId],
-                        ShadowCorners = source.ShadowCorners,
-                        WarmLightCorners = source.WarmLightCorners,
-                        BiomeTintArgb = source.BiomeTintArgb,
-                        BiomeTintGrassSide = source.BiomeTintGrassSide,
-                        PlacedSize = source.PlacedSize,
-                        IsBrokenApart = source.IsBrokenApart,
-                        VisibleContours = source.VisibleContours
-                    };
+                    snapshot.BitmapObjects[index] = source.AsIndependentArtwork(importedImageAssets[source.ImageAssetId]);
                 }
             }
             foreach (var symbol in ordered)
@@ -195,6 +204,7 @@ internal static class DrawingObjectSymbolPackageService
             }
 
             foreach (var drawingObject in imported.Values) drawingObject.SynchronizeTimelineTracks();
+            importedDefinitions = imported;
             return root;
         }
         catch
@@ -203,7 +213,7 @@ internal static class DrawingObjectSymbolPackageService
             // resource failed. Existing folders and tag assignments stay intact.
             foreach (var drawingObject in imported.Values) RemoveUnconditionally(project, drawingObject.Id);
             foreach (var assetId in importedSvgAssets.Values) project.TryRemoveExternalSvgAsset(assetId, out _);
-            foreach (var assetId in importedImageAssets.Values) project.TryRemoveImageAsset(assetId, out _);
+            foreach (var assetId in addedImages) project.TryRemoveImageAsset(assetId, out _);
             foreach (var folderId in project.AssetFolders.Where(folder => !originalFolderIds.Contains(folder.Id)).Select(folder => folder.Id).ToArray())
                 project.TryRemoveAssetFolder(folderId);
             var anchor = project.DrawingObjects[0];
@@ -380,7 +390,7 @@ internal static class DrawingObjectSymbolPackageService
     /// </summary>
     private static List<DrawingObjectDefinition> CollectClosure(
         VectorProject project,
-        DrawingObjectDefinition root)
+        IReadOnlyList<DrawingObjectDefinition> roots)
     {
         var ordered = new List<DrawingObjectDefinition>();
         var visited = new HashSet<string>(StringComparer.Ordinal);
@@ -400,7 +410,7 @@ internal static class DrawingObjectSymbolPackageService
             ordered.Add(symbol);
         }
 
-        Visit(root);
+        foreach (var root in roots) Visit(root);
         return ordered;
     }
 

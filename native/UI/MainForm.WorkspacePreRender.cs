@@ -109,8 +109,7 @@ internal sealed partial class MainForm
     private bool TryGetWorkspacePreRenderFrame(out int frame)
     {
         frame = -1;
-        var start = _playbackSettings.StartFrame;
-        var end = _playbackSettings.EndFrame;
+        var (start, end) = GetActivePlaybackRange();
         if (end <= start) return false;
 
         var current = Math.Clamp(_frame, start, end);

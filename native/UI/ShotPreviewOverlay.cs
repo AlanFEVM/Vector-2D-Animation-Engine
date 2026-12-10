@@ -36,6 +36,8 @@ internal sealed class ShotPreviewOverlay : UserControl
         Visible = false
     };
 
+    private readonly GpuPreviewSurface _gpuSurface = new() { Visible = false, TabStop = false };
+
     private readonly Label _placeholder = new()
     {
         ForeColor = Theme.Muted,
@@ -63,6 +65,7 @@ internal sealed class ShotPreviewOverlay : UserControl
         _caption.Font = Theme.UiFont(8.6f);
         _placeholder.Font = Theme.UiFont(8.8f);
 
+        Controls.Add(_gpuSurface);
         Controls.Add(_picture);
         Controls.Add(_placeholder);
         Controls.Add(_caption);
@@ -71,6 +74,8 @@ internal sealed class ShotPreviewOverlay : UserControl
         Controls.Add(_previewButton);
         _previewButton.Click += (_, _) => PreviewToggleRequested?.Invoke(this, EventArgs.Empty);
         _picture.DoubleClick += (_, _) => PreviewToggleRequested?.Invoke(this, EventArgs.Empty);
+        _gpuSurface.DoubleClick += (_, _) => PreviewToggleRequested?.Invoke(this, EventArgs.Empty);
+        _gpuSurface.HandleDestroyed += (_, _) => GpuWindowDestroyed?.Invoke(this, EventArgs.Empty);
         _caption.DoubleClick += (_, _) => PreviewToggleRequested?.Invoke(this, EventArgs.Empty);
         ApplyPreviewButtonText();
         _placeholder.BringToFront();
@@ -80,6 +85,8 @@ internal sealed class ShotPreviewOverlay : UserControl
     /// <summary>Raised after the user finishes resizing so the host can re-capture at the new size.</summary>
     internal event EventHandler? PreviewResized;
     internal event EventHandler? PreviewToggleRequested;
+    internal event EventHandler? GpuWindowDestroyed;
+    internal event EventHandler? GpuFramePresented;
     internal bool IsResizing => _resizing;
     private bool _expanded;
     internal bool Expanded
@@ -114,7 +121,27 @@ internal sealed class ShotPreviewOverlay : UserControl
         }
     }
 
-    internal bool HasPreview => _bitmap is not null;
+    internal bool HasPreview => _bitmap is not null || GpuPreviewActive;
+    internal bool GpuPreviewActive { get; private set; }
+    internal long FrameRevision { get; private set; }
+    internal IntPtr GpuWindow => _gpuSurface.Handle;
+
+    internal void SetGpuPreview(string caption)
+    {
+        if (!GpuPreviewActive)
+        {
+            _picture.Image = null;
+            _bitmap?.Dispose();
+            _bitmap = null;
+            _picture.Visible = false;
+            _placeholder.Visible = false;
+            _gpuSurface.Visible = true;
+            GpuPreviewActive = true;
+        }
+        SetPreviewCaption(caption);
+        FrameRevision++;
+        GpuFramePresented?.Invoke(this, EventArgs.Empty);
+    }
 
     /// <summary>Requested capture size for the framed viewport, inside the overlay chrome.</summary>
     internal Size PreviewPixelSize
@@ -134,14 +161,19 @@ internal sealed class ShotPreviewOverlay : UserControl
     internal void SetPreview(Bitmap? bitmap, string caption = "")
     {
         caption ??= "";
-        var imageChanged = !ReferenceEquals(_bitmap, bitmap);
+        var imageChanged = GpuPreviewActive || !ReferenceEquals(_bitmap, bitmap);
         var captionChanged = !string.Equals(_captionText, caption, StringComparison.Ordinal);
         if (!imageChanged && !captionChanged)
         {
             ApplyCaption();
             return;
         }
-        var visibilityChanged = (_bitmap is null) != (bitmap is null);
+        var visibilityChanged = HasPreview != (bitmap is not null);
+        if (GpuPreviewActive)
+        {
+            _gpuSurface.Visible = false;
+            GpuPreviewActive = false;
+        }
         if (!ReferenceEquals(_bitmap, bitmap))
         {
             _bitmap?.Dispose();
@@ -153,8 +185,16 @@ internal sealed class ShotPreviewOverlay : UserControl
         ApplyCaption();
         _picture.Visible = _bitmap is not null;
         _placeholder.Visible = _bitmap is null;
+        if (imageChanged && bitmap is not null) FrameRevision++;
         if (visibilityChanged) PerformLayout();
         _picture.Invalidate();
+    }
+
+    internal void SetPreviewCaption(string caption)
+    {
+        if (_captionText == caption) return;
+        _captionText = caption;
+        ApplyCaption();
     }
 
     private void ApplyCaption()
@@ -236,7 +276,17 @@ internal sealed class ShotPreviewOverlay : UserControl
         var bodyTop = ChromePadding + CaptionHeight;
         var bodyHeight = Math.Max(1, Height - bodyTop - ChromePadding);
         _picture.SetBounds(ChromePadding, bodyTop, inner, bodyHeight);
+        _gpuSurface.SetBounds(ChromePadding + 1, bodyTop + 1, Math.Max(1, inner - 2), Math.Max(1, bodyHeight - 2));
         _placeholder.SetBounds(_picture.Bounds.X, _picture.Bounds.Y, _picture.Bounds.Width, _picture.Bounds.Height);
+    }
+
+    private sealed class GpuPreviewSurface : Control
+    {
+        public GpuPreviewSurface()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.Opaque, true);
+            SetStyle(ControlStyles.Selectable, false);
+        }
     }
 
     protected override void OnPaint(PaintEventArgs e)

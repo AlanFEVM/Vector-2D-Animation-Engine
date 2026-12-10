@@ -939,6 +939,8 @@ internal sealed partial class StageControl : Control
     internal PolarGridGeometry ResolvePolarGrid() => PolarGridLayout.Resolve(
         VisibleWorldBounds(),
         AdaptiveGridSnapStep);
+    private int? _lastPresentedBlockExposure;
+
     public int Frame
     {
         get => _frame;
@@ -948,14 +950,17 @@ internal sealed partial class StageControl : Control
             ClearSelectionDragPreviewCore(invalidate: false);
             ClearSelectionFillDragFront(invalidate: false);
             _frame = value;
+            var heldExposure = HeldBlockPlaybackFrame ?? HeldBlockScrubFrame;
+            var artworkUnchanged = heldExposure is not null && _lastPresentedBlockExposure == heldExposure;
+            _lastPresentedBlockExposure = heldExposure;
             RequestStageFrame(
-                basePresentationChanged: true,
+                basePresentationChanged: !artworkUnchanged,
                 preserveReference3DWorkspaceFrameCache: true,
                 // A held composition pins the exposed scene content across the
                 // whole exposure: frame ticks and scrub dragging must not evict
                 // the render plan and projection caches on every frame.
                 preserveReference3DRenderPlanCache:
-                    HeldBlockPlaybackFrame is not null || HeldBlockScrubFrame is not null);
+                    heldExposure is not null);
         }
     }
 
@@ -1288,6 +1293,7 @@ internal sealed partial class StageControl : Control
     internal bool IsBitmapImageKnownOpaque(string assetId, BitmapImageRasterKey key) =>
         BitmapImageOpacityProvider?.Invoke(assetId, key) ?? BitmapImageRasterizer.IsKnownOpaqueSource(key);
     private readonly Dictionary<string, BitmapImageRasterKey?> _paintBitmapKeys = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, BitmapSampling> _paintBitmapSampling = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ImageAssetDefinition?> _paintBitmapAssets = new(StringComparer.Ordinal);
     private bool _shotPreviewCaptureInProgress;
     private bool _stagePaintDeferredByShotCapture;
@@ -1329,6 +1335,7 @@ internal sealed partial class StageControl : Control
     {
         _paintBitmapImages.Clear();
         _paintBitmapKeys.Clear();
+        _paintBitmapSampling.Clear();
         _paintBitmapAssets.Clear();
         _paintBitmapValidatedPaths.Clear();
         _paintBitmapDirectoryFiles.Clear();
@@ -1368,7 +1375,11 @@ internal sealed partial class StageControl : Control
         {
             return BitmapSampling.Linear;
         }
-        return BitmapImageSamplingProvider(imageAssetId);
+        if (!CacheBitmapLookups) return BitmapImageSamplingProvider(imageAssetId);
+        if (_paintBitmapSampling.TryGetValue(imageAssetId, out var sampling)) return sampling;
+        sampling = BitmapImageSamplingProvider(imageAssetId);
+        _paintBitmapSampling[imageAssetId] = sampling;
+        return sampling;
     }
 
     internal void SetReference3DPlaybackActive(bool active)
@@ -1524,6 +1535,9 @@ internal sealed partial class StageControl : Control
 
     internal void InvalidateOverlay() => RequestStageFrame(basePresentationChanged: false);
 
+    internal void InvalidateCompositionAppearance() =>
+        RequestStageFrame(basePresentationChanged: true, preserveSelectionRenderCache: true);
+
     internal void DeferCurrentInteractiveSynchronousPresent()
     {
         if (_interactiveInputDepth > 0) _interactiveSynchronousPresentDeferred = true;
@@ -1653,12 +1667,12 @@ internal sealed partial class StageControl : Control
         return LastFrameUsedDirect2D && _direct2DRenderer.HardwareAccelerationActive;
     }
 
-    internal void PresentPendingInteractiveFrame()
+    internal void PresentPendingInteractiveFrame(bool force = false)
     {
         if (_paintInProgress || !Visible || !IsHandleCreated
             || !CanSynchronouslyPresentInteractiveFrame()) return;
         if (ShouldSynchronouslyPresentInteractiveFrame(
-                forceFinalFrame: false,
+                forceFinalFrame: force,
                 presentationDeferred: false,
                 hasPresentedFrame: _lastFramePresentedAt != 0,
                 elapsedSinceLastFrameMilliseconds: ElapsedMilliseconds(
@@ -1824,6 +1838,8 @@ internal sealed partial class StageControl : Control
     internal bool HasLayeredUnderlay => UnderlayScene is not null && _underlayHostScene is not null;
 
     internal bool IsUnderlayHostScene(VectorScene scene) => HasLayeredUnderlay && ReferenceEquals(scene, _underlayHostScene);
+
+    internal IReadOnlyDictionary<int, (int Start, int Count)>? UnderlayHostLayerRanges => _underlayHostLayerRanges;
 
     internal bool TryGetUnderlayLayerRange(VectorScene scene, int layer, out (int Start, int Count) range)
     {
@@ -2371,7 +2387,7 @@ internal sealed partial class StageControl : Control
         CameraX -= VectorUnits.FromPixels((dx * cos + dy * sin) / Zoom);
         CameraY -= VectorUnits.FromPixels((-dx * sin + dy * cos) / Zoom);
         _lastPlanarNavigationInput = Stopwatch.GetTimestamp();
-        PulsePlanarPanHighlightPreview();
+        PulsePlanarHighlightPreview();
         RequestStageFrame(
             basePresentationChanged: true,
             preserveReference3DWorkspaceFrameCache: true,
@@ -2429,12 +2445,16 @@ internal sealed partial class StageControl : Control
         {
             BeginZoomLodPreview(objectLodPreview, distortPreview);
         }
-        else if (!rasterPreview)
+        else if (!rasterPreview && (!interactivePreview || _zoomLodPreviewActive
+            || _distortZoomPreviewActive || _referenceNavigationPreviewActive))
         {
             EndZoomLodPreview(invalidate: false);
         }
         if (rasterPreview) BeginGdiRasterZoomPreview();
         else if (_gdiRasterZoomPreviewActive) EndGdiRasterZoomPreview();
+        // Offset the cost of refreshing screen-aligned highlights during a
+        // gesture even when layer effects require the full-resolution artwork.
+        if (interactivePreview) PulsePlanarHighlightPreview();
         if (!interactivePreview) _direct2DRenderer.InvalidateSelectionCommands();
         RefreshBrushTipCursorScale();
         RequestStageFrame(
@@ -2963,7 +2983,8 @@ internal sealed partial class StageControl : Control
                 _transformOverlayFlatToScene);
             if (TryProjectScenePosition(scene, out var screen, out _)) return screen;
         }
-        return WorldToScreen(point);
+        var offset = BlockChunkDragOffset;
+        return WorldToScreen(point.X + offset.X, point.Y + offset.Y);
     }
 
     internal PointF TransformOverlayScreenToWorld(Point screen)
@@ -3291,7 +3312,7 @@ internal sealed partial class StageControl : Control
         }
         UpdateSceneRefreshScheduling();
         // The expanded planar monitor draws the animated scene at its own size.
-        // Keep the last Stage image as its backdrop during playback.
+        // Keep the last Stage image as its backdrop while the timeline moves.
         if (DeferStagePaintForShotPreview) return;
         InstanceMovePreviewAwaitingPresent = false;
         var frameStarted = Stopwatch.GetTimestamp();
@@ -3319,7 +3340,15 @@ internal sealed partial class StageControl : Control
         _highlightOcclusionPrepared = false;
         try
         {
-            if (_direct2DRenderer.TryRenderReference3DPlaybackGdi(this, e.Graphics, out var fastStats))
+            if (DeferResizePaint)
+            {
+                // The workbench is compositing its child windows as a single resize frame.
+                // Draw into that frame's device context instead of presenting to the HWND.
+                DrawBufferedGdi(e.Graphics);
+                LastFrameUsedDirect2D = false;
+                _paintFailureLogged = false;
+            }
+            else if (_direct2DRenderer.TryRenderReference3DPlaybackGdi(this, e.Graphics, out var fastStats))
             {
                 DrawCanvasFrameGdi(e.Graphics);
                 DrawShotFramingGizmoGdi(e.Graphics);
@@ -3347,7 +3376,8 @@ internal sealed partial class StageControl : Control
             }
             else
             {
-                if (!_direct2DRenderer.TryPresentSoftwareFrame(this, DrawGdiFrame))
+                if (!TryPresentGdiRasterZoomPreview()
+                    && !_direct2DRenderer.TryPresentSoftwareFrame(this, DrawGdiFrame))
                     DrawBufferedGdi(e.Graphics);
                 LastFrameUsedDirect2D = false;
                 _paintFailureLogged = false;
@@ -3489,7 +3519,7 @@ internal sealed partial class StageControl : Control
 
     private bool ShouldCacheGdiBaseFrame()
     {
-        return !PlaybackActive
+        return !BlockChunkDragActive && (!PlaybackActive || CanReuseHeldGdiArtwork())
             && !HasDistortPreview
             && !(DistortRasterInteractivePreview && HasSoftwareDistortionForCurrentFrame())
             && (RendersReferenceProjection || HasSoftwareDistortionForCurrentFrame()
@@ -3550,42 +3580,12 @@ internal sealed partial class StageControl : Control
 
     private bool TryDrawGdiRasterZoomPreview(Graphics graphics)
     {
-        var bitmap = _gdiBaseFrameBitmap;
-        if (bitmap is null || _gdiBaseFrameSize != ClientSize) return false;
-        var sourceZoom = _gdiBaseFrameZoom;
-        if (sourceZoom <= 0f) return false;
-        var scale = Zoom / sourceZoom;
-        if (!float.IsFinite(scale) || scale <= 0f) return false;
-        var margin = _gdiBaseFrameOverscan;
-        var centerX = ClientSize.Width * 0.5;
-        var centerY = ClientSize.Height * 0.5;
-        var offsetX = centerX
-            + (_gdiBaseFrameCameraX - CameraX) / VectorUnits.UnitsPerPixel * Zoom
-            - (margin + centerX) * scale;
-        var offsetY = centerY
-            + (_gdiBaseFrameCameraY - CameraY) / VectorUnits.UnitsPerPixel * Zoom
-            - (margin + centerY) * scale;
-        var sourceLeft = (0 - offsetX) / scale;
-        var sourceTop = (0 - offsetY) / scale;
-        var sourceRight = (ClientSize.Width - offsetX) / scale;
-        var sourceBottom = (ClientSize.Height - offsetY) / scale;
-        if (sourceLeft < -0.5 || sourceTop < -0.5
-            || sourceRight > bitmap.Width + 0.5 || sourceBottom > bitmap.Height + 0.5)
-        {
-            return false;
-        }
+        if (!TryGetGdiRasterZoomPreview(out var bitmap, out var offsetX, out var offsetY, out var scale)) return false;
 
         var copyStarted = Stopwatch.GetTimestamp();
         double copyMilliseconds;
-        if (!_direct2DRenderer.TryDrawRasterZoomPreview(
-                graphics,
-                bitmap,
-                _gdiBaseFrameRevision,
-                (float)offsetX,
-                (float)offsetY,
-                (float)scale,
-                ClientSize,
-                out copyMilliseconds))
+        if (!_direct2DRenderer.TryDrawRasterZoomPreview(graphics, bitmap, _gdiBaseFrameRevision,
+                offsetX, offsetY, scale, ClientSize, out copyMilliseconds))
         {
             var state = graphics.Save();
             try
@@ -3596,41 +3596,79 @@ internal sealed partial class StageControl : Control
                 graphics.PixelOffsetMode = PixelOffsetMode.HighSpeed;
                 graphics.InterpolationMode = InterpolationMode.Bilinear;
                 graphics.SetClip(new Rectangle(0, 0, ClientSize.Width, ClientSize.Height));
-                graphics.TranslateTransform((float)offsetX, (float)offsetY);
+                graphics.TranslateTransform(offsetX, offsetY);
                 graphics.ScaleTransform(scale, scale);
-                graphics.DrawImage(
-                    bitmap,
-                    new Rectangle(0, 0, bitmap.Width, bitmap.Height),
-                    0,
-                    0,
-                    bitmap.Width,
-                    bitmap.Height,
-                    GraphicsUnit.Pixel);
+                graphics.DrawImage(bitmap, new Rectangle(0, 0, bitmap.Width, bitmap.Height),
+                    0, 0, bitmap.Width, bitmap.Height, GraphicsUnit.Pixel);
             }
-            finally
-            {
-                graphics.Restore(state);
-            }
+            finally { graphics.Restore(state); }
             copyMilliseconds = Stopwatch.GetElapsedTime(copyStarted).TotalMilliseconds;
         }
 
-        LastGdiBaseFrameCopyMilliseconds = copyMilliseconds;
+        RecordGdiRasterZoomPreview(copyMilliseconds);
         graphics.SmoothingMode = SmoothingMode.AntiAlias;
         graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
-        LastStats = _gdiBaseFrameStats;
-        ReplayGdiBaseScenePassOrder();
         DrawGdiDynamic2D(graphics, _gdiBaseFrameEditableStats);
         return true;
     }
 
+    private bool TryPresentGdiRasterZoomPreview()
+    {
+        if (!_gdiRasterZoomPreviewActive || !CanUseGdiRasterZoomPreview()
+            || DragPreviewScene is not null || _gdiBaseFrameEditableStats.TileLod
+            || !TryGetGdiRasterZoomPreview(out var bitmap, out var offsetX, out var offsetY, out var scale)) return false;
+        if (!_direct2DRenderer.TryPresentRasterZoomPreview(this, bitmap, _gdiBaseFrameRevision,
+                offsetX, offsetY, scale, out var drawMilliseconds)) return false;
+        ResetLastGdiFrameTelemetry();
+        RecordGdiRasterZoomPreview(drawMilliseconds);
+        return true;
+    }
+
+    private bool TryGetGdiRasterZoomPreview(out Bitmap bitmap, out float offsetX, out float offsetY, out float scale)
+    {
+        bitmap = _gdiBaseFrameBitmap!;
+        offsetX = offsetY = scale = 0;
+        if (bitmap is null || _gdiBaseFrameSize != ClientSize) return false;
+        var sourceZoom = _gdiBaseFrameZoom;
+        if (sourceZoom <= 0f) return false;
+        scale = Zoom / sourceZoom;
+        if (!float.IsFinite(scale) || scale <= 0f) return false;
+        var margin = _gdiBaseFrameOverscan;
+        var centerX = ClientSize.Width * 0.5;
+        var centerY = ClientSize.Height * 0.5;
+        var x = centerX
+            + (_gdiBaseFrameCameraX - CameraX) / VectorUnits.UnitsPerPixel * Zoom
+            - (margin + centerX) * scale;
+        var y = centerY
+            + (_gdiBaseFrameCameraY - CameraY) / VectorUnits.UnitsPerPixel * Zoom
+            - (margin + centerY) * scale;
+        var sourceLeft = -x / scale;
+        var sourceTop = -y / scale;
+        var sourceRight = (ClientSize.Width - x) / scale;
+        var sourceBottom = (ClientSize.Height - y) / scale;
+        if (sourceLeft < -0.5 || sourceTop < -0.5
+            || sourceRight > bitmap.Width + 0.5 || sourceBottom > bitmap.Height + 0.5)
+        {
+            return false;
+        }
+
+        offsetX = (float)x;
+        offsetY = (float)y;
+        return true;
+    }
+
+    private void RecordGdiRasterZoomPreview(double copyMilliseconds)
+    {
+        LastGdiBaseFrameCopyMilliseconds = copyMilliseconds;
+        LastGdiBaseFrameCacheReuses = 1;
+        LastGdiBaseFrameZoomPreviews = 1;
+        LastStats = _gdiBaseFrameStats;
+        ReplayGdiBaseScenePassOrder();
+    }
+
     private void DrawCachedGdi2D(Graphics graphics)
     {
-        if (_gdiRasterZoomPreviewActive && TryDrawGdiRasterZoomPreview(graphics))
-        {
-            LastGdiBaseFrameCacheReuses = 1;
-            LastGdiBaseFrameZoomPreviews = 1;
-            return;
-        }
+        if (_gdiRasterZoomPreviewActive && TryDrawGdiRasterZoomPreview(graphics)) return;
 
         var overscan = 0;
         if (CanCacheGdiBaseFrameWithOverscan()) overscan = ComputeGdiBaseFrameOverscan();
@@ -3743,7 +3781,15 @@ internal sealed partial class StageControl : Control
         if (_gdiBaseFrameZoom != Zoom || _gdiBaseFrameCanvasRotation != CanvasRotation) return false;
         if (_gdiBaseFrameGridOpacity != WorldGridOpacity || _gdiBaseFrameGridType != WorldGridType) return false;
         var current = CreateReference3DBaseFrameRenderState();
-        if ((_gdiBaseFrameRenderState with { PresentationRevision = current.PresentationRevision }) != current)
+        var cached = _gdiBaseFrameRenderState with { PresentationRevision = current.PresentationRevision };
+        if (cached.Frame != current.Frame && CanReuseHeldGdiArtwork()
+            && Scene.ActiveContentRevision == _gdiBaseFrameActiveContentRevision
+            && HeldGdiExposureMatches(cached.Frame, current.Frame))
+        {
+            cached = cached with { Frame = current.Frame, RenderPlanEpoch = current.RenderPlanEpoch,
+                Editable = cached.Editable with { EditFrame = current.Editable.EditFrame } };
+        }
+        if (cached != current)
         {
             return false;
         }
@@ -3781,6 +3827,7 @@ internal sealed partial class StageControl : Control
     private void StoreGdiBaseFrame(RenderStats editableStats)
     {
         _gdiBaseFrameRenderState = CreateReference3DBaseFrameRenderState();
+        _gdiBaseFrameActiveContentRevision = Scene.ActiveContentRevision;
         _gdiBaseFrameCameraX = CameraX;
         _gdiBaseFrameCameraY = CameraY;
         _gdiBaseFrameZoom = Zoom;
@@ -3988,13 +4035,21 @@ internal sealed partial class StageControl : Control
         }
 
         var editableLimit = Math.Max(0, objectDrawLimit - underlayStats.DrawnObjects - onionSkinStats.DrawnObjects);
-        DrawSelectionMoveOrigins(g);
         RecordEditableScenePass();
-        var editableStats = DrawSceneGdi(
-            g,
-            editableScene,
-            editableLimit,
-            forceObjectRenderer: forceEditableObjectRenderer);
+        RenderStats editableStats;
+        if (BlockChunkDragActive)
+        {
+            if (!BlockChunkDragOffset.IsEmpty)
+                DrawSelectionMoveOpacity(g, ClientRectangle, SelectionMoveOriginOpacity,
+                    surface => DrawSceneGdi(surface, editableScene, editableLimit, forceObjectRenderer: true));
+            editableStats = DrawTranslatedBlockChunkArtwork(() =>
+                DrawSceneGdi(g, editableScene, editableLimit, forceObjectRenderer: true));
+        }
+        else
+        {
+            DrawSelectionMoveOrigins(g);
+            editableStats = DrawSceneGdi(g, editableScene, editableLimit, forceObjectRenderer: forceEditableObjectRenderer);
+        }
         if (layeredUnderlay) underlayStats = underlayStats with { DrawnObjects = _underlayDrawnObjects };
         LastStats = RenderStats.Combine(RenderStats.Combine(onionSkinStats, underlayStats), editableStats);
         return editableStats;
@@ -4101,6 +4156,8 @@ internal sealed partial class StageControl : Control
         Invalidate();
     }
 
+    internal bool DeferResizePaint { get; set; }
+
     protected override void OnResize(EventArgs e)
     {
         var paintWasInProgress = _paintInProgress;
@@ -4113,7 +4170,8 @@ internal sealed partial class StageControl : Control
         if (MarqueeVisible && MarqueeOverlayActive) UpdateMarqueeOverlay();
         Invalidate();
         RaiseViewChanged();
-        if (!paintWasInProgress && IsHandleCreated && Visible && ClientSize.Width > 0 && ClientSize.Height > 0)
+        if (!DeferResizePaint && !paintWasInProgress
+            && IsHandleCreated && Visible && ClientSize.Width > 0 && ClientSize.Height > 0)
             Update();
     }
 
@@ -5122,6 +5180,9 @@ internal sealed partial class StageControl : Control
     private void UpdateSelectionHighlightAnimation()
     {
         if (_disposingResources || Scene is null) return;
+        // Paints during zoom must not restart the timer stopped by BeginZoomLodPreview.
+        // Keep the current phase until EndZoomLodPreview resumes the animation.
+        if (SelectionZoomPreviewActive) return;
         var hasSelection = _selectedObjects.Any(index =>
             (uint)index < Scene.ObjectCount && !SuppressFillEdgeBezierSelectionOutline(index));
         if (!SimpleSelectionHighlightEnabled && hasSelection
@@ -5848,9 +5909,9 @@ internal sealed partial class StageControl : Control
     private void EndZoomLodPreview(bool invalidate)
     {
         _zoomLodPreviewTimer.Stop();
-        var panHighlightPreview = _planarPanHighlightPreviewActive;
-        _planarPanHighlightPreviewActive = false;
-        if (panHighlightPreview && invalidate) InvalidateOverlay();
+        var planarHighlightPreview = _planarHighlightPreviewActive;
+        _planarHighlightPreviewActive = false;
+        if (planarHighlightPreview && invalidate) InvalidateOverlay();
         if (!_gdiRasterZoomPreviewActive && !_zoomLodPreviewActive && !_distortZoomPreviewActive && !_selectionZoomPreviewActive && !_referenceNavigationPreviewActive) return;
         var navigationPreview = _referenceNavigationPreviewActive;
         _gdiRasterZoomPreviewActive = false;

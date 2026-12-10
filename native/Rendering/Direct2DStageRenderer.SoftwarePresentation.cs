@@ -19,6 +19,65 @@ internal sealed partial class Direct2DStageRenderer
     private SizeI _rasterZoomTargetSize;
     private long _rasterZoomRevision = -1;
     private bool _rasterZoomUnavailable;
+    private ID2D1Bitmap? _hardwareRasterZoomBitmap;
+    private long _hardwareRasterZoomRevision = -1;
+
+    internal bool TryPresentRasterZoomPreview(StageControl stage, Bitmap source, long revision,
+        float x, float y, float scale, out double elapsed)
+    {
+        elapsed = 0;
+        if (_disabled || _gpuDevice is null || _target is null || _targetHwnd != stage.Handle) return false;
+        var drawing = false;
+        try
+        {
+            var start = Stopwatch.GetTimestamp();
+            if (_hardwareRasterZoomBitmap is null || _hardwareRasterZoomRevision != revision)
+            {
+                _hardwareRasterZoomBitmap?.Dispose();
+                _hardwareRasterZoomBitmap = null;
+                var pixels = source.LockBits(new Rectangle(Point.Empty, source.Size), ImageLockMode.ReadOnly,
+                    PixelFormat.Format32bppPArgb);
+                try
+                {
+                    _hardwareRasterZoomBitmap = _target.CreateBitmap(new SizeI(source.Width, source.Height),
+                        pixels.Scan0, checked((uint)pixels.Stride),
+                        new BitmapProperties(new D2DPixelFormat(Format.B8G8R8A8_UNorm, D2DAlphaMode.Premultiplied), 96, 96));
+                }
+                finally { source.UnlockBits(pixels); }
+                _hardwareRasterZoomRevision = revision;
+            }
+
+            _target.BeginDraw();
+            drawing = true;
+            _target.Transform = Matrix3x2.Identity;
+            _target.AntialiasMode = AntialiasMode.PerPrimitive;
+            _target.DrawBitmap(_hardwareRasterZoomBitmap, new Rect(x, y, source.Width * scale, source.Height * scale),
+                1, BitmapInterpolationMode.Linear, new Rect(0, 0, source.Width, source.Height));
+            elapsed = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            DrawCanvasFrame(stage);
+            DrawCollisionTerrainOverlay(stage, stage.Scene);
+            DrawPlanarEditorOverlays(stage);
+            LastCommandMilliseconds = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            var presentStarted = Stopwatch.GetTimestamp();
+            var result = _target.EndDraw();
+            drawing = false;
+            result.CheckError();
+            _gpuDevice.Present();
+            LastPresentMilliseconds = Stopwatch.GetElapsedTime(presentStarted).TotalMilliseconds;
+            _consecutiveFailures = 0;
+            return true;
+        }
+        catch (Exception exception)
+        {
+            if (drawing)
+            {
+                try { _target?.EndDraw(); } catch { }
+            }
+            AppLog.Warn($"Hardware raster zoom preview skipped: {exception.Message}");
+            ResetTarget();
+            return false;
+        }
+    }
 
     // Gesture zoom preview: scale the cached GDI base frame with the Direct2D software
     // rasterizer instead of the GDI+ bilinear copy. The exact frame after the gesture
@@ -127,6 +186,9 @@ internal sealed partial class Direct2DStageRenderer
 
     private void ClearRasterZoomPreview()
     {
+        _hardwareRasterZoomBitmap?.Dispose();
+        _hardwareRasterZoomBitmap = null;
+        _hardwareRasterZoomRevision = -1;
         _rasterZoomTarget?.Dispose();
         _rasterZoomTarget = null;
         _rasterZoomBitmap?.Dispose();

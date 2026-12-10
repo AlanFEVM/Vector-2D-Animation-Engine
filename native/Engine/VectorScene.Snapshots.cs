@@ -407,7 +407,13 @@ internal sealed partial class VectorScene
         _bitmapObjects.Clear();
         foreach (var item in snapshot.BitmapObjects)
         {
-            _bitmapObjects[item.Key] = item.Value;
+            var data = item.Value;
+            // Early terrain pastes kept their component ID but discarded the grid key.
+            // Flash import assigns component IDs to paths, so these intact bitmaps identify the old paste format.
+            if (ObjectImportedComponent[item.Key] > 0 && !data.UsesAlignedTileEdges
+                && data.VisibleContours is null && !data.IsBrokenApart)
+                data = data.AsIndependentArtwork(data.ImageAssetId, alignTileEdges: true);
+            _bitmapObjects[item.Key] = data;
         }
 
         _textObjects.Clear();

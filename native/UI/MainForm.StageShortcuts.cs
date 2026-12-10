@@ -44,6 +44,8 @@ internal sealed partial class MainForm
         // Duplication must not replace the user's internal clipboard.
         var objects = _clipboardObjects.ToArray();
         var instances = _clipboardDrawingObjectInstances.ToArray();
+        var sourceProject = _stageClipboardProject;
+        var stageWasLastCopied = _stageClipboardWasLastCopied;
         var sequence = _internalClipboardSequence;
         var createdIds = new List<string>();
         var previousGroups = CapturePrivateGroupIds();
@@ -101,6 +103,8 @@ internal sealed partial class MainForm
             _clipboardObjects.AddRange(objects);
             _clipboardDrawingObjectInstances.Clear();
             _clipboardDrawingObjectInstances.AddRange(instances);
+            _stageClipboardProject = sourceProject;
+            _stageClipboardWasLastCopied = stageWasLastCopied;
             _internalClipboardSequence = sequence;
         }
     }

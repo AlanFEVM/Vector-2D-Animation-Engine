@@ -6,11 +6,37 @@ namespace VectorAnimationEngine;
 
 internal sealed partial class StageControl
 {
-    internal static bool TrySnapBlockBitmapFrame(BitmapObjectData data, TransformOverlayFrame frame,
+    internal bool TryGetSnappedPlanarBlockBitmapFrame(VectorScene scene, int index, BitmapObjectData data,
+        BitmapSampling sampling, out TransformOverlayFrame snapped)
+    {
+        snapped = default;
+        if (RenderingPlanarShot || !data.UsesAlignedTileEdges || data.VisibleContours is not null || data.IsBrokenApart
+            || sampling != BitmapSampling.Point || scene.Angle[index] != 0
+            || PlanarCanvasRotation != 0 || TryGetObjectDistortionsForRendering(scene, index, out _)) return false;
+
+        // Project the shared world edge itself. Adding half a screen-space width to one
+        // center and subtracting it from the next can round differently at a half pixel.
+        // Thin terrain faces also use these edges, even when they cover no pixel at this zoom.
+        var halfWidth = (double)scene.Width[index] * .5;
+        var halfHeight = (double)scene.Height[index] * .5;
+        var scale = (double)Zoom / VectorUnits.UnitsPerPixel;
+        var x = (double)scene.X[index] - CameraX;
+        var y = (double)scene.Y[index] - CameraY;
+        var left = (float)Math.Floor(Width * .5 + (x - halfWidth) * scale + .5);
+        var top = (float)Math.Floor(Height * .5 + (y - halfHeight) * scale + .5);
+        var right = (float)Math.Floor(Width * .5 + (x + halfWidth) * scale + .5);
+        var bottom = (float)Math.Floor(Height * .5 + (y + halfHeight) * scale + .5);
+        snapped = new(new(left, top), new(right - left, 0), new(0, bottom - top));
+        return true;
+    }
+
+    internal bool TrySnapBlockBitmapFrame(BitmapObjectData data, TransformOverlayFrame frame,
         BitmapSampling sampling, out TransformOverlayFrame snapped)
     {
         snapped = frame;
-        if (data.BlockGridKey is null || data.VisibleContours is not null || data.IsBrokenApart
+        // The shot pass applies a camera transform after recording these draws.
+        // Rounding here makes each block's texture scale jump as the camera moves.
+        if (RenderingPlanarShot || !data.UsesAlignedTileEdges || data.VisibleContours is not null || data.IsBrokenApart
             || sampling != BitmapSampling.Point || frame.AxisX.X < 1f || frame.AxisY.Y < 1f
             || MathF.Abs(frame.AxisX.Y) > .0001f || MathF.Abs(frame.AxisY.X) > .0001f) return false;
         // Round both endpoints, not the width/height. Adjacent point-sampled
@@ -29,13 +55,14 @@ internal sealed partial class StageControl
     private static void DrawSnappedBlockBitmap(Graphics target, BitmapImageRaster raster, Bitmap bitmap,
         TransformOverlayFrame frame, float opacity)
     {
+        var destination = Rectangle.Round(BlockBitmapDestination(frame));
+        if (destination.Width <= 0 || destination.Height <= 0) return;
         target.PixelOffsetMode = PixelOffsetMode.Half;
         target.InterpolationMode = InterpolationMode.NearestNeighbor;
         using var attributes = new ImageAttributes();
         attributes.SetWrapMode(WrapMode.TileFlipXY);
         if (opacity < .999f)
             attributes.SetColorMatrix(new ColorMatrix { Matrix33 = opacity });
-        var destination = Rectangle.Round(BlockBitmapDestination(frame));
         target.DrawImage(bitmap, destination, 0, 0, raster.PixelWidth, raster.PixelHeight,
             GraphicsUnit.Pixel, attributes);
     }

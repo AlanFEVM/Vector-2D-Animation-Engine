@@ -25,7 +25,7 @@ internal sealed class MinecraftBlockPalette : UserControl
         SetStyle(ControlStyles.ResizeRedraw, true);
         InspectorModuleStyle.StyleField(_search);
         _search.PlaceholderText = "Search blocks";
-        _search.TextChanged += (_, _) => ApplyFilter();
+        _search.TextChanged += (_, _) => RefreshNames();
         Controls.AddRange([_search, _tiles]);
         _tiles.Chosen += index =>
         {
@@ -48,7 +48,7 @@ internal sealed class MinecraftBlockPalette : UserControl
         _grid = grid;
         _raster = raster;
         _selected = -1;
-        ApplyFilter();
+        RefreshNames();
     }
 
     internal void Select(int material)
@@ -57,7 +57,7 @@ internal sealed class MinecraftBlockPalette : UserControl
         _tiles.Select(material);
     }
 
-    private void ApplyFilter()
+    internal void RefreshNames()
     {
         var tiles = new List<BlockTileGrid.Tile>();
         if (_grid is { } grid)
@@ -67,9 +67,11 @@ internal sealed class MinecraftBlockPalette : UserControl
             {
                 var material = grid.Palette[index];
                 if (material.AssetId is null) continue;
-                if (filter.Length != 0 && material.Name.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                var name = MinecraftBlockNames.DisplayName(material.Name);
+                if (filter.Length != 0 && !name.Contains(filter, StringComparison.OrdinalIgnoreCase)
+                    && !material.Name.Contains(filter, StringComparison.OrdinalIgnoreCase)) continue;
                 if (Thumbnail(material.AssetId) is { } thumbnail)
-                    tiles.Add(new BlockTileGrid.Tile(index, material.Name, thumbnail));
+                    tiles.Add(new BlockTileGrid.Tile(index, name, thumbnail));
             }
         }
         // Start on the first block so a fresh palette is immediately usable as a brush colour.
@@ -134,6 +136,7 @@ internal sealed class MinecraftBlockPalette : UserControl
     private sealed class BlockTileGrid : ScrollableControl
     {
         private readonly List<Tile> _tiles = [];
+        private readonly ToolTip _nameToolTip = new();
         private int _selected = -1;
         private int _hovered = -1;
         private Font? _captionFont;
@@ -153,6 +156,7 @@ internal sealed class MinecraftBlockPalette : UserControl
             AccessibleName = "Block palette";
             AccessibleRole = AccessibleRole.List;
             Cursor = Cursors.Hand;
+            Theme.StyleToolTip(_nameToolTip);
         }
 
         internal void SetTiles(List<Tile> tiles, int selected)
@@ -161,6 +165,7 @@ internal sealed class MinecraftBlockPalette : UserControl
             _tiles.AddRange(tiles);
             _selected = selected;
             _hovered = -1;
+            _nameToolTip.SetToolTip(this, null);
             UpdateScrollExtent();
             Invalidate();
         }
@@ -172,13 +177,17 @@ internal sealed class MinecraftBlockPalette : UserControl
         }
 
         private int TileSize => Math.Max(28, (int)Math.Round(52 * DeviceDpi / 96d));        private int TileGap => Math.Max(2, (int)Math.Round(4 * DeviceDpi / 96d));
-        private int CaptionHeight => Math.Max(10, (int)Math.Round(13 * DeviceDpi / 96d));
+        private int CaptionHeight => Math.Max(CaptionFont.Height, (int)Math.Round(13 * DeviceDpi / 96d));
 
         private Font CaptionFont => _captionFont ??= new Font(Font.FontFamily, Math.Max(6f, Font.Size - 1f));
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) _captionFont?.Dispose();
+            if (disposing)
+            {
+                _captionFont?.Dispose();
+                _nameToolTip.Dispose();
+            }
             base.Dispose(disposing);
         }
 
@@ -233,10 +242,11 @@ internal sealed class MinecraftBlockPalette : UserControl
                 }
                 using var border = new Pen(selected ? Theme.Accent : Theme.Border);
                 e.Graphics.DrawRectangle(border, iconBounds.X, iconBounds.Y, iconBounds.Width - 1, iconBounds.Height - 1);
-                TextRenderer.DrawText(e.Graphics, tile.Name, CaptionFont, bounds,
+                var captionBounds = new Rectangle(bounds.X, iconBounds.Bottom, bounds.Width, CaptionHeight);
+                TextRenderer.DrawText(e.Graphics, tile.Name, CaptionFont, captionBounds,
                     selected ? Theme.Text : Theme.Muted,
-                    TextFormatFlags.HorizontalCenter | TextFormatFlags.Top | TextFormatFlags.EndEllipsis
-                        | TextFormatFlags.NoPrefix);
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine
+                        | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
             }
         }
 
@@ -255,6 +265,7 @@ internal sealed class MinecraftBlockPalette : UserControl
             var hovered = slot < 0 ? -1 : _tiles[slot].Index;
             if (hovered == _hovered) return;
             _hovered = hovered;
+            _nameToolTip.SetToolTip(this, slot < 0 ? null : _tiles[slot].Name);
             Invalidate();
         }
 
@@ -263,6 +274,7 @@ internal sealed class MinecraftBlockPalette : UserControl
             base.OnMouseLeave(e);
             if (_hovered < 0) return;
             _hovered = -1;
+            _nameToolTip.SetToolTip(this, null);
             Invalidate();
         }
 

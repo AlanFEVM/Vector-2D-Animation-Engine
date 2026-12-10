@@ -61,16 +61,51 @@ internal static class MinecraftLightMaterials
         ["small_end_islands"] = 0xff71a74d, ["the_void"] = 0xff71a74d
     };
 
+    private const uint DefaultDryFoliageColor = 0xffa37546;
+
+    // Java Edition 26.3 biome effects or the dry_foliage.png sample at each biome's
+    // base temperature and rainfall. The section export carries biome IDs.
+    private static readonly IReadOnlyDictionary<string, uint> DryFoliageBiomeColors = new Dictionary<string, uint>(StringComparer.Ordinal)
+    {
+        ["badlands"] = 0xffa38046, ["basalt_deltas"] = 0xffa38046, ["crimson_forest"] = 0xffa38046,
+        ["desert"] = 0xffa38046, ["eroded_badlands"] = 0xffa38046, ["nether_wastes"] = 0xffa38046,
+        ["savanna"] = 0xffa38046, ["savanna_plateau"] = 0xffa38046, ["soul_sand_valley"] = 0xffa38046,
+        ["warped_forest"] = 0xffa38046, ["windswept_savanna"] = 0xffa38046, ["wooded_badlands"] = 0xffa38046,
+        ["bamboo_jungle"] = 0xffa36346, ["jungle"] = 0xffa36346,
+        ["birch_forest"] = 0xffa37246, ["old_growth_birch_forest"] = 0xffa37246,
+        ["cherry_grove"] = 0xffa17148, ["meadow"] = 0xffa17148,
+        ["cold_ocean"] = 0xffa17448, ["deep_cold_ocean"] = 0xffa17448, ["deep_frozen_ocean"] = 0xffa17448,
+        ["deep_lukewarm_ocean"] = 0xffa17448, ["deep_ocean"] = 0xffa17448, ["end_barrens"] = 0xffa17448,
+        ["end_highlands"] = 0xffa17448, ["end_midlands"] = 0xffa17448, ["lukewarm_ocean"] = 0xffa17448,
+        ["lush_caves"] = 0xffa17448, ["ocean"] = 0xffa17448, ["river"] = 0xffa17448,
+        ["small_end_islands"] = 0xffa17448, ["the_end"] = 0xffa17448, ["the_void"] = 0xffa17448,
+        ["warm_ocean"] = 0xffa17448,
+        ["dappled_forest"] = 0xff8c3a04,
+        ["dark_forest"] = 0xff7b5334, ["mangrove_swamp"] = 0xff7b5334, ["swamp"] = 0xff7b5334,
+        ["flower_forest"] = 0xffa36d46, ["forest"] = 0xffa36d46,
+        ["frozen_ocean"] = 0xff8f7a5a, ["frozen_peaks"] = 0xff8f7a5a, ["frozen_river"] = 0xff8f7a5a,
+        ["grove"] = 0xff8f7a5a, ["ice_spikes"] = 0xff8f7a5a, ["jagged_peaks"] = 0xff8f7a5a,
+        ["snowy_plains"] = 0xff8f7a5a, ["snowy_slopes"] = 0xff8f7a5a, ["snowy_taiga"] = 0xff8f7a5a,
+        ["mushroom_fields"] = 0xffa36246,
+        ["old_growth_pine_taiga"] = 0xff9c754d,
+        ["old_growth_spruce_taiga"] = 0xff9a764f, ["taiga"] = 0xff9a764f,
+        ["pale_garden"] = 0xffa0a69c,
+        ["snowy_beach"] = 0xff917958,
+        ["sparse_jungle"] = 0xffa36646,
+        ["stony_peaks"] = 0xffa37946,
+        ["stony_shore"] = 0xff967753, ["windswept_forest"] = 0xff967753, ["windswept_gravelly_hills"] = 0xff967753,
+        ["windswept_hills"] = 0xff967753
+    };
+
     internal static int? ReadBiomeTint(string id, string textureSuffix, JsonElement block)
     {
-        if (!block.TryGetProperty("biome", out var biomeElement) || biomeElement.ValueKind != JsonValueKind.String)
-            return null;
-        var biome = biomeElement.GetString();
+        var name = VanillaBlockName(id);
+        var biome = block.TryGetProperty("biome", out var biomeElement) && biomeElement.ValueKind == JsonValueKind.String
+            ? VanillaBlockName(biomeElement.GetString() ?? "") : "";
+        if (name == "leaf_litter") return unchecked((int)DryFoliageBiomeColors.GetValueOrDefault(biome, DefaultDryFoliageColor));
         if (string.IsNullOrWhiteSpace(biome)) return null;
-        if (biome.StartsWith("minecraft:", StringComparison.Ordinal)) biome = biome[10..];
-        if (biome.Length == 0) return null;
 
-        uint rgb = VanillaBlockName(id) switch
+        uint rgb = name switch
         {
             "grass_block" when textureSuffix == "_snow" => 0,
             "grass_block" or "grass_block_side" or "grass_block_top"

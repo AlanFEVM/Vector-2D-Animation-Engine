@@ -794,9 +794,8 @@ internal static partial class Benchmark
             var started = Stopwatch.GetTimestamp();
             timeline.CurrentFrame = frame;
             var setFrameMilliseconds = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-            AssertTimeline(stage.Frame == frame && stage.RenderedFrameCount > rendered,
-                "A playhead drag deferred the requested Stage frame until a later idle paint.");
-            stage.Update();
+            AssertTimeline(stage.Frame == frame && stage.RenderedFrameCount == rendered,
+                "The playhead did not update immediately or the pointer handler blocked on Stage painting.");
             Application.DoEvents();
             var elapsed = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
             AssertTimeline(stage.Frame == frame && stage.RenderedFrameCount > rendered

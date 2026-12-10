@@ -11,6 +11,7 @@ namespace VectorAnimationEngine;
 internal sealed partial class Direct2DStageRenderer
 {
     private const int BlockChunkCells = SceneBlockChunk.CellCount;
+    private const float BlockCellSampleBias = .5f / BlockChunkCells;
     private const int MinimumBatchedBlocks = 64;
     private const long MaxBlockChunkBytes = 64L * 1024 * 1024;
     private static readonly long BlockSourceProbeInterval = Math.Max(1, Stopwatch.Frequency / 16);
@@ -27,35 +28,49 @@ internal sealed partial class Direct2DStageRenderer
     private readonly record struct BlockTileKey(StageControl Stage, VectorScene Scene, long Geometry,
         long ActiveContent, long Summary, long Presentation, int Frame, SceneBlockChunk? Isolation,
         SceneBlockGrid? Grid, long PlacementRevision, object? ReferenceView, bool AllowOverlay, bool Layered,
-        IReadOnlyList<SceneCompositionMaskClip>? MaskClips);
-    private readonly record struct BlockChunkKey(SceneBlockChunk Coordinate, string? LayerId, int PlacementLayer, int FirstLayerInPass);
+        bool IsolateShotOverlays,
+        IReadOnlyList<SceneCompositionMaskClip>? MaskClips,
+        IReadOnlyDictionary<int, (int Start, int Count)>? UnderlayLayerRanges);
+    private readonly record struct BlockTilePassKey(string? LayerId, int PlacementLayer, int FirstLayer);
+    private readonly record struct BlockChunkKey(SceneBlockChunk Coordinate, BlockTilePassKey Pass);
     private readonly record struct BlockView(float X, float Y, float Scale);
-    private readonly record struct BlockTile(int X, int Y, int Depth, PointF Offset, BitmapObjectData Data);
+    private readonly record struct BlockTile(int X, int Y, int Depth, PointF Offset, BitmapObjectData Data, bool Thin);
     private readonly record struct BlockPixel(int X, int Y, BitmapImageRasterKey Appearance, uint Atoms);
     private sealed record BlockChunk(ID2D1Bitmap Bitmap, float X, float Y, int[] CellCounts,
         long[] CellAtoms, int Count, long Atoms, BlockPixel[] Pixels);
     private sealed record BlockTileObjectLayer(int Layer, List<int> Objects);
+    private readonly record struct ExactBlockFace(RectangleF Bounds, PointF ChunkOrigin, ID2D1Bitmap Bitmap, uint Atoms);
+    private sealed record BlockTilePass(BlockTilePassKey Key)
+    {
+        public List<BlockChunk> Chunks { get; } = [];
+        public List<ExactBlockFace> Faces { get; } = [];
+    }
 
     private sealed class BlockTileCache(BlockTileKey key, float cellSize,
         Dictionary<string, BitmapImageRasterKey> sources) : IDisposable
     {
         public BlockTileKey Key { get; } = key;
         public float CellSize { get; } = cellSize;
+        public int FrontmostTileLayer { get; init; }
         public int OverlayLayerEnd { get; init; }
+        public int TerrainLayerEnd { get; init; }
         public BlockTileObjectLayer[] PlanarObjectLayers { get; init; } = [];
         public List<int> VisiblePlanarObjects { get; } = [];
         public int[] ReferenceOverlayLayers { get; init; } = [];
+        public int[] ReferenceBackdropLayers { get; init; } = [];
         public Dictionary<string, BitmapImageRasterKey> Sources { get; } = sources;
         public Dictionary<BlockChunkKey, BlockChunk> Chunks { get; } = [];
         // Slabs of one footprint share a screen rect, so they must keep the
         // scene painter order instead of relying on dictionary order.
-        public List<BlockChunkKey> DrawOrder { get; } = [];
+        public BlockTilePass[] Passes { get; init; } = [];
+        public Dictionary<BitmapImageRasterKey, ID2D1Bitmap> FaceTextures { get; } = [];
         public BlockView LastView;
         public long LastSourceProbe;
 
         public void Dispose()
         {
             foreach (var chunk in Chunks.Values) chunk.Bitmap.Dispose();
+            foreach (var bitmap in FaceTextures.Values) bitmap.Dispose();
         }
     }
 
@@ -70,18 +85,24 @@ internal sealed partial class Direct2DStageRenderer
         // batched path keeps working by dropping those blocks itself (see the tile loop below);
         // falling back to per-object drawing here made pan and zoom crawl on real terrain.
         var isolated = stage.TryGetBlockChunkIsolation(out _, out var isolationChunk);
+        var grid = stage.BlockChunkGrid;
+        var hasUnderlay = stage.UnderlayScene is { ObjectCount: > 0 };
+        var layeredUnderlay = hasUnderlay && grid is not null && !reference && !shotPreview && !isolated
+            && !stage.BlockChunkDragActive && scene.LayerOpacity.All(opacity => opacity == 1f)
+            && stage.IsUnderlayHostScene(scene) && CanDrawPlanarColorGroups(stage);
         if (_target is not ID2D1DeviceContext || scene.ObjectCount < MinimumBatchedBlocks
-            || stage.PlanarCanvasRotation != 0 || stage.PlaybackActive && !stage.CanPlayBlockSceneDirectly && stage.HeldBlockPlaybackFrame is null
-            || stage.UnderlayScene is { ObjectCount: > 0 }
-            || stage.OnionSkinScene is not null || stage.DragPreviewScene is not null
-            || stage.InstanceMovePreviewObjects is not null || stage.SelectionMoveFeedbackActive
+            || stage.PlanarCanvasRotation != 0 || stage.PlaybackActive && !stage.CanPlayBlockSceneDirectly
+                && stage.HeldBlockPlaybackFrame is null && !layeredUnderlay
+            || hasUnderlay && !layeredUnderlay
+            || stage.OnionSkinScene is not null
+            || stage.DragPreviewScene is not null && (reference || shotPreview)
+            || stage.InstanceMovePreviewObjects is not null
             || stage.SelectionDragPreviewActive || stage.RequiresObjectRendererForDragPreview(scene)
             || stage.SceneHasDistortionsForRendering(scene)
             || stage.CompositionMasksFor(scene) is not null
             || reference && (!stage.UsesSpatialFrontProjection || !stage.CanRetainReferenceNavigation)
             || Environment.GetEnvironmentVariable("VECTOR_DISABLE_BLOCK_TILE_CACHE") == "1") return null;
 
-        var grid = stage.BlockChunkGrid;
         // Both held pins expose one immutable scene: playback pins the playing
         // exposure, scrub dragging pins the exposure the playhead is sweeping.
         // Without the scrub pin the main viewport rebuilds every tile chunk on
@@ -90,29 +111,50 @@ internal sealed partial class Direct2DStageRenderer
         var contentFrame = stage.Frame;
         if (heldCompositionFrame is { } heldFrame) contentFrame = heldFrame;
         else if (stage.PlaybackActive && !TryGetBlockPlaybackExposure(scene, stage.Frame, out contentFrame)) return null;
-        var allowOverlay = (!reference || grid is not null) && (!stage.PlaybackActive || stage.HeldBlockPlaybackFrame is not null)
+        var allowOverlay = (!reference || grid is not null)
+            && (!stage.PlaybackActive || stage.HeldBlockPlaybackFrame is not null || layeredUnderlay)
             && !isolated
-            && !stage.IsUnderlayHostScene(scene);
+            && (!hasUnderlay || layeredUnderlay);
+        var splitPlanarPasses = allowOverlay && !reference && !shotPreview && grid is not null;
+        var backmostMovingLayer = -1;
+        if (stage.SelectionMoveFeedbackActive)
+        {
+            if (!splitPlanarPasses) return null;
+            // Terrain can keep its pixel sampling when it is behind every moving object.
+            // Terrain in front needs the per-object occlusion feedback.
+            foreach (var index in stage.SelectionMoveOrigins.Keys)
+            {
+                if ((uint)index >= (uint)scene.ObjectCount) return null;
+                backmostMovingLayer = Math.Max(backmostMovingLayer, scene.ObjectLayer[index]);
+            }
+        }
         var maskClips = stage.HasSceneCompositionMaskClips(scene) ? stage.SceneCompositionMaskClips : null;
         if (maskClips is not null && (!shotPreview || !reference || !allowOverlay)) return null;
         var key = new BlockTileKey(stage, scene, scene.GeometryRevision, scene.ActiveContentRevision,
             scene.SummaryRevision, scene.LayerPresentationRevision, contentFrame,
             isolated ? isolationChunk : null, grid, grid?.PlacementRevision ?? 0,
             reference ? stage.CreateReferenceNavigationContentKey(heldCompositionFrame, blockTiles: true) : null,
-            allowOverlay, layered, maskClips);
+            allowOverlay, layered, isolateShotOverlays, maskClips, layeredUnderlay ? stage.UnderlayHostLayerRanges : null);
         var now = Stopwatch.GetTimestamp();
         var view = reference
             ? new BlockView(stage.ReferenceTargetX, stage.ReferenceTargetY, stage.ReferenceZoomScale)
             : new BlockView(stage.CameraX, stage.CameraY, stage.Zoom);
         if (rejectedKey == key) return null;
-        if (currentCache is { } retained && retained.Key == key)
+        // An animation frame can replace the underlay and its flattened indices.
+        // The terrain passes only depend on which host layers contain that underlay.
+        if (currentCache is { } retained && (retained.Key == key
+            || key.UnderlayLayerRanges is { } ranges && retained.Key.UnderlayLayerRanges is { } retainedRanges
+                && retained.Key == (key with { UnderlayLayerRanges = retainedRanges })
+                && ranges.Count == retainedRanges.Count && ranges.Keys.All(retainedRanges.ContainsKey)))
         {
+            if (retained.FrontmostTileLayer <= backmostMovingLayer) return null;
             var cameraMoved = retained.LastView != view;
             retained.LastView = view;
             // A content or presentation change misses the key immediately.
-            // On pure camera motion, bound filesystem probes and still check
+            // While the pointer is captured or the view moves, bound filesystem probes and still check
             // on a stationary paint so external texture edits stay visible.
-            if ((cameraMoved || stage.PlaybackActive) && now - retained.LastSourceProbe < BlockSourceProbeInterval)
+            if ((cameraMoved || stage.PlaybackActive || stage.BlockChunkDragActive || stage.Capture)
+                && now - retained.LastSourceProbe < BlockSourceProbeInterval)
                 return retained;
             var probeStarted = Stopwatch.GetTimestamp();
             var sourcesMatch = true;
@@ -155,23 +197,66 @@ internal sealed partial class Direct2DStageRenderer
         var hasLayerOffsets = grid is { HasLayerOffsets: true };
         var placementOffsets = new Dictionary<int, PointF>();
         var overlayLayerEnd = 0;
-        var splitPlanarPasses = allowOverlay && !reference && !shotPreview && grid is not null;
+        var terrainLayerEnd = scene.LayerCount;
+        var frontmostTileLayer = scene.LayerCount;
         var objectLayers = splitPlanarPasses ? new List<int>?[scene.LayerCount] : [];
+        if (layeredUnderlay)
+        {
+            for (var layer = 0; layer < scene.LayerCount; layer++)
+                if (scene.ShouldRenderLayerContent(layer) && stage.TryGetUnderlayLayerRange(scene, layer, out _))
+                    objectLayers[layer] = [];
+        }
         if (allowOverlay)
         {
+            var findNativeTerrainRange = shotPreview && reference && grid is not null
+                && (isolateShotOverlays || maskClips is null && !scene.HasDisplayLayerEffects
+                    && scene.LayerOpacity.All(opacity => opacity == 1f));
+            var firstNativeTileLayer = scene.LayerCount;
+            var lastNativeTileLayer = -1;
+            var artworkLayers = findNativeTerrainRange ? new HashSet<int>() : null;
             foreach (var index in activeObjects)
             {
                 var layer = scene.ObjectLayer[index];
+                if (!scene.ShouldRenderLayerContent(layer)) continue;
                 if (splitPlanarPasses)
                 {
-                    if (objectLayers[layer] is null && scene.ShouldRenderLayerContent(layer)
+                    if (objectLayers[layer] is null
                         && (!TryGetBlockTileData(index, out var bitmap) || bitmap.BlockGridKey is null))
                         objectLayers[layer] = [];
                     continue;
                 }
-                if (layer >= overlayLayerEnd && scene.ShouldRenderLayerContent(layer)
-                    && !TryGetBlockTileData(index, out _))
-                    overlayLayerEnd = layer + 1;
+                if (!findNativeTerrainRange && layer < overlayLayerEnd) continue;
+                var isTile = TryGetBlockTileData(index, out var data);
+                if (artworkLayers is not null)
+                {
+                    // Symbol layers can contain copies of the same block textures. Only
+                    // native grid blocks can anchor a terrain pass above those layers.
+                    if (isTile && data.BlockGridKey is >= 0
+                        && stage.SceneCompositionResult?.TryGetOwner(index, out var owner) == true
+                        && string.IsNullOrEmpty(owner.InstanceId) && !string.IsNullOrEmpty(owner.SceneLayerId)
+                        && scene.LayerBlendModes[layer] == LayerBlendMode.Normal
+                        && !scene.GetLayerSymbolFilters(layer).HasEnabled)
+                    {
+                        firstNativeTileLayer = Math.Min(firstNativeTileLayer, layer);
+                        lastNativeTileLayer = Math.Max(lastNativeTileLayer, layer);
+                    }
+                    else
+                    {
+                        artworkLayers.Add(layer);
+                    }
+                }
+                if (layer >= overlayLayerEnd && !isTile) overlayLayerEnd = layer + 1;
+            }
+            if (artworkLayers is { Count: > 0 } && lastNativeTileLayer >= firstNativeTileLayer)
+            {
+                // Keep the contiguous native slabs together even with separate artwork
+                // above and below them. A mixed slab needs its original object ordering.
+                if (!artworkLayers.Any(layer => layer >= firstNativeTileLayer && layer <= lastNativeTileLayer))
+                {
+                    overlayLayerEnd = firstNativeTileLayer;
+                    terrainLayerEnd = lastNativeTileLayer + 1;
+                }
+                else if (isolateShotOverlays) return Reject();
             }
         }
         // A normal object layer breaks the terrain pass, including during the
@@ -187,45 +272,55 @@ internal sealed partial class Direct2DStageRenderer
         // A mask that touches a batched block must use the full object path.
         if (maskClips is not null && maskClips.Any(clip => ReferenceEquals(clip.TargetScene, scene)
             && clip.TargetObjectIndices.Any(index => (uint)index < scene.ObjectCount
-                && scene.ObjectLayer[index] >= overlayLayerEnd))) return Reject();
-        if (scene.RequiresIsolatedLayerCompositing && Enumerable.Range(overlayLayerEnd, scene.LayerCount - overlayLayerEnd)
-            .Any(layer => scene.LayerBlendModes[layer] != LayerBlendMode.Normal)) return Reject();
+                && scene.ObjectLayer[index] >= overlayLayerEnd && scene.ObjectLayer[index] < terrainLayerEnd))) return Reject();
+        if (scene.RequiresIsolatedLayerCompositing && Enumerable.Range(overlayLayerEnd, terrainLayerEnd - overlayLayerEnd)
+            .Any(layer => scene.LayerBlendModes[layer] != LayerBlendMode.Normal
+                && (terrainLayerEnd == scene.LayerCount || scene.ShouldRenderLayerContent(layer)))) return Reject();
         foreach (var index in activeObjects)
         {
             var layer = scene.ObjectLayer[index];
-            if (layer < overlayLayerEnd || !scene.ShouldRenderLayerContent(layer)) continue;
+            if (layer < overlayLayerEnd || layer >= terrainLayerEnd || !scene.ShouldRenderLayerContent(layer)) continue;
             if (splitPlanarPasses && objectLayers[layer] is { } layerObjects)
             {
                 layerObjects.Add(index);
                 continue;
             }
+            // A gesture can change without changing the cache key.
+            if (layer <= backmostMovingLayer) return null;
+            frontmostTileLayer = Math.Min(frontmostTileLayer, layer);
             if (!TryGetBlockTileData(index, out var data)) return Reject();
+            var thin = scene.Height[index] != scene.Width[index];
+            var cellY = scene.Y[index] - (thin ? VectorUnits.Quantize(
+                SceneBlockGrid.FaceCenter(PointF.Empty, scene.Width[index], scene.Height[index]).Y) : 0);
             if (!seeded)
             {
                 cellSize = scene.Width[index];
                 if (!float.IsFinite(cellSize) || cellSize < 1) return Reject();
                 origin = grid is not null && grid.CellSize == cellSize
                     ? new PointF(-grid.Columns * cellSize * .5f, -grid.Rows * cellSize * .5f)
-                    : new PointF(scene.X[index] - cellSize * .5f, scene.Y[index] - cellSize * .5f);
+                    : new PointF(scene.X[index] - cellSize * .5f, cellY - cellSize * .5f);
                 seeded = true;
             }
             var offset = PointF.Empty;
-            if (hasLayerOffsets)
+            int x, y;
+            if (grid is not null && (thin || hasLayerOffsets))
             {
-                // Translated slabs still have the same logical grid cells. Verify
-                // the persisted placement against live artwork before batching.
-                if (grid!.CellSize != cellSize || data.BlockGridKey is not >= 0) return Reject();
+                // Keyed thin faces sit at the bottom of their cell. Translated slabs
+                // likewise keep their logical grid cells at a different artwork center.
+                if (grid.CellSize != cellSize || data.BlockGridKey is not >= 0) return Reject();
                 var cell = grid.Decode(data.BlockGridKey.Value);
                 offset = grid.LayerOffset(cell.Depth);
-                var expected = grid.ArtworkCenter(cell);
+                var expected = grid.ArtworkCenter(cell, scene.Height[index]);
                 if (MathF.Abs(scene.X[index] - expected.X) > .01f || MathF.Abs(scene.Y[index] - expected.Y) > .01f
                     || placementOffsets.TryGetValue(layer, out var previousOffset) && previousOffset != offset) return Reject();
                 placementOffsets[layer] = offset;
+                x = cell.X;
+                y = cell.Y;
             }
-            if (scene.Width[index] != cellSize
-                || !TryGetBlockCell((scene.X[index] - offset.X - cellSize * .5f - origin.X) / cellSize, out var x)
-                || !TryGetBlockCell((scene.Y[index] - offset.Y - cellSize * .5f - origin.Y) / cellSize, out var y))
+            else if (!TryGetBlockCell((scene.X[index] - cellSize * .5f - origin.X) / cellSize, out x)
+                || !TryGetBlockCell((cellY - cellSize * .5f - origin.Y) / cellSize, out y))
                 return Reject();
+            if (scene.Width[index] != cellSize) return Reject();
             // Sectioned terrain keeps one editable chunk per 16-deep slab, so the
             // cell depth joins the chunk identity instead of being flattened.
             // Legacy grids (SectionDepth 0) keep their existing merged chunks.
@@ -251,7 +346,7 @@ internal sealed partial class Direct2DStageRenderer
                     || (layerIds.TryGetValue(layer, out var layerId) && layerId != owner.SceneLayerId)) return Reject();
                 layerIds[layer] = owner.SceneLayerId;
             }
-            tiles.Add(index, new BlockTile(x, y, depth, offset, data));
+            tiles.Add(index, new BlockTile(x, y, depth, offset, data, thin));
             if (data.BlockGridKey is null) untaggedSources.Add(data.ImageAssetId);
         }
         // The batch threshold guards against tiles for a small scene, so it counts every admitted
@@ -293,23 +388,26 @@ internal sealed partial class Direct2DStageRenderer
             var planned = new int[items.Length];
             var plannedCount = 0;
             var seen = new HashSet<int>();
-            var reachedOverlay = false;
+            var reachedFrontOverlay = false;
             for (var i = 0; i < items.Length; i++)
             {
                 var item = items[i];
-                // Draw the ordinary layers on top only when the reference painter
-                // orders the entire terrain batch before them.
-                if (item.LayerIndex < overlayLayerEnd)
+                // A batch must stay contiguous in reference painter order, even
+                // when ordinary content is behind it in the layer tree.
+                if (item.LayerIndex < overlayLayerEnd || item.LayerIndex >= terrainLayerEnd)
                 {
-                    reachedOverlay = true;
+                    if (item.LayerIndex < overlayLayerEnd) reachedFrontOverlay = true;
+                    else if (plannedCount != 0 || reachedFrontOverlay) return Reject();
+                    // The isolated compositor projects its own overlay layers. Their
+                    // instance transforms do not enter the baked terrain bitmaps.
                     if (item.FragmentClip is not null || item.SecondaryObjectIndex >= 0
-                        || !HasPlanarBlockPose(stage, item.ObjectIndex)) return Reject();
+                        || !isolateShotOverlays && !HasPlanarBlockPose(stage, item.ObjectIndex)) return Reject();
                     continue;
                 }
                 // The unculled plan still lists the sibling slabs that the opened chunk hides,
                 // so they leave the order instead of rejecting the whole batched path.
                 if (isolatedHidden.Contains(item.ObjectIndex)) continue;
-                if (reachedOverlay || item.Kind != Reference3DRenderKind.FrontFill || item.MaterialOpacity != 1
+                if (reachedFrontOverlay || item.Kind != Reference3DRenderKind.FrontFill || item.MaterialOpacity != 1
                     || item.FragmentClip is not null || item.SecondaryObjectIndex >= 0
                     || !tiles.ContainsKey(item.ObjectIndex) || !seen.Add(item.ObjectIndex)) return Reject();
                 planned[plannedCount++] = item.ObjectIndex;
@@ -328,12 +426,15 @@ internal sealed partial class Direct2DStageRenderer
         // every 16-deep layer an independent chunk. If that exceeds the GPU
         // budget the cache falls back to merged footprint chunks instead of
         // dropping batching entirely for large sectioned terrain.
+        BlockTilePassKey PassKey(int index)
+        {
+            var layer = scene.ObjectLayer[index];
+            return new(layerIds?[layer], hasLayerOffsets ? layer : -1, splitPlanarPasses ? firstLayerInPass[layer] : 0);
+        }
         BlockChunkKey ChunkKey(int index, bool mergeDepth)
         {
             var tile = tiles[index];
-            return new BlockChunkKey(SceneBlockChunk.FromCell(tile.X, tile.Y, mergeDepth ? 0 : tile.Depth),
-                layerIds?[scene.ObjectLayer[index]], hasLayerOffsets ? scene.ObjectLayer[index] : -1,
-                splitPlanarPasses ? firstLayerInPass[scene.ObjectLayer[index]] : 0);
+            return new(SceneBlockChunk.FromCell(tile.X, tile.Y, mergeDepth ? 0 : tile.Depth), PassKey(index));
         }
         // A source layer must form one contiguous painter pass. Parallax can make different
         // footprints overlap, so keep those passes in the order of the reference render plan.
@@ -364,27 +465,63 @@ internal sealed partial class Direct2DStageRenderer
                 previousLayer = layer;
             }
         }
-        var groups = order.ToLookup(index => ChunkKey(index, mergeDepth: false));
+        // A thin face can only overlap its own cell and the cell immediately below it.
+        // Draw every face in those cells in the original painter order. The other cells
+        // retain their chunk bitmaps and cannot occlude these draws within the same pass.
+        var exactCells = new HashSet<(BlockTilePassKey Pass, int X, int Y)>();
+        foreach (var index in order)
+        {
+            var tile = tiles[index];
+            if (!tile.Thin) continue;
+            var pass = PassKey(index);
+            exactCells.Add((pass, tile.X, tile.Y));
+            exactCells.Add((pass, tile.X, tile.Y + 1));
+        }
+        var chunkOrder = order;
+        var exactOrder = Array.Empty<int>();
+        if (exactCells.Count > 0)
+        {
+            var chunks = new List<int>(order.Length);
+            var faces = new List<int>();
+            foreach (var index in order)
+            {
+                var tile = tiles[index];
+                (exactCells.Contains((PassKey(index), tile.X, tile.Y)) ? faces : chunks).Add(index);
+            }
+            chunkOrder = chunks.ToArray();
+            exactOrder = faces.ToArray();
+        }
+        var groups = chunkOrder.ToLookup(index => ChunkKey(index, mergeDepth: false));
         var width = BlockChunkCells * texelWidth;
         var height = BlockChunkCells * texelHeight;
         if ((long)groups.Count * width * height * 4 > MaxBlockChunkBytes)
         {
-            var merged = order.ToLookup(index => ChunkKey(index, mergeDepth: true));
+            var merged = chunkOrder.ToLookup(index => ChunkKey(index, mergeDepth: true));
             if ((long)merged.Count * width * height * 4 > MaxBlockChunkBytes) return null;
             groups = merged;
         }
+        var passOrder = order.Select(PassKey).Distinct().Select(pass => new BlockTilePass(pass)).ToArray();
+        var passes = passOrder.ToDictionary(pass => pass.Key);
         var cache = new BlockTileCache(key, cellSize, sources)
         {
+            FrontmostTileLayer = frontmostTileLayer,
             OverlayLayerEnd = overlayLayerEnd,
+            TerrainLayerEnd = terrainLayerEnd,
             PlanarObjectLayers = planarObjectLayers.ToArray(),
             ReferenceOverlayLayers = reference ? Enumerable.Range(0, overlayLayerEnd).Reverse().ToArray() : [],
+            ReferenceBackdropLayers = reference && !isolateShotOverlays
+                ? Enumerable.Range(terrainLayerEnd, scene.LayerCount - terrainLayerEnd).Reverse().ToArray() : [],
+            Passes = passOrder,
             LastView = view, LastSourceProbe = now
         };
-        var reused = new HashSet<BlockChunkKey>();
+        var reused = new Dictionary<BlockChunkKey, BlockChunkKey>();
+        ILookup<SceneBlockChunk, KeyValuePair<BlockChunkKey, BlockChunk>>? previousByCoordinate = null;
+        var reusedFaces = new HashSet<BitmapImageRasterKey>();
         try
         {
-            var pixels = new byte[width * height * 4];
+            byte[]? pixels = null;
             var decoded = new Dictionary<string, BitmapImageRaster>(StringComparer.Ordinal);
+            var appearances = new Dictionary<BitmapImageRasterKey, BitmapImageRaster>();
             foreach (var group in groups)
             {
                 var chunkX = group.Key.Coordinate.X * BlockChunkCells;
@@ -400,53 +537,87 @@ internal sealed partial class Direct2DStageRenderer
                     entries[entryIndex++] = new(tile.X - chunkX, tile.Y - chunkY,
                         BitmapImageRasterizer.ObjectAppearanceKey(sources[tile.Data.ImageAssetId], tile.Data), scene.AtomCount[index]);
                 }
-                if (previous is not null && previous.CellSize == cellSize
-                    && previous.Chunks.TryGetValue(group.Key, out var unchanged)
-                    && unchanged.X == worldX && unchanged.Y == worldY
-                    && unchanged.Bitmap.PixelSize.Width == width && unchanged.Bitmap.PixelSize.Height == height
-                    && unchanged.Pixels.AsSpan().SequenceEqual(entries))
+                if (TryReuseChunk(group.Key, entries, out var oldKey, out var unchanged))
                 {
-                    cache.Chunks.Add(group.Key, unchanged);
-                    cache.DrawOrder.Add(group.Key);
-                    reused.Add(group.Key);
+                    var moved = unchanged with { X = worldX, Y = worldY };
+                    cache.Chunks.Add(group.Key, moved);
+                    passes[group.Key.Pass].Chunks.Add(moved);
+                    reused.Add(oldKey, group.Key);
                     continue;
                 }
 
-                Array.Clear(pixels);
+                if (pixels is null) pixels = new byte[width * height * 4];
+                else Array.Clear(pixels);
                 var cellCounts = new int[BlockChunkCells * BlockChunkCells];
                 var cellAtoms = new long[cellCounts.Length];
                 var count = 0;
                 long atoms = 0;
                 foreach (var index in group)
                 {
-                    var tile = tiles[index];
-                    var asset = tile.Data.ImageAssetId;
-                    if (!decoded.TryGetValue(asset, out var raster))
-                    {
-                        if (!stage.TryDecodeBitmapImage(asset, out raster) || raster.Key != sources[asset])
-                    {
-                        return null;
-                    }
-                        decoded.Add(asset, raster);
-                    }
                     var entry = entries[count];
-                    raster = BitmapImageRasterizer.ApplyObjectAppearance(raster, entry.Appearance);
+                    if (!appearances.TryGetValue(entry.Appearance, out var raster))
+                    {
+                        var asset = tiles[index].Data.ImageAssetId;
+                        if (!decoded.TryGetValue(asset, out var source))
+                        {
+                            if (!stage.TryDecodeBitmapImage(asset, out source) || source.Key != sources[asset]) return null;
+                            decoded.Add(asset, source);
+                        }
+                        raster = BitmapImageRasterizer.ApplyObjectAppearance(source, entry.Appearance);
+                        appearances.Add(entry.Appearance, raster);
+                    }
                     var x = entry.X;
                     var y = entry.Y;
-                    CompositeBlockTile(pixels, width * 4, x * texelWidth, y * texelHeight, texelWidth, texelHeight, raster);
-                    cellCounts[y * BlockChunkCells + x]++;
-                    cellAtoms[y * BlockChunkCells + x] += entry.Atoms;
+                    var cell = y * BlockChunkCells + x;
+                    CompositeBlockTile(pixels, width * 4, x * texelWidth, y * texelHeight, texelWidth, texelHeight,
+                        raster, cellCounts[cell] == 0);
+                    cellCounts[cell]++;
+                    cellAtoms[cell] += entry.Atoms;
                     count++;
                     atoms += entry.Atoms;
                 }
-                cache.Chunks.Add(group.Key, new BlockChunk(UploadBlockChunk(pixels, width, height),
-                    worldX, worldY, cellCounts, cellAtoms, count, atoms, entries));
-                cache.DrawOrder.Add(group.Key);
+                var chunk = new BlockChunk(UploadBlockChunk(pixels, width, height),
+                    worldX, worldY, cellCounts, cellAtoms, count, atoms, entries);
+                cache.Chunks.Add(group.Key, chunk);
+                passes[group.Key.Pass].Chunks.Add(chunk);
                 BlockTileBitmapUploads++;
+            }
+            var textureBytes = (long)groups.Count * width * height * 4;
+            foreach (var index in exactOrder)
+            {
+                var tile = tiles[index];
+                var asset = tile.Data.ImageAssetId;
+                var appearance = BitmapImageRasterizer.ObjectAppearanceKey(sources[asset], tile.Data);
+                if (!cache.FaceTextures.TryGetValue(appearance, out var texture))
+                {
+                    if (!decoded.TryGetValue(asset, out var raster))
+                    {
+                        if (!stage.TryDecodeBitmapImage(asset, out raster) || raster.Key != sources[asset]) return null;
+                        decoded.Add(asset, raster);
+                    }
+                    raster = BitmapImageRasterizer.ApplyObjectAppearance(raster, appearance);
+                    textureBytes += (long)raster.Stride * raster.PixelHeight;
+                    if (textureBytes > MaxBlockChunkBytes) return Reject();
+                    if (previous?.FaceTextures.TryGetValue(appearance, out texture) == true)
+                        reusedFaces.Add(appearance);
+                    else
+                    {
+                        texture = UploadBlockChunk(raster.Pixels, raster.PixelWidth, raster.PixelHeight, raster.Stride);
+                        BlockTileBitmapUploads++;
+                    }
+                    cache.FaceTextures.Add(appearance, texture);
+                }
+                var chunk = SceneBlockChunk.FromCell(tile.X, tile.Y, tile.Depth);
+                var chunkOrigin = new PointF(origin.X + chunk.X * BlockChunkCells * cellSize + tile.Offset.X,
+                    origin.Y + chunk.Y * BlockChunkCells * cellSize + tile.Offset.Y);
+                var bounds = new RectangleF(scene.X[index] - cellSize * .5f, scene.Y[index] - scene.Height[index] * .5f,
+                    cellSize, scene.Height[index]);
+                passes[PassKey(index)].Faces.Add(new(bounds, chunkOrigin, texture, scene.AtomCount[index]));
             }
             if (previous is not null)
             {
-                foreach (var coordinate in reused) previous.Chunks.Remove(coordinate);
+                foreach (var oldKey in reused.Keys) previous.Chunks.Remove(oldKey);
+                foreach (var appearance in reusedFaces) previous.FaceTextures.Remove(appearance);
                 previous.Dispose();
             }
             currentCache = cache;
@@ -458,18 +629,53 @@ internal sealed partial class Direct2DStageRenderer
         {
             if (!ReferenceEquals(currentCache, cache))
             {
-                foreach (var coordinate in reused) cache.Chunks.Remove(coordinate);
+                foreach (var newKey in reused.Values) cache.Chunks.Remove(newKey);
+                foreach (var appearance in reusedFaces) cache.FaceTextures.Remove(appearance);
                 cache.Dispose();
             }
+        }
+
+        bool TryReuseChunk(BlockChunkKey newKey, BlockPixel[] entries, out BlockChunkKey oldKey, out BlockChunk chunk)
+        {
+            oldKey = newKey;
+            chunk = null!;
+            if (previous is null || previous.CellSize != cellSize) return false;
+            if (previous.Chunks.TryGetValue(newKey, out var samePass) && Matches(newKey, samePass))
+            {
+                chunk = samePass;
+                return true;
+            }
+            if (previous.Key.Presentation == key.Presentation && previous.Key.Geometry == key.Geometry)
+                return false;
+
+            // Layer moves can renumber painter passes. Use the new pass and placement,
+            // but retain its bitmap when the ordered pixels in the chunk are identical.
+            previousByCoordinate ??= previous.Chunks.ToLookup(entry => entry.Key.Coordinate);
+            foreach (var (candidateKey, candidate) in previousByCoordinate[newKey.Coordinate])
+            {
+                if (!Matches(candidateKey, candidate)) continue;
+                oldKey = candidateKey;
+                chunk = candidate;
+                return true;
+            }
+            return false;
+
+            bool Matches(BlockChunkKey candidateKey, BlockChunk candidate) =>
+                !reused.ContainsKey(candidateKey)
+                && candidate.Bitmap.PixelSize.Width == width && candidate.Bitmap.PixelSize.Height == height
+                && candidate.Pixels.AsSpan().SequenceEqual(entries);
         }
 
         bool TryGetBlockTileData(int index, out BitmapObjectData data)
         {
             data = default!;
             return scene.ShapeKind[index] == ShapeKind.Bitmap && (uint)scene.Argb[index] >> 24 == 255
-                && scene.Angle[index] == 0 && scene.Width[index] == scene.Height[index]
+                && scene.Angle[index] == 0
                 && scene.TryGetBitmapObjectData(index, out data)
                 && data.BlockGridKey is not < 0 && data.VisibleContours is null && !data.IsBrokenApart
+                && (scene.Width[index] == scene.Height[index]
+                    || data.BlockGridKey.HasValue && data.PlacedSize == SceneBlockGrid.FaceSize(scene.Width[index], flatGroundCover: true)
+                    && scene.Height[index] == data.PlacedSize.Height)
                 && (!reference || HasPlanarBlockPose(stage, index));
         }
 
@@ -530,8 +736,17 @@ internal sealed partial class Direct2DStageRenderer
         return result <= 64;
     }
 
-    private static void CompositeBlockTile(byte[] pixels, int stride, int x, int y, int width, int height, BitmapImageRaster raster)
+    private static void CompositeBlockTile(byte[] pixels, int stride, int x, int y, int width, int height,
+        BitmapImageRaster raster, bool empty)
     {
+        if (empty && width == raster.PixelWidth && height == raster.PixelHeight)
+        {
+            var rowBytes = width * 4;
+            for (var row = 0; row < height; row++)
+                raster.Pixels.AsSpan(row * raster.Stride, rowBytes)
+                    .CopyTo(pixels.AsSpan((y + row) * stride + x * 4, rowBytes));
+            return;
+        }
         var scaleX = width / raster.PixelWidth;
         var scaleY = height / raster.PixelHeight;
         for (var row = 0; row < height; row++)
@@ -551,13 +766,13 @@ internal sealed partial class Direct2DStageRenderer
         }
     }
 
-    private ID2D1Bitmap UploadBlockChunk(byte[] pixels, int width, int height)
+    private ID2D1Bitmap UploadBlockChunk(byte[] pixels, int width, int height, int stride = 0)
     {
         var handle = GCHandle.Alloc(pixels, GCHandleType.Pinned);
         try
         {
             var format = new PixelFormat(Format.B8G8R8A8_UNorm, Vortice.DCommon.AlphaMode.Premultiplied);
-            return _target!.CreateBitmap(new SizeI(width, height), handle.AddrOfPinnedObject(), (uint)(width * 4),
+            return _target!.CreateBitmap(new SizeI(width, height), handle.AddrOfPinnedObject(), (uint)(stride == 0 ? width * 4 : stride),
                 new BitmapProperties(format, 96, 96));
         }
         finally { handle.Free(); }
@@ -581,54 +796,78 @@ internal sealed partial class Direct2DStageRenderer
     }
 
     private RenderStats DrawShotBlockTiles(StageControl stage, BlockTileCache cache, PointF origin, float scale,
-        IReadOnlyDictionary<string, Matrix4x4>? layerTransforms, Matrix3x2? outputTransform)
+        IReadOnlyDictionary<string, Matrix4x4>? layerTransforms)
     {
-        if (layerTransforms is null)
-            return DrawBlockTiles(stage, cache, origin, scale, shotPreview: true, outputTransform: outputTransform);
-
         // Adjacent chunks share exact edges. Aliased coverage keeps them joined without
         // rounding each rectangle and changing its texel scale as the camera moves.
         var target = _target!;
         var antialias = target.AntialiasMode;
         target.AntialiasMode = AntialiasMode.Aliased;
-        try { return DrawBlockTiles(stage, cache, origin, scale, layerTransforms, shotPreview: true); }
+        try
+        {
+            return DrawBlockTiles(stage, cache, origin, scale, layerTransforms, shotPreview: true);
+        }
         finally { target.AntialiasMode = antialias; }
     }
 
     private RenderStats DrawBlockTiles(StageControl stage, BlockTileCache cache, PointF origin, float scale,
-        IReadOnlyDictionary<string, Matrix4x4>? layerTransforms = null, bool shotPreview = false,
-        Matrix3x2? outputTransform = null)
+        IReadOnlyDictionary<string, Matrix4x4>? layerTransforms = null, bool shotPreview = false)
     {
         var visible = 0;
         var draws = 0;
         long atoms = 0;
         var extent = BlockChunkCells * cache.CellSize;
-        var alignOutput = outputTransform is { M12: 0, M21: 0, M11: > 0, M22: > 0 };
-        var output = outputTransform.GetValueOrDefault();
         var objectLayers = cache.PlanarObjectLayers;
         var nextObjectLayer = objectLayers.Length - 1;
         var objectDrawn = 0;
         var scanned = 0;
         var worldBounds = nextObjectLayer >= 0 ? stage.VisibleWorldBounds() : RectangleF.Empty;
-        foreach (var coordinate in cache.DrawOrder)
+        foreach (var pass in cache.Passes)
         {
-            DrawPlanarObjectLayers(coordinate.FirstLayerInPass);
-            if (!cache.Chunks.TryGetValue(coordinate, out var chunk)) continue;
+            DrawPlanarObjectLayers(pass.Key.FirstLayer);
             var chunkOrigin = origin;
             var chunkScale = scale;
-            if (coordinate.LayerId is { } layerId && layerTransforms?.TryGetValue(layerId, out var transform) == true)
+            if (pass.Key.LayerId is { } layerId && layerTransforms?.TryGetValue(layerId, out var transform) == true)
             {
                 chunkOrigin = new PointF(origin.X + transform.M41 * scale, origin.Y + transform.M42 * scale);
                 chunkScale *= transform.M11;
             }
+            if (pass.Faces.Count == 0)
+            {
+                foreach (var chunk in pass.Chunks) DrawChunk(chunk, chunkOrigin, chunkScale);
+                continue;
+            }
+
+            // At a fractional scale two antialiased rectangles each cover only part
+            // of a shared pixel. Blending them separately lets the background leak through.
+            var target = _target!;
+            var antialias = target.AntialiasMode;
+            if (antialias != AntialiasMode.Aliased) target.AntialiasMode = AntialiasMode.Aliased;
+            try
+            {
+                foreach (var chunk in pass.Chunks) DrawChunk(chunk, chunkOrigin, chunkScale, mixedFaces: true);
+                foreach (var face in pass.Faces) DrawFace(face, chunkOrigin, chunkScale);
+            }
+            finally
+            {
+                if (antialias != AntialiasMode.Aliased) target.AntialiasMode = antialias;
+            }
+        }
+        DrawPlanarObjectLayers(0);
+        BlockTileCacheDraws++;
+        DrewBlockTilesThisFrame = true;
+        return new RenderStats(visible + objectDrawn, visible + objectDrawn, atoms, draws, scanned, false);
+
+        void DrawChunk(BlockChunk chunk, PointF chunkOrigin, float chunkScale, bool mixedFaces = false)
+        {
             var cell = cache.CellSize * chunkScale;
             var x = chunkOrigin.X + chunk.X * chunkScale;
             var y = chunkOrigin.Y + chunk.Y * chunkScale;
-            var left = Snap(x, output.M11, output.M31);
-            var top = Snap(y, output.M22, output.M32);
-            var right = Snap(chunkOrigin.X + (chunk.X + extent) * chunkScale, output.M11, output.M31);
-            var bottom = Snap(chunkOrigin.Y + (chunk.Y + extent) * chunkScale, output.M22, output.M32);
-            if (right <= 0 || bottom <= 0 || left >= stage.Width || top >= stage.Height) continue;
+            var left = Snap(x);
+            var top = Snap(y);
+            var right = Snap(chunkOrigin.X + (chunk.X + extent) * chunkScale);
+            var bottom = Snap(chunkOrigin.Y + (chunk.Y + extent) * chunkScale);
+            if (right <= 0 || bottom <= 0 || left >= stage.Width || top >= stage.Height) return;
             if (left >= 0 && top >= 0 && right <= stage.Width && bottom <= stage.Height)
             {
                 visible += chunk.Count;
@@ -650,18 +889,40 @@ internal sealed partial class Direct2DStageRenderer
                         partialCount += chunk.CellCounts[index];
                         partialAtoms += chunk.CellAtoms[index];
                     }
-                if (partialCount == 0) continue;
+                if (partialCount == 0) return;
                 visible += partialCount;
                 atoms += partialAtoms;
             }
-            _target!.DrawBitmap(chunk.Bitmap, Rect(left, top, right - left, bottom - top), 1,
+            var bias = mixedFaces && !shotPreview ? BlockCellSampleBias : 0f;
+            _target!.DrawBitmap(chunk.Bitmap, Rect(left + bias, top + bias, right - left, bottom - top), 1,
                 BitmapInterpolationMode.NearestNeighbor, Rect(0, 0, chunk.Bitmap.PixelSize.Width, chunk.Bitmap.PixelSize.Height));
             draws++;
         }
-        DrawPlanarObjectLayers(0);
-        BlockTileCacheDraws++;
-        DrewBlockTilesThisFrame = true;
-        return new RenderStats(visible + objectDrawn, visible + objectDrawn, atoms, draws, scanned, false);
+
+        void DrawFace(ExactBlockFace face, PointF chunkOrigin, float chunkScale)
+        {
+            // Use the same projected chunk grid at each shared edge, including when
+            // the viewport rounds a chunk's outer rectangle to device pixels.
+            var x = Snap(chunkOrigin.X + face.ChunkOrigin.X * chunkScale);
+            var y = Snap(chunkOrigin.Y + face.ChunkOrigin.Y * chunkScale);
+            var scaleX = (Snap(chunkOrigin.X + (face.ChunkOrigin.X + extent) * chunkScale) - x) / extent;
+            var scaleY = (Snap(chunkOrigin.Y + (face.ChunkOrigin.Y + extent) * chunkScale) - y) / extent;
+            // After snapping the outside of a chunk, its interior cell boundaries
+            // are multiples of 1/16 device pixel. Shift both paths by half that
+            // interval so neither the texture sampler nor the rectangle rasterizer
+            // has to decide who owns an exactly centered pixel.
+            var bias = shotPreview ? 0f : BlockCellSampleBias;
+            var left = x + (face.Bounds.X - face.ChunkOrigin.X) * scaleX + bias;
+            var top = y + (face.Bounds.Y - face.ChunkOrigin.Y) * scaleY + bias;
+            var width = face.Bounds.Width * scaleX;
+            var height = face.Bounds.Height * scaleY;
+            if (left + width <= 0 || top + height <= 0 || left >= stage.Width || top >= stage.Height) return;
+            _target!.DrawBitmap(face.Bitmap, Rect(left, top, width, height), 1,
+                BitmapInterpolationMode.NearestNeighbor, Rect(0, 0, face.Bitmap.PixelSize.Width, face.Bitmap.PixelSize.Height));
+            visible++;
+            atoms += face.Atoms;
+            draws++;
+        }
 
         void DrawPlanarObjectLayers(int firstLayer)
         {
@@ -680,18 +941,13 @@ internal sealed partial class Direct2DStageRenderer
                     visibleObjects.Add(index);
                     atoms += scene.AtomCount[index];
                 }
-                if (visibleObjects.Count == 0) continue;
+                if (visibleObjects.Count == 0 && !stage.TryGetUnderlayLayerRange(scene, layer.Layer, out _)) continue;
                 DrawLayerObjects(stage, scene, layer.Layer, visibleObjects, 0);
                 objectDrawn += visibleObjects.Count;
             }
         }
 
-        float Snap(float coordinate, float outputScale, float outputOffset)
-        {
-            if (alignOutput)
-                return (MathF.Floor(coordinate * outputScale + outputOffset + .5f) - outputOffset) / outputScale;
-            return shotPreview ? coordinate : MathF.Floor(coordinate + .5f);
-        }
+        float Snap(float coordinate) => shotPreview ? coordinate : MathF.Floor(coordinate + .5f);
     }
 
     private RenderStats DrawBlockTileOverlay(StageControl stage, int layerEnd)

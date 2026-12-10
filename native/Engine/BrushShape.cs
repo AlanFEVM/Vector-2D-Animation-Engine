@@ -78,6 +78,15 @@ internal sealed class BrushShape
     public IReadOnlyList<BrushSoftLayer> Layers => _layers;
     public float MeanStrength => _mask.Average();
 
+    internal float[]? CopyImportedMask() => IsDefaultSoftRound || IsTraditionalBrush ? null : (float[])_mask.Clone();
+
+    internal static BrushShape? RestoreImportedMask(string name, float[] mask)
+    {
+        if (mask.Length != PixelSize * PixelSize || mask.Any(value => !float.IsFinite(value) || value is < 0 or > 1)
+            || mask.Max() < 0.04f) return null;
+        return new BrushShape(name, (float[])mask.Clone());
+    }
+
     public static BrushShape CreateSoftRound(int hardness = 0)
     {
         hardness = Math.Clamp(hardness, 0, 100);

@@ -2744,6 +2744,7 @@ internal sealed partial class MainForm : Form
             if (scene is null) return;
             _instanceAppearanceEditSession = new InstanceAppearanceEditSession
             {
+                Frame = _frame,
                 Scene = scene,
                 TimelineSnapshot = scene.Timeline.CreateSnapshot(),
                 InstanceSnapshot = scene.CreateInstanceSnapshot(),
@@ -2757,6 +2758,7 @@ internal sealed partial class MainForm : Form
         if (drawingObject is null) return;
         _instanceAppearanceEditSession = new InstanceAppearanceEditSession
         {
+            Frame = _frame,
             DrawingObject = drawingObject,
             DrawingSceneSnapshot = _scene.CreateSnapshot(),
             InstanceSnapshot = drawingObject.CreateInstanceSnapshot(),
@@ -2793,8 +2795,9 @@ internal sealed partial class MainForm : Form
         QueueInstanceAppearancePreview();
     }
 
-    private void QueueInstanceAppearancePreview()
+    private void QueueInstanceAppearancePreview(bool colorOnly = false)
     {
+        if (!colorOnly && _instanceAppearanceEditSession is { } session) session.RebuildComposition = true;
         _instanceAppearancePreviewPending = true;
         if (!_instanceAppearancePreviewTimer.Enabled) _instanceAppearancePreviewTimer.Start();
     }
@@ -2804,6 +2807,13 @@ internal sealed partial class MainForm : Form
         _instanceAppearancePreviewTimer.Stop();
         if (!_instanceAppearancePreviewPending) return;
         _instanceAppearancePreviewPending = false;
+        if (_instanceAppearanceEditSession is { } session)
+        {
+            var updated = !session.RebuildComposition && TryUpdateInstanceColors(session);
+            session.PendingColorInstances.Clear();
+            session.RebuildComposition = false;
+            if (updated) return;
+        }
         RebuildEditableInstanceComposition();
         _stage.Invalidate();
     }
@@ -2812,6 +2822,8 @@ internal sealed partial class MainForm : Form
     {
         var session = _instanceAppearanceEditSession;
         if (session is null) return;
+        if (session.Changed && RefreshEditedInstanceTimelineTweens()) QueueInstanceAppearancePreview();
+        var applyingPreview = _instanceAppearancePreviewPending;
         FlushInstanceAppearancePreview();
         _instanceAppearanceEditSession = null;
         if (!session.Changed)
@@ -2822,12 +2834,16 @@ internal sealed partial class MainForm : Form
             return;
         }
 
-        RefreshEditedInstanceTimelineTweens();
         ClearInstanceTimelineEditTracking();
 
         if (session.Scene is { } scene && session.TimelineSnapshot is { } timelineSnapshot)
         {
-            PushSceneTimelineUndo(scene, timelineSnapshot, instanceSnapshot: session.InstanceSnapshot);
+            // The preview above applied the edit at the current frame. Undo needs to
+            // invalidate snapshots of other frames without discarding that live composition.
+            var preserveCurrentComposition = applyingPreview && _sceneCompositionCacheFrame == _frame
+                && SceneCompositionSourcesMatch(scene, allowDrawingUnderlay: true);
+            PushSceneTimelineUndo(scene, timelineSnapshot, instanceSnapshot: session.InstanceSnapshot,
+                preserveCurrentComposition: preserveCurrentComposition);
         }
         else if (session.DrawingObject is { } drawingObject
                  && session.DrawingSceneSnapshot is { } drawingSceneSnapshot)

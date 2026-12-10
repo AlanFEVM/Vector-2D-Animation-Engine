@@ -132,8 +132,8 @@ internal sealed partial class MainForm
             {
                 var framing = scene!.TryEvaluateShotPlaybackSettings(camera.Id, frame, secondsIntoFrame, projectFps,
                     out var evaluated) ? evaluated : camera.Settings;
-                var usePlanarTarget = reuseHeldArtwork && stage.UsesPlanarShotCapture(framing);
-                stage.HeldBlockPlaybackFrame = usePlanarTarget ? exposure : null;
+                var usePlanarTarget = scene.BlockGrid is not null && stage.UsesPlanarShotCapture(framing);
+                stage.HeldBlockPlaybackFrame = usePlanarTarget && reuseHeldArtwork ? exposure : null;
                 if (usePlanarTarget)
                 {
                     stage.InitializeAnimationShotTarget();

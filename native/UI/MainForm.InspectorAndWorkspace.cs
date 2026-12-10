@@ -49,6 +49,7 @@ internal sealed partial class MainForm : Form
         var materialEditorWasVisible = _materialEditor.Visible;
         var materialEditorParent = _materialEditor.Parent;
         var textSettingsWasVisible = _textSettingsPanel.Visible;
+        var objectSummaryWasVisible = _objectInspector.Visible;
         var objectGeometryWasVisible = _objectGeometryPanel.Visible;
         var objectAppearanceWasVisible = _objectAppearancePanel.Visible;
         var objectAppearanceHeight = _objectAppearancePanel.Height;
@@ -76,7 +77,8 @@ internal sealed partial class MainForm : Form
             && _selectedSceneInstanceIds.Count == 0 && validSelection.Length > 0
             && validSelection.All(index => _scene.ShapeKind[index] is not
                 (ShapeKind.ImportedSvg or ShapeKind.Bitmap or ShapeKind.MixingStroke));
-        PrepareObjectMaterialBinding(bindObjectMaterial);
+        var textDraft = IsTextEditActive();
+        PrepareObjectMaterialBinding(bindObjectMaterial || textDraft);
         _materialEditor.SetTextObjectMode(
             IsDrawingInspectorContext()
             && (IsTextEditActive() || (bindObjectMaterial
@@ -88,9 +90,8 @@ internal sealed partial class MainForm : Form
         var sceneInstance = SelectedSceneInstance();
         RefreshSceneOpticsInspector();
         drawingParameterPanelsMoved |= PlaceDrawingObjectInstancePanel(
-            _inspectorCategory == InspectorCategory.Color && !_inspectorToolContextActive
-            && sceneInstance is not null && IsSceneWorkspaceSelected);
-        _drawingObjectInstancePanel.Visible = sceneInstance is not null;
+            _inspectorCategory == InspectorCategory.Color && sceneInstance is not null);
+        if (sceneInstance is null) _drawingObjectInstancePanel.Hide();
         _colorMaterialAvailable = _inspectorToolContextActive || sceneInstance is not null || !validSelection.Any(index =>
             IsImportedSvgObject(index) || _scene.ShapeKind[index] == ShapeKind.Bitmap);
         if (sceneInstance is not null)
@@ -114,7 +115,9 @@ internal sealed partial class MainForm : Form
                 selectedSceneInstanceStates.Any(state => state.BlendMode != sceneInstanceState.BlendMode),
                 selectedSceneInstanceStates.Any(state => state.PlaybackFps != sceneInstanceState.PlaybackFps),
                 selectedSceneInstanceStates.Any(state => state.PlaybackMode != sceneInstanceState.PlaybackMode),
-                selectedSceneInstanceStates.Any(state => state.HoldFrame != sceneInstanceState.HoldFrame));
+                selectedSceneInstanceStates.Any(state => state.HoldFrame != sceneInstanceState.HoldFrame),
+                selectedSceneInstanceStates.Select(state => state.Filters.ColorTransform).ToArray());
+            _drawingObjectInstancePanel.Show();
             var drawingLayer = Array.IndexOf(_scene.LayerIds, sceneInstance.SceneLayerId);
             var layerName = IsSceneCompositionContext()
                 ? ActiveScene()?.FindLayer(sceneInstance.SceneLayerId)?.Name
@@ -217,10 +220,15 @@ internal sealed partial class MainForm : Form
                     && ReferenceEquals(materialEditorParent, _sceneEditPage.Content))
                 || (textSettingsLayoutChanged
                     && ReferenceEquals(textSettingsParent, _sceneEditPage.Content));
-            _sceneEditPage.ResumeContentLayout(performLayout: sceneLayoutChanged);
-            _basicInspectorPage.ResumeContentLayout(performLayout: basicLayoutChanged);
-            _colorInspectorPage.ResumeContentLayout(performLayout: true);
-            _toolInspectorPage.ResumeContentLayout(performLayout: true);
+            try { LayoutInspectorCategoryRail(); }
+            finally
+            {
+                basicLayoutChanged |= objectSummaryWasVisible != _objectInspector.Visible;
+                _sceneEditPage.ResumeContentLayout(performLayout: sceneLayoutChanged);
+                _basicInspectorPage.ResumeContentLayout(performLayout: basicLayoutChanged);
+                _colorInspectorPage.ResumeContentLayout(performLayout: true);
+                _toolInspectorPage.ResumeContentLayout(performLayout: true);
+            }
             RestoreInspectorScrollPosition(_colorInspectorPage, colorInspectorScrollY);
             RestoreInspectorScrollPosition(_toolInspectorPage, toolInspectorScrollY);
             if (basicLayoutChanged)
@@ -231,28 +239,32 @@ internal sealed partial class MainForm : Form
             {
                 RestoreInspectorScrollPosition(_sceneEditPage, sceneInspectorScrollY);
             }
-            LayoutInspectorCategoryRail();
         }
     }
 
     private void UpdateTextSettingsPanel()
     {
-        var hasSelectedText = TryGetSelectedTextObject(out _, out var selectedData);
+        var hasSelectedText = TryGetSelectedTextObject(out var textObjectIndex, out var selectedData);
         var drawingContext = IsDrawingInspectorContext();
+        var textEditActive = IsTextEditActive();
         _textToolSettingsPanel.SetEditingContext(toolDefaults: true);
         _textToolSettingsPanel.Visible = drawingContext && _tool == ToolMode.Text;
+        _textToolSettingsPanel.SetFillPreview(drawingContext && _tool == ToolMode.Text && !textEditActive,
+            _drawingToolPaint?.Fill ?? _materialEditor.Fill);
         _textSettingsPanel.SetEditingContext(toolDefaults: false);
-        _textSettingsPanel.Visible = drawingContext && (IsTextEditActive() || hasSelectedText);
+        _textSettingsPanel.Visible = drawingContext && (textEditActive || hasSelectedText);
 
         var data = drawingContext
-            ? IsTextEditActive() ? _textEditData : hasSelectedText ? selectedData : null
+            ? textEditActive ? _textEditData : hasSelectedText ? selectedData : null
             : null;
+        _textSettingsPanel.SetContent(data?.Content ?? string.Empty,
+            readOnly: !textEditActive && (!hasSelectedText || !CanEditTextContent(textObjectIndex)));
         if (data is null) return;
         _textSettingsPanel.SetSettings(
             data.FontFamilyName,
             data.FontSizePoints,
             data.FontStyle,
-            data.Alignment);
+            textEditActive ? data.AlignmentAt(data.ParagraphStartAt(TextEditorSelection(data).Start)) : data.Alignment);
     }
 
     private static int CaptureInspectorScrollPosition(ThemedScrollPanel page)
@@ -992,7 +1004,6 @@ internal sealed partial class MainForm : Form
         _sceneEditPage.SuspendContentLayout();
         try
         {
-            _drawingObjectRow.Visible = basicDrawing;
             UpdateWorkspaceHeaderHeight();
             _sceneDimensionButton.Visible = sceneWorkspace && _applicationSettings.Experimental3DEnabled;
             _timeline.Visible = true;
@@ -1627,7 +1638,6 @@ internal sealed partial class MainForm : Form
         var top = _applicationSettings.ToolbarPosition == ToolbarPosition.Top;
         if (_timeline.HeightResizeActive)
         {
-            HideToolFlyouts();
             if (!top) LayoutToolPaletteHeight(stagePanel);
             return;
         }
@@ -1667,8 +1677,6 @@ internal sealed partial class MainForm : Form
             }
             finally { tools.ResumeLayout(true); }
         }
-        _stageMetrics.Height = 34;
-        tools.Top = _stageMetrics.Bottom + 6;
         PositionVaultToolStrip();
         tools.Visible = true;
         tools.BringToFront();
@@ -1688,8 +1696,15 @@ internal sealed partial class MainForm : Form
             visibleStageHeight = Math.Min(visibleStageHeight, Math.Max(0, timelineTopInStage));
         }
 
-        var availableHeight = Math.Max(Theme.IconButtonSize, visibleStageHeight - tools.Top - 6);
         var paletteControls = tools.Controls.Cast<Control>().Where(control => control.Visible).ToArray();
+        var rowHeight = paletteControls.Length == 0
+            ? Theme.IconButtonSize
+            : paletteControls.Max(control => control.Height + control.Margin.Vertical);
+        var oneRowHeight = tools.Padding.Vertical + rowHeight;
+        // Project tabs and the metrics header can leave less than one row below
+        // the preferred inset at the end of a timeline height drag.
+        tools.Top = Math.Min(_stage.Top + 6, Math.Max(0, visibleStageHeight - oneRowHeight));
+        var availableHeight = Math.Max(oneRowHeight, visibleStageHeight - tools.Top - 6);
         var oneColumnHeight = tools.Padding.Vertical
             + paletteControls.Sum(control => control.Height + control.Margin.Vertical);
         if (oneColumnHeight <= availableHeight)
@@ -1701,21 +1716,24 @@ internal sealed partial class MainForm : Form
             return;
         }
 
-        var rowHeight = paletteControls.Length == 0
-            ? Theme.IconButtonSize
-            : paletteControls.Max(control => control.Height + control.Margin.Vertical);
         var rowCapacity = Math.Max(1, (availableHeight - tools.Padding.Vertical) / rowHeight);
         var columns = (int)Math.Ceiling(paletteControls.Length / (double)rowCapacity);
         var rows = (int)Math.Ceiling(paletteControls.Length / (double)columns);
         var columnWidth = paletteControls.Max(control => control.Width + control.Margin.Horizontal);
+        var size = new Size(tools.Padding.Horizontal + columns * columnWidth,
+            tools.Padding.Vertical + rows * rowHeight);
+        if (!tools.AutoSize && tools.WrapContents && tools.Bounds == previousBounds && tools.Size == size)
+        {
+            // LayoutToolPalette may have restacked the palette even when its size stayed fixed.
+            LayoutVisibleToolFlyouts();
+            return;
+        }
         tools.SuspendLayout();
         try
         {
             tools.AutoSize = false;
             tools.WrapContents = true;
-            tools.Size = new Size(
-                tools.Padding.Horizontal + columns * columnWidth,
-                tools.Padding.Vertical + rows * rowHeight);
+            tools.Size = size;
         }
         finally
         {
@@ -1737,10 +1755,11 @@ internal sealed partial class MainForm : Form
             if (!repaintBounds.IsEmpty)
             {
                 _stage.Invalidate(repaintBounds);
-                _stage.Update();
+                if (!_timeline.HeightResizeActive) _stage.Update();
             }
         }
-        tools.Refresh();
+        if (_timeline.HeightResizeActive) tools.Invalidate(invalidateChildren: true);
+        else tools.Refresh();
     }
 
     private sealed class DrawingObjectNameDialog : ModernDialogForm

@@ -993,19 +993,22 @@ internal sealed partial class VectorScene
         return (result.Changed, result.SelectedObjects);
     }
 
-    public MarqueeMaterializationResult MaterializeMarqueeSelectionParts(RectangleF worldBounds, int frame)
+    public MarqueeMaterializationResult MaterializeMarqueeSelectionParts(
+        RectangleF worldBounds, int frame, bool selectWholeObjectsOnContact = false)
     {
         return MaterializeMarqueeParts(
             worldBounds,
             frame,
             includeLines: true,
             includeFills: true,
-            includeWholeObjectSelections: true);
+            includeWholeObjectSelections: true,
+            selectWholeObjectsOnContact: selectWholeObjectsOnContact);
     }
 
     public MarqueeMaterializationResult MaterializeLassoSelectionParts(
         IReadOnlyList<PointF> worldPolygon,
-        int frame)
+        int frame,
+        bool selectWholeObjectsOnContact = false)
     {
         var identity = Enumerable.Range(0, ObjectCount).ToArray();
         if (!TryNormalizeLassoPolygon(worldPolygon, out var polygon, out var bounds))
@@ -1023,7 +1026,8 @@ internal sealed partial class VectorScene
             includeLines: true,
             includeFills: true,
             includeWholeObjectSelections: true,
-            selectionPolygon: polygon);
+            selectionPolygon: polygon,
+            selectWholeObjectsOnContact: selectWholeObjectsOnContact);
     }
 
     private MarqueeMaterializationResult MaterializeMarqueeParts(
@@ -1032,13 +1036,16 @@ internal sealed partial class VectorScene
         bool includeLines,
         bool includeFills,
         bool includeWholeObjectSelections,
-        PointF[]? selectionPolygon = null)
+        PointF[]? selectionPolygon = null,
+        bool selectWholeObjectsOnContact = false)
     {
         var oldObjectCount = ObjectCount;
         var identity = Enumerable.Range(0, oldObjectCount).ToArray();
-        var bounds = selectionPolygon is null
-            ? NormalizeToDrawingUnits(worldBounds)
-            : Normalize(worldBounds);
+        var bounds = selectionPolygon is null ? NormalizeToDrawingUnits(worldBounds) : Normalize(worldBounds);
+        PointF[]? contactPolygon = selectWholeObjectsOnContact
+            ? selectionPolygon ?? [new(worldBounds.Left, worldBounds.Top), new(worldBounds.Right, worldBounds.Top),
+                new(worldBounds.Right, worldBounds.Bottom), new(worldBounds.Left, worldBounds.Bottom)]
+            : null;
         var canMaterializeParts = selectionPolygon is not null
             || bounds.Width >= DrawingTopologyRules.MinStrokeSegmentUnits
             && bounds.Height >= DrawingTopologyRules.MinStrokeSegmentUnits;
@@ -1083,10 +1090,20 @@ internal sealed partial class VectorScene
             {
                 if ((uint)source >= oldObjectCount || !IsObjectSelectable(source, frame)) continue;
                 var shape = ShapeKind[source];
-                if (includeFills && canMaterializeParts
-                    && TryGetBitmapObjectData(source, out var bitmap) && bitmap.IsBrokenApart)
+                var isBrokenBitmap = TryGetBitmapObjectData(source, out var bitmap) && bitmap.IsBrokenApart;
+                if (includeFills && canMaterializeParts && isBrokenBitmap)
                 {
                     PlanBitmapSelectionParts(source, bounds, selectionPolygon, bitmapAdditions, selectedWholeObjects, remove);
+                    continue;
+                }
+                if (contactPolygon is not null && !isBrokenBitmap
+                    && shape is (VectorAnimationEngine.ShapeKind.Bitmap or VectorAnimationEngine.ShapeKind.Text
+                        or VectorAnimationEngine.ShapeKind.ImportedSvg))
+                {
+                    if (ContoursIntersectPolygon(GetDistortedObjectBoundaryContours(source), contactPolygon))
+                    {
+                        selectedWholeObjects.Add(source);
+                    }
                     continue;
                 }
                 if (selectionPolygon is not null && _objectDistortions.ContainsKey(source))
@@ -3316,7 +3333,7 @@ internal sealed partial class VectorScene
         return false;
     }
 
-    private static bool ContoursIntersectPolygon(
+    internal static bool ContoursIntersectPolygon(
         PointF[][] contours,
         PointF[] polygon)
     {

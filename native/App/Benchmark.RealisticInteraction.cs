@@ -349,6 +349,7 @@ internal static partial class Benchmark
             + $"direct2d={metrics.Direct2D.ToString().ToLowerInvariant()},"
             + $"compositor_rebuilds={metrics.CompositorRebuilds},"
             + $"budget_met={metrics.BudgetMet.ToString().ToLowerInvariant()}");
+        Console.WriteLine($"realistic_interaction_{tier}_{metrics.Action}_budget_met={metrics.BudgetMet.ToString().ToLowerInvariant()}");
     }
 
     private static void RunGdiCompositorReuseParityCheck()

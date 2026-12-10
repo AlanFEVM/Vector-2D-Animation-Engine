@@ -531,13 +531,62 @@ internal sealed partial class StageControl : Control
             return;
         }
 
+        var deferredFills = SelectionFillDragFrontObjectsFor(scene);
+        if ((deferredFills is null or { Count: 0 }) && TryDrawGdiBlockBitmapLayer(graphics, scene, objects, start)) return;
         SceneRenderOrder.DrawObjectPasses(
             scene,
             objects,
             start,
-            SelectionFillDragFrontObjectsFor(scene),
+            deferredFills,
             objectIndex => DrawObject(graphics, objectIndex, SceneRenderPass.Fill),
             objectIndex => DrawObject(graphics, objectIndex, SceneRenderPass.Stroke));
+    }
+
+    private bool TryDrawGdiBlockBitmapLayer(Graphics graphics, VectorScene scene, IReadOnlyList<int> objects, int start)
+    {
+        if (objects.Count - start < 64 || RenderingPlanarShot || PlanarCanvasRotation != 0
+            || SelectionMoveFeedbackActive || HasSceneCompositionMaskClips(scene)) return false;
+
+        for (var offset = start; offset < objects.Count; offset++)
+        {
+            var index = objects[offset];
+            if (scene.ShapeKind[index] != ShapeKind.Bitmap || (uint)scene.Argb[index] >> 24 != 255
+                || !scene.TryGetBitmapObjectData(index, out var data) || !data.UsesAlignedTileEdges
+                || data.VisibleContours is not null || data.IsBrokenApart || scene.Angle[index] != 0
+                || TryGetObjectDistortionsForRendering(scene, index, out _)
+                || BitmapImageSampling(data.ImageAssetId) != BitmapSampling.Point) return false;
+        }
+
+        var bitmaps = new Dictionary<BitmapImageRaster, BitmapImageBitmapLease>();
+        using var attributes = new ImageAttributes();
+        attributes.SetWrapMode(WrapMode.TileFlipXY);
+        var state = graphics.Save();
+        try
+        {
+            graphics.PixelOffsetMode = PixelOffsetMode.Half;
+            graphics.InterpolationMode = InterpolationMode.NearestNeighbor;
+            for (var offset = start; offset < objects.Count; offset++)
+            {
+                var index = objects[offset];
+                if (IsObjectHiddenForRendering(scene, index) || !scene.TryGetBitmapObjectData(index, out var data)
+                    || !TryGetSnappedPlanarBlockBitmapFrame(scene, index, data, BitmapSampling.Point, out var frame)) continue;
+                var destination = Rectangle.Round(BlockBitmapDestination(frame));
+                if (destination.Width <= 0 || destination.Height <= 0 || !TryDecodeBitmapImage(data, out var raster)) continue;
+                if (!bitmaps.TryGetValue(raster, out var lease))
+                {
+                    lease = raster.AcquireBitmap();
+                    bitmaps.Add(raster, lease);
+                }
+                graphics.DrawImage(lease.Bitmap, destination, 0, 0, raster.PixelWidth, raster.PixelHeight,
+                    GraphicsUnit.Pixel, attributes);
+            }
+        }
+        finally
+        {
+            graphics.Restore(state);
+            foreach (var lease in bitmaps.Values) lease.Dispose();
+        }
+        return true;
     }
 
     private void DrawObjectOutline(Graphics graphics, int objectIndex)
@@ -736,6 +785,11 @@ internal sealed partial class StageControl : Control
         var h = Math.Max(0.75f, WorldLengthToScreen(scene.Height[i]));
         var rect = new RectangleF(screen.X - w * 0.5f, screen.Y - h * 0.5f, w, h);
         var shape = scene.ShapeKind.Length > i ? scene.ShapeKind[i] : ShapeKind.Rectangle;
+        if (shape == ShapeKind.Bitmap)
+        {
+            if (pass == SceneRenderPass.Fill) DrawBitmapObject(g, scene, i, screen, w, h);
+            return;
+        }
         if (shape == ShapeKind.MixingStroke)
         {
             if (pass == SceneRenderPass.Fill) DrawMixingStroke(g, scene, i);
@@ -758,20 +812,13 @@ internal sealed partial class StageControl : Control
             return;
         }
 
-        if (shape == ShapeKind.Bitmap)
+        if (shape == ShapeKind.Text)
         {
             if (pass == SceneRenderPass.Fill)
             {
-                DrawBitmapObject(g, scene, i, screen, w, h);
-            }
-            return;
-        }
-
-        if (shape == ShapeKind.Text)
-        {
-            if (pass == SceneRenderPass.Fill && scene.TryGetTextWorldContours(i, out var textContours))
-            {
-                DrawPathObject(g, i, textContours, brush, Color.Transparent, 0, 0, SceneRenderPass.Fill);
+                foreach (var paint in scene.GetTextWorldPaintContours(i))
+                    DrawPathObject(g, i, paint.Contours, BrushFor(paint.ResolveColor(scene.Argb[i]).ToArgb()),
+                        Color.Transparent, 0, 0, SceneRenderPass.Fill);
             }
             return;
         }
@@ -881,11 +928,22 @@ internal sealed partial class StageControl : Control
         SceneRenderPass pass,
         IReadOnlyList<DistortWarp> distortions)
     {
+        if (scene.ShapeKind[objectIndex] == ShapeKind.Text)
+        {
+            if (pass == SceneRenderPass.Fill)
+            {
+                foreach (var paint in scene.GetTextWorldPaintContours(objectIndex))
+                    DrawPathObject(target, objectIndex, VectorScene.MapTextContours(paint.Contours, distortions),
+                        BrushFor(paint.ResolveColor(scene.Argb[objectIndex]).ToArgb()), Color.Transparent, 0, 0, pass);
+            }
+            return;
+        }
+
         // These whole-object renderers emit pixels only in the fill pass. Avoid
         // building and warping a second, entirely transparent raster for strokes.
         if (pass == SceneRenderPass.Stroke
             && scene.ShapeKind[objectIndex] is ShapeKind.Bitmap or ShapeKind.ImportedSvg
-                or ShapeKind.Text or ShapeKind.MixingStroke) return;
+                or ShapeKind.MixingStroke) return;
         // A bitmap's editable boundary is not its material: broken-apart images
         // must retain their texture while their envelope is being edited too.
         if (scene.ShapeKind[objectIndex] != ShapeKind.Bitmap
@@ -1541,11 +1599,12 @@ internal sealed partial class StageControl : Control
         var state = graphics.Save();
         try
         {
-            if (scene.Angle[objectIndex] + PlanarCanvasRotation == 0
+            if (TryGetSnappedPlanarBlockBitmapFrame(scene, objectIndex, data, sampling, out var snapped)
+                || scene.Angle[objectIndex] + PlanarCanvasRotation == 0
                 && TrySnapBlockBitmapFrame(data,
                     new(new(screenCenter.X - screenWidth * .5f, screenCenter.Y - screenHeight * .5f),
                         new(screenWidth, 0), new(0, screenHeight)),
-                    sampling, out var snapped))
+                    sampling, out snapped))
             {
                 DrawSnappedBlockBitmap(graphics, raster, bitmap.Bitmap, snapped, opacity);
                 return;

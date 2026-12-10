@@ -18,6 +18,13 @@ internal sealed partial class MainForm
 
     private void UpdateObjectAppearancePanel(int[] selection, bool bound)
     {
+        if (IsTextEditActive())
+        {
+            RefreshTextDraftAppearance();
+            _objectAppearancePanel.Enabled = true;
+            _objectAppearancePanel.Show();
+            return;
+        }
         _objectAppearancePanel.Visible = bound;
         if (!bound) return;
         var objectIndex = selection.Contains(_selectedObject) ? _selectedObject : selection[0];
@@ -36,7 +43,28 @@ internal sealed partial class MainForm
             || _scene.GetGradientKind(index) != _scene.GetGradientKind(objectIndex));
         _objectAppearancePanel.SetMaterial(_materialEditor, fillAvailable, strokeAvailable, mixed,
             selection.Any(index => Math.Abs(_scene.Stroke[index] - _scene.Stroke[objectIndex]) > 0.001f),
-            selection.Any(index => InspectorMaterialAlpha(index) != InspectorMaterialAlpha(objectIndex)));
+            selection.Any(index => InspectorMaterialAlpha(index) != InspectorMaterialAlpha(objectIndex)),
+            textAppearance: selection.All(index => _scene.ShapeKind[index] == ShapeKind.Text));
+    }
+
+    private void RefreshTextDraftAppearance()
+    {
+        if (_textEditData is not { } data) return;
+        var (start, length) = TextEditorSelection(data);
+        var color = _textEditColor;
+        if (length > 0 && data.ColorRanges is { } ranges)
+        {
+            foreach (var range in ranges)
+            {
+                if (range.Start > start) break;
+                if (range.End <= start) continue;
+                color = Color.FromArgb(color.A, Color.FromArgb(range.Rgb));
+                break;
+            }
+        }
+        _materialEditor.SetMaterial(color, _materialEditor.Stroke, _materialEditor.StrokeWidth, color.A / 255f);
+        _objectAppearancePanel.SetMaterial(_materialEditor, fillAvailable: true, strokeAvailable: false,
+            mixed: false, textAppearance: true);
     }
 
     private byte InspectorMaterialAlpha(int index)

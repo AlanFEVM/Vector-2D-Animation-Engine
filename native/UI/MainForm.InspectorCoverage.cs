@@ -11,7 +11,8 @@ internal sealed partial class MainForm
         _objectAppearancePanel.ColorRequested += (strokeTarget, anchor) =>
         {
             _materialTargetChosenByUser = true;
-            _materialEditor.OpenSelectionPalette(anchor, strokeTarget);
+            _materialEditor.OpenSelectionPalette(anchor, strokeTarget, allowGradients: !IsTextEditActive()
+                && !TryGetSelectedTextObject(out _, out _));
             UpdateInspector();
         };
         _objectAppearancePanel.StrokeWidthChanged += _materialEditor.SetSelectionStrokeWidth;
@@ -22,14 +23,8 @@ internal sealed partial class MainForm
         _objectAppearancePanel.MoreRequested += (_, _) =>
             RevealInspectorCategory(InspectorCategory.Color, "explicit object appearance navigation");
         _materialEditor.PaintPreviewChanged += (_, _) => UpdateDrawingToolPaintPreview();
-        _toolContextPanel.PaintColorRequested += (strokeTarget, anchor) =>
-        {
-            var hasSwatch = strokeTarget ? ToolContextPanel.ShowsStrokeSwatch(_tool) : ToolContextPanel.ShowsFillSwatch(_tool);
-            if (_inspectorCategory != InspectorCategory.Tools || !hasSwatch || !CanActivateTool(_tool)
-                || _drawingToolPaint is not null) return;
-            _materialEditor.OpenSelectionPalette(anchor, strokeTarget,
-                allowGradients: ToolContextPanel.SupportsSwatchGradients(_tool, strokeTarget));
-        };
+        _textToolSettingsPanel.FillRequested += anchor => OpenToolPaintPalette(strokeTarget: false, anchor);
+        _toolContextPanel.PaintColorRequested += OpenToolPaintPalette;
         _toolContextPanel.OptionChanged += (kind, value) =>
         {
             if (!CanActivateTool(_tool)) return;
@@ -68,14 +63,22 @@ internal sealed partial class MainForm
         _objectGeometryPanel.InteractionCanceled += (_, _) => CancelInspectorGeometryEdit();
     }
 
+    private void OpenToolPaintPalette(bool strokeTarget, Control anchor)
+    {
+        var hasSwatch = strokeTarget ? ToolContextPanel.ShowsStrokeSwatch(_tool) : ToolContextPanel.ShowsFillSwatch(_tool);
+        if (_inspectorCategory != InspectorCategory.Tools || !hasSwatch || !CanActivateTool(_tool)
+            || _drawingToolPaint is not null) return;
+        _materialEditor.OpenSelectionPalette(anchor, strokeTarget,
+            allowGradients: ToolContextPanel.SupportsSwatchGradients(_tool, strokeTarget));
+    }
+
     private void UpdateObjectGeometryPanel(int[] selection)
     {
         var instances = SelectedSceneInstances();
         var hasGeometry = TryGetInspectorObjectGeometry(selection, out var geometry, out var rotation);
         var show = (IsDrawingInspectorContext() && selection.Length > 0 || instances.Count > 0)
             && hasGeometry;
-        _objectGeometryPanel.Visible = show;
-        if (!show) return;
+        if (!show) { _objectGeometryPanel.Hide(); return; }
         var source = instances.Count > 0 ? string.Join(" / ", instances.Select(instance => instance.Name))
             : _stage.GetBlockChunkSelectionLabel() ?? (selection.Length == 1 && _scene.TryGetImportedSvgName(selection[0], out var svgName)
             ? svgName
@@ -90,6 +93,14 @@ internal sealed partial class MainForm
             heightEditable: instances.Count > 0 || selection.Length != 1 || _scene.ShapeKind[selection[0]] != ShapeKind.Line,
             mixedSelection: instances.Count > 0 && selection.Length > 0,
             lightweightInputs: instances.Count == 0 && selection.Length == 1
-                && _scene.TryGetBitmapObjectData(selection[0], out _));
+                && _scene.TryGetBitmapObjectData(selection[0], out _),
+            textGeometry: instances.Count == 0 && selection.Length > 0
+                && selection.All(index => _scene.ShapeKind[index] == ShapeKind.Text),
+            bitmapGeometry: instances.Count == 0 && IsBitmapInspectorSelection(selection));
+        _objectGeometryPanel.Show();
     }
+
+    private bool IsBitmapInspectorSelection(IReadOnlyCollection<int> selection) => selection.Count > 0
+        && selection.All(index => (uint)index < _scene.ObjectCount
+            && _scene.ShapeKind[index] == ShapeKind.Bitmap && !_stage.IsBlockChunkSelectionMember(index));
 }

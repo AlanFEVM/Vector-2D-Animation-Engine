@@ -27,7 +27,7 @@ internal sealed partial class StageControl
                 AddReference3DHashInt(ref parallaxLayers, BitConverter.SingleToInt32Bits(layer.ParallaxDepth));
                 AddReference3DHashInt(ref parallaxLayers, layer.ParallaxEnabled ? 1 : 0);
             }
-        var content = CreateReference3DBaseFrameRenderState();
+        var content = CreateReference3DBaseFrameRenderState(useHeldExposure: true);
         var view = _shotProjectionView;
         if (usesPlanarCamera)
         {
@@ -44,11 +44,16 @@ internal sealed partial class StageControl
 
     internal void ReleaseShotPreviewResources()
     {
+        ReleaseShotPreviewOutput();
         _direct2DRenderer.ReleaseShotPreviewCaptureResources();
         _shotPreviewSourceBitmap?.Dispose();
         _shotPreviewSourceBitmap = null;
         _shotPreviewSourceState = null;
     }
+
+    internal void ReleaseShotPreviewOutput() => _direct2DRenderer.ReleaseShotPreviewOutput();
+
+    internal bool HasShotPreviewOutput(IntPtr window) => _direct2DRenderer.HasShotPreviewOutput(window);
 
     private static readonly Color ShotFramingAccent = Color.FromArgb(248, 255, 196, 96);
     private static readonly Color ShotFramingAccentSoft = Color.FromArgb(120, 255, 196, 96);
@@ -525,13 +530,13 @@ internal sealed partial class StageControl
     /// </summary>
     internal bool TryCaptureShotPreview(SceneShotSettings settings, Size targetSize, out Bitmap? bitmap,
         SceneShotSettings? parallaxAnchor = null, double? timeSeconds = null,
-        SceneShotMicroMotionSettings? microMotion = null)
+        SceneShotMicroMotionSettings? microMotion = null, (IntPtr Window, Size Viewport)? gpuOutput = null)
     {
         var nestedCapture = _shotPreviewCaptureInProgress;
         _shotPreviewCaptureInProgress = true;
         try
         {
-            return TryCaptureShotPreviewCore(settings, targetSize, out bitmap, parallaxAnchor, timeSeconds, microMotion);
+            return TryCaptureShotPreviewCore(settings, targetSize, out bitmap, parallaxAnchor, timeSeconds, microMotion, gpuOutput);
         }
         finally
         {
@@ -546,14 +551,15 @@ internal sealed partial class StageControl
     }
 
     private bool TryCaptureShotPreviewCore(SceneShotSettings settings, Size targetSize, out Bitmap? bitmap,
-        SceneShotSettings? parallaxAnchor, double? timeSeconds, SceneShotMicroMotionSettings? microMotion)
+        SceneShotSettings? parallaxAnchor, double? timeSeconds, SceneShotMicroMotionSettings? microMotion,
+        (IntPtr Window, Size Viewport)? gpuOutput)
     {
         bitmap = null;
         if (Scene is null) return false;
         settings = microMotion.GetValueOrDefault().ApplyTo(settings, timeSeconds ?? _shotPreviewTimeSeconds,
             CanvasWorldWidth, CanvasWorldHeight);
         if (UsesPlanarShotCapture(settings))
-            return TryCapturePlanarShotPreview(settings, targetSize, out bitmap, parallaxAnchor);
+            return TryCapturePlanarShotPreview(settings, targetSize, out bitmap, parallaxAnchor, gpuOutput);
         var surfaceWidth = ClientSize.Width;
         var surfaceHeight = ClientSize.Height;
         if (surfaceWidth <= 8 || surfaceHeight <= 8) return false;
@@ -604,26 +610,34 @@ internal sealed partial class StageControl
             var previousStats = LastStats;
             try
             {
-                using var graphics = Graphics.FromImage(_shotPreviewSourceBitmap);
-                var canvas = CanvasPresentation;
-                graphics.Clear(canvas is null ? BackColor : Color.Transparent);
-                if (canvas is null)
+                if (_direct2DRenderer.TryCaptureTerrainReferenceSource(this, out var capturedSource) && capturedSource is not null)
                 {
-                    if (RendersReferenceProjection) DrawGdiReferenceBase(graphics);
-                    else DrawGdiBase2D(graphics, backgroundAlreadyDrawn: true);
+                    _shotPreviewSourceBitmap.Dispose();
+                    _shotPreviewSourceBitmap = capturedSource;
                 }
                 else
                 {
-                    CanvasPresentation = null;
-                    try
+                    using var graphics = Graphics.FromImage(_shotPreviewSourceBitmap);
+                    var canvas = CanvasPresentation;
+                    graphics.Clear(canvas is null ? BackColor : Color.Transparent);
+                    if (canvas is null)
                     {
-                        graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                        graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                        BeginScenePassOrder();
-                        if (RendersReferenceProjection) DrawReference3DScene(graphics);
+                        if (RendersReferenceProjection) DrawGdiReferenceBase(graphics);
                         else DrawGdiBase2D(graphics, backgroundAlreadyDrawn: true);
                     }
-                    finally { CanvasPresentation = canvas; }
+                    else
+                    {
+                        CanvasPresentation = null;
+                        try
+                        {
+                            graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                            graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                            BeginScenePassOrder();
+                            if (RendersReferenceProjection) DrawReference3DScene(graphics);
+                            else DrawGdiBase2D(graphics, backgroundAlreadyDrawn: true);
+                        }
+                        finally { CanvasPresentation = canvas; }
+                    }
                 }
                 _shotPreviewSourceState = sourceState;
                 ShotPreviewSourceBuildCount++;

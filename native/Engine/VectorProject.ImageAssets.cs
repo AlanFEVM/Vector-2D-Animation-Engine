@@ -320,6 +320,12 @@ internal sealed partial class VectorProject
         return result;
     }
 
+    internal ImageAssetDefinition? FindEquivalentImageAsset(string sha256, int pixelWidth, int pixelHeight,
+        float naturalPixelsPerUnit, BitmapImageImportSettings settings) => _imageAssets.FirstOrDefault(asset =>
+        string.Equals(asset.Sha256, sha256, StringComparison.OrdinalIgnoreCase)
+        && asset.PixelWidth == pixelWidth && asset.PixelHeight == pixelHeight
+        && asset.NaturalPixelsPerUnit == naturalPixelsPerUnit && asset.ImportSettings == settings);
+
     internal static bool TryNormalizeImageAssetName(string? name, out string normalized)
     {
         normalized = name?.Trim() ?? "";

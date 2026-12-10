@@ -32,13 +32,13 @@ internal sealed class WorkspaceViewChangedEventArgs : EventArgs
 
 internal sealed class WorkspaceTabs : UserControl
 {
-    private const int TopNavigationHeight = 38;
-    private const int PreferredWorkspaceButtonWidth = 116;
+    internal const int TopNavigationHeight = 32;
+    private const int PreferredWorkspaceButtonWidth = 92;
     private const int MaximumWorkspaceButtonWidth = 168;
-    private const int TabLabelHorizontalPadding = 16;
-    private const int ExpandedGridControlsWidth = 296;
+    private const int TabLabelHorizontalPadding = 12;
+    private const int ExpandedGridControlsWidth = 196;
     private const int CompactGridControlsWidth = 92;
-    private const int ExpandedGridBreakpoint = 660;
+    private const int ExpandedGridBreakpoint = 450;
 
     private readonly FlowLayoutPanel _tabStrip = new();
     private readonly Dictionary<WorkspaceView, Button> _buttons = new();
@@ -46,7 +46,6 @@ internal sealed class WorkspaceTabs : UserControl
     private readonly Dictionary<WorkspaceView, string> _buttonDescriptions = new();
     private readonly ToolTip _toolTip = new();
     private readonly TableLayoutPanel _gridControls = new();
-    private readonly Label _gridLabel = new();
     private readonly SvgIconButton _gridTypeButton = new(SvgIconKind.Grid)
     {
         AccessibleName = "Grid type"
@@ -85,7 +84,7 @@ internal sealed class WorkspaceTabs : UserControl
 
         _tabStrip.Dock = DockStyle.Fill;
         _tabStrip.BackColor = Theme.Top;
-        _tabStrip.Padding = new Padding(8, 5, 8, 5);
+        _tabStrip.Padding = new Padding(8, 3, 8, 3);
         _tabStrip.Margin = Padding.Empty;
         _tabStrip.WrapContents = false;
         _tabStrip.AutoScroll = false;
@@ -93,6 +92,7 @@ internal sealed class WorkspaceTabs : UserControl
         _tabStrip.TabStop = false;
         _tabStrip.AccessibleName = "Workspace views";
         _tabStrip.AccessibleRole = AccessibleRole.PageTabList;
+        _tabStrip.SizeChanged += (_, _) => LayoutButtons();
         Controls.Add(_tabStrip);
 
         _gridControls.Dock = DockStyle.Right;
@@ -100,25 +100,17 @@ internal sealed class WorkspaceTabs : UserControl
         _gridControls.BackColor = Theme.Top;
         _gridControls.ColumnCount = 5;
         _gridControls.RowCount = 1;
-        _gridControls.Padding = new Padding(0, 5, 8, 5);
+        _gridControls.Padding = new Padding(0, 3, 8, 3);
         _gridControls.Margin = Padding.Empty;
         _gridControls.TabIndex = 1;
         _gridControls.TabStop = false;
-        _gridControls.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 40));
-        _gridControls.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 30));
+        _gridControls.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 0));
+        _gridControls.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 28));
         _gridControls.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        _gridControls.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 44));
+        _gridControls.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 34));
         _gridControls.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 52));
         _gridControls.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
-        _gridLabel.Text = "Grid";
-        _gridLabel.Dock = DockStyle.Fill;
-        _gridLabel.ForeColor = Theme.SecondaryText;
-        _gridLabel.BackColor = Theme.Top;
-        _gridLabel.Font = Theme.UiFont(9f);
-        _gridLabel.TextAlign = ContentAlignment.MiddleLeft;
-        _gridLabel.Margin = Padding.Empty;
-        _gridControls.Controls.Add(_gridLabel, 0, 0);
         var rulerButton = new Button { Text = "Rulers", AccessibleName = "Rulers", Dock = DockStyle.Fill, Margin = Padding.Empty };
         Theme.StyleToolbarButton(rulerButton);
         rulerButton.Click += (_, _) => RulerMenuRequested?.Invoke(rulerButton, EventArgs.Empty);
@@ -144,7 +136,7 @@ internal sealed class WorkspaceTabs : UserControl
         _gridControls.Controls.Add(_gridTypeButton, 1, 0);
 
         _gridOpacity.Dock = DockStyle.Fill;
-        _gridOpacity.Margin = new Padding(4, 0, 6, 0);
+        _gridOpacity.Margin = new Padding(2, 0, 0, 0);
         _gridOpacity.TabIndex = 1;
         _gridOpacity.ValueChanged += (_, _) =>
         {
@@ -159,7 +151,7 @@ internal sealed class WorkspaceTabs : UserControl
         _gridOpacityValue.ForeColor = Theme.SecondaryText;
         _gridOpacityValue.BackColor = Theme.Top;
         _gridOpacityValue.Font = Theme.UiFont(9f);
-        _gridOpacityValue.TextAlign = ContentAlignment.MiddleRight;
+        _gridOpacityValue.TextAlign = ContentAlignment.MiddleCenter;
         _gridOpacityValue.Margin = Padding.Empty;
         _gridControls.Controls.Add(_gridOpacityValue, 3, 0);
         Controls.Add(_gridControls);
@@ -170,6 +162,7 @@ internal sealed class WorkspaceTabs : UserControl
         RefreshGridTypePresentation();
         ApplyPlacement();
         RefreshButtons();
+        UiLocalization.LanguageChanged += EnsureLocalizedAccessibility;
     }
 
     public event EventHandler<WorkspaceViewChangedEventArgs>? SelectedViewChanged;
@@ -177,12 +170,6 @@ internal sealed class WorkspaceTabs : UserControl
     public event EventHandler? WorldGridOpacityChanged;
     public event EventHandler? RulerMenuRequested;
     public event EventHandler? WorldGridTypeChanged;
-
-    /// <summary>
-    /// Raised after the tab strip measured its buttons. Localized captions and resizes move the
-    /// free area to the right of the tabs, which the workspace header uses for symbol controls.
-    /// </summary>
-    internal event EventHandler? WorkbenchActionsChanged;
 
     [DefaultValue(WorkspaceView.BasicDrawing)]
     public WorkspaceView SelectedView
@@ -206,6 +193,12 @@ internal sealed class WorkspaceTabs : UserControl
     }
 
     public IReadOnlyCollection<WorkspaceView> Views => _buttons.Keys;
+
+    internal int PreferredNavigationWidth => _tabStrip.Padding.Horizontal
+        + _buttons.Count * MeasureWorkspaceButtonWidth()
+        + Math.Max(0, _buttons.Count - 1) * ScaleLogical(Theme.GapSm);
+
+    internal int GridControlsWidth => _gridControls.Width;
 
     [DefaultValue(10)]
     public int WorldGridOpacity
@@ -288,6 +281,7 @@ internal sealed class WorkspaceTabs : UserControl
     {
         if (disposing)
         {
+            UiLocalization.LanguageChanged -= EnsureLocalizedAccessibility;
             _gridTypeMenu.Dispose();
             _toolTip.Dispose();
         }
@@ -298,28 +292,10 @@ internal sealed class WorkspaceTabs : UserControl
     {
         base.OnPaint(e);
         EnsureLocalizedAccessibility();
-        using var pen = new Pen(Theme.ReadableUiColor(BackColor, Theme.Border));
-        if (_placement == WorkspaceTabPlacement.Top)
-        {
-            e.Graphics.DrawLine(pen, 0, Height - 1, Width, Height - 1);
-        }
-        else
-        {
-            e.Graphics.DrawLine(pen, Width - 1, 0, Width - 1, Height);
-        }
+        if (_placement != WorkspaceTabPlacement.Left) return;
+        using var pen = new Pen(SystemInformation.HighContrast ? SystemColors.ControlText : Theme.Border);
+        e.Graphics.DrawLine(pen, Width - 1, 0, Width - 1, Height);
     }
-
-    internal Rectangle WorkbenchActionsBounds => Rectangle.FromLTRB(
-        _buttons.Values.Max(button => button.Right) + ScaleLogical(12),
-        0,
-        Math.Max(0, _tabStrip.ClientSize.Width - ScaleLogical(8)),
-        ClientSize.Height);
-
-    /// <summary>
-    /// Right edge of the tab strip, which is also the left edge of the grid controls. The
-    /// inline symbol row ends here so its last control sits next to the grid group.
-    /// </summary>
-    internal int WorkbenchActionsRightEdge => Math.Max(0, _tabStrip.ClientSize.Width);
 
     private void AddWorkspaceButton(WorkspaceView view, string text, string tip)
     {
@@ -380,7 +356,7 @@ internal sealed class WorkspaceTabs : UserControl
             ? FlowDirection.LeftToRight
             : FlowDirection.TopDown;
         _tabStrip.Padding = _placement == WorkspaceTabPlacement.Top
-            ? ScalePadding(8, 5, 8, 5)
+            ? ScalePadding(8, 3, 8, 3)
             : ScalePadding(6, 8, 6, 8);
         _gridControls.Dock = _placement == WorkspaceTabPlacement.Top
             ? DockStyle.Right
@@ -405,11 +381,13 @@ internal sealed class WorkspaceTabs : UserControl
                 var availableWidth = Math.Max(1, _tabStrip.ClientSize.Width - _tabStrip.Padding.Horizontal - totalGap);
                 var preferredWidth = MeasureWorkspaceButtonWidth();
                 var buttonWidth = Math.Max(1, Math.Min(preferredWidth, availableWidth / buttons.Length));
+                var buttonHeight = Math.Clamp(ClientSize.Height - _tabStrip.Padding.Vertical,
+                    0, ScaleLogical(Theme.ControlHeightCompact));
                 for (var index = 0; index < buttons.Length; index++)
                 {
                     var button = buttons[index];
                     button.Width = buttonWidth;
-                    button.Height = ScaleLogical(Theme.ControlHeightCompact);
+                    button.Height = buttonHeight;
                     button.Margin = new Padding(0, 0, index == buttons.Length - 1 ? 0 : gap, 0);
                 }
             }
@@ -431,9 +409,6 @@ internal sealed class WorkspaceTabs : UserControl
         {
             _layingOutTabs = false;
         }
-
-        // The tab strip's right edge bounds the free area that hosts the symbol controls.
-        WorkbenchActionsChanged?.Invoke(this, EventArgs.Empty);
     }
 
     /// <summary>
@@ -491,7 +466,7 @@ internal sealed class WorkspaceTabs : UserControl
 
     private void UpdateResponsiveLayout(bool force = false)
     {
-        if (_gridControls.ColumnStyles.Count < 4) return;
+        if (_gridControls.ColumnStyles.Count < 5) return;
 
         var compact = _placement == WorkspaceTabPlacement.Left || ClientSize.Width < ScaleLogical(ExpandedGridBreakpoint);
         if (!force && _compactGridControls == compact) return;
@@ -499,7 +474,6 @@ internal sealed class WorkspaceTabs : UserControl
         _compactGridControls = compact;
         _gridControls.SuspendLayout();
         SetGridColumn(4, SizeType.Absolute, ScaleLogical(52));
-        _gridLabel.Visible = !compact;
         _gridOpacity.Visible = !compact;
         _gridOpacityValue.Visible = !compact;
         if (_placement == WorkspaceTabPlacement.Left)
@@ -514,7 +488,7 @@ internal sealed class WorkspaceTabs : UserControl
         else if (compact)
         {
             _gridControls.Width = ScaleLogical(CompactGridControlsWidth);
-            _gridControls.Padding = ScalePadding(4, 5, 8, 5);
+            _gridControls.Padding = ScalePadding(4, 3, 8, 3);
             SetGridColumn(0, SizeType.Absolute, 0);
             SetGridColumn(1, SizeType.Percent, 100);
             SetGridColumn(2, SizeType.Absolute, 0);
@@ -524,11 +498,11 @@ internal sealed class WorkspaceTabs : UserControl
         else
         {
             _gridControls.Width = ScaleLogical(ExpandedGridControlsWidth);
-            _gridControls.Padding = ScalePadding(0, 5, 8, 5);
-            SetGridColumn(0, SizeType.Absolute, ScaleLogical(40));
-            SetGridColumn(1, SizeType.Absolute, ScaleLogical(30));
+            _gridControls.Padding = ScalePadding(0, 3, 8, 3);
+            SetGridColumn(0, SizeType.Absolute, 0);
+            SetGridColumn(1, SizeType.Absolute, ScaleLogical(28));
             SetGridColumn(2, SizeType.Percent, 100);
-            SetGridColumn(3, SizeType.Absolute, ScaleLogical(44));
+            SetGridColumn(3, SizeType.Absolute, ScaleLogical(34));
             _gridTypeButton.Margin = ScalePadding(1, 0, 1, 0);
         }
 
@@ -603,6 +577,7 @@ internal sealed class WorkspaceTabs : UserControl
         RefreshAccessibility();
         // A translated caption has a different width; keep the measured tab pair in sync.
         LayoutButtons();
+        PerformLayout();
         Invalidate();
     }
 

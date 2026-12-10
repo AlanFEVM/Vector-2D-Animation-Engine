@@ -54,10 +54,11 @@ internal sealed partial class MainForm
         return true;
     }
 
-    private List<DrawingObjectInstanceDefinition> PasteSceneDrawingInstances(SceneDefinition scene, PointF offset)
+    private List<DrawingObjectInstanceDefinition> PasteSceneDrawingInstances(SceneDefinition scene,
+        IReadOnlyList<ClipboardDrawingObjectInstance> instances, PointF offset)
     {
         var pasted = new List<DrawingObjectInstanceDefinition>();
-        foreach (var item in _clipboardDrawingObjectInstances)
+        foreach (var item in instances)
         {
             var state = item.BaseState with
             {

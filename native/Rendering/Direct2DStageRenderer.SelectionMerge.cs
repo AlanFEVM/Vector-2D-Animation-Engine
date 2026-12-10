@@ -93,13 +93,10 @@ internal sealed partial class Direct2DStageRenderer
             }
             return true;
         }
-        if (stage.GetHighlightOcclusionContours(objectIndex).Length > 0)
+        if (stage.TryClipMergedHighlightPolylines(objectIndex, shape, out var clipped))
         {
-            foreach (var contour in stage.ClipHighlightPolylines(objectIndex,
-                stage.GetLayerContentHighlightWorldContours(objectIndex),
-                closed: shape is not (ShapeKind.Line or ShapeKind.Freeform or ShapeKind.MixingStroke)))
-                AppendMergedContour(stage, contour, closed: false,
-                    stage.SelectionHighlightForObject(objectIndex, StageControl.SelectionHighlightForShape(shape)));
+            var kind = stage.SelectionHighlightForObject(objectIndex, StageControl.SelectionHighlightForShape(shape));
+            foreach (var contour in clipped) AppendMergedContour(stage, contour, closed: false, kind);
             return true;
         }
 
@@ -107,9 +104,10 @@ internal sealed partial class Direct2DStageRenderer
         {
             if (shape == ShapeKind.Bitmap
                 && scene.TryGetBitmapObjectData(objectIndex, out var bitmap) && !bitmap.IsBrokenApart
-                && stage.TryGetBitmapAffineWorldCorners(scene, objectIndex, out var affineCorners))
+                && stage.TryGetBitmapAffineWorldCorners(scene, objectIndex,
+                    out var topLeft, out var topRight, out var bottomLeft, out var bottomRight))
             {
-                AppendMergedContour(stage, [affineCorners[0], affineCorners[1], affineCorners[3], affineCorners[2]], closed: true,
+                AppendMergedQuad(ToVector(topLeft), ToVector(topRight), ToVector(bottomRight), ToVector(bottomLeft),
                     stage.SelectionHighlightForObject(objectIndex, SelectionHighlightKind.Fill));
                 return true;
             }
@@ -342,12 +340,15 @@ internal sealed partial class Direct2DStageRenderer
 
     private void AppendMergedRectangle(StageControl stage, System.Drawing.RectangleF bounds, SelectionHighlightKind kind)
     {
+        AppendMergedQuad(new Vector2(bounds.Left, bounds.Top), new Vector2(bounds.Right, bounds.Top),
+            new Vector2(bounds.Right, bounds.Bottom), new Vector2(bounds.Left, bounds.Bottom), kind);
+    }
+
+    private void AppendMergedQuad(Vector2 topLeft, Vector2 topRight, Vector2 bottomRight, Vector2 bottomLeft,
+        SelectionHighlightKind kind)
+    {
         var builder = MergedSelectionBuilderFor(kind);
         var sink = builder.Sink;
-        var topLeft = new Vector2(bounds.Left, bounds.Top);
-        var topRight = new Vector2(bounds.Right, bounds.Top);
-        var bottomRight = new Vector2(bounds.Right, bounds.Bottom);
-        var bottomLeft = new Vector2(bounds.Left, bounds.Bottom);
         sink.BeginFigure(topLeft, FigureBegin.Hollow);
         sink.AddLine(topRight);
         sink.AddLine(bottomRight);

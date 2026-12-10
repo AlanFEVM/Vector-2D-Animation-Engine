@@ -23,7 +23,8 @@ internal sealed partial class MainForm
         free.Click += (_, _) => SwitchDrawingScope(current: false);
         symbol.Click += (_, _) => SwitchDrawingScope(current: true);
         menu.Items.AddRange(new ToolStripItem[] { free, symbol });
-        menu.Closed += (_, _) => menu.Dispose();
+        // WinForms still uses the menu handle after raising Closed.
+        menu.Closed += (_, _) => menu.BeginInvoke((Action)menu.Dispose);
         _toolTip.HideTip();
         menu.Show(anchor, new Point(0, anchor.Height));
     }
@@ -45,7 +46,7 @@ internal sealed partial class MainForm
         };
         selection.Click += (_, _) => ConvertStageSelectionToSymbol();
         menu.Items.AddRange(new ToolStripItem[] { empty, selection });
-        menu.Closed += (_, _) => menu.Dispose();
+        menu.Closed += (_, _) => menu.BeginInvoke((Action)menu.Dispose);
         _toolTip.HideTip();
         menu.Show(anchor, new Point(0, anchor.Height));
     }

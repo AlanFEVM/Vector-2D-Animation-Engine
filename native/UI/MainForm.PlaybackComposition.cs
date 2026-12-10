@@ -79,6 +79,15 @@ internal sealed partial class MainForm
             _playbackCompositionPreloadStatus = "direct_block_scene";
             return;
         }
+        var layersUnderHost = IsSceneDrawingContext() && definition.Instances.Count > 0 && IsScene2DFrontView()
+            && definition.BlockGrid is not null && definition.Lights.Count == 0
+            && Direct2DStageRenderer.CanDrawPlanarColorGroups(_stage) && HasOnlyPlanarInstances(definition);
+        if (layersUnderHost && CanReuseHeldBlockComposition(definition) && !definition.HasOnionSkinPreviewEnabled)
+        {
+            _stage.HeldBlockPlaybackFrame = ResolveBlockPlaybackExposure(definition, _frame);
+            _playbackCompositionPreloadStatus = "held_planar_terrain_composition";
+            return;
+        }
         if (IsShotDirectorContext() && CanReuseHeldBlockComposition(definition))
         {
             _stage.HeldBlockPlaybackFrame = ResolveBlockPlaybackExposure(definition, _frame);
@@ -109,15 +118,17 @@ internal sealed partial class MainForm
             var prefetchCapacity = preparationState.UseGpuOptics
                 ? 1
                 : PlaybackCompositionPrefetchCapacity;
+            var (start, end) = GetActivePlaybackRange();
             _playbackCompositionPreloader = new PlaybackCompositionPreloader(
                 snapshot,
                 definition.Id,
                 _frame,
-                _playbackSettings.StartFrame,
-                _playbackSettings.EndFrame,
+                start,
+                end,
                 _playbackSettings.LoopPlayback,
                 _playbackSettings.Fps,
                 prefetchCapacity,
+                layersUnderHost,
                 preparationState,
                 ResolveBitmapImageRaster,
                 ResolveBitmapImageSampling);
@@ -133,6 +144,21 @@ internal sealed partial class MainForm
             AppLog.Warn($"Playback composition prefetch skipped: {exception.Message}");
             StopPlaybackCompositionPreload();
         }
+    }
+
+    private bool HasOnlyPlanarInstances(SceneDefinition definition)
+    {
+        var sources = _drawingObjects.ToDictionary(source => source.Id, StringComparer.Ordinal);
+        var visited = new HashSet<string>(StringComparer.Ordinal);
+        return definition.Instances.All(IsPlanar);
+
+        bool IsPlanar(DrawingObjectInstanceDefinition instance) => IsPlanarState(instance.EvaluateState(0))
+            && instance.StateKeyframes.All(keyframe => IsPlanarState(keyframe.State))
+            && (!visited.Add(instance.DrawingObjectId) || !sources.TryGetValue(instance.DrawingObjectId, out var source)
+                || source.Instances.All(IsPlanar));
+
+        static bool IsPlanarState(InstanceFrameState state) => state.Z == 0 && state.ScalePivot.Z == 0
+            && state.RotationX == 0 && state.RotationY == 0 && state.ScaleZ is 0 or 1;
     }
 
     private bool CanReuseHeldBlockComposition(SceneDefinition definition) =>
@@ -158,8 +184,11 @@ internal sealed partial class MainForm
             _stage.HeldBlockScrubFrame = exposure;
             return true;
         }
-        if (!IsShotDirectorContext() || !ReferenceEquals(_stage.Scene, _sceneEditStage)
-            || !SceneCompositionSourcesMatch(definition)
+        var drawingWithUnderlay = _timeline.IsScrubbingPlayhead && IsSceneDrawingContext()
+            && ReferenceEquals(_stage.UnderlayScene, _sceneEditStage);
+        var composedShot = IsShotDirectorContext() && ReferenceEquals(_stage.Scene, _sceneEditStage);
+        if ((!drawingWithUnderlay && !composedShot)
+            || !SceneCompositionSourcesMatch(definition, allowDrawingUnderlay: drawingWithUnderlay)
             || ResolveBlockPlaybackExposure(definition, _sceneCompositionCacheFrame) != exposure) return false;
 
         // Frame-dependent controls still update while the artwork and chunks stay warm.
@@ -215,17 +244,18 @@ internal sealed partial class MainForm
             _playbackCompositionPreloadStatus = "apply_no_scene";
             return false;
         }
-        if (!preloader.Matches(
+        var (start, end) = GetActivePlaybackRange();
+        if ((preloader.LayersUnderHost && !IsSceneDrawingContext()) || !preloader.Matches(
                 definition.Id,
-                _playbackSettings.StartFrame,
-                _playbackSettings.EndFrame,
+                start,
+                end,
                 _playbackSettings.LoopPlayback,
                 _playbackSettings.Fps))
         {
             var mismatch = preloader.DescribeMismatch(
                 definition.Id,
-                _playbackSettings.StartFrame,
-                _playbackSettings.EndFrame,
+                start,
+                end,
                 _playbackSettings.LoopPlayback,
                 _playbackSettings.Fps);
             StopPlaybackCompositionPreload();
@@ -248,16 +278,22 @@ internal sealed partial class MainForm
 
         try
         {
-            // Playback composition already includes both the direct drawing and
-            // the instances from the editable underlay.
-            if (_stage.UnderlayScene is not null) _stage.BindUnderlayScene(null);
-            _scene = prepared.Scene;
             _sceneCompositionResult = prepared.Composition;
-            _stage.SetReference3DPlaybackComposition(
-                prepared.Scene,
-                prepared.Composition,
-                prepared.RasterPreparation,
-                prepared.RasterFrame);
+            if (preloader.LayersUnderHost)
+            {
+                // The live host evaluates its terrain Cels. The worker only builds
+                // the animated instances, so changes to them never replace the host.
+                _stage.SetSceneCompositionResult(prepared.Composition, prepared.Scene,
+                    preserveWorkspaceFrameCache: true, requestPaint: false);
+                _stage.BindUnderlayScene(prepared.Scene, prepared.Composition.HostLayerRanges);
+            }
+            else
+            {
+                if (_stage.UnderlayScene is not null) _stage.BindUnderlayScene(null);
+                _scene = prepared.Scene;
+                _stage.SetReference3DPlaybackComposition(prepared.Scene, prepared.Composition,
+                    prepared.RasterPreparation, prepared.RasterFrame);
+            }
             _playbackCompositionSceneActive = true;
             preloader.NotifyCurrentFrame(appliedFrame);
             return true;
@@ -469,6 +505,7 @@ internal sealed partial class MainForm
             bool loop,
             decimal fps,
             int capacity,
+            bool layersUnderHost,
             Reference3DPlaybackPreparationState preparationState,
             Func<string, BitmapImageRaster?>? bitmapImageResolver,
             Func<string, BitmapSampling>? bitmapImageSamplingProvider)
@@ -480,6 +517,7 @@ internal sealed partial class MainForm
             _loop = loop;
             _fps = Math.Max(1m, fps);
             _capacity = Math.Max(1, capacity);
+            LayersUnderHost = layersUnderHost;
             _preparationState = preparationState;
             _bitmapImageResolver = bitmapImageResolver;
             _bitmapImageSamplingProvider = bitmapImageSamplingProvider;
@@ -489,6 +527,8 @@ internal sealed partial class MainForm
             _currentFrame = Math.Clamp(currentFrame, _startFrame, _endFrame);
             _requestedFrame = _currentFrame;
         }
+
+        public bool LayersUnderHost { get; }
 
         public void Start()
         {
@@ -721,7 +761,9 @@ internal sealed partial class MainForm
                             definition,
                             project.DrawingObjects,
                             frame,
-                            _fps);
+                            _fps,
+                            includeDirectDrawing: !LayersUnderHost,
+                            compositeWithHostLayers: LayersUnderHost);
                         Interlocked.Add(
                             ref _compositionMillisecondsMicroseconds,
                             (long)Math.Round(
@@ -801,7 +843,7 @@ internal sealed partial class MainForm
                     {
                         object? rasterPreparation = null;
                         object? rasterFrame = null;
-                        if (!_preparationState.UseGpuOptics)
+                        if (!LayersUnderHost && !_preparationState.UseGpuOptics)
                         {
                             using (var workerLimit = ParallelBatch.PushWorkerLimit(
                                        PlaybackRasterPreparationMaximumWorkers))

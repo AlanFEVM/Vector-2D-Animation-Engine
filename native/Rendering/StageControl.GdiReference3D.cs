@@ -2011,7 +2011,7 @@ internal sealed partial class StageControl
         Reference3DProjectiveTriangle[] triangles = [];
         // A front-facing block stays at one camera depth across its entire
         // bitmap. A valid affine transform already checked that depth.
-        var planarBlock = hasAffineTransform && data.BlockGridKey.HasValue
+        var planarBlock = hasAffineTransform && data.UsesAlignedTileEdges
             && EffectiveReferenceYaw == 0f && EffectiveReferencePitch == 0f
             && (!ReferenceEquals(_sceneCompositionResultScene, Scene)
                 || _sceneCompositionResult?.TryGetPose(objectIndex, out var pose) != true

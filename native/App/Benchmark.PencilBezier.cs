@@ -65,7 +65,9 @@ internal static partial class Benchmark
                 "Pencil preview and committed Bezier geometry did not use the same processed result.");
         }
 
-        VerifyPencilPreviewStability(fittedSamples, fittedResults[^1]);
+        // Streaming Pencil input is quantized before it reaches the fitter.
+        // Compare the update cadences with the same knots as ProcessPencil.
+        VerifyPencilPreviewStability(fittedSamples.Select(VectorUnits.Quantize).ToArray(), fittedResults[^1]);
 
         var stroke = VectorUnits.StrokePointsToUnits(3);
         var color = Color.DeepSkyBlue;

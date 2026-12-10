@@ -39,7 +39,7 @@ internal sealed partial class MainForm
             failureStage = "Validating the destination folder";
             destinationDirectory = ValidateFlashProjectDirectory(destination.SelectedPath);
 
-            // Parse the complete source before asking to replace or touching the live document.
+            // Parse the complete source before opening the converted project.
             Cursor = Cursors.Default;
             Exception? importError = null;
             failureStage = "Reading and converting the Flash document";
@@ -66,12 +66,11 @@ internal sealed partial class MainForm
                     return $"{item.Code} (×{group.Count()}): {item.Location}\r\n{item.Message}";
                 }));
                 if (ModernMessageDialog.Show(this,
-                    UiLocalization.T("Review the Flash conversion report before replacing the current project.")
+                    UiLocalization.T("Review the Flash conversion report before opening the converted project.")
                     + "\r\n\r\n" + details,
                     UiLocalization.T("Flash Import"), MessageBoxButtons.OKCancel,
                     MessageBoxIcon.Warning) != DialogResult.OK) return;
             }
-            if (!TryContinueAfterUnsavedChanges()) return;
             failureStage = "Saving the converted V2D project";
             string? manifestPath = null;
             Exception? saveError = null;
@@ -89,10 +88,10 @@ internal sealed partial class MainForm
             if (saveError is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(saveError).Throw();
             if (manifestPath is null) throw new IOException("The converted project was not saved.");
 
-            StopPlayback();
-            FinishPointerInteractionForFrameChange();
             failureStage = "Opening the converted V2D project";
-            LoadProjectDocument(ProjectVaultStore.Load(manifestPath), manifestPath);
+            var convertedProject = ProjectVaultStore.Load(manifestPath);
+            AddProjectTab();
+            LoadProjectDocument(convertedProject, manifestPath);
             _workspaceTabs.SelectedView = WorkspaceView.SceneEditor;
             ApplyProjectPlaybackSettingsToCurrentContext();
             SetFrame(0);

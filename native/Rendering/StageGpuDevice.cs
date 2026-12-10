@@ -57,6 +57,8 @@ internal sealed class StageGpuDevice : IDisposable
 
     public string AdapterName { get; }
 
+    internal Action<ID2D1DeviceContext>? CaptureBeforePresent { get; set; }
+
     public static StageGpuDevice? TryCreate(
         IntPtr hwnd,
         Size size,
@@ -208,6 +210,10 @@ internal sealed class StageGpuDevice : IDisposable
     public void Present()
     {
         ThrowIfDisposed();
+        // A flip-discard swap chain no longer guarantees these pixels after Present.
+        var capture = CaptureBeforePresent;
+        CaptureBeforePresent = null;
+        capture?.Invoke(Context);
         _swapChain.Present(0, PresentFlags.None).CheckError();
     }
 
@@ -282,7 +288,7 @@ internal sealed class StageGpuDevice : IDisposable
                 Format.B8G8R8A8_UNorm,
                 false,
                 Usage.RenderTargetOutput,
-                2,
+                3,
                 Scaling.Stretch,
                 SwapEffect.FlipDiscard,
                 Vortice.DXGI.AlphaMode.Ignore,

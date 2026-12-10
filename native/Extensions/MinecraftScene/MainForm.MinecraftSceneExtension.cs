@@ -150,7 +150,8 @@ internal sealed partial class MainForm
             var menu = new AnimatedContextMenuStrip();
             foreach (var (cell, material) in candidates)
             {
-                var label = $"{SceneBlockChunk.DepthLabel(cell.Depth)}  |  {grid.Palette[material].Name}";
+                var name = MinecraftBlockNames.DisplayName(grid.Palette[material].Name);
+                var label = $"{SceneBlockChunk.DepthLabel(cell.Depth)}  |  {name}";
                 menu.Items.Add(label, null, (_, _) => LocateMinecraftBlock(panel, scene, grid, cell, material));
             }
             // Dispose after the message loop has released the dropdown: disposing inside Closed lets
@@ -251,7 +252,7 @@ internal sealed partial class MainForm
     private static void ReportMinecraftBlock(MinecraftSceneExtensionPanel panel, SceneBlockGrid grid,
         SceneBlockGrid.Cell cell, int material) => panel.ReportBlockEdit(string.Format(
         UiLocalization.T("X {0}, Y {1}, depth {2}: {3}"), cell.X, cell.Y, cell.Depth,
-        material < 0 ? UiLocalization.T("Empty block cell") : grid.Palette[material].Name));
+        material < 0 ? UiLocalization.T("Empty block cell") : MinecraftBlockNames.DisplayName(grid.Palette[material].Name)));
 
     /// <summary>
     /// Refreshes the picture after a block edit. A running brush stroke passes

@@ -5,7 +5,10 @@ namespace VectorAnimationEngine;
 
 internal sealed partial class Direct2DStageRenderer
 {
-    private readonly List<(int Index, TransformOverlayFrame Frame, IReadOnlyList<DistortWarp>? Warps)> _affineBitmapLayer = [];
+    private readonly List<(int Index, TransformOverlayFrame Frame, IReadOnlyList<DistortWarp>? Warps,
+        bool Snapped, BitmapObjectData? Data)> _affineBitmapLayer = [];
+    private readonly Dictionary<(string Asset, uint Shadow, uint Warmth, int? Tint, bool GrassSide, byte Leaf),
+        (CachedImportedSvgBitmap Texture, Vortice.Mathematics.Rect Source)> _alignedTileTextures = [];
     private readonly List<RectangleF> _opaqueBitmapCoverage = [];
     private readonly HashSet<int> _coveredBitmaps = [];
     private readonly Dictionary<int, List<RectangleF>> _exposedBitmapRegions = [];
@@ -21,9 +24,10 @@ internal sealed partial class Direct2DStageRenderer
         IReadOnlyList<int> objects, int start, bool allowGpuWarp = false, bool batchMoveFeedback = false)
     {
         if (Environment.GetEnvironmentVariable("VECTOR_DISABLE_BITMAP_LAYER") == "1"
-            || start != 0 || objects.Count == 0 || stage.UsesReferenceProjection
+            || start != 0 || objects.Count == 0 || stage.UsesReferenceProjection && !_recordingPlanarColorGroup
             || stage.HasSceneCompositionMaskClips(scene)) return false;
         _affineBitmapLayer.Clear();
+        var colorGroupTiles = _recordingPlanarColorGroup;
         var gpuWarp = allowGpuWarp && _bitmapWarp is not null && !_bitmapWarpUnavailable
             && !_capturingShotPreview && !stage.SelectionMoveFeedbackActive && IsBitmapWarpEditing(stage);
         foreach (var index in objects)
@@ -33,12 +37,21 @@ internal sealed partial class Direct2DStageRenderer
             // needs the ordinary masked pass while movement feedback is active.
             if (!batchMoveFeedback && ReferenceEquals(scene, stage.Scene) && stage.SelectionMoveFeedbackActive
                 && !stage.SelectionMoveOrigins.ContainsKey(index)) return false;
+            scene.TryGetBitmapObjectData(index, out var data);
+            if (colorGroupTiles && data is not null
+                && stage.TryGetSnappedPlanarBlockBitmapFrame(scene, index, data,
+                    stage.BitmapImageSampling(data.ImageAssetId), out var snapped))
+            {
+                if (snapped.AxisX.X > 0 && snapped.AxisY.Y > 0 && !stage.IsObjectHiddenForRendering(scene, index))
+                    _affineBitmapLayer.Add((index, snapped, null, true, data));
+                continue;
+            }
             if (!stage.TryGetBitmapAffineScreenFrame(scene, index, out var frame))
             {
                 if (stage.TryGetObjectDistortionsForRendering(scene, index, out var warps))
                 {
                     if (!gpuWarp) return false;
-                    if (!stage.IsObjectHiddenForRendering(scene, index)) _affineBitmapLayer.Add((index, default, warps));
+                    if (!stage.IsObjectHiddenForRendering(scene, index)) _affineBitmapLayer.Add((index, default, warps, false, data));
                     continue;
                 }
                 // Match the ordinary bitmap's minimum footprint and rotation.
@@ -53,45 +66,85 @@ internal sealed partial class Direct2DStageRenderer
             }
             if (!stage.IsObjectHiddenForRendering(scene, index))
             {
-                if (scene.TryGetBitmapObjectData(index, out var data) && data.BlockGridKey is not null)
-                    StageControl.TrySnapBlockBitmapFrame(data, frame, stage.BitmapImageSampling(data.ImageAssetId), out frame);
-                _affineBitmapLayer.Add((index, frame, null));
+                if (data is { UsesAlignedTileEdges: true })
+                {
+                    var sampling = stage.BitmapImageSampling(data.ImageAssetId);
+                    frame = SnapAffineBlockBitmapFrame(stage, scene, index, data, frame, sampling);
+                    colorGroupTiles &= sampling == BitmapSampling.Point && data.VisibleContours is null && !data.IsBrokenApart;
+                }
+                else colorGroupTiles = false;
+                _affineBitmapLayer.Add((index, frame, null, false, data));
             }
         }
-        var saved = _target!.Transform;
+        var target = _target!;
+        var saved = target.Transform;
+        _alignedTileTextures.Clear();
         try
         {
             var coverageStarted = System.Diagnostics.Stopwatch.GetTimestamp();
-            // Block tiles are small images. During chunk movement, drawing all
-            // of them costs less than testing every tile against every previous
-            // opaque rectangle. Preserve painter order and normal alpha blending.
-            if (stage.SelectionMoveFeedbackActive && stage.UsesOnlyBlockChunkBoxes)
+            // Small tiles cost less to draw in painter order than to test against
+            // every opaque rectangle when recording a color group or moving a chunk.
+            if (colorGroupTiles || stage.SelectionMoveFeedbackActive && stage.UsesOnlyBlockChunkBoxes)
             {
                 _coveredBitmaps.Clear();
                 _exposedBitmapRegions.Clear();
             }
             else FindCoveredBitmaps(stage, scene);
             DiagnosticBitmapCoverageMilliseconds = System.Diagnostics.Stopwatch.GetElapsedTime(coverageStarted).TotalMilliseconds;
-            PrepareBitmapRegionRetention(stage, scene);
-            foreach (var (index, frame, warps) in _affineBitmapLayer)
+            PrepareBitmapRegionRetention(stage);
+            // This pass owns every affine draw until the layer ends. Keeping
+            // its native draw state scoped here avoids a GetTransform and a
+            // restoration for every selected bitmap in a large gesture.
+            var batchState = !stage.RenderingPlanarShot && !_recordingPlanarColorGroup
+                && !gpuWarp && _exposedBitmapRegions.Count == 0;
+            if (batchState && TryDrawAffineBitmapSprites(stage, scene, saved)) return true;
+            foreach (var (index, frame, warps, snapped, data) in _affineBitmapLayer)
             {
+                if (_coveredBitmaps.Contains(index)) { BitmapOcclusionCulls++; continue; }
+                if (snapped && saved.IsIdentity && data is not null
+                    && TryDrawCachedAlignedTile(index, data, frame)) continue;
+                // Other paths may upload or evict textures mid-layer.
+                if (_alignedTileTextures.Count > 0) _alignedTileTextures.Clear();
                 if (warps is not null)
                 {
                     DrawGpuBitmapWarp(stage, scene, index, warps);
                     continue;
                 }
-                if (_coveredBitmaps.Contains(index)) { BitmapOcclusionCulls++; continue; }
-                if (!scene.TryGetBitmapObjectData(index, out var data)) continue;
+                if (data is null) continue;
                 if (_exposedBitmapRegions.TryGetValue(index, out var regions)
                     && TryDrawBitmapRegions(stage, scene, index, data, frame, regions)) continue;
-                if (TryDrawCachedAffineBitmap(stage, scene, index, data, frame)) continue;
+                if ((!snapped || !saved.IsIdentity)
+                    && TryDrawCachedAffineBitmap(stage, scene, index, data, frame, transformScopedToLayer: batchState)) continue;
                 if (!stage.TryDecodeBitmapImage(data, out var raster)) continue;
-                DrawAffineBitmapCore(stage, scene, index, data,
-                    BitmapImageRasterizer.ApplyObjectClip(raster, data), frame);
+                raster = BitmapImageRasterizer.ApplyObjectClip(raster, data);
+                if (batchState) DrawAffineBitmapCore(stage, scene, index, data, raster, frame);
+                else DrawAffineBitmap(stage, scene, index, data, raster, frame);
             }
         }
-        finally { _target.Transform = saved; }
+        finally
+        {
+            _alignedTileTextures.Clear();
+            target.Transform = saved;
+        }
         return true;
+
+        bool TryDrawCachedAlignedTile(int index, BitmapObjectData data, TransformOverlayFrame frame)
+        {
+            var appearance = (data.ImageAssetId, data.ShadowCorners, data.WarmLightCorners,
+                data.BiomeTintArgb, data.BiomeTintGrassSide, data.LeafTextureVariant);
+            if (!_alignedTileTextures.TryGetValue(appearance, out var cached))
+            {
+                if (!stage.TryGetBitmapImageKey(data, out var source)
+                    || !_bitmapObjectCache.TryGetValue((source, 0), out var tile)) return false;
+                cached = (tile, Rect(0, 0, source.PixelWidth, source.PixelHeight));
+                _alignedTileTextures.Add(appearance, cached);
+            }
+            cached.Texture.LastUse = ++_bitmapObjectCacheSequence;
+            target.DrawBitmap(cached.Texture.Bitmap, Rect(frame.Origin.X, frame.Origin.Y, frame.AxisX.X, frame.AxisY.Y),
+                ((uint)scene.Argb[index] >> 24) / 255f, BitmapInterpolationMode.NearestNeighbor, cached.Source);
+            BitmapDrawCalls++;
+            return true;
+        }
     }
 
     private void FindCoveredBitmaps(StageControl stage, VectorScene scene)
@@ -104,7 +157,7 @@ internal sealed partial class Direct2DStageRenderer
         var regionSlot = 0;
         for (var entry = _affineBitmapLayer.Count - 1; entry >= 0; entry--)
         {
-            var (index, frame, warps) = _affineBitmapLayer[entry];
+            var (index, frame, warps, _, data) = _affineBitmapLayer[entry];
             // A curved image has no proven opaque rectangular footprint.
             if (warps is not null) continue;
             var bounds = frame.Bounds;
@@ -158,7 +211,9 @@ internal sealed partial class Direct2DStageRenderer
             }
             // Small exposed strips should not retain/upload a whole photograph.
             // Integer screen clips and padded source regions preserve sampling.
-            if (frame.AxisX.Y == 0 && frame.AxisY.X == 0 && exposed.Count <= 64)
+            // Draw terrain tiles whole so the same edge coverage applies on every path.
+            if (data is not { UsesAlignedTileEdges: true }
+                && frame.AxisX.Y == 0 && frame.AxisY.X == 0 && exposed.Count <= 64)
             {
                 if (regionSlot == _bitmapExposedRegionPool.Count) _bitmapExposedRegionPool.Add([]);
                 var regions = _bitmapExposedRegionPool[regionSlot++];
@@ -169,7 +224,7 @@ internal sealed partial class Direct2DStageRenderer
             // an earlier object. Keep a conservative pixel margin for filtering.
             if (frame.AxisX.Y != 0 || frame.AxisY.X != 0 || bounds.Width <= 2 || bounds.Height <= 2
                 || System.Drawing.Color.FromArgb(scene.Argb[index]).A != 255
-                || !scene.TryGetBitmapObjectData(index, out var data)
+                || data is null
                 || !stage.TryGetBitmapImageKey(data.ImageAssetId, out var key)
                 || BitmapImageRasterizer.ObjectClipKey(key, data) != key
                 || !stage.IsBitmapImageKnownOpaque(data.ImageAssetId, key)) continue;
@@ -189,12 +244,12 @@ internal sealed partial class Direct2DStageRenderer
     // Validate the source stamp/settings each paint, then reuse the exact same
     // clip and mip level without decoding pixels merely to rediscover its key.
     private bool TryDrawCachedAffineBitmap(StageControl stage, VectorScene scene, int index,
-        BitmapObjectData data, TransformOverlayFrame frame)
+        BitmapObjectData data, TransformOverlayFrame frame, bool transformScopedToLayer = false)
     {
         if (!stage.TryGetBitmapImageKey(data, out var source)) return false;
         var nearest = stage.BitmapImageSampling(data.ImageAssetId) == BitmapSampling.Point;
-        if (data.BlockGridKey is not null)
-            StageControl.TrySnapBlockBitmapFrame(data, frame, nearest ? BitmapSampling.Point : BitmapSampling.Linear, out frame);
+        if (data.UsesAlignedTileEdges && nearest)
+            frame = SnapAffineBlockBitmapFrame(stage, scene, index, data, frame, BitmapSampling.Point);
         var width = MathF.Sqrt(frame.AxisX.X * frame.AxisX.X + frame.AxisX.Y * frame.AxisX.Y);
         var height = MathF.Sqrt(frame.AxisY.X * frame.AxisY.X + frame.AxisY.Y * frame.AxisY.Y);
         var level = nearest ? 0 : MinificationLevel(source.PixelWidth, source.PixelHeight, width, height);
@@ -209,16 +264,16 @@ internal sealed partial class Direct2DStageRenderer
         key = key with { PixelWidth = pixelWidth, PixelHeight = pixelHeight };
         if (!_bitmapObjectCache.TryGetValue((key, level), out var cached)) return false;
         cached.LastUse = ++_bitmapObjectCacheSequence;
+        var opacity = ((uint)scene.Argb[index] >> 24) / 255f;
+        if (transformScopedToLayer)
+        {
+            DrawAffineBitmapTexture(stage, data, frame, cached.Bitmap, pixelWidth, pixelHeight, opacity, nearest);
+            return true;
+        }
         var saved = _target!.Transform;
         try
         {
-            _target.Transform = new Matrix3x2(frame.AxisX.X / pixelWidth, frame.AxisX.Y / pixelWidth,
-                frame.AxisY.X / pixelHeight, frame.AxisY.Y / pixelHeight, frame.Origin.X, frame.Origin.Y);
-            _target.DrawBitmap(cached.Bitmap, Rect(0, 0, pixelWidth, pixelHeight),
-                System.Drawing.Color.FromArgb(scene.Argb[index]).A / 255f,
-                nearest ? BitmapInterpolationMode.NearestNeighbor : BitmapInterpolationMode.Linear,
-                Rect(0, 0, pixelWidth, pixelHeight));
-            BitmapDrawCalls++;
+            DrawAffineBitmapTexture(stage, data, frame, cached.Bitmap, pixelWidth, pixelHeight, opacity, nearest);
         }
         finally { _target.Transform = saved; }
         return true;
@@ -236,18 +291,44 @@ internal sealed partial class Direct2DStageRenderer
         BitmapObjectData data, BitmapImageRaster raster, TransformOverlayFrame frame)
     {
         var nearest = stage.BitmapImageSampling(data.ImageAssetId) == BitmapSampling.Point;
-        if (data.BlockGridKey is not null)
-            StageControl.TrySnapBlockBitmapFrame(data, frame, nearest ? BitmapSampling.Point : BitmapSampling.Linear, out frame);
+        if (data.UsesAlignedTileEdges && nearest)
+            frame = SnapAffineBlockBitmapFrame(stage, scene, index, data, frame, BitmapSampling.Point);
         var sampled = SampleAffineBitmap(stage, data, raster, frame, out var level);
         var bitmap = BitmapObjectBitmap(sampled, level);
-        _target!.Transform = new Matrix3x2(frame.AxisX.X / sampled.PixelWidth,
-            frame.AxisX.Y / sampled.PixelWidth, frame.AxisY.X / sampled.PixelHeight,
-            frame.AxisY.Y / sampled.PixelHeight, frame.Origin.X, frame.Origin.Y);
-        _target.DrawBitmap(bitmap, Rect(0, 0, sampled.PixelWidth, sampled.PixelHeight),
-            System.Drawing.Color.FromArgb(scene.Argb[index]).A / 255f,
-            nearest ? BitmapInterpolationMode.NearestNeighbor : BitmapInterpolationMode.Linear,
-            Rect(0, 0, sampled.PixelWidth, sampled.PixelHeight));
-        BitmapDrawCalls++;
+        DrawAffineBitmapTexture(stage, data, frame, bitmap, sampled.PixelWidth, sampled.PixelHeight,
+            System.Drawing.Color.FromArgb(scene.Argb[index]).A / 255f, nearest);
+    }
+
+    private static TransformOverlayFrame SnapAffineBlockBitmapFrame(StageControl stage, VectorScene scene, int index,
+        BitmapObjectData data, TransformOverlayFrame frame, BitmapSampling sampling)
+    {
+        if (stage.TryGetSnappedPlanarBlockBitmapFrame(scene, index, data, sampling, out var snapped)) return snapped;
+        stage.TrySnapBlockBitmapFrame(data, frame, sampling, out snapped);
+        return snapped;
+    }
+
+    private void DrawAffineBitmapTexture(StageControl stage, BitmapObjectData data, TransformOverlayFrame frame,
+        ID2D1Bitmap bitmap, int pixelWidth, int pixelHeight, float opacity, bool nearest)
+    {
+        if (frame.AxisX == default || frame.AxisY == default) return;
+        var target = _target!;
+        var useSharedEdgeCoverage = stage.RenderingPlanarShot && nearest
+            && data is { UsesAlignedTileEdges: true, VisibleContours: null, IsBrokenApart: false };
+        var antialias = useSharedEdgeCoverage ? target.AntialiasMode : AntialiasMode.Aliased;
+        try
+        {
+            if (antialias != AntialiasMode.Aliased) target.AntialiasMode = AntialiasMode.Aliased;
+            target.Transform = new Matrix3x2(frame.AxisX.X / pixelWidth, frame.AxisX.Y / pixelWidth,
+                frame.AxisY.X / pixelHeight, frame.AxisY.Y / pixelHeight, frame.Origin.X, frame.Origin.Y);
+            var bounds = Rect(0, 0, pixelWidth, pixelHeight);
+            target.DrawBitmap(bitmap, bounds, opacity,
+                nearest ? BitmapInterpolationMode.NearestNeighbor : BitmapInterpolationMode.Linear, bounds);
+            BitmapDrawCalls++;
+        }
+        finally
+        {
+            if (antialias != AntialiasMode.Aliased) target.AntialiasMode = antialias;
+        }
     }
 
     private static BitmapImageRaster SampleAffineBitmap(StageControl stage, BitmapObjectData data,

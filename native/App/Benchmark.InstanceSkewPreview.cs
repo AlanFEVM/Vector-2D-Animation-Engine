@@ -24,7 +24,7 @@ internal static partial class Benchmark
         RequireMethod(typeof(MainForm), "SetSceneInstanceSelection",
             [typeof(DrawingObjectInstanceDefinition), typeof(bool)]).Invoke(form, [instance, false]);
         var begin = RequireMethod(typeof(MainForm), "BeginSceneInstanceTransformPreview");
-        var preview = RequireMethod(typeof(MainForm), "PreviewSelectedSceneInstanceStates");
+        var preview = RequireMethod(typeof(MainForm), "PreviewSelectedSceneInstanceStates", [typeof(bool)]);
         var rebuild = RequireMethod(typeof(MainForm), "RebuildEditableInstanceComposition");
         var original = instance.EvaluateState(0);
         foreach (var vertical in new[] { false, true })
@@ -37,7 +37,7 @@ internal static partial class Benchmark
                 instance.SetStateAtFrame(0, vertical
                     ? original with { SkewY = degrees }
                     : original with { SkewX = degrees });
-                AssertTimeline(preview.Invoke(form, null) is true, "Instance skew preview was not applied.");
+                AssertTimeline(preview.Invoke(form, [false]) is true, "Instance skew preview was not applied.");
                 var displayed = (VectorScene)RequireField(typeof(MainForm), "_drawingObjectUnderlayStage").GetValue(form)!;
                 var committed = new VectorScene();
                 SceneCompositionBuilder.BuildDrawingObjectChildren(committed, container, project.DrawingObjects, 0);

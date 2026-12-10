@@ -1070,11 +1070,11 @@ internal static partial class Benchmark
             || accentShiftedPalette.Accent == defaultPalette.Accent
             || themeShiftedPalette.Warning != defaultPalette.Warning
             || accentShiftedPalette.Danger != defaultPalette.Danger
-            || whitePalette.App != Color.FromArgb(242, 244, 245)
-            || whitePalette.Text != Color.FromArgb(31, 39, 43)
+            || whitePalette.App != Color.FromArgb(241, 243, 244)
+            || whitePalette.Text != Color.FromArgb(60, 64, 67)
             || whitePalette.App.GetBrightness() <= whitePalette.Text.GetBrightness()
             || whitePalette.Accent == defaultPalette.Accent
-            || whiteShiftedPalette.Panel == whitePalette.Panel
+            || whiteShiftedPalette.Stage == whitePalette.Stage
             || whiteShiftedPalette.Accent != whitePalette.Accent
             || themeAdjustedPalette.Panel.GetSaturation() > 0.001f
             || themeAdjustedPalette.Panel.GetBrightness() <= defaultPalette.Panel.GetBrightness()

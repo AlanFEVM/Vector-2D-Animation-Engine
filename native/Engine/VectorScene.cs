@@ -392,6 +392,7 @@ internal sealed partial class VectorScene : ITimelineContext
         internal VectorScene Source { get; }
         internal int[] ObjectIndices { get; }
         internal FillBoundaryLineLink[] LinkedBoundaries { get; }
+        internal Dictionary<int, DistortWarp>? BitmapIdentityWarps { get; set; }
     }
 
     private readonly record struct FillRegion(PointF[][] Contours, RectangleF Bounds, float Area);

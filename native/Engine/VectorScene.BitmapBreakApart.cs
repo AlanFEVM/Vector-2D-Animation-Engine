@@ -27,6 +27,7 @@ internal sealed partial class VectorScene
         WarmLightCorners = data.WarmLightCorners,
         BiomeTintArgb = data.BiomeTintArgb,
         BiomeTintGrassSide = data.BiomeTintGrassSide,
+        LeafTextureVariant = data.LeafTextureVariant,
         PlacedSize = data.PlacedSize,
         VisibleContours = contours,
         IsBrokenApart = broken

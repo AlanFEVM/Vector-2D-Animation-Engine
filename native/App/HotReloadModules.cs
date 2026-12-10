@@ -100,6 +100,7 @@ internal static class HotReloadModuleResolver
         nameof(CameraDepthDiagram),
         nameof(ReferenceViewPad),
         nameof(WorkspaceTabs),
+        nameof(ProjectTabs),
         nameof(VectorScene),
         nameof(VectorSceneSnapshot),
         nameof(TextObjectData),
@@ -275,6 +276,7 @@ internal static class HotReloadModuleResolver
             or nameof(ShotDirectorPropertiesEventArgs)
             or nameof(ShotDirectorLayerEventArgs)
             or nameof(WorkspaceTabs)
+            or nameof(ProjectTabs)
             or nameof(DrawSnappingStrip))
         {
             return HotReloadModule.Workspace;

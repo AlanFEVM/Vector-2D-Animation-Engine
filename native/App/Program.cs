@@ -14,6 +14,7 @@ internal static class Program
             ["--bench-pressure"] = new("Running pressure brush benchmark", Benchmark.RunPressureBrushRegression),
             ["--bench-timeline"] = new("Running timeline regression benchmark", Benchmark.RunTimelineRegression),
             ["--bench-render"] = new("Running stage renderer regression benchmark", Benchmark.RunStageRendererRegression),
+            ["--bench-minecraft"] = new("Running Minecraft scene performance regression", Benchmark.RunMinecraftPerformanceRegression),
             ["--bench-gpu-optics"] = new("Running GPU optical parity benchmark", Benchmark.RunGpuOpticsRegression),
             ["--bench-collision"] = new("Running collision-project performance benchmark", Benchmark.RunCollisionProjectPerformance),
             ["--bench-selection-perf"] = new("Running large selection performance regression", Benchmark.RunLargeSelectionFrameRateRegression),

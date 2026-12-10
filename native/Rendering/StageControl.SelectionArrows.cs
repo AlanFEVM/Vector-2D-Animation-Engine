@@ -346,6 +346,15 @@ internal sealed partial class StageControl
     {
         bounds = DrawingObjectSelectionVisible ? DrawingObjectSelectionBounds : RectangleF.Empty;
         var initialized = DrawingObjectSelectionVisible;
+        if (UsesOnlyBlockChunkBoxes)
+        {
+            foreach (var chunk in BlockChunkSelectionBoxes())
+            {
+                bounds = initialized ? RectangleF.Union(bounds, chunk) : chunk;
+                initialized = true;
+            }
+            return initialized;
+        }
         foreach (var objectIndex in SelectedObjects)
         {
             if ((uint)objectIndex >= Scene.ObjectCount || !Scene.IsObjectActive(objectIndex, Frame)) continue;
@@ -388,8 +397,18 @@ internal sealed partial class StageControl
         graphics.InterpolationMode = InterpolationMode.NearestNeighbor;
         try
         {
-            PrepareSelectedOutlineOccluders();
             using var outline = new Pen(Theme.Accent, SelectionArrows.OutlineWidth * DeviceDpi / 96f);
+            if (UsesOnlyBlockChunkBoxes)
+            {
+                foreach (var chunk in BlockChunkSelectionBoxes())
+                {
+                    var (topLeft, topRight, bottomRight, bottomLeft) = BlockChunkScreenCorners(chunk);
+                    graphics.DrawLines(outline, [topLeft, topRight, bottomRight, bottomLeft, topLeft]);
+                }
+                DrawAdornments(outline);
+                return;
+            }
+            PrepareSelectedOutlineOccluders();
             using var tile = ObjectSelectionPattern.AcquireBitmap();
             using var stipple = new TextureBrush(tile.Bitmap, WrapMode.Tile);
             var preview = graphics.Save();
@@ -422,6 +441,16 @@ internal sealed partial class StageControl
                     }
                 }
             }
+            DrawAdornments(outline);
+        }
+        finally
+        {
+            graphics.SmoothingMode = previousMode;
+            graphics.InterpolationMode = previousInterpolation;
+        }
+
+        void DrawAdornments(Pen outline)
+        {
             if (!DrawingObjectSelectionVisible && !SelectionArrows.ShowCornerMarks
                 && !SelectionArrows.ShowSelectionLabel) return;
             if (!TryGetObjectArrowSelectionBounds(out var bounds)) return;
@@ -450,11 +479,6 @@ internal sealed partial class StageControl
                 TextRenderer.DrawText(graphics, text, Font, Rectangle.Inflate(label, -5, -2), Theme.Accent,
                     TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
             }
-        }
-        finally
-        {
-            graphics.SmoothingMode = previousMode;
-            graphics.InterpolationMode = previousInterpolation;
         }
     }
 }

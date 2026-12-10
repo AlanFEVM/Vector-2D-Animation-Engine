@@ -11,9 +11,7 @@ internal sealed partial class MainForm
     private SymbolEditingSession? _symbolEditingSession;
     private bool _updatingWorkspaceHeader;
     private bool _workspaceHeaderLayoutQueued;
-    private bool _inlineDrawingObjectNameAllowed = true;
-    private int _drawingObjectNameNaturalWidth;
-    private Rectangle _lastWorkbenchActionsBounds;
+    private bool _workspaceNavigationMerged;
     private Button? _symbolEditingReturnButton;
     private readonly List<Button> _symbolEditingPathButtons = [];
     private bool IsSymbolEditing => _symbolEditingSession is not null;
@@ -229,22 +227,11 @@ internal sealed partial class MainForm
         }
         // Reserve a scrollbar row so arbitrarily long paths retain every ancestor name.
         _drawingObjectTabs.AutoScroll = inContext;
-        _drawingObjectRow.Visible = _workspaceTabs.SelectedView == WorkspaceView.BasicDrawing || inContext;
         if (_activeDrawingObjectTabButton is { } symbolButton) symbolButton.Visible = !inContext;
         if (_addDrawingObjectTabButton is { } addButton) addButton.Visible = !inContext;
         UpdateWorkspaceHeaderHeight();
-        // The breadcrumb already ends in the symbol name, so the caption would repeat it.
-        RefreshDrawingObjectNameVisibility(inContext);
     }
 
-    /// <summary>
-    /// The workspace header holds the workspace tabs plus the symbol row. The symbol row is
-    /// hidden outside Basic Drawing, so the header shrinks with it instead of reserving an
-    /// empty band above the canvas. With the tool palette docked to the left, a wide enough
-    /// tab row folds the symbol controls into that row, so Basic Drawing keeps the same
-    /// header height as Scene &amp; Animation. The row is taller while a symbol or block-chunk
-    /// breadcrumb is shown because it then reserves a horizontal scrollbar.
-    /// </summary>
     private void UpdateWorkspaceHeaderHeight()
     {
         // Layout sub-steps (tab measurement, row sizing) can call back here; remember the
@@ -274,145 +261,114 @@ internal sealed partial class MainForm
     private void ApplyWorkspaceHeaderLayout()
     {
         var inContext = IsSymbolEditing || ActiveBlockChunkBreadcrumb is not null;
-        var rowHeight = ScaleDrawingObjectTabMetric(inContext ? 54 : 36);
-        if (_drawingObjectRow.Height != rowHeight) _drawingObjectRow.Height = rowHeight;
-        var tabHeight = _workspaceTabs.Height > 0
-            ? _workspaceTabs.Height
-            : ScaleResponsive(38, DeviceDpi / 96d);
-        // The top tool palette lives in the symbol row band; keep that band reserved for it
-        // even when the symbol row itself is hidden.
-        var reservesRow = _drawingObjectRow.Visible
-            || _applicationSettings.ToolbarPosition == ToolbarPosition.Top;
-        var inline = ApplyDrawingObjectRowLayout(inContext, tabHeight, rowHeight);
-        var height = tabHeight + (reservesRow && !inline ? rowHeight : 0);
+        var showSymbols = _workspaceTabs.SelectedView == WorkspaceView.BasicDrawing || inContext;
+        var topToolbar = _applicationSettings.ToolbarPosition == ToolbarPosition.Top;
+        var separateRow = inContext || topToolbar;
+        var mergeNavigation = !separateRow && CanMergeWorkspaceNavigation();
+        if (_workspaceNavigationMerged != mergeNavigation)
+        {
+            _workspaceNavigationMerged = mergeNavigation;
+            _workspaceTabs.Dock = mergeNavigation ? DockStyle.Fill : DockStyle.Top;
+            var navigationHost = mergeNavigation ? _stageMetrics : _workspaceHeader;
+            navigationHost.Controls.Add(_workspaceTabs);
+        }
+        var rowHeight = ScaleDrawingObjectTabMetric(inContext ? 50 : 34);
+        var symbolHost = separateRow ? _drawingObjectRow : _stageMetrics;
+        if (!ReferenceEquals(_drawingObjectTabs.Parent, symbolHost))
+        {
+            _drawingObjectTabs.Dock = separateRow ? DockStyle.Fill : DockStyle.None;
+            symbolHost.Controls.Add(_drawingObjectTabs);
+        }
+        if (_workspaceTabs.Parent is { } host && host.Controls.GetChildIndex(_workspaceTabs) != host.Controls.Count - 1)
+            _workspaceTabs.SendToBack();
+        _drawingObjectTabs.Padding = new Padding(ScaleDrawingObjectTabMetric(8),
+            ScaleDrawingObjectTabMetric(3), ScaleDrawingObjectTabMetric(4), 0);
+        _drawingObjectTabs.Visible = showSymbols;
+        _drawingObjectRow.Visible = separateRow;
+        _drawingObjectRow.Height = rowHeight;
+        _drawSnappingStrip.Visible = showSymbols;
+        RefreshDrawingObjectNameVisibility(inContext);
+        if (_activeDrawingObjectTabButton is DrawingScopeButton scope)
+        {
+            scope.Width = scope.PreferredScopeWidth;
+            scope.Height = ScaleDrawingObjectTabMetric(28);
+        }
+        if (separateRow) LayoutInlineSymbolControls(PreferredNewSymbolButtonWidth());
+        _workspaceTabs.Height = ScaleDrawingObjectTabMetric(WorkspaceTabs.TopNavigationHeight);
+        UpdateStageActionRowHeight();
+        _projectTabStrip.Height = ScaleDrawingObjectTabMetric(ProjectTabs.LogicalHeight);
+        var height = mergeNavigation ? 0 : _workspaceTabs.Height + (separateRow ? rowHeight : 0);
         if (_workspaceHeader.Height != height) _workspaceHeader.Height = height;
+        _stageMetrics.PerformLayout();
         LayoutVaultDrawer();
     }
 
-    /// <summary>
-    /// Places the symbol row either as its own band under the tabs or, when the left tool
-    /// palette leaves enough room, inside the tab row so both workspaces share one height.
-    /// </summary>
-    private bool ApplyDrawingObjectRowLayout(bool inContext, int tabHeight, int rowHeight)
+    private bool CanMergeWorkspaceNavigation()
     {
-        if (_drawingObjectRow.ColumnStyles.Count < 2) return false;
-        var scale = DeviceDpi / 96d;
-        var inline = ResolveInlineDrawingObjectRowMode(inContext, scale);
-        _inlineDrawingObjectNameAllowed = true;
-        if (inline)
-        {
-            var actions = _workspaceTabs.WorkbenchActionsBounds;
-            // End the row at the grid controls so the toggles sit next to 网格 instead of
-            // leaving a band of empty header between them.
-            var rowRight = Math.Max(actions.Left + 1, _workspaceTabs.WorkbenchActionsRightEdge);
-            var rowWidth = Math.Max(1, rowRight - actions.Left);
-            _drawSnappingStrip.Visible = true;
-            // The inline row has no space for the vu/degree editors; they stay reachable
-            // from the snap options menu.
-            _drawSnappingStrip.SetCompact(true);
-            _drawingObjectRow.ColumnStyles[1].Width = 0;
-            FitDrawingObjectNameToInlineRow(rowWidth, 0, scale);
-            _drawingObjectRow.Dock = DockStyle.None;
-            _drawingObjectRow.SetBounds(
-                actions.Left,
-                Math.Max(0, (tabHeight - rowHeight) / 2),
-                rowWidth,
-                rowHeight);
-            _drawingObjectRow.BringToFront();
-            if (!ReferenceEquals(_drawSnappingStrip.Parent, _stageMetrics))
-                _stageMetrics.Controls.Add(_drawSnappingStrip);
-            _drawSnappingStrip.Dock = DockStyle.None;
-            _drawSnappingStrip.BringToFront();
-            _lastWorkbenchActionsBounds = actions;
-        }
-        else
-        {
-            _drawingObjectNameLabel.Width = _drawingObjectNameNaturalWidth;
-            _drawingObjectRow.Dock = DockStyle.Bottom;
-            _drawSnappingStrip.Visible = true;
-            _drawSnappingStrip.SetOverflowMode(false);
-            _drawSnappingStrip.SetCompact(true);
-            if (!ReferenceEquals(_drawSnappingStrip.Parent, _stageMetrics))
-            {
-                _drawSnappingStrip.Dock = DockStyle.None;
-                _stageMetrics.Controls.Add(_drawSnappingStrip);
-            }
-
-            _drawSnappingStrip.Dock = DockStyle.None;
-            _drawingObjectRow.ColumnStyles[1].Width = 0;
-            _lastWorkbenchActionsBounds = _workspaceTabs.WorkbenchActionsBounds;
-        }
-
-        _drawSnappingStrip.Visible = _drawingObjectRow.Visible;
-        _stageMetrics.PerformLayout();
-        RefreshDrawingObjectNameVisibility(inContext);
-        return inline;
+        // The stage fills the workbench width left by the inspector. Use that
+        // width before docking so moving the header cannot interrupt layout.
+        var inspectorWidth = _inspectorHost.Visible ? _inspectorHost.Width : 0;
+        return DisplayRectangle.Width - inspectorWidth >= ScaleDrawingObjectTabMetric(1280);
     }
 
-    private bool ResolveInlineDrawingObjectRowMode(bool inContext, double scale)
+    private void RefreshWorkspaceNavigationLayout()
     {
-        if (_applicationSettings.ToolbarPosition != ToolbarPosition.Left
-            || !_drawingObjectRow.Visible
-            // A breadcrumb scrolls horizontally and keeps its own band.
-            || inContext)
-        {
-            return false;
-        }
-
-        var actions = _workspaceTabs.WorkbenchActionsBounds;
-        var gap = ScaleResponsive(12, scale);
-        var fixedTabs = MeasureDrawingObjectTabsWidth(includeName: false);
-        var minimumName = ScaleResponsive(36, scale) + _drawingObjectNameLabel.Margin.Horizontal;
-        return actions.Width >= fixedTabs + minimumName + gap;
+        if (WindowState != FormWindowState.Minimized
+            && _applicationSettings.ToolbarPosition == ToolbarPosition.Left
+            && !IsSymbolEditing && ActiveBlockChunkBreadcrumb is null
+            && _workspaceNavigationMerged != CanMergeWorkspaceNavigation())
+            UpdateWorkspaceHeaderHeight();
     }
 
-    /// <summary>
-    /// Gives the caption the free space left of the snapping toggles. A narrow remainder is
-    /// ellipsized instead of dropped so the edited target always stays recognizable.
-    /// </summary>
-    private void FitDrawingObjectNameToInlineRow(int actionsWidth, int snappingWidth, double scale)
+    private void UpdateStageActionRowHeight()
     {
-        if (_drawingObjectNameLabel.Text.Length == 0)
-        {
-            _drawingObjectNameLabel.Width = _drawingObjectNameNaturalWidth;
-            return;
-        }
-
-        var room = actionsWidth - snappingWidth - ScaleResponsive(12, scale)
-            - MeasureDrawingObjectTabsWidth(includeName: false)
-            - _drawingObjectNameLabel.Margin.Horizontal;
-        var minimum = ScaleResponsive(36, scale);
-        if (room < minimum)
-        {
-            _inlineDrawingObjectNameAllowed = false;
-            _drawingObjectNameLabel.Width = _drawingObjectNameNaturalWidth;
-            return;
-        }
-
-        var natural = _drawingObjectNameNaturalWidth > 0
-            ? _drawingObjectNameNaturalWidth
-            : _drawingObjectNameLabel.Width;
-        _drawingObjectNameLabel.Width = Math.Min(natural, room);
+        var bottomPadding = ScaleDrawingObjectTabMetric(StageActionRowBottomPadding);
+        _stageMetrics.Padding = new Padding(0, 0, 0, bottomPadding);
+        _stageMetrics.Height = ScaleDrawingObjectTabMetric(StageActionRowLogicalHeight) + bottomPadding;
     }
 
-    private int MeasureDrawingObjectTabsWidth(bool includeName)
+    private int InlineSymbolWidth(bool includeLabels, int newSymbolWidth)
     {
-        var width = _drawingObjectTabs.Padding.Horizontal;
-        if (_activeDrawingObjectTabButton is { Visible: true } scope)
-            width += scope.Width + scope.Margin.Horizontal;
-        if (includeName
-            && _drawingObjectNameLabel.Text.Length > 0
-            && _drawingObjectTabs.Controls.Contains(_drawingObjectNameLabel))
-        {
-            var nameWidth = _drawingObjectNameNaturalWidth > 0
-                ? _drawingObjectNameNaturalWidth
-                : _drawingObjectNameLabel.Width;
-            width += nameWidth + _drawingObjectNameLabel.Margin.Horizontal;
-        }
+        var scope = _activeDrawingObjectTabButton;
+        var label = _drawingObjectNameLabel;
+        var scopeWidth = scope is null ? 0 : scope.Width + scope.Margin.Horizontal;
+        var nameWidth = label.Visible
+            ? (includeLabels ? MeasureDrawingObjectNameWidth(label.Text) : ScaleDrawingObjectTabMetric(32))
+                + label.Margin.Horizontal
+            : 0;
+        if (!includeLabels && _addDrawingObjectTabButton is { } button)
+            newSymbolWidth = ScaleDrawingObjectTabMetric(28) + button.Margin.Horizontal;
+        return _drawingObjectTabs.Padding.Horizontal
+            + scopeWidth + nameWidth + newSymbolWidth;
+    }
 
-        if (_addDrawingObjectTabButton is { Visible: true } add)
-            width += add.Width + add.Margin.Horizontal;
-        return width;
+    private int PreferredNewSymbolButtonWidth()
+    {
+        if (_addDrawingObjectTabButton is not { } button) return 0;
+        var textWidth = TextRenderer.MeasureText(UiLocalization.T("New Symbol…"), button.Font).Width;
+        return textWidth + ScaleDrawingObjectTabMetric(44) + button.Margin.Horizontal;
+    }
+
+    private void LayoutInlineSymbolControls(int preferredButtonWidth)
+    {
+        if (_addDrawingObjectTabButton is not { Visible: true } button) return;
+        var available = _drawingObjectTabs.ClientSize.Width - _drawingObjectTabs.Padding.Horizontal;
+        if (_activeDrawingObjectTabButton is { } scope) available -= scope.Width + scope.Margin.Horizontal;
+        var label = _drawingObjectNameLabel;
+        var minimumLabelWidth = label.Visible ? ScaleDrawingObjectTabMetric(32) + label.Margin.Horizontal : 0;
+        var showButtonText = available >= preferredButtonWidth + minimumLabelWidth;
+        var buttonWidth = showButtonText ? preferredButtonWidth - button.Margin.Horizontal : ScaleDrawingObjectTabMetric(28);
+        var text = showButtonText ? UiLocalization.T("New Symbol…") : string.Empty;
+        if (button.Text != text) button.Text = text;
+        button.AccessibleName = UiLocalization.T("New Symbol…");
+        button.Size = new Size(buttonWidth, ScaleDrawingObjectTabMetric(28));
+        label.Height = button.Height;
+        if (label.Visible)
+        {
+            var labelWidth = available - buttonWidth - button.Margin.Horizontal - label.Margin.Horizontal;
+            label.Width = labelWidth < ScaleDrawingObjectTabMetric(26)
+                ? 0 : Math.Min(labelWidth, MeasureDrawingObjectNameWidth(label.Text));
+        }
     }
 
     private void RefreshDrawingObjectNameVisibility(bool inContext)
@@ -420,7 +376,6 @@ internal sealed partial class MainForm
         var wanted = !inContext
             && _drawingObjectNameLabel.Text.Length > 0
             && _drawingObjectTabs.Controls.Contains(_drawingObjectNameLabel);
-        var visible = wanted && _inlineDrawingObjectNameAllowed;
-        if (_drawingObjectNameLabel.Visible != visible) _drawingObjectNameLabel.Visible = visible;
+        if (_drawingObjectNameLabel.Visible != wanted) _drawingObjectNameLabel.Visible = wanted;
     }
 }

@@ -85,23 +85,10 @@ internal sealed partial class MainForm : Form
             }
         }
 
-        if (_tool is ToolMode.ObjectSelect or ToolMode.Select or ToolMode.Transform or ToolMode.Distort
+        if (SupportsMarqueeSelection(_tool)
             && (IsDrawingWorkspaceContext || IsSceneMaskEditing() || IsSceneDrawingContext())
-            && !DrawingToolsBlocked()
-            && hit.IsValid
-            && (uint)hit.Key.ObjectIndex < _scene.ObjectCount
-            && _scene.ShapeKind[hit.Key.ObjectIndex] == ShapeKind.Text
-            && _scene.IsObjectSelectable(hit.Key.ObjectIndex, _frame))
+            && TryBeginExistingTextEdit(hit))
         {
-            var textObject = hit.Key.ObjectIndex;
-            _pendingClickSelection = DrawingElementHit.None;
-            _marqueeSelecting = false;
-            _marqueeStart = null;
-            _stage.ClearMarquee();
-            FinishPointerInteraction();
-            SetSelection(textObject);
-            ActivateTool(ToolMode.Text);
-            BeginExistingTextEdit(textObject);
             return;
         }
 
@@ -135,6 +122,11 @@ internal sealed partial class MainForm : Form
 
     private void StageMouseMove(object? sender, MouseEventArgs e)
     {
+        if (_textDraftDragStart is { } textStart)
+        {
+            _stage.SetMarquee(textStart, e.Location);
+            return;
+        }
         if (UpdateCanvasRotationPointer(e)) return;
         if (HandleReferenceCameraRightLookMouseMove(e)) return;
         if (UpdateCanvasViewDrag(e)) return;
@@ -150,7 +142,8 @@ internal sealed partial class MainForm : Form
 
         if (IsLassoTool(_tool) && _lassoPointerActive)
         {
-            UpdateLassoPointer(e.Location);
+            if (_tool == ToolMode.PolygonLasso || (e.Button & MouseButtons.Left) != 0)
+                UpdateLassoPointer(e.Location);
             return;
         }
 
@@ -384,7 +377,8 @@ internal sealed partial class MainForm : Form
                 || _tool == ToolMode.Distort && _distortVisualHandleActive)
             && e.Button == MouseButtons.Left)
         {
-            if (!PointerMovedFromStart(e.Location) && !_geometryDirty && !_distortPreviewChanged) return;
+            if (!PointerMovedFromStart(e.Location) && !_geometryDirty && !_distortPreviewChanged
+                && !_stage.BlockChunkDragActive) return;
             QueueDrawingTransformPointer(_stage.ScreenToWorld(e.Location));
             return;
         }
@@ -437,7 +431,7 @@ internal sealed partial class MainForm : Form
         {
             if (!ShouldUpdateSelectionPointer(
                     _activeHandle,
-                    PointerMovedFromStart(e.Location) || _undoCapturedForPointerEdit,
+                    PointerMovedFromStart(e.Location) || _undoCapturedForPointerEdit || _stage.BlockChunkDragActive,
                     PointerDragExceeded(e.Location)))
             {
                 return;
@@ -777,7 +771,8 @@ internal sealed partial class MainForm : Form
         if (_duplicateProjectedDragArmed && !DuplicateProjectedSceneDrag()) return;
         var instances = MotionTransformInstances();
         if (instances.Count == 0) return;
-        if (!_stage.SelectionMoveFeedbackActive && !_stage.UsesReferenceProjection)
+        if (!_stage.SelectionMoveFeedbackActive && !_stage.UsesReferenceProjection
+            && ReferenceEquals(_stage.Scene, ActiveInstanceCompositionScene()))
         {
             var composition = ActiveInstanceCompositionResult();
             var ids = instances.Select(instance => instance.Id).ToHashSet(StringComparer.Ordinal);
@@ -830,7 +825,7 @@ internal sealed partial class MainForm : Form
             spatialSession.Changed = true;
             _sceneInstanceTimelineDirty = true;
             _transformLastPointer = world;
-            if (!PreviewSelectedSceneInstanceStates())
+            if (!PreviewSelectedSceneInstanceStates(translationOnly: true))
             {
                 RebuildEditableInstanceComposition();
                 UpdateInspector();
@@ -856,7 +851,7 @@ internal sealed partial class MainForm : Form
         _sceneInstanceTimelineDirty = true;
         TranslateCustomTransformFocus(dx, dy);
         _transformLastPointer = world;
-        if (!PreviewSelectedSceneInstanceStates()) PreviewTranslateSelectedSceneInstance(dx, dy);
+        if (!PreviewSelectedSceneInstanceStates(translationOnly: true)) PreviewTranslateSelectedSceneInstance(dx, dy);
     }
 
     private void ApplySceneInstanceTransform(PointF world)
@@ -1158,7 +1153,7 @@ internal sealed partial class MainForm : Form
         }
     }
 
-    private bool PreviewSelectedSceneInstanceStates()
+    private bool PreviewSelectedSceneInstanceStates(bool translationOnly = false)
     {
         if (_sceneInstanceTransformPreviews.Count == 0) return false;
         if (IsProjectedScene2DTransformView())
@@ -1173,6 +1168,13 @@ internal sealed partial class MainForm : Form
         {
             if (!instancesById.TryGetValue(instanceId, out var instance)) continue;
             var currentState = instance.EvaluateState(_frame);
+            if (translationOnly && currentState == (preview.StartState with { X = currentState.X, Y = currentState.Y }))
+            {
+                compositionScene.ApplyTranslationSessionForPreview(preview.Session,
+                    currentState.X - preview.StartState.X, currentState.Y - preview.StartState.Y);
+                changed = true;
+                continue;
+            }
             if (!TryCreateInstancePreviewTransform(preview.StartState, currentState, out var transform)) continue;
             // Primitive position/size/rotation cannot represent shear, and cannot represent a
             // mirror either because Width/Height/Angle are always positively oriented. Convert
@@ -1693,6 +1695,7 @@ internal sealed partial class MainForm : Form
             world = ConstrainStageMove(world, _drawingTransformStartPointer);
             var dx = world.X - _drawingTransformStartPointer.X;
             var dy = world.Y - _drawingTransformStartPointer.Y;
+            if (IsMovingBlockSceneLayer() && PreviewBlockChunkMove(dx, dy)) return;
             if (Math.Abs(dx) <= 0.0001f
                 && Math.Abs(dy) <= 0.0001f
                 && _drawingTransformSession is null)
@@ -2506,6 +2509,11 @@ internal sealed partial class MainForm : Form
 
     private void StageMouseUp(object? sender, MouseEventArgs e)
     {
+        if (e.Button == MouseButtons.Left && _textDraftDragStart.HasValue)
+        {
+            FinishTextDraftDrag(e.Location);
+            return;
+        }
         var selectionGesture = e.Button == MouseButtons.Left && _canvasRotationPointer is null && !_canvasRotationHeld
             && !_spacePanHeld && !_spacePanPointerActive
             && !_brushColorPaletteActive && _tabletPressurePointerId is null
@@ -2692,7 +2700,7 @@ internal sealed partial class MainForm : Form
             && _lineBranchDragSession is null
             && _arcDragSession is null
             && _cornerDragSession is null
-            && (PointerMovedFromStart(e.Location) || _undoCapturedForPointerEdit)
+            && (PointerMovedFromStart(e.Location) || _undoCapturedForPointerEdit || _stage.BlockChunkDragActive)
             && (!_duplicateDragArmed || PointerDragExceeded(e.Location)))
         {
             QueueMoveSelectedFromPointer(_stage.ScreenToWorld(e.Location));
@@ -2709,7 +2717,7 @@ internal sealed partial class MainForm : Form
             && SelectedSceneInstance() is null
             && (_activeTransformHandle != TransformHandleKind.None
                 || _tool == ToolMode.Distort && _distortVisualHandleActive)
-            && (PointerMovedFromStart(e.Location) || _geometryDirty || _distortPreviewChanged))
+            && (PointerMovedFromStart(e.Location) || _geometryDirty || _distortPreviewChanged || _stage.BlockChunkDragActive))
         {
             QueueDrawingTransformPointer(_stage.ScreenToWorld(e.Location));
         }
@@ -2853,6 +2861,7 @@ internal sealed partial class MainForm : Form
 
     private void FinishLostPointerCapture()
     {
+        if (CancelTextDraftDrag()) return;
         if (_canvasRotationPointer is not null) { EndCanvasRotation(cancel: true); return; }
         if (ReferenceCameraRightLookSessionActive)
         {
@@ -3065,6 +3074,7 @@ internal sealed partial class MainForm : Form
     private bool HasActiveCanvasPointerInteraction(bool includeCapture = true)
     {
         return includeCapture && _stage.Capture
+            || _textDraftDragStart.HasValue
             || ReferenceCameraRightLookSessionActive
             || _lassoPointerActive
             || _lastMouse is not null
@@ -3192,6 +3202,7 @@ internal sealed partial class MainForm : Form
 
     private void FinishPointerInteraction()
     {
+        CompleteBlockChunkMove();
         _duplicateProjectedDragArmed = false;
         _duplicateDragArmed = false;
         _subtractMarquee = false;

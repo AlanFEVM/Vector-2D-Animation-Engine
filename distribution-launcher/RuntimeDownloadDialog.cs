@@ -4,7 +4,7 @@ namespace VectorAnimationEngine.DistributionLauncher;
 
 internal sealed class RuntimeDownloadDialog : Form
 {
-    private readonly Icon _applicationIcon = new(typeof(RuntimeDownloadDialog), "Application.ico");
+    private readonly Icon? _applicationIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
     private readonly string _root;
     private readonly CancellationTokenSource _cancellation = new();
     private readonly Label _status;
@@ -62,7 +62,7 @@ internal sealed class RuntimeDownloadDialog : Form
     protected override void Dispose(bool disposing)
     {
         base.Dispose(disposing);
-        if (disposing) _applicationIcon.Dispose();
+        if (disposing) _applicationIcon?.Dispose();
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
