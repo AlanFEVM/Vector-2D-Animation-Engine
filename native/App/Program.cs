@@ -226,6 +226,7 @@ internal static class Program
     {
         if (args.Count == 0 || !BenchmarkCommands.TryGetValue(args[0], out var command)) return false;
         AppLog.Info(command.LogMessage);
+        Benchmark.IsRunning = true;
         var priorGpu = Environment.GetEnvironmentVariable("VECTOR_DISABLE_EXPLICIT_GPU");
         if (!string.Equals(args[0], "--bench-gpu-optics", StringComparison.OrdinalIgnoreCase))
             Environment.SetEnvironmentVariable("VECTOR_DISABLE_EXPLICIT_GPU", "1");

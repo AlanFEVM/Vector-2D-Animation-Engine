@@ -64,6 +64,7 @@ internal sealed partial class DrawingObjectInstancePanel : Panel
     private readonly ShotDirectorPanel.CameraSectionToggle[] _sections =
         [new("Playback settings"), new("Source anchor"), new("Appearance")];
     private readonly Control[] _sectionHeaders = new Control[3];
+    private readonly CollapseMotion _collapse;
     private int _preferredLogicalHeight = PanelHeight + FiltersButtonHeight + 10;
     private bool _layingOut;
     private readonly List<(Label Label, int Top)> _fieldLabels = [];
@@ -171,6 +172,7 @@ internal sealed partial class DrawingObjectInstancePanel : Panel
         ForeColor = Theme.Text;
         Font = Theme.UiFont();
         Padding = new Padding(12, 8, 12, 10);
+        _collapse = new CollapseMotion(this, LayoutFields);
         Height = PreferredPanelHeight;
         MinimumSize = new Size(0, PreferredPanelHeight);
         Controls.Add(_showFilters);
@@ -200,6 +202,7 @@ internal sealed partial class DrawingObjectInstancePanel : Panel
         _playbackMode.SelectedIndex = 0;
         foreach (var field in new Control[] { _fps, _holdFrame, _anchorX, _anchorY, _playbackMode, _blendMode, _alphaValue })
             InspectorModuleStyle.StyleField(field);
+        ModernSlider.StyleReadout(_alphaValue);
         foreach (var item in LayerBlendModePanel.BlendModes) _blendMode.Items.Add(new BlendModeItem(item.Mode, item.Label));
         _blendMode.SelectedIndex = 0;
         Theme.StyleButton(_restoreSize);
@@ -228,10 +231,13 @@ internal sealed partial class DrawingObjectInstancePanel : Panel
         string[] sectionNames = ["Playback settings", "Source anchor", "Appearance"];
         for (var index = 0; index < _sections.Length; index++)
         {
-            _sectionHeaders[index] = InspectorModuleStyle.CreateSectionHeader(sectionNames[index], _sections[index], LayoutFields);
+            var section = _sections[index];
+            _sectionHeaders[index] = InspectorModuleStyle.CreateSectionHeader(sectionNames[index], section,
+                () => _collapse.Toggle(section, section.Expanded));
             _sectionHeaders[index].Dock = DockStyle.None;
             Controls.Add(_sectionHeaders[index]);
         }
+        foreach (var section in _sections) _collapse.SetExpanded(section, section.Expanded);
         HookEvents();
         LayoutFields();
         UpdateModeState();
@@ -347,6 +353,7 @@ internal sealed partial class DrawingObjectInstancePanel : Panel
     {
         if (disposing)
         {
+            _collapse.Dispose();
             _toolTip.Dispose();
             _filtersWindow?.Dispose();
             _filters.Dispose();
@@ -590,7 +597,7 @@ internal sealed partial class DrawingObjectInstancePanel : Panel
         var valueWidth = Math.Max(1, (int)Math.Round(contentWidth * 0.52f));
         var valueLeft = right - valueWidth;
         _title.SetBounds(left, ScaleLayout(PanelTitleTop), contentWidth, ScaleLayout(Theme.InspectorTitleHeight));
-        var y = FieldRowTop;
+        var y = (float)FieldRowTop;
         var tabIndex = 0;
         void Heading(int index)
         {
@@ -598,55 +605,107 @@ internal sealed partial class DrawingObjectInstancePanel : Panel
             _sectionHeaders[index].SetBounds(left, ScaleLayout(y), contentWidth, ScaleLayout(36));
             y += 36;
         }
-        void Field(int labelIndex, Control editor, bool visible)
+        // A block keeps its rows at fixed offsets and only contributes its animated height,
+        // so collapsing reveals rows in order and moves the sections below it.
+        Control blockKey = _sections[0];
+        var blockTop = y;
+        var blockRow = 0;
+        var blockHeight = 0f;
+        void BeginBlock(Control section, float fullHeight)
+        {
+            blockKey = section;
+            blockTop = y;
+            blockRow = 0;
+            blockHeight = fullHeight;
+        }
+        void EndBlock() => y = blockTop + _collapse.BlockHeight(blockKey, blockHeight);
+        bool Field(int labelIndex, Control editor, bool active)
         {
             var label = _fieldLabels[labelIndex].Label;
-            if (!visible)
+            if (!active)
             {
                 label.Hide();
                 editor.Hide();
-                return;
+                return false;
             }
-            editor.TabIndex = tabIndex++;
-            label.SetBounds(left, ScaleLayout(y), Math.Max(1, valueLeft - left - ScaleLayout(8)), fieldHeight);
-            editor.SetBounds(valueLeft, ScaleLayout(y), valueWidth, fieldHeight);
-            // Set the final bounds before newly visible fields create their native handles.
-            label.Show();
-            editor.Show();
-            y += FieldPitch;
+            var row = blockRow++;
+            var top = ScaleLayout(blockTop + row * FieldPitch);
+            var revealed = _collapse.ShowsRow(blockKey, row * FieldPitch + Theme.ControlHeight, blockHeight);
+            label.SetBounds(left, top, Math.Max(1, valueLeft - left - ScaleLayout(8)), fieldHeight);
+            editor.SetBounds(valueLeft, top, valueWidth, fieldHeight);
+            if (revealed)
+            {
+                editor.TabIndex = tabIndex++;
+                label.Show();
+                editor.Show();
+            }
+            else
+            {
+                label.Hide();
+                editor.Hide();
+            }
+            return revealed;
         }
+        var holdMode = SelectedMode() == DrawingObjectPlaybackMode.HoldFrame;
         Heading(0);
+        BeginBlock(_sections[0], (2 + (holdMode ? 1 : 0)) * FieldPitch);
         Field(0, _fps, _sections[0].Expanded);
         Field(1, _playbackMode, _sections[0].Expanded);
-        Field(2, _holdFrame, _sections[0].Expanded && SelectedMode() == DrawingObjectPlaybackMode.HoldFrame);
+        Field(2, _holdFrame, _sections[0].Expanded && holdMode);
+        EndBlock();
         Heading(1);
+        BeginBlock(_sections[1], 3 * FieldPitch);
         Field(3, _anchorX, _sections[1].Expanded);
         Field(4, _anchorY, _sections[1].Expanded);
-        Field(7, _restoreSize, _sections[1].Expanded);
-        if (_sections[1].Expanded)
+        if (Field(7, _restoreSize, _sections[1].Expanded))
             _restoreSize.SetBounds(right - fieldHeight, _restoreSize.Top, fieldHeight, fieldHeight);
+        EndBlock();
+        var effectMode = (_colorEffect.SelectedItem as ColorEffectItem)?.Mode;
+        var effectRows = 1 + (effectMode == SymbolColorEffectMode.Tint ? 1 : 0)
+            + _colorEffectFields.Count(field => field.Mode == effectMode);
+        var tintRowTop = (2 + effectRows) * FieldPitch;
+        var effectBlockHeight = tintRowTop + TintRowHeight + Theme.GapXs + FiltersButtonHeight;
         Heading(2);
-        Field(5, _alphaValue, _sections[2].Expanded);
-        _alpha.Visible = _tint.Visible = _showFilters.Visible = _sections[2].Expanded;
-        if (_sections[2].Expanded)
+        BeginBlock(_sections[2], effectBlockHeight);
+        var alphaRevealed = Field(5, _alphaValue, _sections[2].Expanded);
+        if (alphaRevealed)
         {
-            _alpha.TabIndex = tabIndex++;
+            _alpha.TabIndex = _alphaValue.TabIndex;
+            _alphaValue.TabIndex = tabIndex++;
             _alpha.MinimumSize = new Size(0, ScaleLayout(24));
-            _alpha.SetBounds(left, ScaleLayout(y), contentWidth, fieldHeight);
-            y += FieldPitch;
+            var readoutWidth = ScaleLayout(64);
+            _alpha.SetBounds(valueLeft, _alphaValue.Top, Math.Max(1, valueWidth - readoutWidth), fieldHeight);
+            _alphaValue.SetBounds(right - readoutWidth, _alphaValue.Top, readoutWidth, fieldHeight);
+            _alpha.Show();
+        }
+        else
+        {
+            _alpha.Hide();
         }
         Field(6, _blendMode, _sections[2].Expanded);
-        LayoutColorEffects(Field, _sections[2].Expanded);
-        if (_sections[2].Expanded)
+        LayoutColorEffects((labelIndex, editor, active) => Field(labelIndex, editor, active), _sections[2].Expanded);
+        if (_sections[2].Expanded && _collapse.ShowsRow(_sections[2], tintRowTop + TintRowHeight, effectBlockHeight))
         {
             _tint.TabIndex = tabIndex++;
-            _showFilters.TabIndex = tabIndex++;
-            _tint.SetBounds(left, ScaleLayout(y), contentWidth, ScaleLayout(TintRowHeight));
-            y += TintRowHeight + Theme.GapXs;
-            _showFilters.SetBounds(left, ScaleLayout(y), contentWidth, ScaleLayout(FiltersButtonHeight));
-            y += FiltersButtonHeight;
+            _tint.SetBounds(left, ScaleLayout(blockTop + tintRowTop), contentWidth, ScaleLayout(TintRowHeight));
+            _tint.Show();
         }
-        _preferredLogicalHeight = y + 10;
+        else
+        {
+            _tint.Hide();
+        }
+        if (_sections[2].Expanded && _collapse.ShowsRow(_sections[2], effectBlockHeight, effectBlockHeight))
+        {
+            _showFilters.TabIndex = tabIndex++;
+            _showFilters.SetBounds(left, ScaleLayout(blockTop + tintRowTop + TintRowHeight + Theme.GapXs), contentWidth, ScaleLayout(FiltersButtonHeight));
+            _showFilters.Show();
+        }
+        else
+        {
+            _showFilters.Hide();
+        }
+        EndBlock();
+        _preferredLogicalHeight = (int)Math.Ceiling(y + 10);
         var preferredHeight = PreferredPanelHeight;
         if (MinimumSize.Height != preferredHeight) MinimumSize = new Size(0, preferredHeight);
         if (Height != preferredHeight) Height = preferredHeight;
@@ -655,6 +714,8 @@ internal sealed partial class DrawingObjectInstancePanel : Panel
     }
 
     private int ScaleLayout(int value) => (int)Math.Round(value * DeviceDpi / 96f);
+
+    private int ScaleLayout(float value) => (int)Math.Round(value * DeviceDpi / 96d);
 
     private static int RowTop(int row) => FieldRowTop + FieldPitch * row;
 

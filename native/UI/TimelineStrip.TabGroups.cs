@@ -120,7 +120,7 @@ internal sealed partial class TimelineStrip
     private int ToolbarControlTop => ToolbarTop + (ToolbarHeaderHeight - ToolbarControlHeight) / 2;
 
     private int TabGroupRowHeight => ScaleTimelineMetric(TabGroupRowLogicalHeight);
-    private int TabGroupTop => 0;
+    private int TabGroupTop => DockContentBounds.Top;
     private int ToolbarTop => TabGroupTop + TabGroupRowHeight;
     private int HeaderHeight => ToolbarTop + ToolbarHeaderHeight;
 
@@ -200,7 +200,7 @@ internal sealed partial class TimelineStrip
     }
 
     private Rectangle TabGroupBarBounds() =>
-        new(0, TabGroupTop, Math.Max(0, Width), TabGroupRowHeight);
+        new(DockContentBounds.Left, TabGroupTop, DockContentBounds.Width, TabGroupRowHeight);
 
     private static bool UsesCompactTabGroupLabel(string id) =>
         !string.Equals(id, AnimationTimeline.AllTabGroupId, StringComparison.Ordinal);
@@ -208,14 +208,14 @@ internal sealed partial class TimelineStrip
     private TabGroupLayoutSnapshot BuildTabGroupLayout()
     {
         using var tabFont = Theme.UiFont(8);
-        var settingsLeft = Math.Max(0, Width - ScaleTimelineMetric(34));
+        var settingsLeft = Math.Max(DockContentBounds.Left, DockContentBounds.Right - ScaleTimelineMetric(34));
         var addBounds = new Rectangle(
             Math.Max(0, settingsLeft - ScaleTimelineMetric(30)),
             TabGroupTop + Math.Max(1, (TabGroupRowHeight - ScaleTimelineMetric(24)) / 2),
             ScaleTimelineMetric(26),
             ScaleTimelineMetric(24));
         var right = Math.Max(0, addBounds.Left - ScaleTimelineMetric(4));
-        var left = ScaleTimelineMetric(8);
+        var left = DockContentBounds.Left + ScaleTimelineMetric(8);
         var items = TabGroupItems();
         var widths = items
             .Select(item => Math.Clamp(
@@ -334,14 +334,14 @@ internal sealed partial class TimelineStrip
             SvgIcons.Draw(
                 graphics,
                 SvgIconKind.Camera,
-                new Rectangle(ScaleTimelineMetric(9), TabGroupTop + ScaleTimelineMetric(8), ScaleTimelineMetric(14), ScaleTimelineMetric(14)),
+                new Rectangle(bar.Left + ScaleTimelineMetric(9), TabGroupTop + ScaleTimelineMetric(8), ScaleTimelineMetric(14), ScaleTimelineMetric(14)),
                 Theme.ReadableText(background, Theme.Accent));
             TextRenderer.DrawText(
                 graphics,
                 UiLocalization.T("Camera tracks"),
                 Font,
                 new Rectangle(
-                    ScaleTimelineMetric(30),
+                    bar.Left + ScaleTimelineMetric(30),
                     bar.Top,
                     Math.Max(24, bar.Width - ScaleTimelineMetric(38)),
                     bar.Height),
@@ -492,7 +492,7 @@ internal sealed partial class TimelineStrip
         _tabGroupAddButton.Visible = showAdd;
         _tabGroupAddButton.Enabled = _timeline?.CanCreateTabGroup == true;
         _tabGroupOrderButton.Visible = showAdd;
-        _tabGroupOrderButton.Bounds = new Rectangle(Math.Max(0, Width - ScaleTimelineMetric(34)),
+        _tabGroupOrderButton.Bounds = new Rectangle(Math.Max(DockContentBounds.Left, DockContentBounds.Right - ScaleTimelineMetric(34)),
             TabGroupTop + Math.Max(1, (TabGroupRowHeight - ScaleTimelineMetric(24)) / 2),
             ScaleTimelineMetric(26), ScaleTimelineMetric(24));
         _tabGroupOverflowButton.Visible = showOverflow;
@@ -743,7 +743,7 @@ internal sealed partial class TimelineStrip
 
         var location = _tabGroupOverflowButton.Visible
             ? new Point(_tabGroupOverflowButton.Left, _tabGroupOverflowButton.Bottom)
-            : new Point(Math.Max(0, Width - ScaleTimelineMetric(48)), TabGroupBarBounds().Bottom);
+            : new Point(Math.Max(DockContentBounds.Left, DockContentBounds.Right - ScaleTimelineMetric(48)), TabGroupBarBounds().Bottom);
         _tabGroupOverflowMenu.Show(this, location);
     }
 

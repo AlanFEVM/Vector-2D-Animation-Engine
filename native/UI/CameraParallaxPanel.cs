@@ -47,6 +47,7 @@ internal sealed class CameraParallaxPanel : UserControl
     private readonly ModernToggleSwitch _dolly = new() { AccessibleName = "Dolly depth scaling", AutoSize = false };
     private readonly Label _hint = new() { Text = "Drag: change depth · Shift: precise · Esc: cancel. Click overlapping lines again to cycle; Left/Right selects a layer." };
     private readonly List<LayerRow> _rows = [];
+    private readonly CollapseMotion _collapse;
     private SceneShotSettings _settings = SceneShotSettings.Default;
     private CameraParallaxLayer[] _layerState = [];
     private bool _updating;
@@ -70,6 +71,11 @@ internal sealed class CameraParallaxPanel : UserControl
 
     public CameraParallaxPanel()
     {
+        // Assigned before any layout runs: AutoScaleMode and Controls.AddRange can both
+        // trigger OnLayout during construction, and ArrangeControls reads the section motion.
+        _collapse = new CollapseMotion(this, ArrangeControls);
+        _collapse.SetExpanded(_disclosure, _disclosure.Expanded);
+        _collapse.SetExpanded(_advanced, _advanced.Expanded);
         AutoScaleMode = AutoScaleMode.None;
         SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         BackColor = Theme.Panel;
@@ -85,10 +91,10 @@ internal sealed class CameraParallaxPanel : UserControl
         Theme.StyleToolbarButton(_advanced);
         Theme.StyleButton(_closer);
         Theme.StyleButton(_farther);
+        // Section transitions are driven by _collapse; the click only cancels the gesture.
         _disclosure.Click += (_, _) =>
         {
             _diagram.CancelGesture();
-            PerformLayout();
         };
         _enabledCaption.Dock = DockStyle.None;
         _keepSizeCaption.Dock = DockStyle.None;
@@ -132,8 +138,16 @@ internal sealed class CameraParallaxPanel : UserControl
 
     internal void SetSectionLayoutHandler(Action<ShotDirectorPanel.CameraSectionToggle, Action> layout)
     {
-        _disclosure.LayoutSectionChange = layout;
-        _advanced.LayoutSectionChange = layout;
+        void Wrapped(ShotDirectorPanel.CameraSectionToggle disclosure, Action toggle)
+        {
+            layout(disclosure, () =>
+            {
+                toggle();
+                _collapse.Toggle(disclosure, disclosure.Expanded);
+            });
+        }
+        _disclosure.LayoutSectionChange = Wrapped;
+        _advanced.LayoutSectionChange = Wrapped;
     }
 
     internal void Bind(string cameraId, int frame, SceneShotSettings settings, CameraParallaxLayer[] layers,
@@ -385,20 +399,7 @@ internal sealed class CameraParallaxPanel : UserControl
         }
         Toggle(_enabled, _enabledCaption, Scale(40));
         _enabled.TabIndex = 1;
-        foreach (Control control in Controls)
-        {
-            if (control == _disclosure) continue;
-            var advanced = control == _horizontal || ReferenceEquals(control, _horizontal.Tag)
-                || control == _vertical || ReferenceEquals(control, _vertical.Tag) || control == _dolly || control == _dollyCaption;
-            control.Visible = _disclosure.Expanded && (!advanced || _advanced.Expanded)
-                && (control != _layers || _rows.Count > 0)
-                && (control != _emptyLayers || _rows.Count == 0);
-        }
-        if (!_disclosure.Expanded)
-        {
-            if (Height != rowHeight) Height = rowHeight;
-            return;
-        }
+        var contentTop = Scale(40);
         var cursorY = Scale(80);
         var tabIndex = 2;
         void Field(Control editor)
@@ -423,14 +424,13 @@ internal sealed class CameraParallaxPanel : UserControl
         _advanced.SetBounds(0, cursorY, Math.Max(1, width), Scale(28));
         _advanced.TabIndex = tabIndex++;
         cursorY += Scale(36);
-        if (_advanced.Expanded)
-        {
-            Field(_horizontal);
-            Field(_vertical);
-            Toggle(_dolly, _dollyCaption, cursorY);
-            _dolly.TabIndex = tabIndex++;
-            cursorY += Scale(40);
-        }
+        Field(_horizontal);
+        Field(_vertical);
+        Toggle(_dolly, _dollyCaption, cursorY);
+        _dolly.TabIndex = tabIndex++;
+        cursorY += Scale(40);
+        var advancedTop = cursorY - Scale(120);
+        var advancedHeight = Scale(120);
         cursorY += Scale(8);
         var directionWidth = Math.Min(width / 2, Scale(114));
         _layerTitle.SetBounds(0, cursorY, Math.Max(1, width - directionWidth - Scale(8)), Scale(28));
@@ -469,13 +469,29 @@ internal sealed class CameraParallaxPanel : UserControl
         cursorY += Scale(38);
         _hint.SetBounds(0, cursorY, width, Scale(64));
         cursorY += Scale(72);
-        if (Height != cursorY) Height = cursorY;
+        // Rows stay at their expanded offsets; the block height animates instead, so the
+        // disclosure reveals them in order and the panel collapses without a jump.
+        var contentHeight = Math.Max(1, cursorY - contentTop);
+        foreach (Control control in Controls)
+        {
+            if (control == _disclosure) continue;
+            var advanced = control == _horizontal || ReferenceEquals(control, _horizontal.Tag)
+                || control == _vertical || ReferenceEquals(control, _vertical.Tag) || control == _dolly || control == _dollyCaption;
+            var revealed = _collapse.ShowsRow(_disclosure, control.Bottom - contentTop, contentHeight)
+                && (control != _layers || _rows.Count > 0)
+                && (control != _emptyLayers || _rows.Count == 0);
+            if (advanced)
+                revealed = revealed && _collapse.ShowsRow(_advanced, control.Bottom - advancedTop, advancedHeight);
+            control.Visible = revealed;
+        }
+        var height = contentTop + (int)Math.Round(contentHeight * _collapse.Progress(_disclosure));
+        if (Height != height) Height = height;
     }
 
     protected override void OnPaint(PaintEventArgs eventArgs)
     {
         base.OnPaint(eventArgs);
-        if (_disclosure.Expanded)
+        if (_collapse.ShowsContent(_disclosure))
             InspectorModuleStyle.DrawDivider(this, eventArgs.Graphics, _advanced.Top - (int)Math.Round(8 * DeviceDpi / 96f));
     }
 
@@ -537,7 +553,11 @@ internal sealed class CameraParallaxPanel : UserControl
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) _help.Dispose();
+        if (disposing)
+        {
+            _collapse.Dispose();
+            _help.Dispose();
+        }
         base.Dispose(disposing);
     }
 }

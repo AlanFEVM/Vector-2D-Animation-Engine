@@ -66,7 +66,6 @@ internal static class HotReloadModuleResolver
         nameof(SceneCanvasDialog),
         "MinecraftSceneExtensionPanel",
         nameof(MinecraftBlockPalette),
-        nameof(CanvasWelcomePanel),
         nameof(LayerBlendModePanel),
         nameof(DocumentInfoPanel),
         nameof(DocumentInfo),
@@ -296,6 +295,7 @@ internal static class HotReloadModuleResolver
             or nameof(SvgIconButton)
             or nameof(ThemedScrollPanel)
             or nameof(InspectorTransitionOverlay)
+            or nameof(CollapseMotion)
             or nameof(InspectorModuleStyle)
             or nameof(UiComposition)
             or nameof(UiSection)
@@ -360,7 +360,6 @@ internal static class HotReloadModuleResolver
             or nameof(WorkspaceColorFlyout)
             or nameof(WorkspaceColorPickerPanel)
             or nameof(SceneCanvasDialog)
-            or nameof(CanvasWelcomePanel)
             or nameof(ReleaseNotesCatalog)
             or nameof(ReleaseNotesDialog)
             or nameof(ReleaseNotesPanel)

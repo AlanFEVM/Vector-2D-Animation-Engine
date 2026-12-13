@@ -62,10 +62,11 @@ internal sealed class WorkspaceTabs : UserControl
         LargeChange = 10,
         // The readout already carries the exact value; tick marks only add noise to a header slider.
         TickFrequency = 0,
+        CompactWidth = true,
         Value = 10,
         AccessibleName = "World grid opacity"
     };
-    private readonly Label _gridOpacityValue = new();
+    private readonly ModernNumericUpDown _gridOpacityValue = new();
     private WorkspaceView _selectedView = WorkspaceView.BasicDrawing;
     private WorkspaceTabPlacement _placement = WorkspaceTabPlacement.Top;
     private WorldGridType _worldGridType;
@@ -107,7 +108,7 @@ internal sealed class WorkspaceTabs : UserControl
         _gridControls.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 0));
         _gridControls.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 28));
         _gridControls.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        _gridControls.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 34));
+        _gridControls.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 48));
         _gridControls.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 52));
         _gridControls.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
@@ -138,21 +139,15 @@ internal sealed class WorkspaceTabs : UserControl
         _gridOpacity.Dock = DockStyle.Fill;
         _gridOpacity.Margin = new Padding(2, 0, 0, 0);
         _gridOpacity.TabIndex = 1;
-        _gridOpacity.ValueChanged += (_, _) =>
-        {
-            _gridOpacityValue.Text = $"{_gridOpacity.Value}%";
-            WorldGridOpacityChanged?.Invoke(this, EventArgs.Empty);
-        };
+        _gridOpacity.BindIntegerReadout(_gridOpacityValue, "World grid opacity value", "%");
+        _gridOpacity.ValueChanged += (_, _) => WorldGridOpacityChanged?.Invoke(this, EventArgs.Empty);
 
         _gridControls.Controls.Add(_gridOpacity, 2, 0);
 
-        _gridOpacityValue.Text = "10%";
         _gridOpacityValue.Dock = DockStyle.Fill;
-        _gridOpacityValue.ForeColor = Theme.SecondaryText;
-        _gridOpacityValue.BackColor = Theme.Top;
         _gridOpacityValue.Font = Theme.UiFont(9f);
-        _gridOpacityValue.TextAlign = ContentAlignment.MiddleCenter;
         _gridOpacityValue.Margin = Padding.Empty;
+        _gridOpacityValue.TabIndex = 2;
         _gridControls.Controls.Add(_gridOpacityValue, 3, 0);
         Controls.Add(_gridControls);
 
@@ -502,7 +497,7 @@ internal sealed class WorkspaceTabs : UserControl
             SetGridColumn(0, SizeType.Absolute, 0);
             SetGridColumn(1, SizeType.Absolute, ScaleLogical(28));
             SetGridColumn(2, SizeType.Percent, 100);
-            SetGridColumn(3, SizeType.Absolute, ScaleLogical(34));
+            SetGridColumn(3, SizeType.Absolute, ScaleLogical(48));
             _gridTypeButton.Margin = ScalePadding(1, 0, 1, 0);
         }
 

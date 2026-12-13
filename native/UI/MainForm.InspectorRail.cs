@@ -67,7 +67,6 @@ internal sealed partial class MainForm
         _inspectorRail.AutoScroll = true;
         _inspectorRail.AccessibleRole = AccessibleRole.PageTabList;
         _inspectorRail.AccessibleName = "Inspector categories";
-        PaintLeftBorder(_inspectorRail);
         inspector.Controls.Add(_inspectorRail);
         foreach (var category in _inspectorCategoryOrder)
         {
@@ -188,7 +187,7 @@ internal sealed partial class MainForm
                 _ => ToolPairName(_tool)
             };
         _toolContextPanel.SetContext(_tool, UiLocalization.T(toolName), ToolIconKind(_tool), CanActivateTool(_tool), _drawSettings,
-            _applicationSettings.SelectionArrows.BehaviorFor(_tool));
+            _applicationSettings.SelectionArrows.BehaviorFor(_tool), _standardStrokeWidthPoints);
         ConfigureNativeExtensionToolPanel(_toolContextPanel);
     }
 
@@ -202,6 +201,46 @@ internal sealed partial class MainForm
             return;
         }
         _toolContextPanel.SetPaintPreview(_materialEditor.CapturePaintState());
+    }
+
+    /// <summary>
+    /// Paints the inspector as two separate rounded cards: the page body and the category rail.
+    /// Compact layouts keep a single card because the rail becomes a horizontal strip on top.
+    /// </summary>
+    private void PaintInspectorHostCards(Graphics graphics)
+    {
+        var host = _inspectorHost;
+        using var fill = new SolidBrush(Theme.Panel);
+        using var border = new Pen(Theme.PanelStrong);
+        void PaintCard(Rectangle bounds)
+        {
+            if (bounds.Width <= 2 || bounds.Height <= 2) return;
+            // Keep the antialiased outline inside the card's share of the workbench.
+            var state = graphics.Save();
+            graphics.SetClip(bounds, System.Drawing.Drawing2D.CombineMode.Intersect);
+            Theme.PaintUiSurface(graphics, fill, border, bounds);
+            graphics.Restore(state);
+        }
+
+        var scale = host.DeviceDpi / 96d;
+        var compact = host.ClientSize.Width < ScaleResponsive(InspectorRailMinHostWidth, scale);
+        if (compact || !_inspectorPanelOpen)
+        {
+            PaintCard(WorkbenchCardBounds(host));
+            return;
+        }
+        const int gutter = Theme.WorkbenchGap;
+        var cardInset = WorkbenchCardFrame + WorkbenchCardPadding(host);
+        var railWidth = ScaleResponsive(InspectorRailWidth, scale) + cardInset * 2;
+        var railCard = new Rectangle(
+            host.ClientSize.Width - gutter - railWidth, gutter,
+            railWidth, Math.Max(0, host.ClientSize.Height - gutter * 2));
+        var bodyCard = new Rectangle(
+            gutter, gutter,
+            Math.Max(0, railCard.Left - gutter * 2),
+            Math.Max(0, host.ClientSize.Height - gutter * 2));
+        PaintCard(bodyCard);
+        PaintCard(railCard);
     }
 
     private void LayoutInspectorCategoryRail()
@@ -221,16 +260,34 @@ internal sealed partial class MainForm
             var inset = ScaleResponsive(InspectorRailButtonInset, scale);
             var categoryHeight = ScaleResponsive(InspectorRailButtonHeight, scale);
             var railHeight = categoryHeight + 2 * inset;
-            var contentWidth = Math.Max(1, host.ClientSize.Width - _inspectorRailBasePadding.Horizontal);
+            // The host is a rounded card: content and rail stay inside its hairline so the corners
+            // and frame remain visible instead of being covered by square children.
+            var cardInset = WorkbenchCardFrame + WorkbenchCardPadding(host);
+            var hostInset = WorkbenchCardInset(host);
+            const int gutter = Theme.WorkbenchGap;
+            var contentWidth = Math.Max(1,
+                host.ClientSize.Width - _inspectorRailBasePadding.Horizontal - hostInset * 2);
             var navigationHeight = compact ? railHeight + propertyHeight + 2 * gap : 0;
-            host.Padding = new Padding(_inspectorRailBasePadding.Left, _inspectorRailBasePadding.Top + navigationHeight,
-                _inspectorRailBasePadding.Right + (compact ? 0 : width), _inspectorRailBasePadding.Bottom);
+            var railCardWidth = width + cardInset * 2;
+            host.Padding = new Padding(
+                _inspectorRailBasePadding.Left + hostInset,
+                _inspectorRailBasePadding.Top + navigationHeight + hostInset,
+                compact
+                    ? _inspectorRailBasePadding.Right + hostInset
+                    // Keep the page inside the body card, which stops one gutter short of the rail card.
+                    : gutter * 2 + railCardWidth + cardInset,
+                _inspectorRailBasePadding.Bottom + hostInset);
             _inspectorRail.Visible = _inspectorPanelOpen;
             _inspectorRail.AutoScroll = !compact;
             if (compact)
-                _inspectorRail.SetBounds(_inspectorRailBasePadding.Left, _inspectorRailBasePadding.Top, contentWidth, railHeight);
+                _inspectorRail.SetBounds(_inspectorRailBasePadding.Left + hostInset,
+                    _inspectorRailBasePadding.Top + hostInset, contentWidth, railHeight);
             else
-                _inspectorRail.SetBounds(host.ClientSize.Width - width, 0, width, host.ClientSize.Height);
+            {
+                var card = WorkbenchCardBounds(host);
+                _inspectorRail.SetBounds(card.Right - cardInset - width, card.Top + cardInset, width,
+                    Math.Max(0, card.Height - cardInset * 2));
+            }
             var propertyParent = compact ? host : _inspectorRail;
             if (!ReferenceEquals(_inspectorPropertyNavigation.Parent, propertyParent))
                 propertyParent.Controls.Add(_inspectorPropertyNavigation);
@@ -240,8 +297,8 @@ internal sealed partial class MainForm
             _inspectorPropertyNavigation.AccessibleName = UiLocalization.T("Properties");
             if (compact)
             {
-                _inspectorPropertyNavigation.SetBounds(_inspectorRailBasePadding.Left,
-                    _inspectorRailBasePadding.Top + railHeight + gap, contentWidth, propertyHeight);
+                _inspectorPropertyNavigation.SetBounds(_inspectorRailBasePadding.Left + hostInset,
+                    _inspectorRailBasePadding.Top + hostInset + railHeight + gap, contentWidth, propertyHeight);
             }
             var top = inset;
             for (var index = 0; index < _inspectorCategoryOrder.Length; index++)
@@ -359,6 +416,7 @@ internal sealed partial class MainForm
         if (_extensionInspectorPage is { } extensionPage) extensionPage.Visible = extension is not null;
         var showObjectSummary = properties && !document
             && !(drawingContext && (IsTextEditActive() || TryGetSelectedTextObject(out _, out _)
+                || (_objectAppearancePanel.Visible && _objectAppearancePanel.ShapeAppearance)
                 || (_selectedSceneInstanceIds.Count == 0 && IsBitmapInspectorSelection(_selectedObjects))));
         _layerBlendModePanel.Visible = showObjectSummary;
         _objectInspector.Visible = showObjectSummary;

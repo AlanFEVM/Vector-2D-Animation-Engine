@@ -1006,7 +1006,7 @@ internal sealed partial class StageControl
                 using var fill = new SolidBrush(ApplyReference3DMaterialOpacity(
                     Color.FromArgb(item.VectorLightingArgb ?? Scene.Argb[objectIndex]),
                     item.MaterialOpacity));
-                FillPathAntialiased(graphics, path, fill);
+                FillPathAntialiased(graphics, path, fill, reinforceEdge: shape != ShapeKind.Text);
                 return;
             }
 

@@ -550,6 +550,8 @@ internal sealed partial class SettingsDialog : ModernDialogForm
         private int _saturation;
         private int _brightness;
         private bool _updating;
+        private readonly TableLayoutPanel _content;
+        private readonly CollapseMotion _collapse;
 
         public ColorAdjustmentControl(
             string title,
@@ -570,12 +572,12 @@ internal sealed partial class SettingsDialog : ModernDialogForm
             RowCount = 2;
             ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
-            RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            RowStyles.Add(new RowStyle(SizeType.Absolute, 0));
 
             var layout = new TableLayoutPanel
             {
-                Dock = DockStyle.Top,
-                AutoSize = true,
+                Dock = DockStyle.Fill,
+                AutoSize = false,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 BackColor = Theme.PanelStrong,
                 ColumnCount = 1,
@@ -584,6 +586,8 @@ internal sealed partial class SettingsDialog : ModernDialogForm
                 Padding = new Padding(12, 4, 12, 4),
                 Visible = false
             };
+            _content = layout;
+            _collapse = new CollapseMotion(this, ApplyCollapse);
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             for (var index = 0; index < 3; index++) layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
             _header = new ColorAdjustmentHeader(title);
@@ -591,7 +595,7 @@ internal sealed partial class SettingsDialog : ModernDialogForm
             {
                 if (_header.Expanded && !CommitNumericDrafts(layout)) return;
                 _header.SetExpanded(!_header.Expanded);
-                layout.Visible = _header.Expanded;
+                _collapse.Toggle(_header, _header.Expanded);
             };
             Controls.Add(_header, 0, 0);
             Controls.Add(layout, 0, 1);
@@ -653,6 +657,21 @@ internal sealed partial class SettingsDialog : ModernDialogForm
             _hueInput.ValueChanged += (_, _) => SetChannel(Channel.Hue, (int)_hueInput.Value);
             _saturationInput.ValueChanged += (_, _) => SetChannel(Channel.Saturation, (int)_saturationInput.Value);
             _brightnessInput.ValueChanged += (_, _) => SetChannel(Channel.Brightness, (int)_brightnessInput.Value);
+            _collapse.SetExpanded(_header, _header.Expanded);
+        }
+
+        private void ApplyCollapse()
+        {
+            var progress = _collapse.Progress(_header);
+            _content.Visible = progress > 0.0005f;
+            var height = (float)(128 * DeviceDpi / 96d) * progress;
+            if (Math.Abs(RowStyles[1].Height - height) > 0.01f) RowStyles[1].Height = height;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) _collapse.Dispose();
+            base.Dispose(disposing);
         }
 
         public event EventHandler? ValueChanged;
@@ -734,6 +753,7 @@ internal sealed partial class SettingsDialog : ModernDialogForm
             input.AccessibleName = accessibleName;
             input.AccessibleDescription = accessibleDescription;
             Theme.StyleNumeric(input);
+            ModernSlider.StyleReadout(input);
         }
 
         private void SetChannel(Channel channel, int value)

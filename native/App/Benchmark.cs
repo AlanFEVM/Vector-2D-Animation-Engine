@@ -4,6 +4,9 @@ namespace VectorAnimationEngine;
 
 internal static partial class Benchmark
 {
+    /// <summary>Suppresses user-facing prompts while a CLI regression suite drives the editor.</summary>
+    internal static bool IsRunning { get; set; }
+
     private const double TargetRenderFramesPerSecond = 144.0;
     private const double RenderCollectBudgetMilliseconds = 1000.0 / TargetRenderFramesPerSecond;
 

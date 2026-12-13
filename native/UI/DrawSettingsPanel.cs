@@ -9,8 +9,8 @@ internal sealed class DrawSettingsPanel : UserControl
     private readonly ToolTip _toolTip = new();
     private readonly SvgToggleButton _keepRatio = Toggle("Ratio", SvgIconKind.Ratio);
     private readonly ModernNumericUpDown _shapeVertexCount = new();
-    private readonly ModernSlider _pencilSmoothing = new();
-    private readonly Label _pencilSmoothingValue = InspectorModuleStyle.CreateTextLabel();
+    private readonly ModernSlider _pencilSmoothing = new() { CompactWidth = true };
+    private readonly ModernNumericUpDown _pencilSmoothingValue = new();
     private readonly Panel _eraserOptions = new();
     private readonly CheckBox _eraseLines = EraserOption("Stroke");
     private readonly CheckBox _eraseFills = EraserOption("Fill");
@@ -197,18 +197,11 @@ internal sealed class DrawSettingsPanel : UserControl
         _pencilSmoothing.Margin = Padding.Empty;
         _pencilSmoothing.AccessibleName = "Pencil smoothing";
         _pencilSmoothing.AccessibleDescription = "Controls Pencil path smoothing from 0 to 100 percent";
-        _pencilSmoothing.ValueChanged += (_, _) =>
-        {
-            _pencilSmoothingValue.Text = $"{_pencilSmoothing.Value}%";
-            UpdatePencilSmoothing();
-        };
+        InspectorModuleStyle.StyleField(_pencilSmoothingValue);
+        _pencilSmoothing.BindIntegerReadout(_pencilSmoothingValue, "Pencil smoothing value", "%");
+        _pencilSmoothing.ValueChanged += (_, _) => UpdatePencilSmoothing();
         _pencilSmoothingValue.Dock = DockStyle.Fill;
-        _pencilSmoothingValue.ForeColor = Theme.PanelSecondaryText;
-        _pencilSmoothingValue.BackColor = Theme.Panel;
-        _pencilSmoothingValue.TextAlign = ContentAlignment.MiddleRight;
-        _pencilSmoothingValue.Font = Theme.UiFont(Theme.InspectorLabelFontSize);
-        _pencilSmoothingValue.AccessibleName = "Pencil smoothing value";
-        _pencilSmoothingValue.AccessibleRole = AccessibleRole.StaticText;
+        _pencilSmoothingValue.Margin = Padding.Empty;
         var smoothingRow = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
@@ -219,7 +212,7 @@ internal sealed class DrawSettingsPanel : UserControl
         };
         smoothingRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 76));
         smoothingRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        smoothingRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 48));
+        smoothingRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 56));
         smoothingRow.Controls.Add(InspectorModuleStyle.CreateFieldLabel("Smoothing"), 0, 0);
         smoothingRow.Controls.Add(_pencilSmoothing, 1, 0);
         smoothingRow.Controls.Add(_pencilSmoothingValue, 2, 0);
@@ -235,7 +228,6 @@ internal sealed class DrawSettingsPanel : UserControl
         _keepRatio.Checked = _settings.KeepAspectRatio;
         ConfigureShapeDetail(_settings.ShapeKind, syncValue: true);
         _pencilSmoothing.Value = _settings.PencilSmoothing;
-        _pencilSmoothingValue.Text = $"{_settings.PencilSmoothing}%";
         _eraseLines.Checked = _settings.EraseLines;
         _eraseFills.Checked = _settings.EraseFills;
         _updating = false;

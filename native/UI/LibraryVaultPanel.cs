@@ -258,10 +258,8 @@ internal sealed partial class LibraryVaultPanel : UserControl
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
-        // Paint on the drawer content itself so the child cannot cover the seam.
-        using var seam = new SolidBrush(Theme.ControlOutline);
-        var thickness = Math.Max(1, (int)Math.Ceiling(DeviceDpi / 96f));
-        e.Graphics.FillRectangle(seam, 0, 0, ClientSize.Width, thickness);
+        // The drawer hosts this panel as a rounded card, so the old top seam would read as a
+        // second border inside the card frame.
     }
 
     public void BindScene(VectorScene scene, Func<int> selectedObjectProvider)

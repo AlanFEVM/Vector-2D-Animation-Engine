@@ -37,6 +37,7 @@ internal sealed class ImageInspectorPanel : UserControl
         AccessibleName = "Image Import Settings"
     };
     private readonly ToolTip _toolTip = new() { ShowAlways = true, AutoPopDelay = 15000 };
+    private readonly CollapseMotion _collapse;
     private ImageInspectorState? _state;
     private bool _layoutReady;
     private bool _arranging;
@@ -52,12 +53,14 @@ internal sealed class ImageInspectorPanel : UserControl
         SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         AccessibleRole = AccessibleRole.Pane;
         AccessibleName = "Image";
+        _collapse = new CollapseMotion(this, ApplyLayout);
         InspectorModuleStyle.StylePageTitle(_title);
         _title.Text = "Image";
         foreach (var header in new[] { _sourceDisclosure, _settingsDisclosure })
         {
             Theme.StyleToolbarButton(header);
-            header.Click += (_, _) => PerformLayout();
+            var disclosure = header;
+            header.Click += (_, _) => _collapse.Toggle(disclosure, disclosure.Expanded);
         }
         Controls.AddRange([_title, _sourceDisclosure, _settingsDisclosure, _edit]);
         foreach (var (caption, description) in new[]
@@ -95,6 +98,8 @@ internal sealed class ImageInspectorPanel : UserControl
             if (_state is { } state) SettingsRequested?.Invoke(this, new(state.AssetId));
         };
         _layoutReady = true;
+        _collapse.SetExpanded(_sourceDisclosure, _sourceDisclosure.Expanded);
+        _collapse.SetExpanded(_settingsDisclosure, _settingsDisclosure.Expanded);
         SetState(null);
         PerformLayout();
         UiLocalization.Watch(this);
@@ -140,6 +145,11 @@ internal sealed class ImageInspectorPanel : UserControl
     protected override void OnLayout(LayoutEventArgs eventArgs)
     {
         base.OnLayout(eventArgs);
+        ApplyLayout();
+    }
+
+    private void ApplyLayout()
+    {
         if (!_layoutReady || _arranging) return;
         _arranging = true;
         try
@@ -150,23 +160,30 @@ internal sealed class ImageInspectorPanel : UserControl
             _title.SetBounds(inset + ScaleMetric(24), ScaleMetric(16), Math.Max(1, width - ScaleMetric(24)), ScaleMetric(28));
             var top = 66;
             LayoutHeader(_sourceDisclosure, ref top);
-            for (var index = 0; index < 2; index++) LayoutRow(index, _sourceDisclosure.Expanded, ref top);
-            top += 8;
+            var sourceTop = top;
+            const int sourceHeight = 2 * 40;
+            for (var index = 0; index < 2; index++)
+                LayoutRow(index, sourceTop + index * 40, _collapse.ShowsRow(_sourceDisclosure, index * 40 + 32, sourceHeight));
+            top = sourceTop + (int)Math.Round(sourceHeight * _collapse.Progress(_sourceDisclosure)) + 8;
             LayoutHeader(_settingsDisclosure, ref top);
-            for (var index = 2; index < _rows.Count; index++) LayoutRow(index, _settingsDisclosure.Expanded, ref top);
-            _displayMode.Visible = _settingsDisclosure.Expanded;
-            _displayMode.TabStop = _settingsDisclosure.Expanded;
+            var settingsTop = top;
+            const int settingsHeight = 8 * 40 + 40;
+            for (var index = 2; index < _rows.Count; index++)
+            {
+                var row = index - 2;
+                LayoutRow(index, settingsTop + row * 40, _collapse.ShowsRow(_settingsDisclosure, row * 40 + 32, settingsHeight));
+            }
+            var displayRevealed = _collapse.ShowsRow(_settingsDisclosure, 32, settingsHeight);
+            _displayMode.Visible = _displayMode.TabStop = displayRevealed;
             _sourceDisclosure.TabIndex = 0;
             _settingsDisclosure.TabIndex = 1;
             _displayMode.TabIndex = 2;
             _edit.TabIndex = 3;
-            _edit.Visible = _settingsDisclosure.Expanded;
-            _edit.TabStop = _settingsDisclosure.Expanded;
-            if (_settingsDisclosure.Expanded)
-            {
-                _edit.SetBounds(inset, ScaleMetric(top), width, ScaleMetric(Theme.ControlHeight));
-                top += 40;
-            }
+            var editRevealed = _collapse.ShowsRow(_settingsDisclosure, settingsHeight, settingsHeight);
+            _edit.Visible = _edit.TabStop = editRevealed;
+            if (editRevealed)
+                _edit.SetBounds(inset, ScaleMetric(settingsTop + 8 * 40), width, ScaleMetric(Theme.ControlHeight));
+            top = settingsTop + (int)Math.Round(settingsHeight * _collapse.Progress(_settingsDisclosure));
             _preferredLogicalHeight = top + 8;
 
             void LayoutHeader(Control header, ref int y)
@@ -176,17 +193,16 @@ internal sealed class ImageInspectorPanel : UserControl
                 y += 36;
             }
 
-            void LayoutRow(int index, bool expanded, ref int y)
+            void LayoutRow(int index, int rowTop, bool revealed)
             {
                 var (caption, value) = _rows[index];
-                caption.Visible = expanded;
-                value.Visible = expanded && index != 2;
-                if (!expanded) return;
-                caption.SetBounds(inset, ScaleMetric(y), Math.Max(1, split - ScaleMetric(8)), ScaleMetric(32));
-                value.SetBounds(inset + split, ScaleMetric(y), Math.Max(1, width - split), ScaleMetric(32));
+                caption.Visible = revealed;
+                value.Visible = revealed && index != 2;
+                if (!revealed) return;
+                caption.SetBounds(inset, ScaleMetric(rowTop), Math.Max(1, split - ScaleMetric(8)), ScaleMetric(32));
+                value.SetBounds(inset + split, ScaleMetric(rowTop), Math.Max(1, width - split), ScaleMetric(32));
                 if (index == 2) _displayMode.SetBounds(value.Bounds.X, value.Bounds.Y, value.Width, ScaleMetric(32));
                 _toolTip.SetToolTip(caption, caption.AccessibleDescription);
-                y += 40;
             }
             if (Height != PreferredHeight) Height = PreferredHeight;
         }
@@ -210,7 +226,11 @@ internal sealed class ImageInspectorPanel : UserControl
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) _toolTip.Dispose();
+        if (disposing)
+        {
+            _collapse.Dispose();
+            _toolTip.Dispose();
+        }
         base.Dispose(disposing);
     }
 

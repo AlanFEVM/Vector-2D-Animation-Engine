@@ -806,6 +806,8 @@ internal sealed partial class Direct2DStageRenderer
 
     private bool DrawSelectionBoundsRect(StageControl stage, RectangleF bounds)
     {
+        // 变换/旋转框激活时不再叠加未旋转的轴对齐包围盒，避免绿框干扰旋转操作。
+        if (stage.TransformMode || stage.DistortMode) return true;
         var corners = new[] { WorldToVector(stage, new GdiPointF(bounds.Left, bounds.Top)),
             WorldToVector(stage, new GdiPointF(bounds.Right, bounds.Top)),
             WorldToVector(stage, new GdiPointF(bounds.Right, bounds.Bottom)),
@@ -848,6 +850,7 @@ internal sealed partial class Direct2DStageRenderer
             return;
         }
         var bounds = stage.DrawingObjectSelectionBounds;
+        if (stage.TransformMode || stage.DistortMode) return;
         var corners = new[] { WorldToVector(stage, new GdiPointF(bounds.Left, bounds.Top)),
             WorldToVector(stage, new GdiPointF(bounds.Right, bounds.Top)),
             WorldToVector(stage, new GdiPointF(bounds.Right, bounds.Bottom)),

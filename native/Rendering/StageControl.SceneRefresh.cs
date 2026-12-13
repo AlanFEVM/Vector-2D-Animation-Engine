@@ -68,7 +68,8 @@ internal sealed partial class StageControl
         // A held scrub frame means the playhead is being dragged: the drag itself
         // invalidates every frame, and the idle refresh clock would only queue
         // synchronous full-frame presents ahead of the pointer messages.
-        && HeldBlockScrubFrame is null;
+        && HeldBlockScrubFrame is null
+        && !DeferResizePaint;
 
     private void StopSceneRefreshScheduling()
     {

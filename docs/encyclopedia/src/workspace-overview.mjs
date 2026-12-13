@@ -75,7 +75,6 @@ export default function workspaceOverview({ fileURL }) {
       }
       const sectionFigures = [
         { src: '/images/stage-area.png', caption: '全景图中的舞台区域', className: 'wiki-stage-images' },
-        { src: '/images/scene-canvas-start-detail.png', caption: '场景画布设置入口', className: 'wiki-canvas-images' },
         { src: '/images/scene-canvas-dialog.png', caption: '画布与背景设置窗口', className: 'wiki-canvas-images' },
         { src: '/images/stage-context-menu.png', caption: '舞台右键菜单', className: 'wiki-menu-images' },
         { src: '/images/stage-context-menu-selection.png', caption: '选中对象后的舞台右键菜单', className: 'wiki-menu-images' },

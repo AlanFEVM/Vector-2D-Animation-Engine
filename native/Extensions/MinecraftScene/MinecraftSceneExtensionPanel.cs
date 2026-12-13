@@ -37,7 +37,6 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
         Font = Theme.UiFont(), ForeColor = Theme.PanelValueText, UseMnemonic = false,
         Margin = Padding.Empty
     };
-    private readonly Button _inspect;
     private readonly Button _generate;
     private readonly Button _backFromChunk;
     // Absolutely positioned like every other full-width row: a Dock style here would fight
@@ -51,12 +50,10 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
     private bool _layingOut;
     private bool _syncingTool;
     private bool _blockSectionExpanded = true;
-    private const int MissingLinesShown = 8;
 
     private sealed record Section(Label Heading, ShotDirectorPanel.CameraSectionToggle Toggle,
         (Label Caption, Control Editor)[] Fields, Control[] FullWidthRows);
 
-    private MinecraftSectionImport.Plan? PreparedPlan { get; set; }
     private Task? _loadEditorBlockNames;
     internal event Action<MinecraftSectionImport.Plan>? GenerateRequested;
     internal event Action? ExitChunkRequested;
@@ -111,23 +108,10 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
         };
         _palette.BlockChosen += index => MaterialChanged?.Invoke(index);
         _textures.Text = MinecraftSectionImport.DefaultTextureDirectory(AppContext.BaseDirectory);
-        _status.Text = "Not checked";
-        _inspect = CreateAction("Check Scene");
+        _status.Text = "";
         _generate = CreateAction("Generate Scene", primary: true);
         _backFromChunk = CreateAction("Back to MC scene");
         _backFromChunk.Click += (_, _) => ExitChunkRequested?.Invoke();
-        var actions = new TableLayoutPanel
-        {
-            ColumnCount = 2, RowCount = 1, Padding = Padding.Empty, Margin = Padding.Empty,
-            AccessibleName = "Scene check actions"
-        };
-        actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        _inspect.Dock = _generate.Dock = DockStyle.Fill;
-        _inspect.Margin = new Padding(0, 0, 4, 0);
-        _generate.Margin = new Padding(4, 0, 0, 0);
-        actions.Controls.Add(_inspect, 0, 0);
-        actions.Controls.Add(_generate, 1, 0);
         _sections =
         [
             CreateSection("Block editing", [Field("Active layer", _editTarget),
@@ -142,7 +126,7 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
             ]),
             CreateSection("Scene layout", [Field("Block size", _size), Field("Grid layers", _editable),
                 Field("Block lighting", _lighting), Field("Night vision", _nightVision), Field("Lighting quality", _lightQuality)]),
-            CreateSection("Scene check", [], [_status, actions, _horizon])
+            CreateSection("Scene generation", [], [_status, _generate, _horizon])
         ];
         _blockSectionExpanded = _sections[0].Toggle.Expanded;
         Controls.AddRange([_title, _scroll]);
@@ -155,12 +139,7 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
         _status.TextChanged += (_, _) => LayoutInspector();
         _editStatus.TextChanged += (_, _) => LayoutInspector();
 
-        _inspect.Click += async (_, _) => await InspectAsync();
-        _generate.Click += (_, _) =>
-        {
-            if (_size.TryCommitInput() && !_busy && PreparedPlan is { } plan)
-                GenerateRequested?.Invoke(plan);
-        };
+        _generate.Click += async (_, _) => await GenerateAsync();
         foreach (var path in new[] { _source, _textures, _mapping }) path.TextChanged += (_, _) => ResetPlan();
         _size.ValueChanged += (_, _) => ResetPlan();
         _lighting.CheckedChanged += (_, _) =>
@@ -202,16 +181,19 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
 
     internal void ShowGenerated(string name)
     {
-        // The plan is consumed: keep the button disabled so a second click cannot add another
-        // identical scene and a duplicate set of textures.
-        PreparedPlan = null;
+        // The result stays in the status line; another generation starts from Generate Scene again.
         SetStatus("Scene created: {0}", name);
         UpdateButtons();
     }
 
-    internal void ShowGenerationError(string detail) =>
-        UiLocalization.SetDataText(_status, () => UiLocalization.T("Could not generate the Minecraft scene.")
-            + "\n" + UiLocalization.TranslateKnownText(detail));
+    internal void ShowGenerationError(string detail)
+    {
+        var message = UiLocalization.T("Could not generate the Minecraft scene.")
+            + Environment.NewLine + UiLocalization.TranslateKnownText(detail);
+        UiLocalization.SetDataText(_status, () => message);
+        ModernMessageDialog.Show(FindForm(), message, UiLocalization.T("Generate Scene"),
+            MessageBoxButtons.OK, MessageBoxIcon.Warning);
+    }
 
     private void SetStatus(string text, params object[] args) =>
         UiLocalization.SetDataText(_status, () => string.Format(UiLocalization.T(text), args));
@@ -480,7 +462,7 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
         input.Dock = DockStyle.Fill;
         input.Margin = Padding.Empty;
         picker.Controls.Add(input, 0, 0);
-        AddButton(SvgIconKind.Open, "Browse...", choose, 1);
+        AddButton(SvgIconKind.MinecraftImportFile, "Browse...", choose, 1);
         if (optional) AddButton(SvgIconKind.Close, "Clear", () => input.Text = string.Empty, 2);
         return picker;
 
@@ -512,16 +494,15 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
 
     private void ResetPlan()
     {
-        PreparedPlan = null;
-        SetStatus("Not checked");
+        // Any input change invalidates the result shown for the previous generation.
+        UiLocalization.SetDataText(_status, () => string.Empty);
         UpdateButtons();
     }
 
     private void UpdateButtons()
     {
-        _inspect.Enabled = !_busy && _source.Text.Length > 0 && _textures.Text.Length > 0;
-        _generate.Enabled = !_busy && PreparedPlan is not null;
-        SetLocalizedToolTip(_generate, _generate.Enabled ? "Generate Scene" : "Check the scene first.");
+        _generate.Enabled = !_busy && _source.Text.Length > 0 && _textures.Text.Length > 0;
+        SetLocalizedToolTip(_generate, "Generate Scene");
     }
 
     private async Task LoadEditorBlockNamesAsync(CancellationToken token)
@@ -535,15 +516,15 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
     }
 
-    private async Task InspectAsync()
+    private async Task GenerateAsync()
     {
         if (_busy || !_size.TryCommitInput()) return;
         var (source, textures, map, size, lighting, editable, quality, nightVision) = (_source.Text, _textures.Text, _mapping.Text,
             (int)_size.Value, _lighting.Checked, _editable.Checked, LightQuality, _nightVision.Checked);
+        if (source.Length == 0 || textures.Length == 0) return;
         var token = _lifetime.Token;
         _busy = true;
-        PreparedPlan = null;
-        SetStatus("Checking scene...");
+        SetStatus("Generating scene...");
         UpdateButtons();
         try
         {
@@ -553,36 +534,16 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
             if (source != _source.Text || textures != _textures.Text || map != _mapping.Text
                 || size != (int)_size.Value || lighting != _lighting.Checked || editable != _editable.Checked
                 || quality != LightQuality || nightVision != _nightVision.Checked) return;
-            PreparedPlan = plan;
-            object[] dimensions = [plan.Tiles.Length, plan.SourceCount, plan.SectionDepth > 0
-                ? SceneBlockChunk.CountFor(plan.SectionDepth) : plan.Tiles.Select(tile => tile.Depth).Distinct().Count(),
-                plan.Width, plan.Height];
-            int? shaded = plan.ProceduralLighting ? plan.Tiles.Count(tile => tile.ShadowCorners != 0) : null;
-            var hidden = plan.MissingHiddenCount;
-            var missing = plan.MissingCount;
-            var shown = plan.Missing.Take(MissingLinesShown).ToArray();
-            UiLocalization.SetDataText(_status, () =>
-            {
-                var summary = string.Format(UiLocalization.T("{0} visible / {1} source blocks   |   {2} depth layers\n{3} × {4} px"), dimensions);
-                if (shaded is { } count) summary += "\n" + string.Format(UiLocalization.T("Shaded blocks: {0}"), count);
-                if (hidden > 0) summary += "\n" + string.Format(UiLocalization.T("Missing hidden block textures: {0}"), hidden);
-                if (missing == 0) return summary;
-                var remaining = missing - shown.Length;
-                return summary + "\n\n"
-                    + string.Format(UiLocalization.T("Missing textures ({0}):"), missing) + "\n"
-                    + string.Join("\n", shown)
-                    + (remaining > 0 ? "\n" + string.Format(UiLocalization.T("... and {0} more"), remaining) : "")
-                    + "\n" + UiLocalization.T("Missing textures will use the placeholder texture.");
-            });
+            // Missing textures are tolerated: Prepare falls back to the placeholder texture, so the
+            // plan reaches generation whenever the section itself is usable.
+            GenerateRequested?.Invoke(plan);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException
             or InvalidDataException or InvalidOperationException or ArgumentException or KeyNotFoundException or FormatException
             or System.Runtime.InteropServices.ExternalException)
         {
-            if (!IsDisposed && !token.IsCancellationRequested)
-                UiLocalization.SetDataText(_status, () => UiLocalization.T("Could not check the scene.")
-                    + "\n" + UiLocalization.TranslateKnownText(e.Message));
+            if (!IsDisposed && !token.IsCancellationRequested) ShowGenerationError(e.Message);
         }
         finally
         {

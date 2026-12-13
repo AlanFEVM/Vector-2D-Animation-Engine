@@ -19,7 +19,11 @@ internal sealed class SceneCanvasDialog : ModernDialogForm
     private readonly ComboBox _background = Selector("Background");
     private readonly ComboBox _projectImage = Selector("Project image");
     private readonly ComboBox _imageFit = Selector("Image fit");
-    private readonly ModernToggleSwitch _lockAspect = Toggle("Lock aspect ratio");
+    private readonly SvgToggleButton _lockAspect = new(SvgIconKind.RatioUnlocked, "Lock aspect ratio")
+    {
+        IconOnly = true, IconSize = 15, Cursor = Cursors.Hand, TabStop = true,
+        Size = new Size(20, 20), Margin = Padding.Empty
+    };
     private readonly ModernToggleSwitch _dimOutside = Toggle("Dim outside canvas");
     private readonly CanvasContentButton _colorButton = ActionButton("Choose color…");
     private readonly Button _externalButton = ActionButton("Choose external image…");
@@ -30,12 +34,15 @@ internal sealed class SceneCanvasDialog : ModernDialogForm
     private readonly Label _validation = ValueLabel();
     private readonly CanvasPreview _preview = new();
     private readonly Label _previewSummary = ValueLabel();
+    private readonly Label _aspectReference = ValueLabel();
+    private readonly Label _sizeReference = ValueLabel();
     private readonly SvgIconButton _advancedToggle = new(SvgIconKind.ChevronRight)
     {
         Text = "Advanced settings", AccessibleName = "Advanced settings", IsDisclosureHeader = true,
         Dock = DockStyle.Fill, Margin = Padding.Empty
     };
     private readonly ToolTip _toolTip = new();
+    private readonly CollapseMotion _collapse;
     private readonly List<(Button Button, Size Size)> _presets = [];
     private readonly List<Control> _imageControls = [];
     private readonly List<(TableLayoutPanel Panel, int Row, int Height, SettingVisibility Visibility)> _conditionalRows = [];
@@ -69,8 +76,9 @@ internal sealed class SceneCanvasDialog : ModernDialogForm
         Settings = settings ?? new SceneCanvasSettings { BackgroundKind = SceneBackgroundKind.Solid };
         _draft = Settings;
         _color = Color.FromArgb(Settings.ColorArgb);
-        MinimumSize = new Size(720, 520);
+        MinimumSize = new Size(820, 520);
         AccessibleName = "Canvas Background";
+        _collapse = new CollapseMotion(this, UpdateSettingsVisibility);
 
         _background.Items.AddRange(new object[]
         {
@@ -91,6 +99,7 @@ internal sealed class SceneCanvasDialog : ModernDialogForm
         Theme.UpdateComboBoxDropDownHeight(_projectImage);
 
         BuildUi();
+        _collapse.SetExpanded(_advancedToggle, _advancedExpanded);
         _apply = AddDialogAction("Apply", DialogResult.OK, DialogActionStyle.Primary, CommitSettings);
         var cancel = AddDialogAction("Cancel", DialogResult.Cancel);
         AcceptButton = _apply;
@@ -114,22 +123,22 @@ internal sealed class SceneCanvasDialog : ModernDialogForm
             Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1,
             Margin = Padding.Empty, BackColor = Theme.Panel
         };
-        columns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40));
         columns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 60));
+        columns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40));
         columns.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         DialogContent.Controls.Add(columns);
 
         var left = new TableLayoutPanel
         {
             Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5,
-            Margin = Padding.Empty, Padding = new Padding(18, 14, 19, 14), BackColor = Theme.Top
+            Margin = Padding.Empty, Padding = new Padding(20, 16, 20, 16), BackColor = Theme.Top
         };
         left.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        left.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
+        left.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
         left.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        left.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));
-        left.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
-        left.RowStyles.Add(new RowStyle(SizeType.Absolute, 176));
+        left.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
+        left.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
+        left.RowStyles.Add(new RowStyle(SizeType.Absolute, 174));
         left.Paint += (_, e) =>
         {
             using var border = new Pen(Theme.Border);
@@ -144,18 +153,20 @@ internal sealed class SceneCanvasDialog : ModernDialogForm
         left.Controls.Add(_preview, 0, 1);
         _previewSummary.BackColor = Theme.Top;
         _previewSummary.TextAlign = ContentAlignment.MiddleCenter;
+        _previewSummary.Font = Theme.UiFont(9f);
+        _previewSummary.ForeColor = Theme.PanelSecondaryText;
         _previewSummary.AccessibleName = "Canvas preview dimensions";
         left.Controls.Add(_previewSummary, 0, 2);
         left.Controls.Add(Heading("Canvas presets"), 0, 3);
         var presets = new TableLayoutPanel
         {
-            Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 2,
+            Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 3,
             Margin = Padding.Empty, BackColor = Theme.Top
         };
+        for (var column = 0; column < 2; column++)
+            presets.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
         for (var row = 0; row < 3; row++)
-            presets.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / 3));
-        presets.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
-        presets.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+            presets.RowStyles.Add(new RowStyle(SizeType.Percent, 100f / 3));
         string[] names = ["Standard", "HD", "Full HD", "4K", "Portrait", "Square"];
         Size[] sizes = [new(640, 480), new(1280, 720), new(1920, 1080),
             new(3840, 2160), new(1080, 1920), new(1080, 1080)];
@@ -166,11 +177,13 @@ internal sealed class SceneCanvasDialog : ModernDialogForm
             var button = ActionButton("");
             button.AccessibleName = name;
             button.AccessibleDescription = $"{size.Width} × {size.Height} px";
-            var column = index % 3;
-            button.Margin = new Padding(column == 0 ? 0 : 4, 0, column == 2 ? 0 : 4, 8);
+            var column = index % 2;
+            var row = index / 2;
+            button.Margin = new Padding(column == 0 ? 0 : 4, row == 0 ? 0 : 3,
+                column == 1 ? 0 : 4, row == 2 ? 0 : 3);
             button.ContentPaint += (_, e) => PaintPresetCard(button, size, name, e);
             button.Click += (_, _) => SetCanvasSize(size.Width, size.Height);
-            presets.Controls.Add(button, column, index / 3);
+            presets.Controls.Add(button, column, row);
             _presets.Add((button, size));
         }
         left.Controls.Add(presets, 0, 4);
@@ -178,7 +191,7 @@ internal sealed class SceneCanvasDialog : ModernDialogForm
         var scroll = new ThemedScrollPanel
         {
             Dock = DockStyle.Fill, Margin = Padding.Empty,
-            ContentPadding = new Padding(24, 14, 24, 12), AccessibleName = "Canvas background settings"
+            ContentPadding = new Padding(24, 10, 24, 20), AccessibleName = "Canvas background settings"
         };
         columns.Controls.Add(scroll, 1, 0);
         var fields = new TableLayoutPanel
@@ -190,56 +203,216 @@ internal sealed class SceneCanvasDialog : ModernDialogForm
         fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 52));
         scroll.Content.Controls.Add(fields);
 
-        AddWideRow(fields, Heading("Canvas size"), 34);
-        AddRow(fields, "Width × height", Pair(_width, _height));
-        var swap = ActionButton("Swap dimensions");
-        swap.Click += (_, _) =>
-        {
-            if (TryDimension(_width, out var width) && TryDimension(_height, out var height))
-                SetCanvasSize(height, width);
-        };
-        AddWideRow(fields, Pair(_lockAspect, swap));
-        AddWideRow(fields, Heading("Background"), 36);
+        DimensionField(_width);
+        DimensionField(_height);
+
+        AddWideRow(fields, CreateCanvasSizeHeading(), 34);
+        AddWideRow(fields, CreateSizeFields(), 80);
+        AddWideRow(fields, CreateSizeReferenceRow(), 30);
+        AddSectionHeading(fields, "Background", divider: true);
         AddRow(fields, "Background type", _background);
         _colorButton.Text = "";
         _colorButton.ContentPaint += PaintColorSwatch;
         AddConditionalRow(fields, "Color", _colorButton, SettingVisibility.Background);
-        AddConditionalRow(fields, "Quick colors", CreateQuickColors(), SettingVisibility.Background);
-        AddImageRow(fields, "Project image", _projectImage);
-        AddImageRow(fields, "External image", _externalButton);
+        AddConditionalRow(fields, "Quick colors", CreateQuickColors(), SettingVisibility.Background, 36);
+        AddImageRow(fields, "Image", CreateImageSourceRow());
         AddImageRow(fields, "Image fit", _imageFit);
+        AddWideRow(fields, CreateDivider(), 16);
         Theme.StyleToolbarButton(_advancedToggle);
-        AddWideRow(fields, _advancedToggle, 44);
+        AddWideRow(fields, _advancedToggle, 34);
         _advancedToggle.Click += (_, _) =>
         {
             _advancedExpanded = !_advancedExpanded;
             _advancedToggle.Icon = _advancedExpanded ? SvgIconKind.ChevronDown : SvgIconKind.ChevronRight;
             Theme.StyleToolbarButton(_advancedToggle, _advancedExpanded);
-            UpdateSettingsVisibility();
+            _collapse.Toggle(_advancedToggle, _advancedExpanded);
         };
         AddConditionalRow(fields, "Color opacity", _colorOpacity, SettingVisibility.AdvancedBackground);
         AddImageRow(fields, "Uniform scale", _imageScale, advanced: true);
-        AddImageRow(fields, "Display W × H", Pair(_displayWidth, _displayHeight), advanced: true);
-        AddImageRow(fields, "Offset X / Y", Pair(_offsetX, _offsetY), advanced: true);
+        AddImageRow(fields, "Display width", _displayWidth, advanced: true, requiresLoadedImage: true);
+        AddImageRow(fields, "Display height", _displayHeight, advanced: true, requiresLoadedImage: true);
+        AddImageRow(fields, "Offset X", _offsetX, advanced: true);
+        AddImageRow(fields, "Offset Y", _offsetY, advanced: true);
         AddImageRow(fields, "Image opacity", _imageOpacity, advanced: true);
-        AddImageRow(fields, "Image alignment", CreateImageAlignment(), 120, advanced: true);
+        AddImageRow(fields, "Image alignment", CreateImageAlignment(), 120,
+            advanced: true, requiresLoadedImage: true);
         var placement = Pair(_centerButton, _matchButton);
-        AddConditionalWideRow(fields, placement, SettingVisibility.AdvancedImage);
+        AddConditionalWideRow(fields, placement, SettingVisibility.AdvancedLoadedImage);
         _imageControls.Add(placement);
         _source.AccessibleName = "Selected image source";
-        AddImageRow(fields, "Source", _source, advanced: true);
-        AddImageRow(fields, "Original size (px)", _originalSize, advanced: true);
+        AddImageRow(fields, "Source", _source, advanced: true, requiresLoadedImage: true);
+        AddImageRow(fields, "Original size (px)", _originalSize, advanced: true, requiresLoadedImage: true);
         AddConditionalWideRow(fields, _dimOutside, SettingVisibility.Advanced);
         _validation.ForeColor = Theme.Danger;
         _validation.AccessibleName = "Canvas settings validation";
         AddConditionalWideRow(fields, _validation, SettingVisibility.Validation, 62);
 
+        _toolTip.SetToolTip(_lockAspect, UiLocalization.T("Lock aspect ratio"));
         _toolTip.SetToolTip(_imageScale, UiLocalization.T("Uniform scale is applied after image fit."));
         _toolTip.SetToolTip(_offsetX, UiLocalization.T("Offset from the centered image, in canvas pixels."));
         _toolTip.SetToolTip(_offsetY, UiLocalization.T("Offset from the centered image, in canvas pixels."));
         _toolTip.SetToolTip(_externalButton, UiLocalization.T("The image is imported only after you apply these settings."));
         _toolTip.SetToolTip(_displayWidth, UiLocalization.T("Edit either display dimension to scale the image uniformly."));
         _toolTip.SetToolTip(_displayHeight, UiLocalization.T("Edit either display dimension to scale the image uniformly."));
+    }
+
+    private static void DimensionField(ModernNumericUpDown input) => input.Dock = DockStyle.None;
+
+    private TableLayoutPanel CreateCanvasSizeHeading()
+    {
+        var row = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1,
+            BackColor = Theme.Panel, Margin = Padding.Empty
+        };
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 58));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 42));
+        row.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        var label = Heading("Canvas size");
+        label.BackColor = Theme.Panel;
+        label.Padding = new Padding(0, 4, 0, 0);
+        label.Margin = Padding.Empty;
+        _aspectReference.TextAlign = ContentAlignment.MiddleRight;
+        _aspectReference.Font = Theme.UiFont(Theme.InspectorLabelFontSize);
+        _aspectReference.ForeColor = Theme.PanelSecondaryText;
+        _aspectReference.AccessibleName = "Aspect ratio";
+        _aspectReference.Margin = Padding.Empty;
+        row.Controls.Add(label, 0, 0);
+        row.Controls.Add(_aspectReference, 1, 0);
+        return row;
+    }
+
+    private Panel CreateSizeFields()
+    {
+        var panel = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Panel, Margin = Padding.Empty };
+        var widthLabel = InspectorModuleStyle.CreateFieldLabel("Width");
+        var heightLabel = InspectorModuleStyle.CreateFieldLabel("Height");
+        widthLabel.Dock = heightLabel.Dock = DockStyle.None;
+        widthLabel.Margin = heightLabel.Margin = Padding.Empty;
+        panel.Controls.Add(widthLabel);
+        panel.Controls.Add(heightLabel);
+        panel.Controls.Add(_width);
+        panel.Controls.Add(_height);
+        panel.Controls.Add(_lockAspect);
+        panel.Layout += (_, _) =>
+        {
+            var scale = panel.DeviceDpi / 96f;
+            int Scaled(int value) => (int)Math.Round(value * scale);
+            var fieldHeight = Scaled(32);
+            var inset = Scaled(16);
+            var contentWidth = Math.Max(1, panel.Width - inset);
+            var split = (int)Math.Floor(contentWidth * 0.48f);
+            var lockSize = Scaled(20);
+            // Keep the ratio lock in the label gutter instead of hugging the value column.
+            var lockLeft = Math.Clamp(split - lockSize - Scaled(8), 0, Scaled(40));
+            var captionWidth = Math.Max(1, lockLeft - Scaled(2));
+            var fieldWidth = Math.Max(1, contentWidth - split);
+            widthLabel.SetBounds(0, 0, captionWidth, fieldHeight);
+            _width.SetBounds(split, 0, fieldWidth, fieldHeight);
+            var secondTop = fieldHeight + Scaled(8);
+            heightLabel.SetBounds(0, secondTop, captionWidth, fieldHeight);
+            _height.SetBounds(split, secondTop, fieldWidth, fieldHeight);
+            var centerY = (fieldHeight + secondTop) / 2;
+            _lockAspect.SetBounds(lockLeft, centerY - lockSize / 2, lockSize, lockSize);
+        };
+        panel.Paint += (_, e) => DrawAspectLockGuides(panel, e.Graphics);
+        return panel;
+    }
+
+    private void DrawAspectLockGuides(Panel panel, Graphics graphics)
+    {
+        if (!_lockAspect.Visible) return;
+        var scale = panel.DeviceDpi / 96f;
+        var color = _lockAspect.Enabled
+            ? Theme.Mix(panel.BackColor,
+                _lockAspect.Checked ? Theme.AccentLabel : Theme.PanelSecondaryText, 0.65f)
+            : Theme.Mix(panel.BackColor, Theme.PanelSecondaryText, 0.25f);
+        var x = _lockAspect.Left + _lockAspect.Width / 2f - 4 * scale;
+        var length = 5 * scale;
+        var top = _lockAspect.Top - 1;
+        var bottom = _lockAspect.Bottom;
+        using var pen = new Pen(color, Math.Max(1f, scale));
+        var smoothing = graphics.SmoothingMode;
+        graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        graphics.DrawLine(pen, x, top, x - length, top - length);
+        graphics.DrawLine(pen, x, bottom, x - length, bottom + length);
+        graphics.SmoothingMode = smoothing;
+    }
+
+    private TableLayoutPanel CreateSizeReferenceRow()
+    {
+        var row = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1,
+            BackColor = Theme.Panel, Margin = Padding.Empty
+        };
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 48));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 52));
+        row.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        var label = InspectorModuleStyle.CreateFieldLabel("Size reference");
+        label.Margin = Padding.Empty;
+        _sizeReference.Font = Theme.UiFont(Theme.InspectorLabelFontSize);
+        _sizeReference.ForeColor = Theme.PanelSecondaryText;
+        _sizeReference.AccessibleName = "Size reference";
+        _sizeReference.Margin = Padding.Empty;
+        row.Controls.Add(label, 0, 0);
+        row.Controls.Add(_sizeReference, 1, 0);
+        return row;
+    }
+
+    private Control CreateImageSourceRow()
+    {
+        var row = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1,
+            BackColor = Theme.Panel, Margin = Padding.Empty
+        };
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 84));
+        row.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        Theme.StyleComboBoxSelection(_projectImage, Theme.InspectorLabelFontSize, Theme.ControlHeight);
+        _projectImage.Margin = new Padding(0, 0, 6, 0);
+        _externalButton.Text = "Browse...";
+        _externalButton.AccessibleName = "Choose external image…";
+        _externalButton.Margin = Padding.Empty;
+        if (_projectImage.Items.Count <= 1 && string.IsNullOrEmpty(_draft.ImageAssetId))
+        {
+            // No project images yet: an empty chooser would only add noise.
+            _projectImage.Visible = false;
+            row.ColumnStyles[0].SizeType = SizeType.Absolute;
+            row.ColumnStyles[0].Width = 0;
+            row.ColumnStyles[1].SizeType = SizeType.Percent;
+            row.ColumnStyles[1].Width = 100;
+        }
+        row.Controls.Add(_projectImage, 0, 0);
+        row.Controls.Add(_externalButton, 1, 0);
+        return row;
+    }
+
+    private static Panel CreateDivider()
+    {
+        var divider = new Panel
+        {
+            Dock = DockStyle.Fill, BackColor = Theme.Panel, Margin = Padding.Empty
+        };
+        divider.Paint += (_, e) =>
+        {
+            using var pen = new Pen(InspectorModuleStyle.DividerColor, 1.5f * divider.DeviceDpi / 96f);
+            var y = Math.Max(0f, divider.ClientSize.Height / 2f - 0.75f);
+            e.Graphics.DrawLine(pen, 0, y, divider.Width, y);
+        };
+        return divider;
+    }
+
+    private static void AddSectionHeading(TableLayoutPanel panel, string text, bool divider)
+    {
+        var label = Heading(text);
+        label.BackColor = Theme.Panel;
+        label.Padding = new Padding(0, divider ? 14 : 4, 0, 0);
+        label.Margin = Padding.Empty;
+        if (divider)
+            label.Paint += (_, e) => InspectorModuleStyle.DrawDivider(label, e.Graphics, 1.5f * label.DeviceDpi / 96f);
+        AddWideRow(panel, label, divider ? 42 : 34);
     }
 
     private FlowLayoutPanel CreateQuickColors()
@@ -260,7 +433,7 @@ internal sealed class SceneCanvasDialog : ModernDialogForm
             var button = ActionButton(name);
             button.Text = "";
             button.Dock = DockStyle.None;
-            button.Size = new Size(32, 32);
+            button.Size = new Size(28, 28);
             button.Margin = new Padding(0, 0, 8, 0);
             _toolTip.SetToolTip(button, UiLocalization.T(name));
             button.ContentPaint += (_, e) => PaintSwatch(button, color, e, compact: true);
@@ -436,6 +609,14 @@ internal sealed class SceneCanvasDialog : ModernDialogForm
             {
                 _projectImage.Items.Add(new ImageChoice(null, "Missing project image", Settings.ImageAssetId));
                 _projectImage.SelectedIndex = _projectImage.Items.Count - 1;
+                _projectImage.Visible = true;
+                if (_projectImage.Parent is TableLayoutPanel sourceRow)
+                {
+                    sourceRow.ColumnStyles[0].SizeType = SizeType.Percent;
+                    sourceRow.ColumnStyles[0].Width = 100;
+                    sourceRow.ColumnStyles[1].SizeType = SizeType.Absolute;
+                    sourceRow.ColumnStyles[1].Width = 84;
+                }
                 Theme.UpdateComboBoxDropDownHeight(_projectImage);
             }
         }
@@ -448,6 +629,7 @@ internal sealed class SceneCanvasDialog : ModernDialogForm
         _height.ValueChanged += (_, _) => DimensionChanged(widthChanged: false);
         _lockAspect.CheckedChanged += (_, _) =>
         {
+            _lockAspect.Icon = _lockAspect.Checked ? SvgIconKind.RatioLocked : SvgIconKind.RatioUnlocked;
             if (TryDimension(_width, out var width) && TryDimension(_height, out var height))
                 _aspectRatio = width / (double)height;
         };
@@ -676,9 +858,37 @@ internal sealed class SceneCanvasDialog : ModernDialogForm
                 && TryDimension(_height, out var height) && size.Width == width && size.Height == height);
         }
         _colorButton.Invalidate();
-        _previewSummary.Text = TryDimension(_width, out var previewWidth) && TryDimension(_height, out var previewHeight)
-            ? PixelSizeText(previewWidth, previewHeight) : "—";
+        var hasWidth = TryDimension(_width, out var previewWidth);
+        var hasHeight = TryDimension(_height, out var previewHeight);
+        var hasSize = hasWidth && hasHeight;
+        _previewSummary.Text = hasSize ? PixelSizeText(previewWidth, previewHeight) : "—";
+        _aspectReference.Text = hasSize ? AspectReference(previewWidth, previewHeight) : "—";
+        _sizeReference.Text = hasSize ? SizeReference(previewWidth, previewHeight) : "—";
         _preview.Invalidate();
+    }
+
+    private static string AspectReference(int width, int height)
+    {
+        var divisor = GreatestCommonDivisor(width, height);
+        var orientation = width == height ? "Square" : width > height ? "Landscape" : "Portrait";
+        return $"{width / divisor} : {height / divisor} · {UiLocalization.T(orientation)}";
+    }
+
+    private static string SizeReference(int width, int height) =>
+        $"{width} × {height} px · {(width * (long)height / 1_000_000d)
+            .ToString("0.##", CultureInfo.CurrentCulture)} MP";
+
+    private static int GreatestCommonDivisor(int first, int second)
+    {
+        first = Math.Abs(first);
+        second = Math.Abs(second);
+        while (second != 0)
+        {
+            var remainder = first % second;
+            first = second;
+            second = remainder;
+        }
+        return Math.Max(1, first);
     }
 
     private bool TryReadSettings(out SceneCanvasSettings candidate, out string error)
@@ -802,48 +1012,52 @@ internal sealed class SceneCanvasDialog : ModernDialogForm
 
     private static void PaintPresetCard(Button button, Size size, string name, PaintEventArgs e)
     {
+        var graphics = e.Graphics;
         var dpi = button.DeviceDpi / 96f;
-        var compact = button.Height < 78 * dpi;
-        var frameScale = Math.Min(36 * dpi / size.Width, 18 * dpi / size.Height);
-        var frame = new RectangleF((button.Width - size.Width * frameScale) / 2,
-            9 * dpi, size.Width * frameScale, size.Height * frameScale);
-        var state = e.Graphics.Save();
+        var padding = 12 * dpi;
+        var frameHeight = Math.Min(28 * dpi, Math.Max(9 * dpi, button.Height - padding));
+        var frameWidth = frameHeight * size.Width / (float)size.Height;
+        var maximumWidth = 38 * dpi;
+        if (frameWidth > maximumWidth)
+        {
+            frameWidth = maximumWidth;
+            frameHeight = frameWidth * size.Height / (float)size.Width;
+        }
+        var frame = new RectangleF(padding, (button.Height - frameHeight) / 2f, frameWidth, frameHeight);
+        var state = graphics.Save();
         try
         {
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using var fill = new SolidBrush(Color.FromArgb(24, button.ForeColor));
-            using var border = new Pen(button.ForeColor, Math.Max(1, dpi));
-            if (!compact)
-            {
-                e.Graphics.FillRectangle(fill, frame);
-                e.Graphics.DrawRectangle(border, frame.X, frame.Y, frame.Width, frame.Height);
-            }
+            graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using var fill = new SolidBrush(Color.FromArgb(30, button.ForeColor));
+            using var border = new Pen(Color.FromArgb(button.Enabled ? 190 : 80, button.ForeColor), Math.Max(1f, dpi));
+            graphics.FillRectangle(fill, frame);
+            graphics.DrawRectangle(border, frame.X, frame.Y, frame.Width, frame.Height);
         }
-        finally { e.Graphics.Restore(state); }
-        var inset = (int)Math.Ceiling(4 * dpi);
-        var titleHeight = TextRenderer.MeasureText(e.Graphics, UiLocalization.T(name), button.Font,
+        finally { graphics.Restore(state); }
+
+        var textLeft = (int)Math.Round(frame.Right + 10 * dpi);
+        var textWidth = Math.Max(0, (int)Math.Round(button.Width - 10 * dpi) - textLeft);
+        var titleHeight = TextRenderer.MeasureText(graphics, UiLocalization.T(name), button.Font,
             Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Height;
         var dimensionText = $"{size.Width} × {size.Height}";
-        var textWidth = Math.Max(0, button.Width - inset * 2);
-        using var regularDimensionFont = Theme.UiFont(9);
-        var measured = TextRenderer.MeasureText(e.Graphics, dimensionText, regularDimensionFont,
-            Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
-        using var compactDimensionFont = measured.Width > textWidth ? Theme.UiFont(8) : null;
+        using var regularDimensionFont = Theme.UiFont(8.5f);
+        var dimensionWidth = TextRenderer.MeasureText(graphics, dimensionText, regularDimensionFont,
+            Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width;
+        using var compactDimensionFont = dimensionWidth > textWidth ? Theme.UiFont(8f) : null;
         var dimensionFont = compactDimensionFont ?? regularDimensionFont;
         var dimensionHeight = dimensionFont.Height;
-        var titleTop = compact
-            ? Math.Max(inset, (button.Height - titleHeight - dimensionHeight - (int)Math.Ceiling(3 * dpi)) / 2)
-            : (int)Math.Ceiling(33 * dpi);
-        var title = new Rectangle(inset, titleTop,
-            Math.Max(0, button.Width - inset * 2), titleHeight);
-        TextRenderer.DrawText(e.Graphics, UiLocalization.T(name), button.Font, title, button.ForeColor,
-            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine
+        var gap = Math.Max(1, (int)Math.Round(2 * dpi));
+        var top = Math.Max(0, (button.Height - titleHeight - dimensionHeight - gap) / 2);
+        var title = new Rectangle(textLeft, top, textWidth, titleHeight);
+        var titleColor = Theme.ReadableText(button.BackColor, Theme.PanelSecondaryText);
+        TextRenderer.DrawText(graphics, UiLocalization.T(name), button.Font, title, titleColor,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine
                 | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix
                 | TextFormatFlags.PreserveGraphicsClipping | TextFormatFlags.PreserveGraphicsTranslateTransform);
-        var dimensions = new Rectangle(inset, title.Bottom + (int)Math.Ceiling(3 * dpi),
-            Math.Max(0, button.Width - inset * 2), Math.Max(0, button.Height - title.Bottom - (int)Math.Ceiling(7 * dpi)));
-        TextRenderer.DrawText(e.Graphics, dimensionText, dimensionFont, dimensions,
-            Theme.ReadableText(button.BackColor, Theme.Muted), TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding
+        var dimensions = new Rectangle(textLeft, title.Bottom + gap, textWidth, dimensionHeight);
+        TextRenderer.DrawText(graphics, dimensionText, dimensionFont, dimensions,
+            Theme.ReadableText(button.BackColor, Theme.Muted),
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding
                 | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix
                 | TextFormatFlags.PreserveGraphicsClipping | TextFormatFlags.PreserveGraphicsTranslateTransform);
     }
@@ -887,6 +1101,7 @@ internal sealed class SceneCanvasDialog : ModernDialogForm
             _imageLoadCancellation = null;
             _thumbnail?.Dispose();
             _thumbnail = null;
+            _collapse.Dispose();
             _toolTip.Dispose();
         }
         base.Dispose(disposing);
@@ -935,6 +1150,8 @@ internal sealed class SceneCanvasDialog : ModernDialogForm
             Suffix = percentage ? "%" : "px", ShowSuffix = true, MouseWheelChangesValue = false
         };
         InspectorModuleStyle.StyleField(input);
+        input.UseAccentText = true;
+        input.LightweightAppearance = true;
         return input;
     }
 
@@ -978,7 +1195,7 @@ internal sealed class SceneCanvasDialog : ModernDialogForm
         label.Text = text;
         label.ForeColor = Theme.Text;
         label.BackColor = Color.Transparent;
-        label.Font = Theme.UiFont(10.5f, FontStyle.Bold);
+        label.Font = Theme.UiFont(9.5f, FontStyle.Bold);
         return label;
     }
 
@@ -1012,10 +1229,13 @@ internal sealed class SceneCanvasDialog : ModernDialogForm
             Theme.StyleComboBoxSelection(selector, label.Font.Size, Theme.ControlHeight);
     }
 
-    private void AddImageRow(TableLayoutPanel panel, string text, Control editor, int height = 40, bool advanced = false)
+    private void AddImageRow(TableLayoutPanel panel, string text, Control editor, int height = 40,
+        bool advanced = false, bool requiresLoadedImage = false)
     {
-        AddConditionalRow(panel, text, editor,
-            advanced ? SettingVisibility.AdvancedImage : SettingVisibility.Image, height);
+        var visibility = requiresLoadedImage
+            ? SettingVisibility.AdvancedLoadedImage
+            : advanced ? SettingVisibility.AdvancedImage : SettingVisibility.Image;
+        AddConditionalRow(panel, text, editor, visibility, height);
         _imageControls.Add(editor);
     }
 
@@ -1038,6 +1258,7 @@ internal sealed class SceneCanvasDialog : ModernDialogForm
         var background = kind is SceneBackgroundKind.Solid or SceneBackgroundKind.Image;
         _advancedToggle.AccessibleDescription = UiLocalization.T(_advancedExpanded
             ? "Hide advanced canvas settings" : "Show advanced canvas settings");
+        var advanced = _collapse.Progress(_advancedToggle);
         foreach (var panel in _conditionalRows.Select(row => row.Panel).Distinct())
         {
             panel.SuspendLayout();
@@ -1052,14 +1273,19 @@ internal sealed class SceneCanvasDialog : ModernDialogForm
                         SettingVisibility.Advanced => _advancedExpanded,
                         SettingVisibility.AdvancedBackground => _advancedExpanded && background,
                         SettingVisibility.AdvancedImage => _advancedExpanded && image,
+                        SettingVisibility.AdvancedLoadedImage => _advancedExpanded && image && _thumbnail is not null,
                         SettingVisibility.Validation => !string.IsNullOrEmpty(_validation.Text),
                         _ => false
                     };
-                    var height = visible ? row.Height * panel.DeviceDpi / 96f : 0;
-                    if (panel.RowStyles[row.Row].Height == height) continue;
-                    panel.RowStyles[row.Row].Height = height;
+                    var fullHeight = (float)(row.Height * panel.DeviceDpi / 96d);
+                    var animated = row.Visibility is SettingVisibility.Advanced or SettingVisibility.AdvancedBackground
+                        or SettingVisibility.AdvancedImage or SettingVisibility.AdvancedLoadedImage;
+                    var height = animated ? fullHeight * advanced : visible ? fullHeight : 0f;
+                    if (Math.Abs(panel.RowStyles[row.Row].Height - height) > 0.01f)
+                        panel.RowStyles[row.Row].Height = height;
+                    var shown = animated ? visible || advanced > 0.0005f : visible;
                     foreach (Control control in panel.Controls)
-                        if (panel.GetRow(control) == row.Row) control.Visible = visible;
+                        if (panel.GetRow(control) == row.Row) control.Visible = shown;
                 }
             }
             finally
@@ -1071,7 +1297,7 @@ internal sealed class SceneCanvasDialog : ModernDialogForm
 
     private enum SettingVisibility
     {
-        Background, Image, Advanced, AdvancedBackground, AdvancedImage, Validation
+        Background, Image, Advanced, AdvancedBackground, AdvancedImage, AdvancedLoadedImage, Validation
     }
 
     private static void AddWideRow(TableLayoutPanel panel, Control control, int height = 40)

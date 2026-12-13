@@ -1012,6 +1012,22 @@ internal sealed partial class StageControl : Control
     public bool TransformBoundsVisible { get; private set; }
     public bool DistortBoundsVisible { get; private set; }
     public TransformOverlayFrame TransformFrame => _transformFrame;
+    /// <summary>
+    /// 变换框在屏幕上的旋转角度（度），手柄双向箭头光标据此跟随旋转后的框。
+    /// </summary>
+    internal float TransformOverlayAxisDegrees
+    {
+        get
+        {
+            if (!TransformBoundsVisible) return 0f;
+            var geometry = GetTransformOverlayScreenGeometry();
+            var dx = geometry.TopRight.X - geometry.TopLeft.X;
+            var dy = geometry.TopRight.Y - geometry.TopLeft.Y;
+            return MathF.Abs(dx) < 0.0001f && MathF.Abs(dy) < 0.0001f
+                ? 0f
+                : MathF.Atan2(dy, dx) * 180f / MathF.PI;
+        }
+    }
     internal DistortEnvelope DistortFrame => _distortFrame;
     public RectangleF TransformBounds => _transformBounds;
     public PointF TransformFocus => _transformFocus;
@@ -3340,15 +3356,7 @@ internal sealed partial class StageControl : Control
         _highlightOcclusionPrepared = false;
         try
         {
-            if (DeferResizePaint)
-            {
-                // The workbench is compositing its child windows as a single resize frame.
-                // Draw into that frame's device context instead of presenting to the HWND.
-                DrawBufferedGdi(e.Graphics);
-                LastFrameUsedDirect2D = false;
-                _paintFailureLogged = false;
-            }
-            else if (_direct2DRenderer.TryRenderReference3DPlaybackGdi(this, e.Graphics, out var fastStats))
+            if (_direct2DRenderer.TryRenderReference3DPlaybackGdi(this, e.Graphics, out var fastStats))
             {
                 DrawCanvasFrameGdi(e.Graphics);
                 DrawShotFramingGizmoGdi(e.Graphics);

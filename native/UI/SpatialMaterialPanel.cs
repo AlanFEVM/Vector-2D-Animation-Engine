@@ -40,11 +40,12 @@ internal sealed class SpatialMaterialOverrideChangedEventArgs(
 
 internal sealed class SpatialMaterialPanel : UserControl
 {
-    private const int PanelHeight = 648;
+    private const int PanelHeight = 488;
     private readonly TableLayoutPanel _root = new();
     private readonly ShotDirectorPanel.CameraSectionToggle _surfaceSection = new("3D Surface");
     private readonly ShotDirectorPanel.CameraSectionToggle _shadowSection = new("Shadows");
-    private static readonly int[] LogicalRows = [96, 26, 36, 80, 80, 80, 80, 40, 36, 40, 40];
+    private readonly CollapseMotion _collapse;
+    private static readonly int[] LogicalRows = [96, 26, 36, 40, 40, 40, 40, 40, 36, 40, 40];
     private int _preferredLogicalHeight = PanelHeight;
 
     private readonly ModernToggleSwitch _useOverride = new();
@@ -90,6 +91,7 @@ internal sealed class SpatialMaterialPanel : UserControl
         AccessibleName = "3D surface material";
         AccessibleDescription = "Edit optical material overrides for selected 3D instances";
         AccessibleRole = AccessibleRole.Pane;
+        _collapse = new CollapseMotion(this, LayoutSections);
 
         BuildUi();
         HookEvents();
@@ -175,7 +177,11 @@ internal sealed class SpatialMaterialPanel : UserControl
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) _toolTip.Dispose();
+        if (disposing)
+        {
+            _collapse.Dispose();
+            _toolTip.Dispose();
+        }
         base.Dispose(disposing);
     }
 
@@ -200,13 +206,15 @@ internal sealed class SpatialMaterialPanel : UserControl
         _mixedStatus.AutoEllipsis = true;
         _mixedStatus.AccessibleRole = AccessibleRole.StaticText;
         root.Controls.Add(_mixedStatus, 0, 1);
-        root.Controls.Add(InspectorModuleStyle.CreateSectionHeader("3D Surface", _surfaceSection, LayoutSections), 0, 2);
+        root.Controls.Add(InspectorModuleStyle.CreateSectionHeader("3D Surface", _surfaceSection,
+            () => _collapse.Toggle(_surfaceSection, _surfaceSection.Expanded)), 0, 2);
         root.Controls.Add(SliderRow("Transmission", _transmission, _transmissionValue), 0, 3);
         root.Controls.Add(SliderRow("Reflectivity", _reflectivity, _reflectivityValue), 0, 4);
         root.Controls.Add(SliderRow("Metallic", _metallic, _metallicValue), 0, 5);
         root.Controls.Add(SliderRow("Roughness", _roughness, _roughnessValue), 0, 6);
         root.Controls.Add(IorRow(), 0, 7);
-        root.Controls.Add(InspectorModuleStyle.CreateSectionHeader("Shadows", _shadowSection, LayoutSections), 0, 8);
+        root.Controls.Add(InspectorModuleStyle.CreateSectionHeader("Shadows", _shadowSection,
+            () => _collapse.Toggle(_shadowSection, _shadowSection.Expanded)), 0, 8);
         _castsShadows.Dock = DockStyle.Fill;
         _castsShadows.AccessibleName = "Material casts shadows";
         _receivesShadows.Dock = DockStyle.Fill;
@@ -221,17 +229,19 @@ internal sealed class SpatialMaterialPanel : UserControl
         _root.SuspendLayout();
         try
         {
-            var logicalHeight = 14;
+            var logicalHeight = 14f;
             for (var index = 0; index < LogicalRows.Length; index++)
             {
-                var visible = index is >= 3 and <= 7 ? _surfaceSection.Expanded
-                    : index >= 9 ? _shadowSection.Expanded : true;
-                _root.RowStyles[index].Height = visible ? LogicalRows[index] * DeviceDpi / 96f : 0;
+                var progress = index is >= 3 and <= 7 ? _collapse.Progress(_surfaceSection)
+                    : index >= 9 ? _collapse.Progress(_shadowSection) : 1f;
+                var visible = progress > 0.0005f;
+                _root.RowStyles[index].Height = visible
+                    ? (float)(LogicalRows[index] * DeviceDpi / 96d) * progress : 0f;
                 foreach (Control child in _root.Controls)
                     if (_root.GetRow(child) == index) child.Visible = visible;
-                if (visible) logicalHeight += LogicalRows[index];
+                if (visible) logicalHeight += LogicalRows[index] * progress;
             }
-            _preferredLogicalHeight = logicalHeight;
+            _preferredLogicalHeight = (int)Math.Round(logicalHeight);
             MinimumSize = new Size((int)Math.Round(224 * DeviceDpi / 96f), PreferredPanelHeight);
             Height = PreferredPanelHeight;
         }
@@ -297,23 +307,22 @@ internal sealed class SpatialMaterialPanel : UserControl
         {
             Dock = DockStyle.Fill,
             BackColor = Theme.Panel,
-            ColumnCount = 2,
-            RowCount = 2,
+            ColumnCount = 3,
+            RowCount = 1,
             Margin = Padding.Empty,
             Padding = Padding.Empty
         };
-        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 48));
-        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 52));
-        row.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 60));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 76));
         row.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
         row.Controls.Add(FieldLabel(label), 0, 0);
         slider.Dock = DockStyle.Fill;
         slider.Margin = new Padding(0, 4, 0, 4);
         value.Dock = DockStyle.Fill;
         value.Margin = new Padding(0, 4, 0, 4);
-        row.Controls.Add(slider, 0, 1);
-        row.SetColumnSpan(slider, 2);
-        row.Controls.Add(value, 1, 0);
+        row.Controls.Add(slider, 1, 0);
+        row.Controls.Add(value, 2, 0);
         return row;
     }
 
@@ -582,6 +591,7 @@ internal sealed class SpatialMaterialPanel : UserControl
         SmallChange = 5,
         LargeChange = 50,
         TickFrequency = 100,
+        CompactWidth = true,
         AccessibleName = accessibleName,
         AccessibleDescription = $"{accessibleName}, zero to one hundred percent"
     };
@@ -594,6 +604,7 @@ internal sealed class SpatialMaterialPanel : UserControl
             Suffix = "%", ShowSuffix = true, AccessibleName = accessibleName, Dock = DockStyle.Fill
         };
         InspectorModuleStyle.StyleField(input);
+        ModernSlider.StyleReadout(input);
         return input;
     }
 

@@ -324,7 +324,7 @@ internal sealed partial class MainForm : Form
         {
             // The key edge was not routed (for example Alt was already held when the window was
             // activated), so the temporary eyedropper starts from the pointer press instead.
-            _stage.Cursor = Cursors.Cross;
+            _stage.Cursor = EngineCursor(StageControl.SelectionArrowCursorFeedback.Crosshair);
         }
 
         if (EffectiveStageTool() == ToolMode.Eyedropper)

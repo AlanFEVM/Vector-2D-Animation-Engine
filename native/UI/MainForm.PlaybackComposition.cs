@@ -88,11 +88,25 @@ internal sealed partial class MainForm
             _playbackCompositionPreloadStatus = "held_planar_terrain_composition";
             return;
         }
+        var (start, end) = GetActivePlaybackRange();
+        HashSet<int>? heldCompositionBoundaries = null;
         if (IsShotDirectorContext() && CanReuseHeldBlockComposition(definition))
         {
             _stage.HeldBlockPlaybackFrame = ResolveBlockPlaybackExposure(definition, _frame);
             _playbackCompositionPreloadStatus = "held_block_composition";
-            return;
+            if (_stage.SceneCompositionMaskClips.Count != 0 || definition.Layers.Any(layer =>
+                    layer.Kind == SceneLayerKind.Mask || !string.IsNullOrWhiteSpace(layer.MaskLayerId))) return;
+
+            heldCompositionBoundaries = [];
+            foreach (var layer in definition.Layers)
+            {
+                if (definition.DrawingScene.Timeline.FindTrackByTargetId(layer.Id) is not { } track) continue;
+                foreach (var key in track.Keyframes)
+                    if (key.Frame > start && key.Frame <= end) heldCompositionBoundaries.Add(key.Frame);
+                if (track.Duration > start && track.Duration <= end) heldCompositionBoundaries.Add(track.Duration);
+            }
+            if (heldCompositionBoundaries.Count == 0) return;
+            heldCompositionBoundaries.Add(start);
         }
 
         if (definition.Layers.Any(layer =>
@@ -118,7 +132,6 @@ internal sealed partial class MainForm
             var prefetchCapacity = preparationState.UseGpuOptics
                 ? 1
                 : PlaybackCompositionPrefetchCapacity;
-            var (start, end) = GetActivePlaybackRange();
             _playbackCompositionPreloader = new PlaybackCompositionPreloader(
                 snapshot,
                 definition.Id,
@@ -131,7 +144,8 @@ internal sealed partial class MainForm
                 layersUnderHost,
                 preparationState,
                 ResolveBitmapImageRaster,
-                ResolveBitmapImageSampling);
+                ResolveBitmapImageSampling,
+                heldCompositionBoundaries);
             _playbackCompositionPreloader.Start();
             // Keep the editable current frame visible until the asynchronous
             // preloader publishes a replacement. Playback startup must never
@@ -143,6 +157,8 @@ internal sealed partial class MainForm
             _playbackCompositionPreloadStatus = "start_failed";
             AppLog.Warn($"Playback composition prefetch skipped: {exception.Message}");
             StopPlaybackCompositionPreload();
+            if (heldCompositionBoundaries is not null)
+                _stage.HeldBlockPlaybackFrame = ResolveBlockPlaybackExposure(definition, _frame);
         }
     }
 
@@ -223,7 +239,27 @@ internal sealed partial class MainForm
             return false;
         var exposure = ResolveBlockPlaybackExposure(definition, frame);
         _stage.HeldBlockPlaybackFrame = exposure;
-        return previous == exposure;
+        if (previous == exposure) return true;
+
+        if (_playbackCompositionPreloader is not { HeldCompositionOnly: true } preloader) return false;
+        var (start, end) = GetActivePlaybackRange();
+        if (preloader.Failed || !IsShotDirectorContext()
+            || !preloader.Matches(definition.Id, start, end, _playbackSettings.LoopPlayback, _playbackSettings.Fps))
+        {
+            StopPlaybackCompositionPreload();
+            _stage.HeldBlockPlaybackFrame = exposure;
+            return false;
+        }
+
+        // A timer tick can cross an exposure boundary without landing on the exact frame.
+        var boundary = Math.Max(start, exposure);
+        preloader.RequestFrame(boundary);
+        if (!preloader.TryTake(boundary, allowForwardDrop: false, out var prepared, out _)) return false;
+        _sceneCompositionResult = prepared.Composition;
+        _scene = prepared.Scene;
+        _stage.SetReference3DPlaybackComposition(prepared.Scene, prepared.Composition, null, null);
+        _playbackCompositionSceneActive = true;
+        return true;
     }
 
     private bool TryApplyPlaybackComposition(int frame, out int appliedFrame)
@@ -465,6 +501,7 @@ internal sealed partial class MainForm
         private readonly bool _loop;
         private readonly decimal _fps;
         private readonly int _capacity;
+        private readonly HashSet<int>? _heldCompositionBoundaries;
         private readonly Reference3DPlaybackPreparationState _preparationState;
         private readonly Func<string, BitmapImageRaster?>? _bitmapImageResolver;
         private readonly Func<string, BitmapSampling>? _bitmapImageSamplingProvider;
@@ -508,7 +545,8 @@ internal sealed partial class MainForm
             bool layersUnderHost,
             Reference3DPlaybackPreparationState preparationState,
             Func<string, BitmapImageRaster?>? bitmapImageResolver,
-            Func<string, BitmapSampling>? bitmapImageSamplingProvider)
+            Func<string, BitmapSampling>? bitmapImageSamplingProvider,
+            HashSet<int>? heldCompositionBoundaries = null)
         {
             _snapshot = snapshot ?? throw new ArgumentNullException(nameof(snapshot));
             _sceneId = sceneId ?? string.Empty;
@@ -517,6 +555,7 @@ internal sealed partial class MainForm
             _loop = loop;
             _fps = Math.Max(1m, fps);
             _capacity = Math.Max(1, capacity);
+            _heldCompositionBoundaries = heldCompositionBoundaries;
             LayersUnderHost = layersUnderHost;
             _preparationState = preparationState;
             _bitmapImageResolver = bitmapImageResolver;
@@ -526,22 +565,25 @@ internal sealed partial class MainForm
                 _capacity);
             _currentFrame = Math.Clamp(currentFrame, _startFrame, _endFrame);
             _requestedFrame = _currentFrame;
+            // The visible exposure is already composed. Prepare the next boundary first.
+            if (HeldCompositionOnly) _primeCurrentFrame = 0;
         }
 
         public bool LayersUnderHost { get; }
+        public bool HeldCompositionOnly => _heldCompositionBoundaries is not null;
 
         public void Start()
         {
             if (Volatile.Read(ref _disposed) != 0) return;
             _workers = Enumerable
-                .Range(0, PlaybackCompositionWorkerCount)
+                .Range(0, HeldCompositionOnly ? 1 : PlaybackCompositionWorkerCount)
                 .Select(_ => Task.Factory.StartNew(
                     RunComposition,
                     CancellationToken.None,
                     TaskCreationOptions.LongRunning,
                     TaskScheduler.Default))
                 .Concat(Enumerable
-                    .Range(0, PlaybackRasterPreparationWorkerCount)
+                    .Range(0, HeldCompositionOnly ? 1 : PlaybackRasterPreparationWorkerCount)
                     .Select(_ => Task.Factory.StartNew(
                         RunRasterPreparation,
                         CancellationToken.None,
@@ -843,7 +885,7 @@ internal sealed partial class MainForm
                     {
                         object? rasterPreparation = null;
                         object? rasterFrame = null;
-                        if (!LayersUnderHost && !_preparationState.UseGpuOptics)
+                        if (!HeldCompositionOnly && !LayersUnderHost && !_preparationState.UseGpuOptics)
                         {
                             using (var workerLimit = ParallelBatch.PushWorkerLimit(
                                        PlaybackRasterPreparationMaximumWorkers))
@@ -983,6 +1025,7 @@ internal sealed partial class MainForm
                 _endFrame);
             if ((requested != current
                     || Volatile.Read(ref _primeCurrentFrame) != 0)
+                && IsPreparationFrame(requested)
                 && !_ready.ContainsKey(requested)
                 && _building.TryAdd(requested, 0))
             {
@@ -998,7 +1041,7 @@ internal sealed partial class MainForm
                     ? _startFrame + PositiveModulo((long)current - _startFrame + offset, span)
                     : current + offset;
                 if (!_loop && candidate > _endFrame) break;
-                if (!_ready.ContainsKey(candidate)
+                if (IsPreparationFrame(candidate) && !_ready.ContainsKey(candidate)
                     && _building.TryAdd(candidate, 0))
                 {
                     return candidate;
@@ -1087,6 +1130,7 @@ internal sealed partial class MainForm
                 _endFrame);
             if ((requested != current
                     || Volatile.Read(ref _primeCurrentFrame) != 0)
+                && IsPreparationFrame(requested)
                 && !_ready.ContainsKey(requested)
                 && !_building.ContainsKey(requested))
             {
@@ -1101,7 +1145,7 @@ internal sealed partial class MainForm
                     ? _startFrame + PositiveModulo((long)current - _startFrame + offset, span)
                     : current + offset;
                 if (!_loop && candidate > _endFrame) break;
-                if (!_ready.ContainsKey(candidate)
+                if (IsPreparationFrame(candidate) && !_ready.ContainsKey(candidate)
                     && !_building.ContainsKey(candidate))
                 {
                     return true;
@@ -1110,6 +1154,8 @@ internal sealed partial class MainForm
 
             return false;
         }
+
+        private bool IsPreparationFrame(int frame) => _heldCompositionBoundaries?.Contains(frame) ?? true;
 
         private void WaitForWork()
         {

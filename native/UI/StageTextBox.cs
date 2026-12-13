@@ -80,12 +80,34 @@ internal sealed class StageTextBox : RichTextBox
             return;
         }
         base.WndProc(ref message);
+        if (message.Msg is 0x000F or 0x0317 or 0x0318) // WM_PAINT, WM_PRINT, WM_PRINTCLIENT
+        {
+            if (message.Msg == 0x000F)
+            {
+                using var graphics = CreateGraphics();
+                DrawLayoutBorder(graphics);
+            }
+            else if (message.WParam != IntPtr.Zero)
+            {
+                using var graphics = Graphics.FromHdc(message.WParam);
+                DrawLayoutBorder(graphics);
+            }
+        }
         if (message.Msg is SetFocusMessage or SetFontMessage && Focused)
             UseHighContrastCaret();
         else if (message.Msg == KillFocusMessage)
             ReleaseCaretBitmap();
         else if (message.Msg is 0x000F or 0x0005 or 0x0102 && Focused) // Paint, size or character input.
             FitCaretToFrame();
+    }
+
+    private void DrawLayoutBorder(Graphics graphics)
+    {
+        if (Parent is not DraftFrame frame || frame.Width < 1 || frame.Height < 1) return;
+        // The native viewport can extend past the logical layout for the caret.
+        // Draw inside the shared layout edge without adding text padding.
+        using var pen = new Pen(Theme.Accent);
+        graphics.DrawRectangle(pen, 0, 0, frame.ClientSize.Width - 1, frame.ClientSize.Height - 1);
     }
 
     internal void ResetTextFormatting() => _presentedFormatting = null;
@@ -337,6 +359,13 @@ internal sealed class StageTextBox : RichTextBox
         {
             DoubleBuffered = true;
             BackColor = Color.White;
+        }
+
+        protected override void OnSizeChanged(EventArgs e)
+        {
+            base.OnSizeChanged(e);
+            // A change to the clipping frame may leave the native viewport size unchanged.
+            foreach (Control child in Controls) child.Invalidate();
         }
     }
 

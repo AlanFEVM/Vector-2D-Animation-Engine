@@ -817,8 +817,7 @@ internal sealed partial class StageControl : Control
             if (pass == SceneRenderPass.Fill)
             {
                 foreach (var paint in scene.GetTextWorldPaintContours(i))
-                    DrawPathObject(g, i, paint.Contours, BrushFor(paint.ResolveColor(scene.Argb[i]).ToArgb()),
-                        Color.Transparent, 0, 0, SceneRenderPass.Fill);
+                    DrawTextFill(g, paint.Contours, BrushFor(paint.ResolveColor(scene.Argb[i]).ToArgb()));
             }
             return;
         }
@@ -933,8 +932,8 @@ internal sealed partial class StageControl : Control
             if (pass == SceneRenderPass.Fill)
             {
                 foreach (var paint in scene.GetTextWorldPaintContours(objectIndex))
-                    DrawPathObject(target, objectIndex, VectorScene.MapTextContours(paint.Contours, distortions),
-                        BrushFor(paint.ResolveColor(scene.Argb[objectIndex]).ToArgb()), Color.Transparent, 0, 0, pass);
+                    DrawTextFill(target, VectorScene.MapTextContours(paint.Contours, distortions),
+                        BrushFor(paint.ResolveColor(scene.Argb[objectIndex]).ToArgb()));
             }
             return;
         }
@@ -1652,12 +1651,12 @@ internal sealed partial class StageControl : Control
         }
     }
 
-    private void DrawPathObject(Graphics g, int i, PointF[][] worldContours, Brush brush, Color strokeColor, float stroke, float screenStroke, SceneRenderPass pass)
+    private void DrawTextFill(Graphics graphics, PointF[][] worldContours, Brush brush)
     {
         if (worldContours.Length == 0) return;
         using var path = new GraphicsPath(FillMode.Alternate);
         AppendPolygonContours(path, worldContours);
-        DrawPathObject(g, path, brush, strokeColor, stroke, screenStroke, pass);
+        if (path.PointCount > 0) FillPathAntialiased(graphics, path, brush, reinforceEdge: false);
     }
 
     private static void DrawPathObject(
@@ -1839,7 +1838,7 @@ internal sealed partial class StageControl : Control
         FillPathAntialiased(g, path, brush);
     }
 
-    internal static void FillPathAntialiased(Graphics g, GraphicsPath path, Brush brush)
+    internal static void FillPathAntialiased(Graphics g, GraphicsPath path, Brush brush, bool reinforceEdge = true)
     {
         var smoothingMode = g.SmoothingMode;
         var pixelOffsetMode = g.PixelOffsetMode;
@@ -1847,13 +1846,16 @@ internal sealed partial class StageControl : Control
         {
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-            using var edge = new Pen(brush, FillEdgeCoverageWidthPixels)
+            if (reinforceEdge)
             {
-                LineJoin = LineJoin.Round,
-                StartCap = LineCap.Round,
-                EndCap = LineCap.Round
-            };
-            g.DrawPath(edge, path);
+                using var edge = new Pen(brush, FillEdgeCoverageWidthPixels)
+                {
+                    LineJoin = LineJoin.Round,
+                    StartCap = LineCap.Round,
+                    EndCap = LineCap.Round
+                };
+                g.DrawPath(edge, path);
+            }
             g.FillPath(brush, path);
         }
         finally

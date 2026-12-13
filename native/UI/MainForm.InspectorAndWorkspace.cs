@@ -1636,11 +1636,10 @@ internal sealed partial class MainForm : Form
         if (tools.Parent is null || _stageMetrics.Parent is not Control stagePanel) return;
 
         var top = _applicationSettings.ToolbarPosition == ToolbarPosition.Top;
-        if (_timeline.HeightResizeActive)
-        {
-            if (!top) LayoutToolPaletteHeight(stagePanel);
-            return;
-        }
+        // While the timeline height is dragged, keep the palette exactly where the settled layout
+        // put it. Restacking it on every frame makes the buttons jump between rows and overlap the
+        // canvas; the completed gesture relayouts the palette once.
+        if (TimelineHeightResizeActive) return;
         if (top)
         {
             LayoutHeaderToolPalette(stagePanel);
@@ -1688,52 +1687,22 @@ internal sealed partial class MainForm : Form
     {
         var tools = _toolPalette;
         var previousBounds = tools.Bounds;
-        var visibleStageHeight = stagePanel.ClientSize.Height;
-        if (_timeline.Visible && ReferenceEquals(_timeline.Parent, this))
-        {
-            var bodyTop = stagePanel.Parent?.Top ?? 0;
-            var timelineTopInStage = _timeline.Top - bodyTop - stagePanel.Top;
-            visibleStageHeight = Math.Min(visibleStageHeight, Math.Max(0, timelineTopInStage));
-        }
-
-        var paletteControls = tools.Controls.Cast<Control>().Where(control => control.Visible).ToArray();
-        var rowHeight = paletteControls.Length == 0
-            ? Theme.IconButtonSize
-            : paletteControls.Max(control => control.Height + control.Margin.Vertical);
-        var oneRowHeight = tools.Padding.Vertical + rowHeight;
-        // Project tabs and the metrics header can leave less than one row below
-        // the preferred inset at the end of a timeline height drag.
-        tools.Top = Math.Min(_stage.Top + 6, Math.Max(0, visibleStageHeight - oneRowHeight));
-        var availableHeight = Math.Max(oneRowHeight, visibleStageHeight - tools.Top - 6);
-        var oneColumnHeight = tools.Padding.Vertical
-            + paletteControls.Sum(control => control.Height + control.Margin.Vertical);
-        if (oneColumnHeight <= availableHeight)
-        {
-            tools.AutoSize = true;
-            tools.WrapContents = false;
-            RepaintToolPaletteLayout(previousBounds);
-            LayoutVisibleToolFlyouts();
-            return;
-        }
-
-        var rowCapacity = Math.Max(1, (availableHeight - tools.Padding.Vertical) / rowHeight);
-        var columns = (int)Math.Ceiling(paletteControls.Length / (double)rowCapacity);
-        var rows = (int)Math.Ceiling(paletteControls.Length / (double)columns);
-        var columnWidth = paletteControls.Max(control => control.Width + control.Margin.Horizontal);
-        var size = new Size(tools.Padding.Horizontal + columns * columnWidth,
-            tools.Padding.Vertical + rows * rowHeight);
-        if (!tools.AutoSize && tools.WrapContents && tools.Bounds == previousBounds && tools.Size == size)
-        {
-            // LayoutToolPalette may have restacked the palette even when its size stayed fixed.
-            LayoutVisibleToolFlyouts();
-            return;
-        }
+        var visibleTools = tools.Controls.Cast<Control>().Where(control => control.Visible).ToArray();
+        var contentHeight = tools.Padding.Vertical + visibleTools.Sum(control => control.Height + control.Margin.Vertical);
+        var columnWidth = tools.Padding.Horizontal + visibleTools
+            .Select(control => control.Width + control.Margin.Horizontal).DefaultIfEmpty(Theme.IconButtonSize).Max();
+        var top = _stage.Top + 6;
+        var availableHeight = Math.Max(0, stagePanel.ClientSize.Height - stagePanel.Padding.Bottom - top - 6);
+        var overflow = contentHeight > availableHeight;
+        var width = columnWidth + (overflow ? SystemInformation.VerticalScrollBarWidth : 0);
+        var height = Math.Min(contentHeight, availableHeight);
         tools.SuspendLayout();
         try
         {
             tools.AutoSize = false;
-            tools.WrapContents = true;
-            tools.Size = size;
+            tools.WrapContents = false;
+            tools.AutoScroll = true;
+            tools.SetBounds(tools.Left, top, width, height);
         }
         finally
         {
@@ -1755,10 +1724,10 @@ internal sealed partial class MainForm : Form
             if (!repaintBounds.IsEmpty)
             {
                 _stage.Invalidate(repaintBounds);
-                if (!_timeline.HeightResizeActive) _stage.Update();
+                if (!_stage.DeferResizePaint) _stage.Update();
             }
         }
-        if (_timeline.HeightResizeActive) tools.Invalidate(invalidateChildren: true);
+        if (_stage.DeferResizePaint) tools.Invalidate(invalidateChildren: true);
         else tools.Refresh();
     }
 

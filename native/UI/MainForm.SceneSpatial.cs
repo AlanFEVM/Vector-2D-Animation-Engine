@@ -144,13 +144,15 @@ internal sealed partial class MainForm : Form
         metrics.VisibleChanged += (_, _) => LayoutSpatialTransformPanel();
 
         _referenceViewPad.Visible = false;
-        _referenceViewPad.Anchor = AnchorStyles.Right | AnchorStyles.Bottom;
+        _referenceViewPad.Anchor = AnchorStyles.Top | AnchorStyles.Left;
         stagePanel.Controls.Add(_referenceViewPad);
 
         void LayoutReferenceViewPad()
         {
-            _referenceViewPad.Left = Math.Max(8, stagePanel.ClientSize.Width - _referenceViewPad.Width - 12);
-            _referenceViewPad.Top = Math.Max(42, stagePanel.ClientSize.Height - _referenceViewPad.Height - 12);
+            var location = new Point(
+                Math.Max(8, stagePanel.ClientSize.Width - _referenceViewPad.Width - 12),
+                Math.Max(42, stagePanel.ClientSize.Height - _referenceViewPad.Height - 12));
+            if (_referenceViewPad.Location != location) _referenceViewPad.Location = location;
         }
 
         stagePanel.Resize += (_, _) => LayoutReferenceViewPad();
@@ -551,6 +553,7 @@ internal sealed partial class MainForm : Form
 
     private void RestoreSpatialTransformEditSession(SpatialTransformEditSession session)
     {
+        _retainedTransformFrame = default;
         if (session.DrawingLayers is { } layers) session.Scene.RestoreLayerSnapshot(layers);
         session.Scene.RestoreInstanceSnapshot(session.InstanceSnapshot);
         session.Scene.Timeline.RestoreSnapshot(session.TimelineSnapshot);
@@ -658,7 +661,7 @@ internal sealed partial class MainForm : Form
         _projectedMoveCached = !_duplicateProjectedDragArmed
             && _stage.BeginInstanceMovePreview(_selectedSceneInstanceObjectIndices);
         _projectedMoveDelta = Vector3.Zero;
-        _stage.Cursor = Cursors.SizeAll;
+        _stage.Cursor = EngineCursor(StageControl.SelectionArrowCursorFeedback.Move);
         return true;
     }
 
@@ -693,7 +696,7 @@ internal sealed partial class MainForm : Form
             return true;
         }
         ApplyProjectedMoveDelta(delta);
-        _stage.Cursor = Cursors.SizeAll;
+        _stage.Cursor = EngineCursor(StageControl.SelectionArrowCursorFeedback.Move);
         return true;
     }
 
@@ -931,7 +934,7 @@ internal sealed partial class MainForm : Form
         _lastMouse = screen;
         _startScreen = screen;
         _startWorld = null;
-        _stage.Cursor = Cursors.SizeAll;
+        _stage.Cursor = EngineCursor(StageControl.SelectionArrowCursorFeedback.Move);
         return true;
     }
 
@@ -1815,8 +1818,8 @@ internal sealed partial class MainForm : Form
             ClearFillHoverPreview();
             _stage.Cursor = _projectedSceneMoveStartRayOrigin is not null
                 || TryResolveProjectedSceneInstance(screen, out _)
-                    ? Cursors.SizeAll
-                    : Cursors.Default;
+                    ? EngineCursor(StageControl.SelectionArrowCursorFeedback.Move)
+                    : EngineCursor(StageControl.SelectionArrowCursorFeedback.None);
             return true;
         }
 
@@ -1833,8 +1836,8 @@ internal sealed partial class MainForm : Form
         _stage.Cursor = _spatialTransformKeyboardActive
             || _spatialTransformPointerSession is not null
             || hit.IsValid
-                ? Cursors.SizeAll
-                : Cursors.Default;
+                ? EngineCursor(StageControl.SelectionArrowCursorFeedback.Move)
+                : EngineCursor(StageControl.SelectionArrowCursorFeedback.None);
         return true;
     }
 

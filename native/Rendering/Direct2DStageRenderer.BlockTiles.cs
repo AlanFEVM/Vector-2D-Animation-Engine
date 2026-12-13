@@ -173,7 +173,8 @@ internal sealed partial class Direct2DStageRenderer
             }
         }
         var previous = currentCache;
-        if (previous is not null && (previous.Key.Stage != stage || previous.Key.Scene != scene))
+        if (previous is not null && (previous.Key.Stage != stage || previous.Key.Scene != scene
+            && !(shotPreview && heldCompositionFrame.HasValue && grid is not null && previous.Key.Grid == grid)))
         {
             previous.Dispose();
             currentCache = null;
@@ -188,6 +189,11 @@ internal sealed partial class Direct2DStageRenderer
         var tiles = new Dictionary<int, BlockTile>();
         var isolatedHidden = new HashSet<int>();
         var untaggedSources = new HashSet<string>(StringComparer.Ordinal);
+        var shotComposition = stage.SceneCompositionResult;
+        var planarShotTerrain = isolateShotOverlays && shotPreview && reference && !isolated
+            && stage.RenderingPlanarShot && grid is not null && maskClips is null
+            && shotComposition is not null && scene.LayerOpacity.All(opacity => opacity == 1f)
+            && !scene.HasLayerOutline && stage.TryProjectScenePosition(Vector3.Zero, out _, out _);
         var cellSize = 0f;
         var seeded = false;
         var admitted = 0;
@@ -289,6 +295,9 @@ internal sealed partial class Direct2DStageRenderer
             if (layer <= backmostMovingLayer) return null;
             frontmostTileLayer = Math.Min(frontmostTileLayer, layer);
             if (!TryGetBlockTileData(index, out var data)) return Reject();
+            if (planarShotTerrain && (data.BlockGridKey is not >= 0 || scene.HasGradient(index)
+                || !shotComposition!.TryGetPose(index, out var terrainPose)
+                || terrainPose != SceneCompositionObjectPose.Identity)) planarShotTerrain = false;
             var thin = scene.Height[index] != scene.Width[index];
             var cellY = scene.Y[index] - (thin ? VectorUnits.Quantize(
                 SceneBlockGrid.FaceCenter(PointF.Empty, scene.Width[index], scene.Height[index]).Y) : 0);
@@ -378,7 +387,14 @@ internal sealed partial class Direct2DStageRenderer
         // Use the same painter order even when transparent foliage overlaps a
         // block on another depth layer. The reference plan is built unculled once.
         int[] order;
-        if (reference)
+        if (planarShotTerrain && HasOrderedPlanarShotTerrainPass(activeObjects))
+        {
+            // These opaque, coplanar bitmap quads have one front fill each. The isolated
+            // compositor orders the surrounding artwork separately; projecting every block
+            // to discover this pass's order duplicates work the tile draws already do.
+            order = BlockPainterOrder();
+        }
+        else if (reference)
         {
             var wasRecording = stage.ReferenceNavigationRecording;
             Reference3DRenderItem[] items;
@@ -417,9 +433,52 @@ internal sealed partial class Direct2DStageRenderer
         }
         else
         {
-            order = tiles.Keys.OrderByDescending(index => scene.ObjectLayer[index])
-                .ThenBy(index => scene.ObjectOrder[index]).ThenBy(index => scene.ObjectSubOrder[index])
-                .ThenBy(index => index).ToArray();
+            order = BlockPainterOrder();
+        }
+
+        int[] BlockPainterOrder() => tiles.Keys.OrderByDescending(index => scene.ObjectLayer[index])
+            .ThenBy(index => scene.ObjectOrder[index]).ThenBy(index => scene.ObjectSubOrder[index])
+            .ThenBy(index => index).ToArray();
+
+        bool HasOrderedPlanarShotTerrainPass(ReadOnlySpan<int> active)
+        {
+            var hasObjects = new bool[scene.LayerCount];
+            var coplanar = new bool[scene.LayerCount];
+            Array.Fill(coplanar, true);
+            foreach (var index in active)
+            {
+                var layer = scene.ObjectLayer[index];
+                hasObjects[layer] = true;
+                if (layer >= overlayLayerEnd && layer < terrainLayerEnd || !coplanar[layer]) continue;
+                coplanar[layer] = shotComposition!.TryGetPose(index, out var pose)
+                    && pose.ExtrusionVector == Vector3.Zero && pose.FlatToScene.M13 == 0f
+                    && pose.FlatToScene.M23 == 0f && pose.FlatToScene.M43 == 0f;
+            }
+            var reachedTerrain = false;
+            var reachedForeground = false;
+            foreach (var layers in LayerBlendCompositor.GetSpatialLayerBatches(scene,
+                         layer => hasObjects[layer] && scene.ShouldRenderLayerContent(layer)))
+            {
+                var containsTerrain = layers.Any(layer => layer >= overlayLayerEnd && layer < terrainLayerEnd);
+                if (containsTerrain)
+                {
+                    // The generic plan sorts each batch by depth, then by descending
+                    // layer index. A mixed batch can use that layer order only at equal depth.
+                    if (reachedForeground || layers.Any(layer => !coplanar[layer])
+                        || reachedTerrain && layers.Any(layer => layer >= terrainLayerEnd)) return false;
+                    reachedTerrain = true;
+                    reachedForeground = layers.Any(layer => layer < overlayLayerEnd);
+                }
+                else if (layers.Any(layer => layer < overlayLayerEnd))
+                {
+                    reachedForeground = true;
+                }
+                else if (reachedTerrain || reachedForeground)
+                {
+                    return false;
+                }
+            }
+            return reachedTerrain;
         }
 
         // Slabs of one footprint each keep their own bitmap, which is what makes

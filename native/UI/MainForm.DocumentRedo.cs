@@ -110,7 +110,9 @@ internal sealed partial class MainForm
         try
         {
             if (!ActivateLatestScenePanelHistory()) return false;
-            return UndoLastEditCore();
+            if (!UndoLastEditCore()) return false;
+            ClearRetainedTransformFrameAfterHistoryEdit();
+            return true;
         }
         finally { _replayingDocumentHistory = previous; }
     }
@@ -145,10 +147,19 @@ internal sealed partial class MainForm
                 PushHistoryEntry(redo.Before);
             }
             _documentRedo.Pop();
+            ClearRetainedTransformFrameAfterHistoryEdit();
             RefreshDrawingObjectAssetPresentation();
             return true;
         }
         finally { _replayingDocumentHistory = previous; _applyingDocumentRedo = false; }
+    }
+
+    private void ClearRetainedTransformFrameAfterHistoryEdit()
+    {
+        if (!_retainedTransformFrame.IsValid) return;
+        _retainedTransformFrame = default;
+        UpdateTransformOverlay();
+        RefreshInteractionCursorAtPointer();
     }
 
     private void PushHistoryEntry(object entry)

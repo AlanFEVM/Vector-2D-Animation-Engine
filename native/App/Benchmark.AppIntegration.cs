@@ -62,8 +62,7 @@ internal static partial class Benchmark
             activeIndex.SetValue(form, 0);
             refresh.Invoke(form, null);
             var tab = (DrawingScopeButton)tabs.Controls[0];
-            var caption = (DrawingObjectNameLabel)tabs.Controls[1];
-            var add = tabs.Controls[2];
+            var add = tabs.Controls[1];
             var tabHandle = tab.Handle;
             var addHandle = add.Handle;
             var additions = 0;
@@ -71,9 +70,8 @@ internal static partial class Benchmark
             tabs.ControlAdded += (_, _) => additions++;
             tabs.ControlRemoved += (_, _) => removals++;
             for (var iteration = 0; iteration < 100; iteration++) refresh.Invoke(form, null);
-            AssertTimeline(additions == 0 && removals == 0 && tabs.Controls.Count == 3
-                && ReferenceEquals(tabs.Controls[0], tab) && ReferenceEquals(tabs.Controls[1], caption)
-                && ReferenceEquals(tabs.Controls[2], add)
+            AssertTimeline(additions == 0 && removals == 0 && tabs.Controls.Count == 2
+                && ReferenceEquals(tabs.Controls[0], tab) && ReferenceEquals(tabs.Controls[1], add)
                 && tab.Handle == tabHandle && add.Handle == addHandle && !tab.IsDisposed,
                 "Repeated symbol presentation refresh recreated controls or native handles.");
 
@@ -83,8 +81,7 @@ internal static partial class Benchmark
             AssertTimeline(ReferenceEquals(tabs.Controls[0], tab) && Equals(tab.Tag, second.Id)
                 && tab.Text == second.Name && tab.AccessibleName == UiLocalization.T("Symbol Canvas")
                 && tab.AccessibleDescription == second.Name
-                && tab.Width == tab.PreferredScopeWidth && tab.CurrentScope == !second.IsOpenCanvas
-                && caption.Text == second.Name,
+                && tab.Width == tab.PreferredScopeWidth && tab.CurrentScope == !second.IsOpenCanvas,
                 "Reused symbol tab did not follow the active object or its presentation.");
             AssertTimeline(project.TryRemoveDrawingObject(project.DrawingObjects[0].Id, out _),
                 "UI refresh fixture could not remove the preceding symbol.");
@@ -93,17 +90,15 @@ internal static partial class Benchmark
             switchScope.Invoke(form, [false, false]);
             var openCanvas = project.DrawingObjects[(int)activeIndex.GetValue(form)!];
             AssertTimeline(openCanvas.IsOpenCanvas && Equals(tab.Tag, openCanvas.Id) && !tab.CurrentScope
-                && tab.AccessibleName == UiLocalization.T("Free Canvas") && caption.Text.Length == 0
-                && ReferenceEquals(tabs.Controls[0], tab) && ReferenceEquals(tabs.Controls[1], caption)
-                && ReferenceEquals(tabs.Controls[2], add)
+                && tab.AccessibleName == UiLocalization.T("Free Canvas")
+                && ReferenceEquals(tabs.Controls[0], tab) && ReferenceEquals(tabs.Controls[1], add)
                 && tab.Handle == tabHandle && add.Handle == addHandle
                 && additions == 0 && removals == 0,
                 "Reused symbol scope button did not switch to the open canvas without recreating controls.");
             switchScope.Invoke(form, [true, false]);
             AssertTimeline((int)activeIndex.GetValue(form)! == 0 && Equals(tab.Tag, second.Id) && tab.CurrentScope
-                && caption.Text == second.Name
-                && ReferenceEquals(tabs.Controls[0], tab) && ReferenceEquals(tabs.Controls[1], caption)
-                && ReferenceEquals(tabs.Controls[2], add)
+                && tab.Text == second.Name
+                && ReferenceEquals(tabs.Controls[0], tab) && ReferenceEquals(tabs.Controls[1], add)
                 && tab.Handle == tabHandle && add.Handle == addHandle
                 && additions == 0 && removals == 0,
                 "Reused symbol scope button did not return to the remembered symbol without recreating controls.");
@@ -671,7 +666,7 @@ internal static partial class Benchmark
             AssertCategory("None");
             AssertOrder();
             AssertTimeline(!preview.Visible, "Multi-selection retained a single bitmap preview.");
-            var keepRatio = (ModernToggleSwitch)RequireField(typeof(ObjectGeometryPanel), "_keepRatio").GetValue(geometry)!;
+            var keepRatio = (CheckBox)RequireField(typeof(ObjectGeometryPanel), "_keepRatio").GetValue(geometry)!;
             AssertTimeline(keepRatio.Checked && !keepRatio.Enabled, "Group size must remain proportional.");
             Select(bitmap);
             drawing.SetLayerLocked(0, true);
@@ -1163,7 +1158,7 @@ internal static partial class Benchmark
         AssertTimeline(optionChanges == 0 && !drawSettings.KeepAspectRatio,
             "Tool context refresh mutated drawing defaults.");
         using var geometry = new ObjectGeometryPanel();
-        geometry.SetGeometry(new RectangleF(-10, 20, 100, 200), "Rectangle", appearanceAvailable: true);
+        geometry.SetGeometry(new RectangleF(-10, 20, 100, 200));
         var routing = HotReloadModuleResolver.Resolve([typeof(UiComposition), typeof(UiSection),
             typeof(SelectionSummaryPanel), typeof(ImageInspectorPanel), typeof(ShapeSettingsState),
             typeof(ToolContextPanel), typeof(ToolOptionKind), typeof(ObjectGeometryPanel), typeof(ObjectTransformField)]);

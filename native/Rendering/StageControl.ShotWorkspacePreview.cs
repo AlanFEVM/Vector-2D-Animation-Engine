@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Numerics;
@@ -62,8 +63,19 @@ internal sealed partial class StageControl
 
     private bool _expandedShotPreviewVisible;
     internal bool ShotMonitorScrubbing { get; private set; }
+    private bool _shotMonitorVisible;
+    /// <summary>
+    /// The camera monitor owns the frame while it is visible and playing. The Stage keeps its
+    /// last presented frame instead of rendering the same content a second time.
+    /// </summary>
+    internal void SetShotMonitorVisible(bool value)
+    {
+        if (_shotMonitorVisible == value) return;
+        _shotMonitorVisible = value;
+        if (!value && (PlaybackActive || ShotMonitorScrubbing)) Invalidate();
+    }
     internal bool DeferStagePaintForShotPreview => (PlaybackActive || ShotMonitorScrubbing)
-        && ExpandedShotPreviewVisible && CanPreviewPlanarShot;
+        && (_expandedShotPreviewVisible || _shotMonitorVisible) && CanPreviewPlanarShot;
 
     internal void SetShotMonitorScrubbing(bool value)
     {
@@ -222,6 +234,7 @@ internal sealed partial class StageControl
         PointF[] destination, Size outputSize, bool clipToCamera, bool drawGrid,
         Func<Matrix, IReadOnlyDictionary<string, Matrix4x4>?, RenderStats> render, SceneShotSettings? parallaxAnchor = null)
     {
+        var prepareStarted = Stopwatch.GetTimestamp();
         var world = settings.ResolveWorldFrameCorners(CanvasWorldWidth, CanvasWorldHeight);
         var source = new[]
         {
@@ -281,6 +294,7 @@ internal sealed partial class StageControl
                 }
                 using (transform)
                 {
+                    LastShotPreviewPrepareMilliseconds = Stopwatch.GetElapsedTime(prepareStarted).TotalMilliseconds;
                     return render(transform, ResolveShotParallaxLayers(settings, parallaxAnchor));
                 }
             }
@@ -326,9 +340,16 @@ internal sealed partial class StageControl
             Math.Clamp(targetSize.Width, 8, 4096), Math.Clamp(targetSize.Height, 8, 4096)));
         var size = new Size(Math.Max(1, (int)MathF.Round(bounds.Width)), Math.Max(1, (int)MathF.Round(bounds.Height)));
         if (gpuOutput is { } output && _direct2DRenderer.TryPresentPlanarShotPreview(this, settings, size,
-            parallaxAnchor, output.Window, output.Viewport)) return true;
-        if (_direct2DRenderer.TryCapturePlanarShotPreview(this, settings, size, parallaxAnchor, out bitmap))
+            parallaxAnchor, output.Window, output.Viewport))
+        {
+            LastShotPreviewCaptureBackend = "planar-gpu";
             return true;
+        }
+        if (_direct2DRenderer.TryCapturePlanarShotPreview(this, settings, size, parallaxAnchor, out bitmap))
+        {
+            LastShotPreviewCaptureBackend = "planar-d2d";
+            return true;
+        }
         var result = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppPArgb);
         try
         {
@@ -337,6 +358,7 @@ internal sealed partial class StageControl
                 RectangleCorners(new RectangleF(PointF.Empty, size)), size, clipToCamera: true, drawGrid: false,
                 parallaxAnchor: parallaxAnchor);
             bitmap = result;
+            LastShotPreviewCaptureBackend = "planar-gdi";
             return true;
         }
         catch

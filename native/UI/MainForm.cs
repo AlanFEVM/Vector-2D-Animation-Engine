@@ -240,7 +240,6 @@ internal sealed partial class MainForm : Form, IMessageFilter
     private readonly Dictionary<string, Button> _drawingObjectTabButtons = new();
     private Button? _activeDrawingObjectTabButton;
     private SvgIconButton? _addDrawingObjectTabButton;
-    private readonly DrawingObjectNameLabel _drawingObjectNameLabel = new();
     private IReadOnlyList<SceneDefinition> _scenes => _project.Scenes;
     private IReadOnlyList<DrawingObjectDefinition> _drawingObjects => _project.DrawingObjects;
     private readonly AnimatedToolTip _toolTip = new();
@@ -497,6 +496,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
     private PointF _transformPivot;
     private PointF? _transformFocus;
     private VectorScene.TransformSession? _drawingTransformSession;
+    private TransformOverlayFrame _drawingTransformStartFrame;
     private RectangleF _drawingTransformStartBounds = RectangleF.Empty;
     private PointF _drawingTransformStartPointer;
     private PointF? _drawingTransformStartFocus;
@@ -510,6 +510,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
     private TransformOverlayFrame _transformFrozenFrame;
     private PointF _transformFrozenPivot;
     private PointF? _transformFrozenFocus;
+    private TransformOverlayFrame _retainedTransformFrame;
     private InstanceAppearanceEditSession? _instanceAppearanceEditSession;
     private bool _instanceAppearancePreviewPending;
     private GradientHandleKind _gradientHandle = GradientHandleKind.None;
@@ -997,7 +998,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         BindStageBitmapImageResolvers(_stage);
         BuildStageContextMenu();
         BuildScene3DContextMenu();
-        _timeline = new TimelineStrip(_scene) { Dock = DockStyle.Bottom, Height = TimelinePanelDefaultHeight };
+        _timeline = new TimelineStrip(_scene) { Height = TimelinePanelDefaultHeight };
         _timeline.SimpleSelectionHighlightEnabled = _applicationSettings.SimpleSelectionHighlightEnabled;
         _timeline.SetSelectionBorderDashed(_applicationSettings.MarqueeBorderDashed);
         _stage.SetMarqueeBorderDashed(_applicationSettings.MarqueeBorderDashed);
@@ -1405,7 +1406,6 @@ internal sealed partial class MainForm : Form, IMessageFilter
         _drawingObjectTabs.Padding = new Padding(8, 2, 4, 1);
         _drawingObjectTabs.Margin = Padding.Empty;
         _drawingObjectTabs.AccessibleRole = AccessibleRole.PageTabList;
-        _drawingObjectTabs.Controls.Add(_drawingObjectNameLabel);
         _drawSnappingStrip.Margin = Padding.Empty;
         _drawingObjectRow.Controls.Add(_drawingObjectTabs);
         BuildDrawingObjectTabs();
@@ -1415,29 +1415,24 @@ internal sealed partial class MainForm : Form, IMessageFilter
             Left = 0,
             Top = _workspaceHeader.Height,
             Width = _vaultDrawerExpandedWidth,
+            // The drawer shares the Stage surface instead of painting a second frame inside it.
             BackColor = Theme.Panel,
             Padding = Padding.Empty,
             Visible = false
         };
         _vaultDrawer = vaultDrawer;
-        PaintRightBorder(vaultDrawer);
-        _libraryVaultPanel.Dock = DockStyle.None;
-        _libraryVaultPanel.SetBounds(
-            0,
-            0,
-            _vaultDrawerExpandedWidth,
-            Math.Max(0, vaultDrawer.ClientSize.Height));
-        _libraryVaultPanel.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left;
+        _libraryVaultPanel.Dock = DockStyle.Fill;
         vaultDrawer.Controls.Add(_libraryVaultPanel);
         body.Controls.Add(vaultDrawer);
 
         _inspectorHost.Dock = DockStyle.Right;
         _inspectorHost.Width = _inspectorPanelExpandedWidth;
-        _inspectorHost.BackColor = Theme.Panel;
+        _inspectorHost.BackColor = Theme.App;
         _inspectorHost.Padding = new Padding(12, 12, 12, 10);
         // The active inspector page owns scrolling. A second auto-scroll host resets the child page during refresh.
         _inspectorHost.AutoScroll = false;
-        PaintLeftBorder(_inspectorHost);
+        // Body and category rail are separate cards, so each keeps its own rounded frame.
+        _inspectorHost.Paint += (_, e) => PaintInspectorHostCards(e.Graphics);
         body.Controls.Add(_inspectorHost);
         BuildInspectorPages(_inspectorHost);
 
@@ -1633,13 +1628,16 @@ internal sealed partial class MainForm : Form, IMessageFilter
         vaultButton.Click += (_, _) => ToggleVaultDrawer();
         tools.Controls.Add(vaultButton);
         stagePanel.Controls.Add(tools);
+        tools.Scroll += (_, _) => HideToolFlyouts();
         tools.BringToFront();
         AttachSceneSpatialControls(stagePanel, metrics);
         AttachShotPreviewOverlay(stagePanel, metrics);
         stagePanel.ClientSizeChanged += (_, _) =>
         {
-            if (!_timeline.HeightResizeActive) RefreshWorkspaceNavigationLayout();
+            if (!TimelineHeightResizeActive) RefreshWorkspaceNavigationLayout();
             LayoutToolPalette();
+            // The drawer bottoms out at the stage edge, which the timeline band moves.
+            LayoutVaultDrawer();
         };
         stagePanel.LocationChanged += (_, _) => LayoutVaultDrawer();
         _stage.LocationChanged += (_, _) =>
@@ -1654,90 +1652,50 @@ internal sealed partial class MainForm : Form, IMessageFilter
         RefreshToolButtons();
 
         InitializeShotDirector();
+        _timeline.DockToWorkbench(_inspectorHost);
         _timeline.CanStartHeightResize = () => _timelinePanelOpen && !_workspacePanelAnimationTimer.Enabled;
-        _timeline.WorkspaceHeightResizeLimit = () => _timeline.Height + stagePanel.ClientSize.Height
-            - (_stage.Top + Theme.IconButtonSize + 24);
+        _timeline.MaximumContentHeight = () => Math.Min(
+            body.ClientSize.Height - (_timeline.Height - _timeline.ContentHeight) - 148,
+            _timeline.ContentHeight + stagePanel.ClientSize.Height - (_stage.Top + Theme.IconButtonSize + 24));
         _timeline.HeightResizeStarted += (_, _) =>
         {
             _stage.DeferResizePaint = true;
-            SetTimelineResizeComposition(true);
             HideToolFlyouts();
         };
-        _timeline.HeightResizeLayoutCompleted += (_, _) =>
+        _timeline.HeightResizeCompleted += changed =>
         {
-            PaintTimelineResizeFrame();
-        };
-        _timeline.HeightResizeCompleted += (_, _) =>
-        {
+            if (changed)
+            {
+                _timelinePanelPreferredHeight = _timeline.ContentHeight;
+                _timelinePanelExpandedHeight = _timeline.ContentHeight;
+            }
             try
             {
                 RefreshWorkspaceNavigationLayout();
-                PaintTimelineResizeFrame();
+                LayoutToolPalette();
             }
             finally
             {
                 _stage.DeferResizePaint = false;
-                SetTimelineResizeComposition(false);
-                _stage.Invalidate();
             }
+            _stage.Invalidate();
             RefreshShotPreview();
         };
-        Controls.Add(_timeline);
-        _timeline.Resize += (_, _) =>
-        {
-            // During the drag, the stage panel lays out the palette once after docking.
-            if (!_timeline.HeightResizeActive) LayoutToolPalette();
-            if (_timelinePanelOpen
-                && _timeline.HeightResizeActive
-                && !_workspacePanelAnimationTimer.Enabled
-                && _timeline.Visible
-                && _timeline.Height > 0
-                && !_applyingResponsiveWorkbenchLayout)
-            {
-                _timelinePanelPreferredHeight = _timeline.Height;
-                _timelinePanelExpandedHeight = _timeline.Height;
-            }
-        };
-        _timeline.LocationChanged += (_, _) =>
-        {
-            if (!_timeline.HeightResizeActive) LayoutToolPalette();
-        };
-        _timeline.VisibleChanged += (_, _) => LayoutToolPalette();
+        SetTimelinePanelHeight(_timelinePanelExpandedHeight);
+        body.Controls.Add(_timeline);
+        // Docked surfaces resolve from the last child backwards, so the inspector keeps the full
+        // right column and the timeline band is laid out first from the remaining width. The strip
+        // therefore ends at the side panels instead of running under them, and follows the column
+        // whenever either panel or the window changes width.
+        body.Controls.SetChildIndex(vaultDrawer, 0);
+        body.Controls.SetChildIndex(stagePanel, 1);
+        body.Controls.SetChildIndex(_workspaceHeader, 2);
+        body.Controls.SetChildIndex(_timeline, 3);
+        body.Controls.SetChildIndex(_inspectorHost, 4);
         LayoutToolPalette();
         BuildStatusBar();
         Controls.Add(_statusBar);
     }
-
-    private void PaintTimelineResizeFrame()
-    {
-        const uint allChildren = 0x0080;
-        const uint updateNow = 0x0100;
-        if (IsHandleCreated && Visible)
-            RedrawWindow(Handle, IntPtr.Zero, IntPtr.Zero, allChildren | updateNow);
-    }
-
-    private void SetTimelineResizeComposition(bool enabled)
-    {
-        const int extendedStyle = -20;
-        const int composited = 0x02000000;
-        if (!IsHandleCreated) return;
-
-        // Present the sibling HWNDs together. With independent redraw, a new Stage
-        // boundary can otherwise appear alongside pixels from the old timeline position.
-        var style = GetWindowLong(Handle, extendedStyle);
-        var nextStyle = enabled ? style | composited : style & ~composited;
-        if (nextStyle != style) SetWindowLong(Handle, extendedStyle, nextStyle);
-    }
-
-    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
-    private static extern int GetWindowLong(IntPtr hwnd, int index);
-
-    [DllImport("user32.dll", EntryPoint = "SetWindowLongW")]
-    private static extern int SetWindowLong(IntPtr hwnd, int index, int value);
-
-    [DllImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool RedrawWindow(IntPtr hwnd, IntPtr updateRect, IntPtr updateRegion, uint flags);
 
     /// <summary>
     /// Zooms whichever camera presents the current view. Basic Drawing and the 2D Front scene view
@@ -2336,30 +2294,24 @@ internal sealed partial class MainForm : Form, IMessageFilter
 
     private void ToggleTimelinePanel()
     {
-        if (_timelinePanelOpen
-            && !_workspacePanelAnimationTimer.Enabled
-            && _timeline.Visible
-            && _timeline.Height > 0)
-        {
-            _timelinePanelExpandedHeight = _timeline.Height;
-        }
         _timelinePanelOpen = !_timelinePanelOpen;
         BeginWorkspacePanelAnimation();
     }
 
     private void BeginWorkspacePanelAnimation()
     {
+        _timeline.EndHeightResize(canceled: true);
         if (_inspectorPanelOpen) _inspectorHost.Visible = true;
         if (_timelinePanelOpen) _timeline.Visible = true;
         _inspectorPanelAnimationFromWidth = _inspectorHost.Width;
         _inspectorPanelAnimationToWidth = _inspectorPanelOpen ? _inspectorPanelExpandedWidth : 0;
-        _timelinePanelAnimationFromHeight = _timeline.Height;
+        _timelinePanelAnimationFromHeight = _timeline.ContentHeight;
         _timelinePanelAnimationToHeight = _timelinePanelOpen
             ? Math.Max(_timelinePanelMinimumSize.Height, _timelinePanelExpandedHeight)
             : 0;
         if (_timelinePanelAnimationFromHeight != _timelinePanelAnimationToHeight)
         {
-            _timeline.MinimumSize = new Size(_timelinePanelMinimumSize.Width, 0);
+            _timeline.SetDockMinimumSize(new Size(_timelinePanelMinimumSize.Width, 0));
         }
         _workspacePanelAnimationStartedTimestamp = Stopwatch.GetTimestamp();
         var inspectorDistance = Math.Abs(
@@ -2406,7 +2358,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         try
         {
             if (_inspectorHost.Width != inspectorWidth) _inspectorHost.Width = inspectorWidth;
-            if (_timeline.Height != timelineHeight) _timeline.Height = timelineHeight;
+            SetTimelinePanelHeight(timelineHeight);
         }
         finally
         {
@@ -2428,10 +2380,8 @@ internal sealed partial class MainForm : Form, IMessageFilter
     {
         _workspacePanelAnimationTimer.Stop();
         _inspectorHost.Width = _inspectorPanelOpen ? _inspectorPanelExpandedWidth : 0;
-        _timeline.Height = _timelinePanelOpen
-            ? Math.Max(_timelinePanelMinimumSize.Height, _timelinePanelExpandedHeight)
-            : 0;
-        if (_timelinePanelOpen) _timeline.MinimumSize = _timelinePanelMinimumSize;
+        SetTimelinePanelHeight(_timelinePanelOpen ? _timelinePanelExpandedHeight : 0);
+        if (_timelinePanelOpen) _timeline.SetDockMinimumSize(_timelinePanelMinimumSize);
         _inspectorHost.Visible = _inspectorPanelOpen;
         _timeline.Visible = _timelinePanelOpen;
         UpdateShotDirectorWorkspace();
@@ -2539,17 +2489,48 @@ internal sealed partial class MainForm : Form, IMessageFilter
         _vaultDrawerTimer.Stop();
     }
 
+    /// <summary>Space between a card's hairline and its content, so the frame stays visible.</summary>
+    private static int WorkbenchCardPadding(Control control) =>
+        Math.Max(0, (int)Math.Round(4 * control.DeviceDpi / 96.0));
+
+    /// <summary>Hairline thickness of a card frame.</summary>
+    private const int WorkbenchCardFrame = 1;
+
     /// <summary>
-    /// Keeps the Vault drawer flush with the canvas beneath the project tabs.
+    /// Inset a host applies to its docked children so their square corners never reach the card's
+    /// rounded outline. Region clipping is avoided because antialiased corners then turn jagged.
+    /// </summary>
+    private static int WorkbenchCardInset(Control host) =>
+        Theme.WorkbenchGap + WorkbenchCardFrame + WorkbenchCardPadding(host);
+
+    private static Rectangle WorkbenchCardBounds(Control host)
+    {
+        const int gutter = Theme.WorkbenchGap;
+        return new Rectangle(
+            gutter, gutter,
+            Math.Max(0, host.ClientSize.Width - gutter * 2),
+            Math.Max(0, host.ClientSize.Height - gutter * 2));
+    }
+
+    private bool TimelineHeightResizeActive => _timeline.HeightResizeActive;
+
+    private void SetTimelinePanelHeight(int height) => _timeline.SetContentHeight(height);
+
+    /// <summary>
+    /// Keeps the Vault drawer flush with the canvas beneath the project tabs and stops it at the
+    /// top of the timeline. The drawer shares the Stage surface, so it is laid out inside the
+    /// stage content area instead of painting another rounded frame over the workbench.
     /// </summary>
     private void LayoutVaultDrawer()
     {
         if (_vaultDrawer is not { Parent: { } host } vaultDrawer || _stage.Parent is not { } stagePanel) return;
+        var left = stagePanel.Left + stagePanel.Padding.Left;
         var top = stagePanel.Top + _stage.Top;
-        var height = Math.Max(0, host.ClientSize.Height - top);
-        if (vaultDrawer.Top == top && vaultDrawer.Height == height) return;
-        vaultDrawer.SetBounds(0, top, _vaultDrawerExpandedWidth, height);
-        _libraryVaultPanel.Height = vaultDrawer.ClientSize.Height;
+        var width = Math.Max(1, _vaultDrawerExpandedWidth - stagePanel.Padding.Left);
+        var height = Math.Max(0, stagePanel.ClientSize.Height - stagePanel.Padding.Bottom - _stage.Top);
+        if (vaultDrawer.Left != left || vaultDrawer.Top != top
+            || vaultDrawer.Width != width || vaultDrawer.Height != height)
+            vaultDrawer.SetBounds(left, top, width, height);
         ApplyVaultDrawerClip();
     }
 
@@ -2558,7 +2539,8 @@ internal sealed partial class MainForm : Form, IMessageFilter
         if (_vaultDrawer is null) return;
         var visibleWidth = Math.Clamp(_vaultDrawerVisibleWidth, 0, _vaultDrawerExpandedWidth);
         Rectangle? clip = visibleWidth < _vaultDrawerExpandedWidth
-            ? new Rectangle(0, 0, visibleWidth, _vaultDrawer.ClientSize.Height)
+            ? new Rectangle(0, 0, Math.Min(visibleWidth, _vaultDrawer.ClientSize.Width),
+                _vaultDrawer.ClientSize.Height)
             : null;
         if (_vaultDrawerAppliedClip == clip
             && (_vaultDrawer.Region is not null) == clip.HasValue) return;
@@ -2577,10 +2559,11 @@ internal sealed partial class MainForm : Form, IMessageFilter
             || !ReferenceEquals(host, _stageMetrics.Parent)) return;
 
         var tools = _toolPalette;
-        var left = 6;
+        // The palette floats over the Stage surface instead of sitting on the panel edge.
+        var left = host.Padding.Left + 6;
         if (_vaultDrawer is { Visible: true } drawer)
         {
-            var visibleWidth = Math.Clamp(_vaultDrawerVisibleWidth, 0, _vaultDrawerExpandedWidth);
+            var visibleWidth = Math.Clamp(_vaultDrawerVisibleWidth, 0, drawer.ClientSize.Width);
             var drawerEdge = host.PointToClient(drawer.PointToScreen(new Point(visibleWidth, 0)));
             left = Math.Max(left, drawerEdge.X + 6);
         }
@@ -2886,15 +2869,6 @@ internal sealed partial class MainForm : Form, IMessageFilter
         };
     }
 
-    private static void PaintRightBorder(Control control)
-    {
-        control.Paint += (_, e) =>
-        {
-            using var pen = new Pen(Theme.Border);
-            e.Graphics.DrawLine(pen, control.Width - 1, 0, control.Width - 1, control.Height);
-        };
-    }
-
     private static void PaintFullBorder(Control control)
     {
         control.Paint += (_, e) =>
@@ -2973,7 +2947,6 @@ internal sealed partial class MainForm : Form, IMessageFilter
                 if (_drawingObjectTabs.Controls.GetChildIndex(button) != 0)
                     _drawingObjectTabs.Controls.SetChildIndex(button, 0);
             }
-            UpdateDrawingObjectNamePresentation(drawingObject);
             if (_addDrawingObjectTabButton is null) AddNewDrawingObjectButton();
             UpdateSymbolEditingBreadcrumb();
         }
@@ -2982,52 +2955,6 @@ internal sealed partial class MainForm : Form, IMessageFilter
             _drawingObjectTabs.ResumeLayout(performLayout: true);
         }
         RefreshToolButtons();
-    }
-
-    /// <summary>
-    /// Keeps the edited target visible in the header. The mode selector alone only says which
-    /// kind of document is active; the symbol name is the part the user actually needs.
-    /// </summary>
-    private void UpdateDrawingObjectNamePresentation(DrawingObjectDefinition? drawingObject)
-    {
-        var label = _drawingObjectNameLabel;
-        if (drawingObject is null)
-        {
-            label.Visible = false;
-            return;
-        }
-
-        // Symbol names are user data; only the shared open canvas carries a UI caption.
-        var caption = drawingObject.IsOpenCanvas ? "" : drawingObject.Name;
-        if (label.Text != caption) label.Text = caption;
-        label.AccessibleName = caption;
-
-        var height = ScaleDrawingObjectTabMetric(28);
-        if (label.Height != height) label.Height = height;
-        var margin = new Padding(0, 0, ScaleDrawingObjectTabMetric(14), 0);
-        if (label.Margin != margin) label.Margin = margin;
-        var width = MeasureDrawingObjectNameWidth(caption);
-        if (label.Width != width) label.Width = width;
-        RefreshDrawingObjectNameVisibility(IsSymbolEditing || ActiveBlockChunkBreadcrumb is not null);
-
-        if (_activeDrawingObjectTabButton is not null
-            && _drawingObjectTabs.Controls.Contains(label)
-            && _drawingObjectTabs.Controls.GetChildIndex(label) != 1)
-        {
-            _drawingObjectTabs.Controls.SetChildIndex(label, 1);
-        }
-    }
-
-    private int MeasureDrawingObjectNameWidth(string caption)
-    {
-        if (string.IsNullOrEmpty(caption)) return 0;
-        using var font = Theme.UiFont(9.5f);
-        // Default measurement flags keep the padding AutoEllipsis needs; NoPadding would
-        // clip the last glyph into an ellipsis even for short names.
-        var textWidth = TextRenderer.MeasureText(caption, font, Size.Empty,
-            TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width;
-        return Math.Clamp(textWidth + ScaleDrawingObjectTabMetric(4),
-            ScaleDrawingObjectTabMetric(32), ScaleDrawingObjectTabMetric(220));
     }
 
     private void AddDrawingObjectTab(int index)

@@ -134,7 +134,7 @@ internal sealed partial class MainForm
             _referenceCameraRightLookPending = false;
             _referenceCameraRightLookActive = true;
             _stage.BeginReference3DOpticalInteractionPreview();
-            _stage.Cursor = Cursors.SizeAll;
+            _stage.Cursor = EngineCursor(StageControl.SelectionArrowCursorFeedback.Move);
         }
 
         _referenceCameraRightLookLastScreen = screen;

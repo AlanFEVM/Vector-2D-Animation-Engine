@@ -85,6 +85,7 @@ internal sealed class ImageImportSettingsDialog : ModernDialogForm
     private string _previewStatus = "Loading preview...";
     private int _advancedRow;
     private bool _advancedExpanded;
+    private readonly CollapseMotion _collapse;
     private bool _updating;
     private bool _scaleChanged;
     private int _previewVersion;
@@ -116,12 +117,14 @@ internal sealed class ImageImportSettingsDialog : ModernDialogForm
         _batchFiles = batchFiles is { Count: > 0 } ? new List<ImageBatchFile>(batchFiles) : new List<ImageBatchFile>();
         MinimumSize = new Size(480, 430);
         AccessibleName = title;
+        _collapse = new CollapseMotion(this, ApplyAdvancedLayout);
         foreach (var file in _batchFiles) _detectedFilters[file.Path] = file.SuggestedFilter;
         _displayMode.Items.AddRange([UiLocalization.T("Smooth"), UiLocalization.T("Pixel art"), UiLocalization.T("Automatic")]);
         _displayMode.AccessibleName = "Image display";
         Theme.StyleComboBox(_displayMode);
         BuildUi();
         SetSettings();
+        _collapse.SetExpanded(_advancedToggle, _advancedExpanded);
         UpdateBatchChrome();
         if (_batchFiles.Count > 0) SetBatchFile(0);
         WireEvents();
@@ -395,16 +398,26 @@ internal sealed class ImageImportSettingsDialog : ModernDialogForm
 
     private void SetAdvancedExpanded(bool expanded)
     {
-        var scrollPosition = _scroll.ScrollPosition;
         _advancedExpanded = expanded;
+        _advancedToggle.Icon = expanded ? SvgIconKind.ChevronUp : SvgIconKind.ChevronDown;
+        Theme.StyleToolbarButton(_advancedToggle, expanded);
+        _collapse.Toggle(_advancedToggle, expanded);
+    }
+
+    private void ApplyAdvancedLayout()
+    {
+        var scrollPosition = _scroll.ScrollPosition;
+        var progress = _collapse.Progress(_advancedToggle);
+        if (progress > 0.0005f) _advancedSettings.Visible = true;
+        var fullHeight = _advancedSettings.PreferredSize.Height;
+        if (fullHeight <= 0) fullHeight = _advancedSettings.Height;
+        _advancedSettings.Visible = progress > 0.0005f;
         _settingsLayout.SuspendLayout();
         try
         {
-            _advancedSettings.Visible = expanded;
-            _settingsLayout.RowStyles[_advancedRow].SizeType = expanded ? SizeType.AutoSize : SizeType.Absolute;
-            _settingsLayout.RowStyles[_advancedRow].Height = 0;
-            _advancedToggle.Icon = expanded ? SvgIconKind.ChevronUp : SvgIconKind.ChevronDown;
-            Theme.StyleToolbarButton(_advancedToggle, expanded);
+            var rowStyle = _settingsLayout.RowStyles[_advancedRow];
+            rowStyle.SizeType = SizeType.Absolute;
+            rowStyle.Height = fullHeight * progress;
         }
         finally { _settingsLayout.ResumeLayout(true); }
         FitWindowToContent();
@@ -1161,6 +1174,7 @@ internal sealed class ImageImportSettingsDialog : ModernDialogForm
             _previewCancellation.Cancel();
             _previewTimer.Dispose();
             _stripFillTimer.Dispose();
+            _collapse.Dispose();
             _toolTip.Dispose();
             _cropEditor?.Dispose();
             _cropEditorImage?.Dispose();

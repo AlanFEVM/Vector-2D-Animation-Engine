@@ -164,6 +164,13 @@ internal sealed class MaterialEditorPanel : UserControl
     private readonly Button _saveGradientPreset = new SvgIconButton(SvgIconKind.Add);
     private readonly Button _removeGradientPreset = new SvgIconButton(SvgIconKind.Remove);
     private readonly Label _colorPageTitle = new() { Text = "Appearance" };
+    internal const decimal MinimumStrokeWidth = 0.1m;
+    internal const decimal MaximumStrokeWidth = 32m;
+    private readonly ModernSlider _strokeWidthSlider = new()
+    {
+        Minimum = (int)(MinimumStrokeWidth * 10), Maximum = (int)(MaximumStrokeWidth * 10),
+        TickFrequency = 0, LargeChange = 10, CompactWidth = true, AccessibleName = "Stroke width"
+    };
     private readonly ModernNumericUpDown _strokeWidth = new() { Suffix = UiLocalization.T("pt"), ShowSuffix = true };
     private readonly Label _strokeWidthLabel = CreateFieldLabel("Width");
     private readonly Panel _lineEndpointStylePanel = new();
@@ -182,6 +189,7 @@ internal sealed class MaterialEditorPanel : UserControl
     private const bool _colorEditorExpanded = true;
     private bool _harmonyExpanded;
     private bool _channelsExpanded;
+    private readonly CollapseMotion _collapse;
     private bool _editingFill = true;
     private bool _gradientPreviewOnStroke;
     private GradientColorTarget _editingGradientTarget;
@@ -219,6 +227,7 @@ internal sealed class MaterialEditorPanel : UserControl
         BackColor = Theme.Panel;
         MinimumSize = new Size(240, 0);
         Padding = new Padding(4, 0, 8, Theme.InspectorSectionPaddingVertical + 4);
+        _collapse = new CollapseMotion(this, ApplyCollapseState);
         Theme.StyleToolTip(_toolTip);
 
         EnsureGradientPaletteStateLoaded();
@@ -477,6 +486,7 @@ internal sealed class MaterialEditorPanel : UserControl
         if (disposing)
         {
             UiLocalization.LanguageChanged -= RefreshLocalizedToolTips;
+            _collapse.Dispose();
             _paletteDropDown.Dispose();
             _toolTip.Dispose();
         }
@@ -526,6 +536,9 @@ internal sealed class MaterialEditorPanel : UserControl
         _channelsPanel.BringToFront();
         RefreshColorEditorLayout();
         SetLineEndpointStyles(LineEndpointStyle.Round, LineEndpointStyle.Round, visible: false);
+        _collapse.SetExpanded(_channelToggle, _channelsExpanded);
+        _collapse.SetExpanded(_harmonyToggle, _harmonyExpanded);
+        ApplyCollapseState();
     }
 
     private void BuildTargetRow(TableLayoutPanel content)
@@ -825,12 +838,24 @@ internal sealed class MaterialEditorPanel : UserControl
     {
         _channelsExpanded = expanded;
         if (_content is null) return;
-        _channelsPanel.Visible = _colorEditorExpanded && expanded;
-        _content.RowStyles[11].Height = _colorEditorExpanded && expanded ? InspectorHeight(100) : 0;
         _channelToggle.Icon = expanded ? SvgIconKind.ChevronDown : SvgIconKind.ChevronRight;
         Theme.StyleToolbarButton(_channelToggle, expanded);
         _channelToggle.AccessibleDescription = UiLocalization.T(
             expanded ? "Color channels expanded" : "Color channels collapsed");
+        _collapse.Toggle(_channelToggle, expanded);
+    }
+
+    private void ApplyCollapseState()
+    {
+        if (_content is null) return;
+        var channels = _collapse.Progress(_channelToggle);
+        _channelsPanel.Visible = _colorEditorExpanded && channels > 0.0005f;
+        _content.RowStyles[11].Height = _colorEditorExpanded
+            ? (float)(InspectorHeight(100) * channels) : 0f;
+        var harmony = _collapse.Progress(_harmonyToggle);
+        _harmonyPanel.Visible = _colorEditorExpanded && harmony > 0.0005f;
+        _content.RowStyles[14].Height = _colorEditorExpanded
+            ? (float)((_harmonyPanel.RowStyles[0].Height + InspectorHeight(48)) * harmony) : 0f;
         UpdatePanelHeight();
     }
 
@@ -857,22 +882,11 @@ internal sealed class MaterialEditorPanel : UserControl
     {
         _harmonyExpanded = expanded;
         if (_content is null) return;
-        _content.SuspendLayout();
-        try
-        {
-            _harmonyPanel.Visible = _colorEditorExpanded && expanded;
-            _content.RowStyles[14].Height = _colorEditorExpanded && expanded
-                ? _harmonyPanel.RowStyles[0].Height + InspectorHeight(48) : 0;
-            UpdatePanelHeight();
-        }
-        finally
-        {
-            _content.ResumeLayout(performLayout: true);
-        }
         _harmonyToggle.Icon = expanded ? SvgIconKind.ChevronDown : SvgIconKind.ChevronRight;
         Theme.StyleToolbarButton(_harmonyToggle, expanded);
         _harmonyToggle.AccessibleDescription = UiLocalization.T(
             expanded ? "Color harmony expanded" : "Color harmony collapsed");
+        _collapse.Toggle(_harmonyToggle, expanded);
     }
 
     private void BuildPersistentHex(TableLayoutPanel content)
@@ -1245,29 +1259,39 @@ internal sealed class MaterialEditorPanel : UserControl
         content.Controls.Add(settings, 0, 3);
 
         settings.Controls.Add(_strokeWidthLabel);
-        _strokeWidth.Minimum = 0.1m;
-        _strokeWidth.Maximum = 32;
+        _strokeWidth.Minimum = MinimumStrokeWidth;
+        _strokeWidth.Maximum = MaximumStrokeWidth;
         _strokeWidth.DecimalPlaces = 1;
         _strokeWidth.Increment = 0.1m;
+        _strokeWidthSlider.BindReadout(_strokeWidth, unitsPerValue: 10);
+        _strokeWidthSlider.InteractionStarted += (_, _) => BeginGradientContinuousEdit();
+        _strokeWidthSlider.InteractionCompleted += (_, _) => CompleteGradientContinuousEdit(recordGradient: false);
+        _strokeWidthSlider.InteractionCanceled += (_, _) => CancelGradientContinuousEdit();
         _strokeWidthLabel.Dock = DockStyle.None;
         _strokeWidth.Dock = DockStyle.None;
         _strokeWidth.Margin = Theme.InspectorFieldMargin(rightGap: false);
         Theme.StyleNumeric(_strokeWidth);
+        ModernSlider.StyleReadout(_strokeWidth);
         _strokeWidth.Font = Theme.UiFont(11f);
         _strokeWidthLabel.Font = Theme.UiFont();
         _strokeWidth.ValueChanged += (_, _) => RaiseMaterialChanged(strokeWidthChanged: true);
         _strokeWidth.InteractionStarted += (_, _) => BeginGradientContinuousEdit();
         _strokeWidth.InteractionCompleted += (_, _) => CompleteGradientContinuousEdit(recordGradient: false);
         _strokeWidth.InteractionCanceled += (_, _) => CancelGradientContinuousEdit();
-        settings.Controls.Add(_strokeWidth);
+        settings.Controls.AddRange([_strokeWidthSlider, _strokeWidth]);
         settings.Layout += (_, _) =>
         {
             var area = settings.DisplayRectangle;
             var start = area.Left + (int)Math.Floor(area.Width * 0.48f);
             var gap = (int)Math.Round(Theme.InspectorRowMarginVertical * settings.DeviceDpi / 96f);
             var height = (int)Math.Round(Theme.ControlHeight * settings.DeviceDpi / 96f);
-            _strokeWidthLabel.SetBounds(area.Left, area.Top + gap, Math.Max(1, start - area.Left), height);
-            _strokeWidth.SetBounds(start, area.Top + gap, Math.Max(1, area.Right - start), height);
+            var readoutWidth = (int)Math.Round(60 * settings.DeviceDpi / 96f);
+            var sliderEnd = area.Right - readoutWidth - gap;
+            var sliderStart = Math.Max(area.Left + (int)Math.Round(44 * settings.DeviceDpi / 96f),
+                Math.Min(start, sliderEnd - (int)Math.Round(54 * settings.DeviceDpi / 96f)));
+            _strokeWidthLabel.SetBounds(area.Left, area.Top + gap, Math.Max(1, sliderStart - area.Left), height);
+            _strokeWidthSlider.SetBounds(sliderStart, area.Top + gap, Math.Max(1, sliderEnd - sliderStart), height);
+            _strokeWidth.SetBounds(area.Right - readoutWidth, area.Top + gap, readoutWidth, height);
         };
     }
 
@@ -2455,6 +2479,7 @@ internal sealed class MaterialEditorPanel : UserControl
         var materialRowHeight = showStrokeSettings ? InspectorHeight(Theme.ControlHeight + Theme.InspectorRowMarginVertical * 2 + 16) : 0f;
         var changed = _strokeWidthLabel.Visible != showStrokeSettings
             || _strokeWidth.Visible != showStrokeSettings
+            || _strokeWidthSlider.Visible != showStrokeSettings
             || Math.Abs(_content.RowStyles[3].Height - materialRowHeight) > 0.001f;
         if (!changed) return;
 
@@ -2464,6 +2489,7 @@ internal sealed class MaterialEditorPanel : UserControl
         {
             _strokeWidthLabel.Visible = showStrokeSettings;
             _strokeWidth.Visible = showStrokeSettings;
+            _strokeWidthSlider.Visible = showStrokeSettings;
             _content.RowStyles[3].Height = materialRowHeight;
         }
         finally

@@ -46,7 +46,7 @@ internal sealed partial class MainForm
         if (!_stage.ContainsFocus || ContainsFocusedEditor(this) || IsScene3DView() || IsShotDirectorContext()
             || HasActiveCanvasPointerInteraction()) return false;
         _canvasRotationHeld = true;
-        _stage.Cursor = Cursors.SizeAll;
+        _stage.Cursor = EngineCursor(StageControl.SelectionArrowCursorFeedback.Rotate);
         return true;
     }
 

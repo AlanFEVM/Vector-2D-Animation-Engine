@@ -84,13 +84,13 @@ internal sealed partial class TimelineStrip
         var gutterRight = layout.TrackLeft - MotionParentingColumnWidth;
         var gutterLayout = layout with { TrackLeft = gutterRight };
         var state = graphics.Save();
-        var gutterClip = Rectangle.Intersect(clip, new Rectangle(0, HeaderHeight, Math.Max(0, gutterRight), Math.Max(0, Height - HeaderHeight)));
+        var gutterClip = Rectangle.Intersect(clip, new Rectangle(0, HeaderHeight, Math.Max(0, gutterRight), Math.Max(0, layout.RowBottom - HeaderHeight)));
         graphics.SetClip(gutterClip, CombineMode.Intersect);
         DrawRuler(graphics, gutterLayout, gutterClip);
         DrawTrackRows(graphics, gutterLayout, gutterClip);
         graphics.Restore(state);
         state = graphics.Save();
-        var frameClip = Rectangle.Intersect(clip, new Rectangle(layout.TrackLeft, HeaderHeight, Math.Max(0, Width - layout.TrackLeft), Math.Max(0, Height - HeaderHeight)));
+        var frameClip = Rectangle.Intersect(clip, new Rectangle(layout.TrackLeft, HeaderHeight, Math.Max(0, Width - layout.TrackLeft), Math.Max(0, layout.RowBottom - HeaderHeight)));
         graphics.SetClip(frameClip, CombineMode.Intersect);
         DrawRuler(graphics, layout, frameClip);
         DrawTrackRows(graphics, layout, frameClip);

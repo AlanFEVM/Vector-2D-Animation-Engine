@@ -30,11 +30,13 @@ internal sealed partial class MainForm
         _shotPreviewDisplayClock ??= new ShotPreviewDisplayClock(this, Handle, ++_shotPreviewClockGeneration, display);
         _shotPreviewDisplayClock.DisplayName = display;
         _stage.ExpandedShotPreviewVisible = _shotPreviewOverlay.Expanded && _shotPreviewOverlay.HasPreview;
+        _stage.SetShotMonitorVisible(_shotPreviewOverlay.Visible && _shotPreviewOverlay.HasPreview);
     }
 
     private void StopShotPreviewScheduler()
     {
         _stage.ExpandedShotPreviewVisible = false;
+        _stage.SetShotMonitorVisible(false);
         _shotPreviewDisplayClock?.Dispose();
         _shotPreviewDisplayClock = null;
         _shotPreviewFrameKey = null;

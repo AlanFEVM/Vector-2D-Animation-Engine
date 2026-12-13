@@ -116,7 +116,10 @@ internal sealed partial class Direct2DStageRenderer
     {
         if (!stage.SelectionMoveFeedbackActive) { ClearBitmapOrigins(); return; }
         var source = stage.Scene;
-        DrawSelectionMoveOpacity(StageControl.SelectionMoveOriginOpacity, null, () =>
+        // 移动中的实体必须完全遮挡原位置残影：用实体当前覆盖范围的“外部”作为几何遮罩。
+        var moving = stage.SelectionMoveCurrentCoverage();
+        using var occluder = moving.Length > 0 ? SelectionMoveMask(stage, moving, outside: true) : null;
+        DrawSelectionMoveOpacity(StageControl.SelectionMoveOriginOpacity, occluder, () =>
         {
             try
             {

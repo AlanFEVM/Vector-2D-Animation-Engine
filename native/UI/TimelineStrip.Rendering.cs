@@ -126,7 +126,6 @@ internal sealed partial class TimelineStrip : Control
             DrawTabGroupBar(graphics, layout, clipBounds);
             graphics.Restore(tabGroupState);
         }
-        DrawHeightResizeHandle(graphics);
     }
 
     private void DrawToolbarHeader(Graphics graphics, TimelineLayout layout)
@@ -139,7 +138,7 @@ internal sealed partial class TimelineStrip : Control
         if (_shotFilterActive)
         {
             var titleRight = Math.Max(42, addFolderLayerBounds.Left - 6);
-            var titleBounds = Rectangle.FromLTRB(10, ToolbarTop + 1, titleRight, HeaderHeight - 1);
+            var titleBounds = Rectangle.FromLTRB(DockContentBounds.Left + 10, ToolbarTop + 1, titleRight, HeaderHeight - 1);
             if (graphics.IsVisible(titleBounds))
                 TextRenderer.DrawText(
                     graphics, UiLocalization.T("Cameras"), titleFont,
@@ -202,10 +201,10 @@ internal sealed partial class TimelineStrip : Control
                 TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width
             + ScaleTimelineMetric(8);
         var timeRight = layout.TrackRight - ScaleTimelineMetric(8);
-        if (_frameWidthLabel.Visible) timeRight = Math.Min(timeRight, _frameWidthLabel.Left - ScaleTimelineMetric(8));
-        if (_frameHeightLabel.Visible) timeRight = Math.Min(timeRight, _frameHeightLabel.Left - ScaleTimelineMetric(8));
+        if (IsHeaderControlDrawn(_frameWidthLabel)) timeRight = Math.Min(timeRight, _frameWidthLabel.Left - ScaleTimelineMetric(8));
+        if (IsHeaderControlDrawn(_frameHeightLabel)) timeRight = Math.Min(timeRight, _frameHeightLabel.Left - ScaleTimelineMetric(8));
         var animationRight = Controls.Cast<Control>()
-            .Where(control => control.Visible && (ReferenceEquals(control, _autoKeyframeToggle)
+            .Where(control => IsHeaderControlDrawn(control) && (ReferenceEquals(control, _autoKeyframeToggle)
                 || ReferenceEquals(control, _motionTrackToggle) || ReferenceEquals(control, _onionSkinToggle)
                 || ReferenceEquals(control, _onionNextFrames) || ReferenceEquals(control, _playbackButton)))
             .Select(control => control.Right).DefaultIfEmpty(HeaderControlsLeft()).Max();
@@ -233,29 +232,29 @@ internal sealed partial class TimelineStrip : Control
             DrawSeparator(SoloUnlockButtonBounds(layout).Left - ScaleTimelineMetric(6));
             DrawSeparator(AllButtonBounds(layout).Right + ScaleTimelineMetric(10));
         }
-        if (_autoKeyframeToggle.Visible)
+        if (IsHeaderControlDrawn(_autoKeyframeToggle))
             DrawSeparator(_autoKeyframeToggle.Left - ScaleTimelineMetric(12));
-        else if (_motionTrackToggle.Visible)
+        else if (IsHeaderControlDrawn(_motionTrackToggle))
             DrawSeparator(_motionTrackToggle.Left - ScaleTimelineMetric(12));
-        else if (_onionSkinToggle.Visible)
+        else if (IsHeaderControlDrawn(_onionSkinToggle))
             DrawSeparator(_onionSkinToggle.Left - ScaleTimelineMetric(12));
-        if (_onionPreviousFrames.Visible && _onionSkinToggle.Visible)
+        if (IsHeaderControlDrawn(_onionPreviousFrames) && IsHeaderControlDrawn(_onionSkinToggle))
             DrawSeparator(_onionSkinToggle.Right + ScaleTimelineMetric(12));
-        if (_loopPlaybackButton.Visible && _playbackButton.Visible)
+        if (IsHeaderControlDrawn(_loopPlaybackButton) && IsHeaderControlDrawn(_playbackButton))
         {
             DrawSeparator(_loopPlaybackButton.Left - ScaleTimelineMetric(7));
             DrawSeparator(_playbackButton.Right + ScaleTimelineMetric(4));
         }
-        else if (_onionNextFrames.Visible)
+        else if (IsHeaderControlDrawn(_onionNextFrames))
             DrawSeparator(_onionNextFrames.Right + ScaleTimelineMetric(12));
-        else if (_onionSkinToggle.Visible)
+        else if (IsHeaderControlDrawn(_onionSkinToggle))
             DrawSeparator(_onionSkinToggle.Right + ScaleTimelineMetric(12));
     }
 
     private Rectangle TimelineTitleIconBounds()
     {
         var size = Math.Min(ScaleTimelineMetric(22), ToolbarHeaderHeight - ScaleTimelineMetric(4));
-        return new Rectangle(ScaleTimelineMetric(8), ToolbarTop + (ToolbarHeaderHeight - size) / 2, size, size);
+        return new Rectangle(DockContentBounds.Left + ScaleTimelineMetric(8), ToolbarTop + (ToolbarHeaderHeight - size) / 2, size, size);
     }
 
     internal static double CursorTimeSeconds(int frame, decimal playbackFps)
@@ -266,27 +265,6 @@ internal sealed partial class TimelineStrip : Control
     internal static string FormatCursorTimeSeconds(int frame, decimal playbackFps)
     {
         return CursorTimeSeconds(frame, playbackFps).ToString("0.000", CultureInfo.InvariantCulture) + " s";
-    }
-
-    private void DrawHeightResizeHandle(Graphics graphics)
-    {
-        if (!graphics.IsVisible(HeightResizeHandleBounds())) return;
-        var scale = DeviceDpi / 96f;
-        var y = Math.Max(2f * scale, HeightResizeHandleHeight / 2f);
-        var color = SystemInformation.HighContrast ? SystemColors.ControlText
-            : _draggingHeightResize ? Theme.Accent : Theme.ControlOutline;
-        using var dots = new SolidBrush(color);
-        var state = graphics.Save();
-        graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        foreach (Control control in Controls)
-        {
-            if (control.Visible) graphics.ExcludeClip(control.Bounds);
-        }
-        var diameter = 2f * scale;
-        for (var index = -1; index <= 1; index++)
-            graphics.FillEllipse(dots, Width / 2f + index * 5f * scale - diameter / 2f,
-                y - diameter / 2f, diameter, diameter);
-        graphics.Restore(state);
     }
 
     private void DrawGutterDivider(Graphics graphics, TimelineLayout layout)
@@ -332,7 +310,7 @@ internal sealed partial class TimelineStrip : Control
             FillAlignedRectangle(graphics, rulerBrush, rulerPaintBounds);
         }
         DrawShotRangeBands(graphics, layout, clipBounds);
-        var layerHeaderBounds = Rectangle.FromLTRB(0, HeaderHeight, layout.TrackLeft, layout.RowTop);
+        var layerHeaderBounds = Rectangle.FromLTRB(DockContentBounds.Left, HeaderHeight, layout.TrackLeft, layout.RowTop);
         if (clipBounds.IntersectsWith(layerHeaderBounds))
         {
             if (_shotFilterActive)
@@ -340,16 +318,16 @@ internal sealed partial class TimelineStrip : Control
                 SvgIcons.Draw(
                     graphics,
                     SvgIconKind.Camera,
-                    new Rectangle(ScaleTimelineMetric(9), HeaderHeight + ScaleTimelineMetric(7), ScaleTimelineMetric(15), ScaleTimelineMetric(15)),
+                    new Rectangle(layerHeaderBounds.Left + ScaleTimelineMetric(9), HeaderHeight + ScaleTimelineMetric(7), ScaleTimelineMetric(15), ScaleTimelineMetric(15)),
                     Theme.ReadableUiColor(Theme.Top, Theme.Accent));
                 TextRenderer.DrawText(
                     graphics,
                     UiLocalization.T("Camera"),
                     Font,
                     new Rectangle(
-                        ScaleTimelineMetric(30),
+                        layerHeaderBounds.Left + ScaleTimelineMetric(30),
                         HeaderHeight,
-                        Math.Max(24, layout.TrackLeft - ScaleTimelineMetric(38)),
+                        Math.Max(24, layerHeaderBounds.Width - ScaleTimelineMetric(38)),
                         RulerHeight),
                     Theme.ReadableText(Theme.Top, Theme.Text),
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding | TextFormatFlags.PreserveGraphicsClipping | TextFormatFlags.PreserveGraphicsTranslateTransform);
@@ -397,7 +375,8 @@ internal sealed partial class TimelineStrip : Control
                     graphics,
                     UiLocalization.T("Layer"),
                     Font,
-                    new Rectangle(ScaleTimelineMetric(12), HeaderHeight, Math.Max(1, controlsLeft - ScaleTimelineMetric(16)), RulerHeight),
+                    new Rectangle(layerHeaderBounds.Left + ScaleTimelineMetric(12), HeaderHeight,
+                        Math.Max(1, controlsLeft - layerHeaderBounds.Left - ScaleTimelineMetric(16)), RulerHeight),
                     SystemInformation.HighContrast ? SystemColors.ControlText : Theme.SecondaryText,
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding | TextFormatFlags.PreserveGraphicsClipping | TextFormatFlags.PreserveGraphicsTranslateTransform);
             }
@@ -860,7 +839,7 @@ internal sealed partial class TimelineStrip : Control
                     ? highlighted ? SystemColors.Highlight : SystemColors.Window
                     : highlighted ? Theme.Mix(Theme.PanelStrong, Theme.Accent, active ? 0.16f : 0.09f)
                     : rowHovered ? Theme.Mix(Theme.Panel, Theme.Text, 0.045f) : neutralGutter;
-                var layerItemBounds = new Rectangle(0, y, Math.Max(0, layout.TrackLeft), _rowHeight);
+                var layerItemBounds = Rectangle.FromLTRB(DockContentBounds.Left, y, layout.TrackLeft, y + _rowHeight);
                 using (var baseBrush = new SolidBrush(neutralGutter))
                     FillAlignedRectangle(graphics, baseBrush, layerItemBounds);
                 var inset = ScaleTimelineMetric(2);
@@ -874,7 +853,7 @@ internal sealed partial class TimelineStrip : Control
                 {
                     using var colorMarker = new SolidBrush(SystemInformation.HighContrast
                         ? SystemColors.WindowText : GetLayerItemColor(trackIndex));
-                    graphics.FillRectangle(colorMarker, ScaleTimelineMetric(3), y + ScaleTimelineMetric(5),
+                    graphics.FillRectangle(colorMarker, DockContentBounds.Left + ScaleTimelineMetric(3), y + ScaleTimelineMetric(5),
                         ScaleTimelineMetric(2), Math.Max(1, _rowHeight - ScaleTimelineMetric(10)));
                 }
 

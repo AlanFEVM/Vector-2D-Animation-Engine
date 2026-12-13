@@ -901,7 +901,9 @@ internal static partial class Benchmark
             Location = (Screen.PrimaryScreen?.WorkingArea.Location ?? Point.Empty) + new Size(24, 24),
             ClientSize = new Size(960, 720)
         };
-        using var strip = new TimelineStrip(scene) { Dock = DockStyle.Bottom, Height = 192 };
+        using var strip = new TimelineStrip(scene);
+        strip.DockToWorkbench();
+        strip.SetContentHeight(192);
         using var status = new Panel { Dock = DockStyle.Bottom, Height = 28 };
         using var stageHost = new Panel { Dock = DockStyle.Fill };
         using var stageSurface = new Panel { Dock = DockStyle.Fill, BackColor = Color.CornflowerBlue };
@@ -947,18 +949,18 @@ internal static partial class Benchmark
         scene.Timeline.Changed += (_, _) => timelineNotifications++;
         var bottom = strip.Bottom;
         using var observer = new TimelineResizeMessageObserver(strip);
-        RequireMethod(typeof(TimelineStrip), "BeginHeightResize").Invoke(strip, [strip.PointToScreen(Point.Empty).Y]);
-        var pendingHeight = RequireField(typeof(TimelineStrip), "_pendingHeightResize");
-        var applyPendingHeight = RequireMethod(typeof(TimelineStrip), "ApplyPendingHeightResize");
+        const int startY = 600;
+        strip.BeginHeightResize(startY);
+        void MoveGripToHeight(int height, int startHeight) => strip.UpdateHeightResize(startY + startHeight - height);
         foreach (var height in new[] { 224, 360, 460, 300, 192 })
         {
             var previousStagePaints = stagePaints;
             var previousTimelinePaints = timelinePaints;
-            pendingHeight.SetValue(strip, height);
             applyingHeight = true;
-            applyPendingHeight.Invoke(strip, null);
+            MoveGripToHeight(height, 192);
             applyingHeight = false;
-            AssertTimeline(!paintingDuringResize && stageHost.Bottom == strip.Top,
+            Application.DoEvents();
+            AssertTimeline(!paintingDuringResize,
                 "Timeline height drag painted before the workspace layout was complete.");
             stageSurface.Update();
             strip.Update();
@@ -967,55 +969,39 @@ internal static partial class Benchmark
                 $"Timeline resize did not repaint its nested stage surface and timeline: height={height}, "
                 + $"stagePaints={stagePaints - previousStagePaints}, timelinePaints={timelinePaints - previousTimelinePaints}, "
                 + $"stageBottom={stageHost.Bottom}, timelineTop={strip.Top}.");
-            AssertTimeline(strip.Height == height,
-                "Timeline height drag did not apply the pending size.");
+            AssertTimeline(strip.ContentHeight == height,
+                "Timeline height drag did not apply its requested size immediately.");
             AssertTimeline(strip.Bottom == bottom && strip.Bottom <= status.Top,
                 "Native timeline resize moved its bottom edge into the status bar.");
             AssertTimeline((int)RequireField(typeof(TimelineStrip), "_firstVisibleTrack").GetValue(strip)! == 20,
                 "Timeline height resize snapped the scrolled viewport back to the active track.");
         }
-        RequireField(typeof(TimelineStrip), "_heightResizeStartHeight").SetValue(strip, strip.Height);
-        pendingHeight.SetValue(strip, 460);
-        applyPendingHeight.Invoke(strip, null);
-        var escape = new KeyEventArgs(Keys.Escape);
+        MoveGripToHeight(460, 192);
+        Application.DoEvents();
         var stagePaintsBeforeCancel = stagePaints;
-        RequireMethod(typeof(TimelineStrip), "OnKeyDown").Invoke(strip, [escape]);
-        AssertTimeline(strip.Height == 192 && strip.Bottom == bottom && escape.Handled
-            && !(bool)RequireField(typeof(TimelineStrip), "_draggingHeightResize").GetValue(strip)!,
+        AssertTimeline(strip.EndHeightResize(canceled: true) && strip.ContentHeight == 192
+            && strip.Bottom == bottom && !strip.HeightResizeActive,
             "Canceling timeline height drag did not restore its anchored bounds.");
         stageSurface.Update();
         AssertTimeline(stagePaints > stagePaintsBeforeCancel && stageHost.Bottom == strip.Top,
-            "Canceling timeline height drag did not repaint the newly exposed stage band.");
+            "Canceling timeline height drag did not repaint the newly exposed stage strip.");
         AssertTimeline(observer.ResizeFlags.Count >= 5 && observer.ResizeFlags.All(flags => (flags & 0x0100) != 0),
             "Native timeline resize copied stale bottom-scrollbar pixels before repainting: "
             + string.Join(",", observer.ResizeFlags.Select(flags => flags.ToString("X4"))));
         AssertTimeline(observer.NativeBounds.Count >= 5 && observer.NativeBounds.All(bounds => bounds.Bottom == bottom),
-            "Timeline native resizing exposed its parent background before docking completed: expected bottom="
-            + bottom + ", bounds=" + string.Join(";", observer.NativeBounds));
-        var resizeTimer = (System.Windows.Forms.Timer)RequireField(typeof(TimelineStrip), "_heightResizeTimer").GetValue(strip)!;
-        var idleCursor = strip.Cursor;
-        RequireMethod(typeof(TimelineStrip), "BeginHeightResize").Invoke(strip, [strip.PointToScreen(Point.Empty).Y]);
-        pendingHeight.SetValue(strip, 224);
-        resizeTimer.Start();
-        RequireField(typeof(TimelineStrip), "_lastHeightResizeTimestamp").SetValue(strip, 0L);
-        RequireMethod(typeof(TimelineStrip), "TickHeightResize").Invoke(strip, null);
-        AssertTimeline(strip.Height == 224 && pendingHeight.GetValue(strip) is null,
-            "Timeline resize scheduling delayed a ready pending height.");
-        RequireMethod(typeof(TimelineStrip), "TickHeightResize").Invoke(strip, null);
-        AssertTimeline(!resizeTimer.Enabled, "Idle timeline resize kept its wakeup timer running.");
-        pendingHeight.SetValue(strip, 260);
-        resizeTimer.Start();
-        RequireMethod(typeof(TimelineStrip), "EndMouseDrag").Invoke(strip, [false]);
-        AssertTimeline(strip.Height == 260 && pendingHeight.GetValue(strip) is null && !resizeTimer.Enabled
-            && !strip.Capture && strip.Cursor == idleCursor,
-            "Completing timeline height resize did not flush its last size and stop the timer.");
-        RequireMethod(typeof(TimelineStrip), "BeginHeightResize").Invoke(strip, [strip.PointToScreen(Point.Empty).Y]);
-        pendingHeight.SetValue(strip, 300);
-        resizeTimer.Start();
+            "The timeline window resized and moved in separate steps.");
+        strip.BeginHeightResize(startY);
+        MoveGripToHeight(300, 192);
+        MoveGripToHeight(224, 192);
+        AssertTimeline(strip.ContentHeight == 192, "Timeline resize laid out before the queued update.");
+        strip.EndHeightResize(canceled: false);
+        AssertTimeline(strip.ContentHeight == 224 && !strip.Capture && !strip.HeightResizeActive,
+            "Completing timeline height resize did not flush the latest size and release capture.");
+        strip.BeginHeightResize(startY);
+        MoveGripToHeight(300, 224);
         strip.Capture = false;
-        AssertTimeline(strip.Height == 300 && pendingHeight.GetValue(strip) is null && !resizeTimer.Enabled
-            && !(bool)RequireField(typeof(TimelineStrip), "_draggingHeightResize").GetValue(strip)!,
-            "Losing capture during timeline height resize left a pending size or active timer.");
+        AssertTimeline(strip.ContentHeight == 300 && !strip.HeightResizeActive,
+            "Losing capture during timeline height resize left the gesture active.");
         AssertTimeline(ReferenceEquals(trackPositions, trackPositionsField.GetValue(strip))
             && ReferenceEquals(knownStructure, knownStructureField.GetValue(strip))
             && Equals(headerKey, headerKeyField.GetValue(strip)),
@@ -1044,20 +1030,20 @@ internal static partial class Benchmark
         var flyout = (FlowLayoutPanel)group.GetType().GetProperty("Flyout")!.GetValue(group)!;
         var showFlyout = RequireMethod(typeof(MainForm), "ShowToolPairFlyout");
         var hideFlyouts = RequireMethod(typeof(MainForm), "HideToolFlyouts");
-        var maximumHeight = strip.MaximumHeightForResize();
+        var maximumHeight = strip.MaximumContentHeight!.Invoke();
         foreach (var requestedHeight in new[] { 192, 550, 650, 750, maximumHeight, 192 })
         {
             var timelineHeight = Math.Min(requestedHeight, maximumHeight);
-            strip.Height = timelineHeight;
+            strip.SetContentHeight(timelineHeight);
             layout.Invoke(form, null);
-            AssertToolPaletteButtonsVisible();
+            AssertToolPaletteOrder();
             showFlyout.Invoke(form, [group]);
             AssertToolFlyoutOutsidePalette();
             layout.Invoke(form, null);
-            AssertToolPaletteButtonsVisible();
+            AssertToolPaletteOrder();
             AssertToolFlyoutOutsidePalette();
             if (timelineHeight >= 550)
-                AssertTimeline(tools.WrapContents, "The flyout regression did not exercise a wrapped tool palette.");
+                AssertTimeline(tools.VerticalScroll.Visible, "The short Stage did not expose the tool palette scrollbar.");
             hideFlyouts.Invoke(form, null);
         }
         AssertVacatedToolPaletteRepaint();
@@ -1066,13 +1052,13 @@ internal static partial class Benchmark
         AssertTimeline(buttons.Length > 0, "Timeline resize tool-palette regression has no tool buttons.");
         var invalidations = 0;
         foreach (var button in buttons) button.Invalidated += (_, _) => invalidations++;
-        RequireMethod(typeof(TimelineStrip), "BeginHeightResize").Invoke(strip, [strip.PointToScreen(Point.Empty).Y]);
+        strip.BeginHeightResize(strip.PointToScreen(Point.Empty).Y);
         AssertTimeline(strip.HeightResizeActive, "Timeline resize did not expose its active layout gesture.");
         layout.Invoke(form, null);
         AssertTimeline(!flyout.Visible, "Timeline height dragging retained a stale tool flyout.");
         AssertTimeline(invalidations == 0,
             "A height-only timeline gesture restyled or invalidated unchanged tool buttons.");
-        RequireMethod(typeof(TimelineStrip), "EndMouseDrag").Invoke(strip, [false]);
+        strip.EndHeightResize(canceled: false);
         AssertTimeline(!strip.HeightResizeActive, "Timeline resize retained its layout gesture after release.");
         showFlyout.Invoke(form, [group]);
         AssertToolFlyoutOutsidePalette();
@@ -1082,8 +1068,8 @@ internal static partial class Benchmark
         showFlyout.Invoke(form, [group]);
         AssertToolFlyoutOutsidePalette();
         Console.WriteLine("timeline_height_resize_tool_palette_redundant_invalidations=0");
-        Console.WriteLine("timeline_height_resize_tool_flyout_wrapping_and_stacking=true");
-        Console.WriteLine("timeline_height_resize_tool_palette_all_buttons_visible=true");
+        Console.WriteLine("timeline_height_resize_tool_flyout_scrolling_and_stacking=true");
+        Console.WriteLine("timeline_height_resize_tool_palette_single_column=true");
         Console.WriteLine("timeline_height_resize_tool_palette_vacated_pixels_repainted=true");
 
         void AssertVacatedToolPaletteRepaint()
@@ -1107,7 +1093,7 @@ internal static partial class Benchmark
                 heightLayout.Invoke(form, [tools.Parent]);
                 AssertTimeline(stagePaints > 0 && palettePaints > 0,
                     "Tool palette reflow left its vacated Stage pixels or relocated tool icons waiting for a later paint.");
-                AssertToolPaletteButtonsVisible();
+                AssertToolPaletteOrder();
                 var paintsAfterReflow = stagePaints + palettePaints;
                 heightLayout.Invoke(form, [tools.Parent]);
                 AssertTimeline(stagePaints + palettePaints == paintsAfterReflow,
@@ -1120,16 +1106,19 @@ internal static partial class Benchmark
             }
         }
 
-        void AssertToolPaletteButtonsVisible()
+        void AssertToolPaletteOrder()
         {
-            foreach (Control control in tools.Controls)
+            var visibleButtons = tools.Controls.Cast<Control>().Where(control => control.Visible).ToArray();
+            if (tools.FlowDirection == FlowDirection.TopDown)
             {
-                if (!control.Visible) continue;
-                AssertTimeline(tools.ClientRectangle.Contains(control.Bounds),
-                    $"Tool palette clipped {control.AccessibleName}: button={control.Bounds}, client={tools.ClientRectangle}.");
+                AssertTimeline(!tools.WrapContents && visibleButtons.All(control => control.Left == tools.Padding.Left),
+                    "A Stage height change moved tools into multiple columns.");
+                AssertTimeline(visibleButtons.Select(control => control.Top)
+                    .SequenceEqual(visibleButtons.Select(control => control.Top).Order()),
+                    "A Stage height change reordered the left tool palette.");
             }
             AssertTimeline(tools.Parent!.ClientRectangle.Contains(tools.Bounds),
-                "The wrapped tool palette extended outside its Stage host.");
+                "The tool palette extended outside its Stage host.");
         }
 
         void AssertToolFlyoutOutsidePalette()
@@ -1138,7 +1127,7 @@ internal static partial class Benchmark
             var paletteBounds = tools.RectangleToScreen(tools.ClientRectangle);
             var flyoutBounds = flyout.RectangleToScreen(flyout.ClientRectangle);
             AssertTimeline(!paletteBounds.IntersectsWith(flyoutBounds),
-                "A tool flyout overlapped the wrapped tool palette.");
+                "A tool flyout overlapped the tool palette.");
             var host = flyout.Parent!;
             AssertTimeline(host.ClientRectangle.Contains(flyout.Bounds),
                 "A tool flyout extended outside its workspace host.");

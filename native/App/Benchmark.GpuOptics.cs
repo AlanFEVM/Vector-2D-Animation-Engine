@@ -210,7 +210,9 @@ internal static partial class Benchmark
                     TopMost = true
                 };
                 using var host = new Panel { Dock = DockStyle.Fill };
-                using var timeline = new TimelineStrip(scene) { Dock = DockStyle.Bottom, Height = 192 };
+                using var timeline = new TimelineStrip(scene);
+                timeline.DockToWorkbench();
+                timeline.SetContentHeight(192);
                 using var stage = new StageControl(scene)
                 {
                     Dock = DockStyle.Fill,
@@ -234,17 +236,17 @@ internal static partial class Benchmark
                     stage.Refresh();
                     foreach (var dragging in new[] { false, true })
                     {
-                        if (dragging) RequireMethod(typeof(TimelineStrip), "BeginHeightResize")
-                            .Invoke(timeline, [timeline.PointToScreen(Point.Empty).Y]);
+                        const int startY = 600;
+                        if (dragging) timeline.BeginHeightResize(startY);
                         foreach (var height in new[] { 320, 128, 384, 160, 256, 192 })
                         {
                             var previousFrames = stage.RenderedFrameCount;
                             if (dragging)
                             {
-                                RequireField(typeof(TimelineStrip), "_pendingHeightResize").SetValue(timeline, height);
-                                RequireMethod(typeof(TimelineStrip), "ApplyPendingHeightResize").Invoke(timeline, null);
+                                timeline.UpdateHeightResize(startY + 192 - height);
+                                Application.DoEvents();
                             }
-                            else timeline.Height = height;
+                            else timeline.SetContentHeight(height);
                             AssertTimeline(stage.RenderedFrameCount > previousFrames,
                                 $"Stage resize returned without presenting a frame: backend={backend}, view={dimension}, drag={dragging}, height={height}.");
                             AssertTimeline(backend == "gpu" ? renderer.ExplicitGpuDeviceActive && stage.LastFrameUsedDirect2D
@@ -281,7 +283,7 @@ internal static partial class Benchmark
                             }
                         }
                         Console.WriteLine($"stage_resize_immediate_present_{backend}_{dimension}_drag_{dragging}=ok,screen_pixels=ok,steps=6");
-                        if (dragging) RequireMethod(typeof(TimelineStrip), "EndMouseDrag").Invoke(timeline, [false]);
+                        if (dragging) timeline.EndHeightResize(canceled: false);
                     }
                 }
             }

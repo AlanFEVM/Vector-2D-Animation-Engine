@@ -2,7 +2,7 @@ namespace VectorAnimationEngine;
 
 internal enum ToolOptionKind
 {
-    KeepRatio, EraseStroke, EraseFill, Snap, Grid, Objects, Angle, AngleStep
+    StrokeWidth, EraseStroke, EraseFill, Snap, Grid, Objects, Angle, AngleStep
 }
 
 internal sealed class ToolContextPanel : UserControl
@@ -59,7 +59,7 @@ internal sealed class ToolContextPanel : UserControl
         _whiteArrow.Click += (_, _) => SelectionArrowRequested?.Invoke(ToolMode.Select);
         foreach (var (kind, caption) in new[]
         {
-            (ToolOptionKind.KeepRatio, "Keep aspect ratio"),
+            (ToolOptionKind.StrokeWidth, "Width"),
             (ToolOptionKind.EraseStroke, "Erase stroke geometry"),
             (ToolOptionKind.EraseFill, "Erase fill geometry"),
             (ToolOptionKind.Snap, "Snapping"), (ToolOptionKind.Grid, "Snap to grid"),
@@ -69,12 +69,18 @@ internal sealed class ToolContextPanel : UserControl
         {
             var label = InspectorModuleStyle.CreateFieldLabel(caption);
             Control editor;
-            if (kind == ToolOptionKind.AngleStep)
+            if (kind is ToolOptionKind.AngleStep or ToolOptionKind.StrokeWidth)
             {
+                var strokeWidthOption = kind == ToolOptionKind.StrokeWidth;
                 var numeric = new ModernNumericUpDown
                 {
-                    Minimum = 0.1m, Maximum = 90m, DecimalPlaces = 1, Increment = 1m,
-                    Suffix = "°", ShowSuffix = true, AccessibleName = caption
+                    Minimum = strokeWidthOption ? MaterialEditorPanel.MinimumStrokeWidth : 0.1m,
+                    Maximum = strokeWidthOption ? MaterialEditorPanel.MaximumStrokeWidth : 90m,
+                    DecimalPlaces = 1,
+                    Increment = strokeWidthOption ? 0.5m : 1m,
+                    Suffix = strokeWidthOption ? UiLocalization.T("pt") : "°",
+                    ShowSuffix = true,
+                    AccessibleName = caption
                 };
                 InspectorModuleStyle.StyleField(numeric);
                 numeric.InteractionStarted += (_, _) => _numericInteracting = true;
@@ -178,7 +184,7 @@ internal sealed class ToolContextPanel : UserControl
     }
 
     public void SetContext(ToolMode tool, string title, SvgIconKind icon, bool available, DrawSettings settings,
-        SelectionArrowBehavior? arrowBehavior = null)
+        SelectionArrowBehavior? arrowBehavior = null, float strokeWidth = 0)
     {
         var layoutChanged = _tool != tool || _available != available || Height == 0;
         _tool = tool;
@@ -208,7 +214,6 @@ internal sealed class ToolContextPanel : UserControl
                 {
                     var value = kind switch
                     {
-                        ToolOptionKind.KeepRatio => settings.KeepAspectRatio,
                         ToolOptionKind.EraseStroke => settings.EraseLines,
                         ToolOptionKind.EraseFill => settings.EraseFills,
                         ToolOptionKind.Snap => settings.SnapEnabled,
@@ -221,7 +226,9 @@ internal sealed class ToolContextPanel : UserControl
                 }
                 else if (!_numericInteracting && row.Editor is ModernNumericUpDown numeric)
                 {
-                    var value = (decimal)settings.AngleSnapDegrees;
+                    var value = kind == ToolOptionKind.StrokeWidth
+                        ? (decimal)strokeWidth
+                        : (decimal)settings.AngleSnapDegrees;
                     if (numeric.Value != value) numeric.Value = value;
                 }
                 row.Editor.Enabled = available && (kind switch
@@ -239,7 +246,7 @@ internal sealed class ToolContextPanel : UserControl
 
     private bool Shows(ToolOptionKind kind) => kind switch
     {
-        ToolOptionKind.KeepRatio => MainForm.IsShapeTool(_tool),
+        ToolOptionKind.StrokeWidth => MainForm.IsShapeTool(_tool) || _tool == ToolMode.Line,
         ToolOptionKind.EraseStroke or ToolOptionKind.EraseFill => _tool == ToolMode.Eraser,
         ToolOptionKind.Angle or ToolOptionKind.AngleStep => _tool is ToolMode.Line or ToolMode.Pen or ToolMode.SimplePen,
         _ => UsesDrawingOptions(_tool)
@@ -372,7 +379,7 @@ internal sealed class ToolContextPanel : UserControl
         ToolMode.Distort => "Drag the envelope handles to distort supported objects. This tool has no separate defaults.",
         ToolMode.Hand => "Drag to pan the view. Zoom changes the view only, not the document.",
         ToolMode.Rectangle or ToolMode.Ellipse or ToolMode.Triangle or ToolMode.Polygon or ToolMode.Star => "These options affect new shapes only.",
-        ToolMode.Line => "Drag to draw a line. Adjust the stroke color below and the width in Appearance.",
+        ToolMode.Line => "Drag to draw a line. Adjust the stroke color and width below.",
         ToolMode.Pen or ToolMode.SimplePen => "Place and drag path points on the stage. Snapping uses the shared drawing settings.",
         ToolMode.Pencil => "Draw freehand paths. Adjust stroke color and smoothing below.",
         ToolMode.Brush or ToolMode.PressureBrush or ToolMode.MixingBrush => "Adjust the brush color, tip and stroke settings below.",

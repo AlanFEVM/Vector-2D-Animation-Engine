@@ -9772,6 +9772,7 @@ internal static partial class Benchmark
         var setSelection = RequireMethod(typeof(MainForm), "SetSelection", [typeof(int), typeof(bool)]);
         var activateTool = RequireMethod(typeof(MainForm), "ActivateTool", [typeof(ToolMode)]);
         var updateOverlay = RequireMethod(typeof(MainForm), "UpdateTransformOverlay");
+        var updateCursor = RequireMethod(typeof(MainForm), "UpdateInteractionCursor", [typeof(Point)]);
         var mouseDown = RequireMethod(typeof(MainForm), "StageMouseDown");
         var mouseMove = RequireMethod(typeof(MainForm), "StageMouseMove");
         var mouseUp = RequireMethod(typeof(MainForm), "StageMouseUp");
@@ -9821,6 +9822,10 @@ internal static partial class Benchmark
             throw new InvalidOperationException(
                 $"The visible rotation handle was not hit-testable: {stage.HitTestTransformHandle(handleScreen)}.");
         }
+
+        updateCursor.Invoke(form, [handleScreen]);
+        AssertTimeline(stage.Cursor == stage.SelectionArrowCursorFor(false, StageControl.SelectionArrowCursorFeedback.Rotate),
+            "Hovering a Free Transform rotation handle did not use the black rotate cursor.");
 
         mouseDown.Invoke(form, [stage, new MouseEventArgs(MouseButtons.Left, 1, handleScreen.X, handleScreen.Y, 0)]);
         if (frozenField.GetValue(form) is not true)
@@ -9912,36 +9917,30 @@ internal static partial class Benchmark
             throw new InvalidOperationException("Committing the rotation drag did not release the frozen transform frame.");
         }
 
-        var committedFrame = stage.TransformFrame;
-        if (!committedFrame.IsValid)
-        {
-            throw new InvalidOperationException("The committed rotation left an invalid transform box.");
-        }
-
-        // On commit the box is re-derived from the rotated geometry, so it becomes the axis-aligned
-        // bound of the turned shape rather than the rotated capture. Its area must therefore not
-        // shrink below the captured box, and the box must still contain the shape's centre.
-        var committedSurface = MathF.Abs(
-            committedFrame.AxisX.X * committedFrame.AxisY.Y - committedFrame.AxisX.Y * committedFrame.AxisY.X);
-        var startSurface = MathF.Abs(
-            startFrame.AxisX.X * startFrame.AxisY.Y - startFrame.AxisX.Y * startFrame.AxisY.X);
-        var committedBounds = committedFrame.Bounds;
-        var committedCentre = committedFrame.Center;
-        if (committedSurface < startSurface * 0.99f
-            || committedBounds.Width <= 1f
-            || committedBounds.Height <= 1f)
-        {
-            throw new InvalidOperationException(
-                "Committing the rotation did not settle the box back onto the rotated geometry: "
-                + $"startArea={startSurface:0.###}, committedArea={committedSurface:0.###}, "
-                + $"bounds=({committedBounds.Width:0.###}x{committedBounds.Height:0.###}), "
-                + $"centre=({committedCentre.X:0.###},{committedCentre.Y:0.###}).");
-        }
+        AssertTimeline(stage.TransformFrame == movedFrame, "Releasing the pointer changed the transform frame.");
+        updateOverlay.Invoke(form, null);
+        AssertTimeline(stage.TransformFrame == movedFrame, "Refreshing the overlay discarded the retained transform frame.");
+        var empty = Point.Round(stage.TransformOverlayPointToScreen(
+            new PointF(startFrame.Bounds.Left - 400, startFrame.Bounds.Top - 400)));
+        Click(empty);
+        AssertTimeline(!stage.TransformBoundsVisible, "Clicking empty Stage space did not dismiss the transform frame.");
+        Click(Point.Round(stage.TransformOverlayPointToScreen(movedFrame.Center)));
+        updateOverlay.Invoke(form, null);
+        var reselectedFrame = stage.TransformFrame;
+        AssertTimeline(reselectedFrame.IsValid && reselectedFrame.AxisX.Y == 0 && reselectedFrame.AxisY.X == 0
+            && reselectedFrame == TransformOverlayFrame.FromBounds(scene.GetObjectWorldBounds(objectIndex)),
+            "Reselecting the rotated rectangle did not rebuild its frame from the current geometry.");
 
         Console.WriteLine("rotation_frozen_frame=ok");
         Console.WriteLine($"rotation_handle_drift_px={handleDrift:0.###}");
         Console.WriteLine($"rotation_accumulated_radians={accumulated:0.####}");
-        Console.WriteLine($"rotation_committed_frame_area={committedSurface:0.###}");
+
+        void Click(Point point)
+        {
+            var args = new MouseEventArgs(MouseButtons.Left, 1, point.X, point.Y, 0);
+            mouseDown.Invoke(form, [stage, args]);
+            mouseUp.Invoke(form, [stage, args]);
+        }
 
         static float NormalizeAngleForRegression(float value)
         {

@@ -81,6 +81,7 @@ internal sealed class SceneLightingPanel : UserControl
     private static readonly int[] LogicalRows = [30, 82, 36, 40, 80, 40, 36, 40, 40, 40, 36, 120, 120, 40, 40, 36, 40, 40, 40];
     private readonly ShotDirectorPanel.CameraSectionToggle[] _sections =
         [new("Basic"), new("Lighting"), new("Transform"), new("Shadows")];
+    private readonly CollapseMotion _collapse;
     private readonly ModernToggleSwitch _enabled = new();
     private readonly ColorTargetButton _color = new("Color");
     private readonly ModernNumericUpDown _intensity = PercentInput("Light intensity", 100_000m);
@@ -122,6 +123,8 @@ internal sealed class SceneLightingPanel : UserControl
         AccessibleName = "Scene lighting";
         AccessibleDescription = "Edit lights in the active 3D scene";
         AccessibleRole = AccessibleRole.Pane;
+        _collapse = new CollapseMotion(this,
+            () => UpdateApplicableControls(SelectedState()?.Kind ?? SceneLightKind.Ambient));
 
         BuildUi();
         BuildAddMenu();
@@ -189,6 +192,7 @@ internal sealed class SceneLightingPanel : UserControl
     {
         if (disposing)
         {
+            _collapse.Dispose();
             foreach (ToolStripItem item in _addMenu.Items) item.Image = null;
             _addMenu.Dispose();
             foreach (var icon in _addMenuLightIcons.Values) icon.Dispose();
@@ -250,7 +254,7 @@ internal sealed class SceneLightingPanel : UserControl
 
     private Control BuildSection(string text, ShotDirectorPanel.CameraSectionToggle toggle) =>
         InspectorModuleStyle.CreateSectionHeader(text, toggle,
-            () => UpdateApplicableControls(SelectedState()?.Kind ?? SceneLightKind.Ambient));
+            () => _collapse.Toggle(toggle, toggle.Expanded));
 
     protected override void OnDpiChangedAfterParent(EventArgs e)
     {
@@ -569,27 +573,41 @@ internal sealed class SceneLightingPanel : UserControl
         if (_root is null) return;
         var visibleRows = new Dictionary<int, bool>
         {
-            [3] = _sections[0].Expanded, [4] = _sections[0].Expanded, [5] = _sections[0].Expanded,
-            [7] = _sections[1].Expanded, [8] = _sections[1].Expanded, [9] = _sections[1].Expanded && ranged,
-            [10] = positioned, [11] = _sections[2].Expanded && positioned,
-            [12] = _sections[2].Expanded && directed, [13] = _sections[2].Expanded && area,
-            [14] = _sections[2].Expanded && area, [15] = kind != SceneLightKind.Ambient,
-            [16] = _sections[3].Expanded && kind != SceneLightKind.Ambient,
-            [17] = _sections[3].Expanded && shadows, [18] = _sections[3].Expanded && shadows
+            [3] = _collapse.ShowsContent(_sections[0]), [4] = _collapse.ShowsContent(_sections[0]),
+            [5] = _collapse.ShowsContent(_sections[0]),
+            [7] = _collapse.ShowsContent(_sections[1]), [8] = _collapse.ShowsContent(_sections[1]),
+            [9] = _collapse.ShowsContent(_sections[1]) && ranged,
+            [10] = positioned, [11] = _collapse.ShowsContent(_sections[2]) && positioned,
+            [12] = _collapse.ShowsContent(_sections[2]) && directed,
+            [13] = _collapse.ShowsContent(_sections[2]) && area,
+            [14] = _collapse.ShowsContent(_sections[2]) && area, [15] = kind != SceneLightKind.Ambient,
+            [16] = _collapse.ShowsContent(_sections[3]) && kind != SceneLightKind.Ambient,
+            [17] = _collapse.ShowsContent(_sections[3]) && shadows,
+            [18] = _collapse.ShowsContent(_sections[3]) && shadows
+        };
+        float SectionProgress(int index) => index switch
+        {
+            3 or 4 or 5 => _collapse.Progress(_sections[0]),
+            7 or 8 or 9 => _collapse.Progress(_sections[1]),
+            11 or 12 or 13 or 14 => _collapse.Progress(_sections[2]),
+            16 or 17 or 18 => _collapse.Progress(_sections[3]),
+            _ => 1f
         };
         _root.SuspendLayout();
         try
         {
+            var preferred = 14f;
             for (var index = 0; index < LogicalRows.Length; index++)
             {
                 var visible = !visibleRows.TryGetValue(index, out var applicable) || applicable;
-                _root.RowStyles[index].Height = visible ? LogicalRows[index] * DeviceDpi / 96f : 0;
+                var progress = SectionProgress(index);
+                _root.RowStyles[index].Height = visible
+                    ? (float)(LogicalRows[index] * DeviceDpi / 96d) * progress : 0f;
+                if (visible) preferred += LogicalRows[index] * progress;
                 foreach (Control child in _root.Controls)
                     if (_root.GetRow(child) == index) child.Visible = visible;
             }
-            _preferredLogicalHeight = 14 + Enumerable.Range(0, LogicalRows.Length)
-                .Where(index => !visibleRows.TryGetValue(index, out var applicable) || applicable)
-                .Sum(index => LogicalRows[index]);
+            _preferredLogicalHeight = (int)Math.Round(preferred);
             MinimumSize = new Size((int)Math.Round(224 * DeviceDpi / 96f), PreferredPanelHeight);
             Height = PreferredPanelHeight;
         }

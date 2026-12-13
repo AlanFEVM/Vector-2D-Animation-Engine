@@ -39,7 +39,7 @@ internal sealed class SelectionSummaryPanel : UserControl
         PerformLayout();
     }
 
-    public int PreferredHeight => _hasImagePreview ? 218 : 230;
+    public int PreferredHeight => _hasImagePreview ? 210 : 222;
 
     public void SetImagePreview(bool hasImage, BitmapImageRaster? raster, BitmapSampling sampling)
     {
@@ -82,9 +82,9 @@ internal sealed class SelectionSummaryPanel : UserControl
         _title.SetBounds(inset + ScaleMetric(24), ScaleMetric(16), Math.Max(1, width - ScaleMetric(24)), ScaleMetric(28));
         var previewWidth = _hasImagePreview ? Math.Min(ScaleMetric(150), (int)Math.Round(width * 0.46)) : 0;
         var summaryWidth = _hasImagePreview ? Math.Max(1, width - previewWidth - ScaleMetric(12)) : width;
-        _selection.SetBounds(inset, ScaleMetric(66), summaryWidth, ScaleMetric(32));
+        _selection.SetBounds(inset, ScaleMetric(58), summaryWidth, ScaleMetric(32));
         _preview.Visible = _hasSelection && _hasImagePreview;
-        _preview.SetBounds(inset + width - previewWidth, ScaleMetric(66), Math.Max(1, previewWidth), ScaleMetric(140));
+        _preview.SetBounds(inset + width - previewWidth, ScaleMetric(58), Math.Max(1, previewWidth), ScaleMetric(140));
         _layerCaption.Visible = _layer.Visible = _hasSelection;
         _detailCaption.Visible = _detail.Visible = _hasSelection && !_hasImagePreview;
         _totalCaption.Visible = _total.Visible = !_hasImagePreview;
@@ -95,13 +95,13 @@ internal sealed class SelectionSummaryPanel : UserControl
             caption.SetBounds(inset, ScaleMetric(top), Math.Max(1, labelWidth - ScaleMetric(8)), ScaleMetric(32));
             value.SetBounds(inset + labelWidth, ScaleMetric(top), Math.Max(1, width - labelWidth), ScaleMetric(32));
         }
-        Row(_layerCaption, _layer, 106);
-        Row(_detailCaption, _detail, 146);
-        Row(_totalCaption, _total, 186);
+        Row(_layerCaption, _layer, 98);
+        Row(_detailCaption, _detail, 138);
+        Row(_totalCaption, _total, 178);
         if (_hasImagePreview)
         {
-            _layerCaption.SetBounds(inset, ScaleMetric(106), summaryWidth, ScaleMetric(20));
-            _layer.SetBounds(inset, ScaleMetric(128), summaryWidth, ScaleMetric(24));
+            _layerCaption.SetBounds(inset, ScaleMetric(98), summaryWidth, ScaleMetric(20));
+            _layer.SetBounds(inset, ScaleMetric(120), summaryWidth, ScaleMetric(24));
         }
     }
 

@@ -134,7 +134,7 @@ internal sealed partial class MainForm
         _lastMouse = e.Location;
         _stage.Capture = true;
         UpdateSnapPointOverlay();
-        _stage.Cursor = Cursors.SizeAll;
+        _stage.Cursor = EngineCursor(StageControl.SelectionArrowCursorFeedback.Move);
     }
 
     private void UpdateSnapPointPointer(Point screen)
@@ -214,7 +214,9 @@ internal sealed partial class MainForm
             _snapPointCandidateSnapped = false;
         }
         UpdateSnapPointOverlay();
-        _stage.Cursor = hit is null ? Cursors.Cross : Cursors.SizeAll;
+        _stage.Cursor = hit is null
+            ? EngineCursor(StageControl.SelectionArrowCursorFeedback.Crosshair)
+            : EngineCursor(StageControl.SelectionArrowCursorFeedback.Move);
     }
 
     private DrawingObjectSnapPointDefinition? HitTestSnapPoint(

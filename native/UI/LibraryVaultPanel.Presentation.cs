@@ -186,14 +186,15 @@ internal sealed partial class LibraryVaultPanel
 
         var selected = _multiSelectedNodes.Contains(node) || _projectObjects.SelectedNode == node;
         var hovered = rowBounds.Contains(_projectObjects.PointToClient(Control.MousePosition));
-        var surface = !Enabled ? Theme.DisabledSurface : selected ? Theme.AccentSurface
+        // Selection stays a soft tint so the row does not read as a solid filled card.
+        var surface = !Enabled ? Theme.DisabledSurface : selected ? Theme.Mix(Theme.Panel, Theme.Accent, 0.16f)
             : hovered ? Theme.PanelHover : Theme.Mix(Theme.Panel, Theme.PanelStrong, 0.46f);
         var foreground = !Enabled ? Theme.DisabledText : Theme.ReadableText(surface, Theme.Text);
         var muted = Theme.ReadableText(surface, Theme.SecondaryText);
         var card = new Rectangle(S(1), e.Bounds.Top + S(1), Math.Max(1, rowBounds.Width - S(3)), e.Bounds.Height - S(2));
         g.SmoothingMode = SmoothingMode.AntiAlias;
         using (var fill = new SolidBrush(surface))
-        using (var border = new Pen(selected ? Theme.Accent : Theme.Mix(Theme.Panel, Theme.ControlOutline, 0.35f)))
+        using (var border = new Pen(Theme.Mix(Theme.Panel, Theme.ControlOutline, 0.35f)))
             Theme.PaintUiSurface(g, fill, border, card);
 
         var left = S(8) + node.Level * _projectObjects.Indent;

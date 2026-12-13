@@ -287,7 +287,6 @@ internal sealed partial class MainForm
         _drawingObjectRow.Visible = separateRow;
         _drawingObjectRow.Height = rowHeight;
         _drawSnappingStrip.Visible = showSymbols;
-        RefreshDrawingObjectNameVisibility(inContext);
         if (_activeDrawingObjectTabButton is DrawingScopeButton scope)
         {
             scope.Width = scope.PreferredScopeWidth;
@@ -330,16 +329,10 @@ internal sealed partial class MainForm
     private int InlineSymbolWidth(bool includeLabels, int newSymbolWidth)
     {
         var scope = _activeDrawingObjectTabButton;
-        var label = _drawingObjectNameLabel;
         var scopeWidth = scope is null ? 0 : scope.Width + scope.Margin.Horizontal;
-        var nameWidth = label.Visible
-            ? (includeLabels ? MeasureDrawingObjectNameWidth(label.Text) : ScaleDrawingObjectTabMetric(32))
-                + label.Margin.Horizontal
-            : 0;
         if (!includeLabels && _addDrawingObjectTabButton is { } button)
             newSymbolWidth = ScaleDrawingObjectTabMetric(28) + button.Margin.Horizontal;
-        return _drawingObjectTabs.Padding.Horizontal
-            + scopeWidth + nameWidth + newSymbolWidth;
+        return _drawingObjectTabs.Padding.Horizontal + scopeWidth + newSymbolWidth;
     }
 
     private int PreferredNewSymbolButtonWidth()
@@ -354,28 +347,11 @@ internal sealed partial class MainForm
         if (_addDrawingObjectTabButton is not { Visible: true } button) return;
         var available = _drawingObjectTabs.ClientSize.Width - _drawingObjectTabs.Padding.Horizontal;
         if (_activeDrawingObjectTabButton is { } scope) available -= scope.Width + scope.Margin.Horizontal;
-        var label = _drawingObjectNameLabel;
-        var minimumLabelWidth = label.Visible ? ScaleDrawingObjectTabMetric(32) + label.Margin.Horizontal : 0;
-        var showButtonText = available >= preferredButtonWidth + minimumLabelWidth;
+        var showButtonText = available >= preferredButtonWidth;
         var buttonWidth = showButtonText ? preferredButtonWidth - button.Margin.Horizontal : ScaleDrawingObjectTabMetric(28);
         var text = showButtonText ? UiLocalization.T("New Symbol…") : string.Empty;
         if (button.Text != text) button.Text = text;
         button.AccessibleName = UiLocalization.T("New Symbol…");
         button.Size = new Size(buttonWidth, ScaleDrawingObjectTabMetric(28));
-        label.Height = button.Height;
-        if (label.Visible)
-        {
-            var labelWidth = available - buttonWidth - button.Margin.Horizontal - label.Margin.Horizontal;
-            label.Width = labelWidth < ScaleDrawingObjectTabMetric(26)
-                ? 0 : Math.Min(labelWidth, MeasureDrawingObjectNameWidth(label.Text));
-        }
-    }
-
-    private void RefreshDrawingObjectNameVisibility(bool inContext)
-    {
-        var wanted = !inContext
-            && _drawingObjectNameLabel.Text.Length > 0
-            && _drawingObjectTabs.Controls.Contains(_drawingObjectNameLabel);
-        if (_drawingObjectNameLabel.Visible != wanted) _drawingObjectNameLabel.Visible = wanted;
     }
 }

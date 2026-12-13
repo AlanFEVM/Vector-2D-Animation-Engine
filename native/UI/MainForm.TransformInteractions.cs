@@ -263,7 +263,7 @@ internal sealed partial class MainForm : Form
                 // Holding Alt over the canvas turns the fill pointer into a live eyedropper.
                 _stage.ClearFillToolCursor();
                 ClearFillHoverPreview();
-                _stage.Cursor = Cursors.Cross;
+                _stage.Cursor = EngineCursor(StageControl.SelectionArrowCursorFeedback.Crosshair);
             }
             else
             {
@@ -661,6 +661,8 @@ internal sealed partial class MainForm : Form
 
         if (SelectedSceneInstance() is null) return;
         _activeTransformHandle = handle;
+        _drawingTransformStartFrame = _stage.TransformFrame;
+        _drawingTransformStartFocus = _transformFocus;
         _transformCurrentBounds = _stage.TransformBounds;
         _transformLastPointer = _stage.TransformOverlayScreenToWorld(e.Location);
         if (handle == TransformHandleKind.Focus) return;
@@ -822,6 +824,12 @@ internal sealed partial class MainForm : Form
                 changed |= instance.SetStateAtFrame(editFrame, next);
             }
             if (!changed) return;
+            if (_tool == ToolMode.Transform && _drawingTransformStartFrame.IsValid)
+            {
+                _retainedTransformFrame = TranslateTransformFrame(_drawingTransformStartFrame, delta.X, delta.Y);
+                _transformFocus = _drawingTransformStartFocus;
+                TranslateCustomTransformFocus(delta.X, delta.Y);
+            }
             spatialSession.Changed = true;
             _sceneInstanceTimelineDirty = true;
             _transformLastPointer = world;
@@ -849,6 +857,10 @@ internal sealed partial class MainForm : Form
                 VectorUnits.Quantize(position.Y + dy)));
         }
         _sceneInstanceTimelineDirty = true;
+        if (_tool == ToolMode.Transform && _retainedTransformFrame.IsValid)
+        {
+            _retainedTransformFrame = TranslateTransformFrame(_retainedTransformFrame, dx, dy);
+        }
         TranslateCustomTransformFocus(dx, dy);
         _transformLastPointer = world;
         if (!PreviewSelectedSceneInstanceStates(translationOnly: true)) PreviewTranslateSelectedSceneInstance(dx, dy);
@@ -907,6 +919,7 @@ internal sealed partial class MainForm : Form
                 });
             }
             _transformLastAngle = angle;
+            _drawingTransformAccumulatedAngle += delta;
             previewTransform = point => new PointF(
                 pivot.X + (point.X - pivot.X) * cos - (point.Y - pivot.Y) * sin,
                 pivot.Y + (point.X - pivot.X) * sin + (point.Y - pivot.Y) * cos);
@@ -915,7 +928,7 @@ internal sealed partial class MainForm : Form
         else if (IsSkewHandle(_activeTransformHandle))
         {
             var oriented = instances.Count == 1 && _stage.TransformFrame.IsValid;
-            var factor = oriented
+            var factor = _stage.TransformFrame.IsValid
                 ? SkewFactor(_activeTransformHandle, _stage.TransformFrame, _transformLastPointer, world)
                 : SkewFactor(_activeTransformHandle, _transformCurrentBounds, _transformLastPointer, world);
             if (Math.Abs(factor) <= 0.0001f) return;
@@ -941,13 +954,14 @@ internal sealed partial class MainForm : Form
         }
         else
         {
-            var oriented = instances.Count == 1 && _stage.TransformFrame.IsValid;
+            var frame = _stage.TransformFrame;
+            var oriented = instances.Count == 1 && frame.IsValid;
             float scaleX;
             float scaleY;
             if (oriented)
             {
                 if (!TryGetOrientedScaleFactors(
-                        _stage.TransformFrame,
+                        frame,
                         _activeTransformHandle,
                         world,
                         out scaleX,
@@ -958,13 +972,7 @@ internal sealed partial class MainForm : Form
             }
             else
             {
-                if (!TryGetResizedTransformScaleFactors(
-                        _transformCurrentBounds,
-                        _transformPivot,
-                        _activeTransformHandle,
-                        world,
-                        out scaleX,
-                        out scaleY))
+                if (!TryGetLocalDrawingScaleFactors(frame, _activeTransformHandle, world, out scaleX, out scaleY))
                 {
                     return;
                 }
@@ -1002,6 +1010,7 @@ internal sealed partial class MainForm : Form
         }
 
         if (!changed) return;
+        if (!IsRotationHandle(_activeTransformHandle)) _retainedTransformFrame = default;
         _sceneInstanceTimelineDirty = true;
         _transformLastPointer = world;
         if (PreviewSelectedSceneInstanceStates()
@@ -1241,6 +1250,7 @@ internal sealed partial class MainForm : Form
         }
 
         _activeTransformHandle = handle;
+        _drawingTransformStartFrame = _stage.TransformFrame;
         _transformCurrentBounds = _stage.TransformBounds;
         _transformLastPointer = _stage.ScreenToWorld(e.Location);
         _duplicateDragArmed = handle == TransformHandleKind.Move && IsAltPressed() && !IsShiftPressed();
@@ -1250,7 +1260,7 @@ internal sealed partial class MainForm : Form
         _drawingTransformStartFocus = _transformFocus;
         _pointerTopologyQueriesInvalidated = false;
         if (handle == TransformHandleKind.Focus) return;
-        _transformPivot = TransformPivotFor(handle, _transformCurrentBounds);
+        _transformPivot = TransformPivotFor(handle, _drawingTransformStartFrame);
         _transformLastAngle = TransformPointerAngle(_transformLastPointer, _transformPivot);
         _drawingTransformAccumulatedAngle = 0;
         EndRotationTransformFrame();
@@ -1709,6 +1719,10 @@ internal sealed partial class MainForm : Form
             _transformFocus = _drawingTransformStartFocus is { } focus
                 ? VectorUnits.Quantize(new PointF(focus.X + dx, focus.Y + dy))
                 : null;
+            if (_drawingTransformStartFrame.IsValid)
+            {
+                _retainedTransformFrame = TranslateTransformFrame(_drawingTransformStartFrame, dx, dy);
+            }
         }
         else if (IsRotationHandle(_activeTransformHandle))
         {
@@ -1733,87 +1747,47 @@ internal sealed partial class MainForm : Form
         {
             if (_selectedObjects.Any(index => IsWholeObjectOnlyObject(index)
                 && _scene.ShapeKind[index] != ShapeKind.Bitmap)) return;
-            var factor = SkewFactor(
-                _activeTransformHandle,
-                _drawingTransformStartBounds,
-                _drawingTransformStartPointer,
-                world);
+            var frame = _drawingTransformStartFrame;
+            if (!TryGetFrameCoordinates(frame, _drawingTransformStartPointer, out var start)
+                || !TryGetFrameCoordinates(frame, world, out var current)) return;
+            var horizontal = IsHorizontalSkewHandle(_activeTransformHandle);
+            var factor = horizontal ? current.X - start.X : current.Y - start.Y;
+            var farEdge = _activeTransformHandle is TransformHandleKind.SkewTop or TransformHandleKind.SkewLeft;
+            var anchor = farEdge ? 1f : 0f;
+            if (farEdge) factor = -factor;
             if (Math.Abs(factor) <= 0.0001f && _drawingTransformSession is null) return;
             if (!TryEnsureDrawingTransformSession(out var session)) return;
-            var convertPrimitivesToPaths = Math.Abs(factor) > 0.0001f;
-            if (IsHorizontalSkewHandle(_activeTransformHandle))
-            {
-                var anchorY = _activeTransformHandle == TransformHandleKind.SkewTop
-                    ? _drawingTransformStartBounds.Bottom
-                    : _drawingTransformStartBounds.Top;
-                _scene.ApplyTransformSession(
-                    session,
-                    point => new PointF(point.X + (point.Y - anchorY) * factor, point.Y),
-                    convertPrimitivesToPaths,
-                    rebuildGeometryIndex: false);
-            }
-            else
-            {
-                var anchorX = _activeTransformHandle == TransformHandleKind.SkewLeft
-                    ? _drawingTransformStartBounds.Right
-                    : _drawingTransformStartBounds.Left;
-                _scene.ApplyTransformSession(
-                    session,
-                    point => new PointF(point.X, point.Y + (point.X - anchorX) * factor),
-                    convertPrimitivesToPaths,
-                    rebuildGeometryIndex: false);
-            }
+            TransformDrawingSelectionInFrame(session, frame, horizontal
+                ? new Matrix3x2(1, 0, factor, 1, -anchor * factor, 0)
+                : new Matrix3x2(1, factor, 0, 1, 0, -anchor * factor), Math.Abs(factor) > 0.0001f);
         }
         else
         {
-            if (SmartSnapActive && FreeTransformKeepsAspectRatio()
-                && TryGetResizedTransformScaleFactors(_drawingTransformStartBounds, _transformPivot,
-                    _activeTransformHandle, world, out var rawScaleX, out var rawScaleY))
+            var frame = _drawingTransformStartFrame;
+            var keepAspectRatio = FreeTransformKeepsAspectRatio();
+            if (SmartSnapActive && keepAspectRatio
+                && TryGetLocalDrawingScaleFactors(frame, _activeTransformHandle, world, out var rawScaleX, out var rawScaleY))
             {
                 var uniform = ConstrainTransformScaleFactors(_activeTransformHandle, rawScaleX, rawScaleY, true);
-                var (hx, hy) = TransformHandleCoordinates(_activeTransformHandle);
-                var original = new PointF(_drawingTransformStartBounds.Left + hx * _drawingTransformStartBounds.Width,
-                    _drawingTransformStartBounds.Top + hy * _drawingTransformStartBounds.Height);
+                var (x, y) = TransformHandleCoordinates(_activeTransformHandle);
+                var original = new PointF(frame.Origin.X + frame.AxisX.X * x + frame.AxisY.X * y,
+                    frame.Origin.Y + frame.AxisX.Y * x + frame.AxisY.Y * y);
                 world = new(_transformPivot.X + (original.X - _transformPivot.X) * uniform.ScaleX,
                     _transformPivot.Y + (original.Y - _transformPivot.Y) * uniform.ScaleY);
             }
-            world = ResolveSmartResizePointer(world, _transformPivot, _activeTransformHandle, FreeTransformKeepsAspectRatio());
-            if (!TryGetResizedTransformScaleFactors(
-                    _drawingTransformStartBounds,
-                    _transformPivot,
-                    _activeTransformHandle,
-                    world,
-                    out var scaleX,
-                    out var scaleY))
-            {
-                return;
-            }
+            world = ResolveSmartResizePointer(world, _transformPivot, _activeTransformHandle, keepAspectRatio);
+            if (!TryGetLocalDrawingScaleFactors(frame, _activeTransformHandle, world, out var scaleX, out var scaleY)) return;
 
-            (scaleX, scaleY) = ConstrainTransformScaleFactors(
-                _activeTransformHandle,
-                scaleX,
-                scaleY,
-                FreeTransformKeepsAspectRatio());
-            if (Math.Abs(scaleX - 1) <= 0.0001f
-                && Math.Abs(scaleY - 1) <= 0.0001f
-                && _drawingTransformSession is null)
-            {
-                return;
-            }
-
+            (scaleX, scaleY) = ConstrainTransformScaleFactors(_activeTransformHandle, scaleX, scaleY, keepAspectRatio);
+            if (Math.Abs(scaleX - 1) <= 0.0001f && Math.Abs(scaleY - 1) <= 0.0001f
+                && _drawingTransformSession is null) return;
             if (!TryEnsureDrawingTransformSession(out var session)) return;
-            var pivot = _transformPivot;
-            // Parametric primitives store a positively oriented Width/Height/Angle, so they cannot
-            // represent a mirror. Materialize them to paths whenever an axis flips, otherwise the
-            // negative factor is silently rounded away and the shape stays unmirrored.
+
+            // Parametric primitives cannot represent a mirror. Convert when crossing the anchor.
             var flipped = scaleX < 0f || scaleY < 0f;
-            _scene.ApplyTransformSession(
-                session,
-                point => new PointF(
-                    pivot.X + (point.X - pivot.X) * scaleX,
-                    pivot.Y + (point.Y - pivot.Y) * scaleY),
-                convertPrimitivesToPaths: flipped,
-                rebuildGeometryIndex: false);
+            var (u, v) = TransformHandleCoordinates(OppositeTransformHandle(_activeTransformHandle));
+            TransformDrawingSelectionInFrame(session, frame,
+                Matrix3x2.CreateScale(scaleX, scaleY, new Vector2(u, v)), flipped);
         }
 
         _transformLastPointer = world;
@@ -1886,10 +1860,29 @@ internal sealed partial class MainForm : Form
         return true;
     }
 
-    private PointF TransformPivotFor(TransformHandleKind handle, RectangleF bounds)
+    private void TransformDrawingSelectionInFrame(VectorScene.TransformSession session,
+        TransformOverlayFrame frame, Matrix3x2 localTransform, bool convertPrimitivesToPaths)
     {
-        return IsRotationHandle(handle) ? ActiveTransformFocus(bounds) : TransformPivot(handle, bounds);
+        var localToWorld = new Matrix3x2(frame.AxisX.X, frame.AxisX.Y, frame.AxisY.X, frame.AxisY.Y,
+            frame.Origin.X, frame.Origin.Y);
+        if (!Matrix3x2.Invert(localToWorld, out var worldToLocal)) return;
+        var transform = worldToLocal * localTransform * localToWorld;
+        PointF TransformPoint(PointF point)
+        {
+            var result = Vector2.Transform(new Vector2(point.X, point.Y), transform);
+            return new PointF(result.X, result.Y);
+        }
+
+        _scene.ApplyTransformSession(session, TransformPoint, convertPrimitivesToPaths, rebuildGeometryIndex: false);
+        var origin = TransformPoint(frame.Origin);
+        var right = TransformPoint(frame.TopRight);
+        var bottom = TransformPoint(frame.BottomLeft);
+        _retainedTransformFrame = new TransformOverlayFrame(origin,
+            new PointF(right.X - origin.X, right.Y - origin.Y), new PointF(bottom.X - origin.X, bottom.Y - origin.Y));
     }
+
+    private static TransformOverlayFrame TranslateTransformFrame(TransformOverlayFrame frame, float dx, float dy) =>
+        frame with { Origin = new PointF(frame.Origin.X + dx, frame.Origin.Y + dy) };
 
     private PointF TransformPivotFor(TransformHandleKind handle, TransformOverlayFrame frame)
     {
@@ -2001,6 +1994,18 @@ internal sealed partial class MainForm : Form
             && float.IsFinite(scaleY)
             && Math.Abs(scaleX) > 0.01f
             && Math.Abs(scaleY) > 0.01f;
+    }
+
+    private static bool TryGetLocalDrawingScaleFactors(TransformOverlayFrame frame, TransformHandleKind handle,
+        PointF pointer, out float scaleX, out float scaleY)
+    {
+        scaleX = scaleY = 1f;
+        if (!TryGetFrameCoordinates(frame, pointer, out var local)) return false;
+        var width = new Vector2(frame.AxisX.X, frame.AxisX.Y).Length();
+        var height = new Vector2(frame.AxisY.X, frame.AxisY.Y).Length();
+        var bounds = new RectangleF(0, 0, width, height);
+        return TryGetResizedTransformScaleFactors(bounds, TransformPivot(handle, bounds), handle,
+            new PointF(local.X * width, local.Y * height), out scaleX, out scaleY);
     }
 
     private static bool TryGetFrameCoordinates(TransformOverlayFrame frame, PointF point, out PointF local)
@@ -3069,6 +3074,7 @@ internal sealed partial class MainForm : Form
         _lineEndpointFillIntersections.Clear();
         _lineEndpointFillIntersectionsCaptured = false;
         _stage.ClearMarquee();
+        _retainedTransformFrame = default;
     }
 
     private bool HasActiveCanvasPointerInteraction(bool includeCapture = true)
@@ -3198,11 +3204,23 @@ internal sealed partial class MainForm : Form
             return;
         }
         if (HasActiveCanvasPointerInteraction()) FinishLostPointerCapture();
+        _retainedTransformFrame = default;
     }
 
     private void FinishPointerInteraction()
     {
+        var blockOffset = _stage.BlockChunkDragOffset;
         CompleteBlockChunkMove();
+        var retainTransformFrame = _tool == ToolMode.Transform
+            && _activeTransformHandle != TransformHandleKind.None
+            && (_geometryDirty || _sceneInstanceTimelineDirty);
+        // Commit can remap the selected geometry and refresh the overlay before it returns.
+        var completedFrame = retainTransformFrame ? _stage.TransformFrame : default;
+        if (completedFrame.IsValid && !blockOffset.IsEmpty)
+        {
+            completedFrame = TranslateTransformFrame(_drawingTransformStartFrame, blockOffset.X, blockOffset.Y);
+        }
+        var completedFocus = _transformFocus;
         _duplicateProjectedDragArmed = false;
         _duplicateDragArmed = false;
         _subtractMarquee = false;
@@ -3290,6 +3308,7 @@ internal sealed partial class MainForm : Form
         _activeHandle = EditHandleKind.None;
         _activeTransformHandle = TransformHandleKind.None;
         _drawingTransformSession = null;
+        _drawingTransformStartFrame = default;
         _pendingDrawingTransformWorld = null;
         EndRotationTransformFrame();
         _distortStartEnvelope = default;
@@ -3359,6 +3378,11 @@ internal sealed partial class MainForm : Form
             ConsumeDeferredPresentationRefresh(DeferredPresentationRefresh.Inspector);
         }
         if (_stage.FillEdgeBezierOverlayTranslation != PointF.Empty) UpdateFillEdgeBezierOverlay();
+        if (completedFrame.IsValid && (_selectedObjects.Count != 0 || SelectedSceneInstance() is not null))
+        {
+            _retainedTransformFrame = completedFrame;
+            _transformFocus = completedFocus;
+        }
         if (IsSceneMaskEditing() || IsSceneDrawingContext()) RebuildDrawingObjectUnderlay();
         UpdateTransformOverlay();
         _stage.ClearSelectionDragPreview();

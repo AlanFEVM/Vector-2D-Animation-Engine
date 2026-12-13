@@ -13,6 +13,7 @@ internal sealed partial class ShotDirectorPanel
     private readonly Label _emptyCameras = DesignCaption("No camera yet", true);
     private bool _designedCameraInitialized;
     private bool _layingOutDesignedCamera;
+    private readonly CollapseMotion _collapse;
 
     private void InitializeDesignedCamera()
     {
@@ -75,7 +76,11 @@ internal sealed partial class ShotDirectorPanel
     private void LayoutCameraSectionChange(CameraSectionToggle disclosure, Action layout)
     {
         var openingHeight = disclosure.Expanded ? 0 : ScaleMetric(36 + RowStep * 2);
-        _inspector.LayoutSectionChange(disclosure, openingHeight, layout);
+        _inspector.LayoutSectionChange(disclosure, openingHeight, () =>
+        {
+            layout();
+            if (disclosure.Parent == _inspector.Content) _collapse.Toggle(disclosure, disclosure.Expanded);
+        });
     }
 
     private void LayoutDesignedCamera()
@@ -123,56 +128,96 @@ internal sealed partial class ShotDirectorPanel
         var fieldWidth = Math.Max(1, right - inset);
         var y = ScaleMetric(6);
         var tabIndex = 0;
+        var rowStep = ScaleMetric(RowStep);
+        var rowHeight = ScaleMetric(RowHeight);
         void Heading(CameraSectionToggle disclosure, int actionWidth = 0)
         {
             disclosure.SetBounds(inset, y, Math.Max(1, fieldWidth - actionWidth), ScaleMetric(28));
             disclosure.TabIndex = tabIndex++;
             y += ScaleMetric(36);
         }
-        void Field(Control editor, bool visible = true, Label? caption = null)
+        void FieldAt(Control editor, CameraSectionToggle disclosure, int blockTop, int row, int blockHeight,
+            bool applicable, int rowOffset = -1, Label? caption = null)
         {
-            editor.Visible = visible;
-            editor.TabStop = visible && editor.Enabled;
             caption ??= editor.Tag as Label;
-            if (caption is not null) caption.Visible = visible;
-            if (!visible) return;
+            var revealed = applicable
+                && _collapse.ShowsRow(disclosure, (rowOffset >= 0 ? rowOffset : row * rowStep) + rowHeight, blockHeight);
+            editor.Visible = revealed;
+            editor.TabStop = revealed && editor.Enabled;
+            if (caption is not null) caption.Visible = revealed;
+            if (!revealed) return;
             editor.TabIndex = tabIndex++;
-            LayoutDesignedField(editor, y, right, caption);
-            y += ScaleMetric(RowStep);
+            LayoutDesignedField(editor, blockTop + row * rowStep, right, caption);
         }
-        void AxisRow(params ModernNumericUpDown[] editors)
-        {
-            var group = editors[0].Parent!;
-            group.Visible = _transformDisclosure.Expanded;
-            if (editors[0].Tag is Label caption) caption.Visible = _transformDisclosure.Expanded;
-            if (!_transformDisclosure.Expanded) return;
-            group.TabIndex = tabIndex++;
-            LayoutAxisRow(y, right, editors);
-            y += group.Height + ScaleMetric(FieldGap);
-        }
+        // Rows keep their expanded offsets; only the block height animates, so a section
+        // reveals its rows in order and slides the sections below it.
         Heading(_lensDisclosure);
-        Field(_nameEditor, _lensDisclosure.Expanded);
-        Field(_aspectRatioEditor, _lensDisclosure.Expanded);
-        Field(_cameraPlaybackFps, _lensDisclosure.Expanded);
-        Field(_detailEditor, _lensDisclosure.Expanded && _experimental3DEnabled);
-        Field(_kindEditor, _lensDisclosure.Expanded && _experimental3DEnabled);
-        Field(_projectionEditor, _lensDisclosure.Expanded);
+        var lensRows = 5 + (_experimental3DEnabled ? 3 : 0);
+        var lensHeight = lensRows * rowStep + ScaleMetric(8);
+        var lensTop = y;
+        var lensRow = 0;
+        void LensField(Control editor, bool applicable = true)
+        {
+            if (!applicable)
+            {
+                FieldAt(editor, _lensDisclosure, lensTop, 0, lensHeight, false);
+                return;
+            }
+            var row = lensRow++;
+            FieldAt(editor, _lensDisclosure, lensTop, row, lensHeight, true);
+        }
+        LensField(_nameEditor);
+        LensField(_aspectRatioEditor);
+        LensField(_cameraPlaybackFps);
+        LensField(_detailEditor, _experimental3DEnabled);
+        LensField(_kindEditor, _experimental3DEnabled);
+        LensField(_projectionEditor);
         var orthographic = (_projectionEditor.SelectedItem as ProjectionItem)?.Projection == CameraProjection.Orthographic;
-        Field(_focalLength, _lensDisclosure.Expanded && (_experimental3DEnabled || !orthographic));
-        Field(_orthographicSize, _lensDisclosure.Expanded && (_experimental3DEnabled || orthographic));
-        y += ScaleMetric(8);
+        LensField(_focalLength, _experimental3DEnabled || !orthographic);
+        LensField(_orthographicSize, _experimental3DEnabled || orthographic);
+        y = lensTop + (int)Math.Round(lensHeight * _collapse.Progress(_lensDisclosure));
         _resetCameraButton.SetBounds(right - ScaleMetric(88), y, ScaleMetric(88), ScaleMetric(28));
         Heading(_transformDisclosure, ScaleMetric(96));
         _resetCameraButton.TabIndex = tabIndex++;
         _resetCameraButton.BringToFront();
+        var groupHeight = _positionX.Parent?.Height ?? 0;
+        var groupStep = groupHeight + ScaleMetric(FieldGap);
+        var transformHeight = groupStep * 2 + (_experimental3DEnabled ? 0 : rowStep) + ScaleMetric(8);
+        var transformTop = y;
+        void AxisRow(params ModernNumericUpDown[] editors)
+        {
+            var group = editors[0].Parent!;
+            var row = group == _positionX.Parent ? 0 : 1;
+            var revealed = _collapse.ShowsRow(_transformDisclosure, row * groupStep + groupHeight, transformHeight);
+            group.Visible = revealed;
+            if (editors[0].Tag is Label caption) caption.Visible = revealed;
+            if (!revealed)
+            {
+                group.TabStop = false;
+                return;
+            }
+            group.TabIndex = tabIndex++;
+            LayoutAxisRow(transformTop + row * groupStep, right, editors);
+        }
         AxisRow(_positionX, _positionY, _positionZ);
         AxisRow(_rotationX, _rotationY, _rotationZ);
-        Field(_zoomEditor, _transformDisclosure.Expanded && !_experimental3DEnabled);
-        y += ScaleMetric(8);
+        var zoomRevealed = !_experimental3DEnabled
+            && _collapse.ShowsRow(_transformDisclosure, groupStep * 2 + rowHeight, transformHeight);
+        _zoomEditor.Visible = zoomRevealed;
+        if (_zoomEditor.Tag is Label zoomCaption) zoomCaption.Visible = zoomRevealed;
+        _zoomEditor.TabStop = zoomRevealed && _zoomEditor.Enabled;
+        if (zoomRevealed)
+        {
+            _zoomEditor.TabIndex = tabIndex++;
+            LayoutDesignedField(_zoomEditor, transformTop + groupStep * 2, right);
+        }
+        y = transformTop + (int)Math.Round(transformHeight * _collapse.Progress(_transformDisclosure));
         Heading(_displayDisclosure);
-        Field(_designStyleEditor, _displayDisclosure.Expanded, _styleCaption);
-        Field(_previewModeEditor, _displayDisclosure.Expanded);
-        y += ScaleMetric(8);
+        var displayHeight = rowStep * 2 + ScaleMetric(8);
+        var displayTop = y;
+        FieldAt(_designStyleEditor, _displayDisclosure, displayTop, 0, displayHeight, true, caption: _styleCaption);
+        FieldAt(_previewModeEditor, _displayDisclosure, displayTop, 1, displayHeight, true);
+        y = displayTop + (int)Math.Round(displayHeight * _collapse.Progress(_displayDisclosure));
         y = LayoutMicroMotion(y, right, ref tabIndex);
         var showParallax = ActiveShot()?.Framing.Kind == SceneShotCameraKind.TwoD;
         ParallaxEditor.Visible = showParallax;

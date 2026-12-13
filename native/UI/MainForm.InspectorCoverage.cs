@@ -28,10 +28,15 @@ internal sealed partial class MainForm
         _toolContextPanel.OptionChanged += (kind, value) =>
         {
             if (!CanActivateTool(_tool)) return;
+            if (kind == ToolOptionKind.StrokeWidth)
+            {
+                _standardStrokeWidthPoints = (float)Math.Clamp(value,
+                    MaterialEditorPanel.MinimumStrokeWidth, MaterialEditorPanel.MaximumStrokeWidth);
+                return;
+            }
             var enabled = value != 0;
             switch (kind)
             {
-                case ToolOptionKind.KeepRatio: _drawSettings.KeepAspectRatio = enabled; break;
                 case ToolOptionKind.EraseStroke: _drawSettings.EraseLines = enabled; break;
                 case ToolOptionKind.EraseFill: _drawSettings.EraseFills = enabled; break;
                 case ToolOptionKind.Snap: _drawSettings.SnapEnabled = enabled; break;
@@ -54,8 +59,6 @@ internal sealed partial class MainForm
         };
         _toolContextPanel.ZoomRequested += ZoomActiveView;
         _toolContextPanel.SelectionArrowRequested += ActivateTool;
-        _objectGeometryPanel.AppearanceRequested += (_, _) =>
-            RevealInspectorCategory(InspectorCategory.Color, "explicit geometry panel navigation");
         _objectGeometryPanel.ValueCommitted += ApplyInspectorObjectTransform;
         _objectGeometryPanel.ValuePreviewed += ApplyInspectorObjectTransform;
         _objectGeometryPanel.InteractionStarted += (_, _) => BeginInspectorGeometryEdit();
@@ -79,24 +82,14 @@ internal sealed partial class MainForm
         var show = (IsDrawingInspectorContext() && selection.Length > 0 || instances.Count > 0)
             && hasGeometry;
         if (!show) { _objectGeometryPanel.Hide(); return; }
-        var source = instances.Count > 0 ? string.Join(" / ", instances.Select(instance => instance.Name))
-            : _stage.GetBlockChunkSelectionLabel() ?? (selection.Length == 1 && _scene.TryGetImportedSvgName(selection[0], out var svgName)
-            ? svgName
-            : string.Join(" / ", selection.Select(index => _scene.ShapeKind[index]).Distinct()
-                .Select(kind => UiLocalization.T(kind.ToString()))));
         var token = $"{System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(_scene)}:{_frame}:"
             + (instances.Count > 0 ? string.Join(",", instances.Select(instance => instance.Id)) : string.Join(",", selection));
-        _objectGeometryPanel.SetGeometry(geometry, source, appearanceAvailable: false,
+        _objectGeometryPanel.SetGeometry(geometry,
             rotationDegrees: rotation, editable: CanEditInspectorObjectTransform(selection),
             group: instances.Count > 0 ? instances.Count > 1 : selection.Length > 1, bindingToken: token,
             relativeRotation: instances.Count == 0 && selection.Length == 1 && InspectorUsesBakedGeometry(selection[0]),
             heightEditable: instances.Count > 0 || selection.Length != 1 || _scene.ShapeKind[selection[0]] != ShapeKind.Line,
-            mixedSelection: instances.Count > 0 && selection.Length > 0,
-            lightweightInputs: instances.Count == 0 && selection.Length == 1
-                && _scene.TryGetBitmapObjectData(selection[0], out _),
-            textGeometry: instances.Count == 0 && selection.Length > 0
-                && selection.All(index => _scene.ShapeKind[index] == ShapeKind.Text),
-            bitmapGeometry: instances.Count == 0 && IsBitmapInspectorSelection(selection));
+            mixedSelection: instances.Count > 0 && selection.Length > 0);
         _objectGeometryPanel.Show();
     }
 

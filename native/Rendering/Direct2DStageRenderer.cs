@@ -2401,11 +2401,10 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
         {
             if (pass == SceneRenderPass.Fill)
             {
+                var distorted = stage.TryGetObjectDistortionsForRendering(scene, i, out var textWarps);
                 foreach (var paint in scene.GetTextWorldPaintContours(i))
-                    DrawPathObject(stage, stage.TryGetObjectDistortionsForRendering(scene, i, out var textWarps)
-                            ? VectorScene.MapTextContours(paint.Contours, textWarps) : paint.Contours,
-                        BrushFor(paint.ResolveColor(scene.Argb[i]).ToArgb()),
-                        strokeBrush, 0, 0, SceneRenderPass.Fill);
+                    DrawTextFill(stage, distorted ? VectorScene.MapTextContours(paint.Contours, textWarps) : paint.Contours,
+                        BrushFor(paint.ResolveColor(scene.Argb[i]).ToArgb()));
             }
             return;
         }
@@ -2681,7 +2680,7 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
         return Math.Clamp(level, 0, 8);
     }
 
-    private void DrawPathObject(StageControl stage, GdiPointF[][] worldContours, ID2D1SolidColorBrush brush, ID2D1SolidColorBrush strokeBrush, float stroke, float screenStroke, SceneRenderPass pass)
+    private void DrawTextFill(StageControl stage, GdiPointF[][] worldContours, ID2D1SolidColorBrush brush)
     {
         if (worldContours.Length == 0) return;
         using var path = _factory!.CreatePathGeometry();
@@ -2693,20 +2692,7 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
             sink.Close();
         }
 
-        if (!hasContours) return;
-        DrawPathObject(path, brush, strokeBrush, stroke, screenStroke, pass);
-    }
-
-    private void DrawPathObject(
-        ID2D1PathGeometry path,
-        ID2D1SolidColorBrush brush,
-        ID2D1SolidColorBrush strokeBrush,
-        float stroke,
-        float screenStroke,
-        SceneRenderPass pass)
-    {
-        if (pass == SceneRenderPass.Fill) FillAntialiasedGeometry(path, brush);
-        else if (stroke > 0) _target!.DrawGeometry(path, strokeBrush, screenStroke);
+        if (hasContours) FillAntialiasedGeometry(path, brush, reinforceEdge: false);
     }
 
     private ID2D1PathGeometry? CreateObjectBoundaryGeometry(
@@ -3001,7 +2987,8 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
     private void FillAntialiasedGeometry(
         ID2D1Geometry geometry,
         ID2D1Brush brush,
-        float edgeCoverageWidth = FillEdgeCoverageWidthPixels)
+        float edgeCoverageWidth = FillEdgeCoverageWidthPixels,
+        bool reinforceEdge = true)
     {
         // Reinforce less than one screen pixel with the fill material before the
         // regular coverage pass. This avoids a dark fringe on pale fills over a
@@ -3024,7 +3011,8 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
 
         void Paint()
         {
-            if (!TryRecordReferenceNavigationFillEdge(geometry, brush, edgeCoverageWidth))
+            // Glyphs use their fill coverage alone to preserve thin strokes and counters.
+            if (reinforceEdge && !TryRecordReferenceNavigationFillEdge(geometry, brush, edgeCoverageWidth))
                 _target.DrawGeometry(geometry, brush, edgeCoverageWidth);
             if (!TryRecordReferenceNavigationGeometry(geometry, brush, true))
                 _target.FillGeometry(geometry, brush);

@@ -29,6 +29,7 @@ internal sealed class ModernSlider : Control
     private float _pressTarget;
     private long _lastMotionTimestamp;
     private InteractionSource _interactionSource;
+    private bool _compactWidth;
 
     public ModernSlider()
     {
@@ -48,6 +49,43 @@ internal sealed class ModernSlider : Control
         Cursor = Cursors.Hand;
         MinimumSize = LogicalSize(72, 24);
         _motionTimer.Tick += (_, _) => TickMotion();
+    }
+
+    internal bool CompactWidth
+    {
+        get => _compactWidth;
+        set
+        {
+            _compactWidth = value;
+            MinimumSize = LogicalSize(value ? 36 : 72, 24);
+        }
+    }
+
+    internal void BindIntegerReadout(ModernNumericUpDown input, string accessibleName, string suffix)
+    {
+        input.Minimum = Minimum;
+        input.Maximum = Maximum;
+        input.DecimalPlaces = 0;
+        input.Increment = SmallChange;
+        input.Value = Value;
+        input.AccessibleName = accessibleName;
+        input.Suffix = suffix;
+        input.ShowSuffix = true;
+        StyleReadout(input);
+        BindReadout(input, unitsPerValue: 1);
+    }
+
+    internal void BindReadout(ModernNumericUpDown input, int unitsPerValue)
+    {
+        ValueChanged += (_, _) => input.Value = (decimal)Value / unitsPerValue;
+        input.ValueChanged += (_, _) => Value = (int)(input.Value * unitsPerValue);
+    }
+
+    internal static void StyleReadout(ModernNumericUpDown input)
+    {
+        input.LightweightAppearance = true;
+        input.UseAccentText = true;
+        input.MouseWheelChangesValue = false;
     }
 
     [Category("Behavior")]
@@ -414,7 +452,7 @@ internal sealed class ModernSlider : Control
     protected override void OnDpiChangedAfterParent(EventArgs e)
     {
         base.OnDpiChangedAfterParent(e);
-        MinimumSize = LogicalSize(72, 24);
+        MinimumSize = LogicalSize(CompactWidth ? 36 : 72, 24);
         Invalidate();
     }
 
@@ -551,7 +589,7 @@ internal sealed class ModernSlider : Control
     private RectangleF RailBounds()
     {
         var railHeight = Logical(4);
-        var endPadding = Logical(13);
+        var endPadding = Logical(CompactWidth ? 9 : 13);
         var left = Math.Min(ClientSize.Width / 2f, endPadding);
         var right = Math.Max(left, ClientSize.Width - endPadding);
         return new RectangleF(

@@ -104,7 +104,7 @@ internal sealed partial class MainForm
     {
         _shotPreviewOverlay.Visible = false;
         _shotPreviewOverlay.Size = new Size(ShotPreviewOverlay.OverlayWidth, ShotPreviewOverlay.OverlayHeight);
-        _shotPreviewOverlay.Anchor = AnchorStyles.Left | AnchorStyles.Bottom;
+        _shotPreviewOverlay.Anchor = AnchorStyles.Top | AnchorStyles.Left;
         stagePanel.Controls.Add(_shotPreviewOverlay);
         _shotPreviewOverlay.BringToFront();
         _shotPreviewOverlay.PreviewToggleRequested += (_, _) => ToggleShotPreview();
@@ -141,7 +141,6 @@ internal sealed partial class MainForm
             drawer.SizeChanged += (_, _) => LayoutShotPreviewOverlay();
             drawer.LocationChanged += (_, _) => LayoutShotPreviewOverlay();
         }
-        _timeline.LocationChanged += (_, _) => LayoutShotPreviewOverlay();
         _timeline.VisibleChanged += (_, _) => LayoutShotPreviewOverlay();
         metrics.LocationChanged += (_, _) => LayoutShotPreviewOverlay();
         metrics.SizeChanged += (_, _) => LayoutShotPreviewOverlay();
@@ -172,14 +171,7 @@ internal sealed partial class MainForm
                 var left = Math.Max(available.Left, drawer.Left + drawerWidth - stagePanel.Left + margin);
                 available = Rectangle.FromLTRB(left, available.Top, available.Right, available.Bottom);
             }
-            if (_timeline.Visible && ReferenceEquals(_timeline.Parent, this))
-            {
-                var timelineTop = _timeline.Top - (stagePanel.Parent?.Top ?? 0) - stagePanel.Top - margin;
-                available = Rectangle.FromLTRB(available.Left, available.Top, available.Right, Math.Min(available.Bottom, timelineTop));
-            }
-
-            var visible = _shotDirectorVisible && SelectedTimelineShot() is not null
-                && available.Width >= ShotPreviewOverlay.MinimumOverlayWidth
+            var visible = _shotDirectorVisible && SelectedTimelineShot() is not null                && available.Width >= ShotPreviewOverlay.MinimumOverlayWidth
                 && available.Height >= ShotPreviewOverlay.MinimumOverlayHeight;
             var wasVisible = _shotPreviewOverlay.Visible;
             _shotPreviewOverlay.Visible = visible;
@@ -188,8 +180,9 @@ internal sealed partial class MainForm
                 : _shotPreviewOverlay.IsResizing ? _shotPreviewOverlay.Size : _shotPreviewPreferredSize;
             var size = new Size(Math.Min(preferred.Width, available.Width), Math.Min(preferred.Height, available.Height));
             var resized = _shotPreviewOverlay.Size != size;
-            _shotPreviewOverlay.Bounds = new Rectangle(new Point(available.Left, available.Bottom - size.Height), size);
-            _shotPreviewOverlay.BringToFront();
+            var bounds = new Rectangle(new Point(available.Left, available.Bottom - size.Height), size);
+            if (_shotPreviewOverlay.Bounds != bounds) _shotPreviewOverlay.Bounds = bounds;
+            if (!wasVisible) _shotPreviewOverlay.BringToFront();
             if ((resized || !wasVisible) && !_shotPreviewOverlay.IsResizing) RefreshShotPreview(force: true);
         }
         finally

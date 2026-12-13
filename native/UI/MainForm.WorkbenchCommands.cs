@@ -35,6 +35,7 @@ internal sealed partial class MainForm : Form
         if (toolChanged)
         {
             FinishPointerInteractionForContextChange();
+            _retainedTransformFrame = default;
             SessionBreadcrumbs.Record("Tool", $"Activated {tool}");
         }
         CancelTemporaryCanvasPan();
@@ -829,7 +830,9 @@ internal sealed partial class MainForm : Form
             _stage.ClearBrushTipCursor();
             _stage.ClearFillToolCursor();
             ClearFillHoverPreview();
-            _stage.Cursor = _tool == ToolMode.Hand ? Cursors.SizeAll : SelectionToolCursor();
+            _stage.Cursor = _tool == ToolMode.Hand
+                ? EngineCursor(ArrowCursorFeedback.Move)
+                : SelectionToolCursor();
             return;
         }
         if (_stage.ClientRectangle.Contains(screen) && UpdateSceneLightGizmoCursor(screen)) return;
@@ -839,7 +842,7 @@ internal sealed partial class MainForm : Form
             _stage.ClearBrushTipCursor();
             _stage.ClearFillToolCursor();
             ClearFillHoverPreview();
-            _stage.Cursor = Cursors.Cross;
+            _stage.Cursor = EngineCursor(ArrowCursorFeedback.Crosshair);
             return;
         }
         if (IsSceneReferenceView() && !IsProjectedScene2DTransformView())
@@ -847,7 +850,9 @@ internal sealed partial class MainForm : Form
             _stage.ClearBrushTipCursor();
             _stage.ClearFillToolCursor();
             ClearFillHoverPreview();
-            _stage.Cursor = _tool == ToolMode.Hand ? Cursors.SizeAll : SelectionToolCursor();
+            _stage.Cursor = _tool == ToolMode.Hand
+                ? EngineCursor(ArrowCursorFeedback.Move)
+                : SelectionToolCursor();
             return;
         }
         if (_altEyedropperHeld && IsAltEyedropperTool(_tool))
@@ -857,7 +862,7 @@ internal sealed partial class MainForm : Form
             _stage.ClearBrushTipCursor();
             _stage.ClearFillToolCursor();
             ClearFillHoverPreview();
-            _stage.Cursor = Cursors.Cross;
+            _stage.Cursor = EngineCursor(ArrowCursorFeedback.Crosshair);
             return;
         }
         if (_tool == ToolMode.Text)
@@ -865,14 +870,14 @@ internal sealed partial class MainForm : Form
             _stage.ClearBrushTipCursor();
             _stage.ClearFillToolCursor();
             ClearFillHoverPreview();
-            _stage.Cursor = Cursors.IBeam;
+            _stage.Cursor = EngineCursor(ArrowCursorFeedback.Caret);
             return;
         }
         if (IsBrushTool(_tool) || _tool == ToolMode.Eraser)
         {
             _stage.ClearFillToolCursor();
             ClearFillHoverPreview();
-            _stage.Cursor = Cursors.Cross;
+            _stage.Cursor = EngineCursor(ArrowCursorFeedback.Crosshair);
             return;
         }
 
@@ -882,7 +887,7 @@ internal sealed partial class MainForm : Form
             {
                 _stage.ClearFillToolCursor();
                 ClearFillHoverPreview();
-                _stage.Cursor = Cursors.Cross;
+                _stage.Cursor = EngineCursor(ArrowCursorFeedback.Crosshair);
                 return;
             }
             _stage.ClearBrushTipCursor();
@@ -895,7 +900,7 @@ internal sealed partial class MainForm : Form
             {
                 _stage.ClearFillToolCursor();
                 ClearFillHoverPreview();
-                _stage.Cursor = Cursors.Cross;
+                _stage.Cursor = EngineCursor(ArrowCursorFeedback.Crosshair);
             }
             return;
         }
@@ -906,7 +911,7 @@ internal sealed partial class MainForm : Form
             _stage.ClearBrushTipCursor();
             _stage.ClearFillToolCursor();
             ClearFillHoverPreview();
-            _stage.Cursor = Cursors.Cross;
+            _stage.Cursor = EngineCursor(ArrowCursorFeedback.Crosshair);
             return;
         }
 
@@ -919,13 +924,15 @@ internal sealed partial class MainForm : Form
             return;
         }
         _stage.Cursor = IsDrawingTool(_tool)
-            ? Cursors.Cross
-            : _tool == ToolMode.Hand ? Cursors.SizeAll : SelectionToolCursor();
+            ? EngineCursor(ArrowCursorFeedback.Crosshair)
+            : _tool == ToolMode.Hand ? EngineCursor(ArrowCursorFeedback.Move) : SelectionToolCursor();
     }
 
-    private Cursor SelectionToolCursor() => IsSelectionArrow(_tool)
-        ? _stage.SelectionArrowCursorFor(_tool == ToolMode.Select, StageControl.SelectionArrowCursorFeedback.None)
-        : Cursors.Default;
+    private Cursor EngineCursor(ArrowCursorFeedback feedback) =>
+        _stage.SelectionArrowCursorFor(false, feedback);
+
+    private Cursor SelectionToolCursor() => _stage.SelectionArrowCursorFor(
+        _tool == ToolMode.Select, StageControl.SelectionArrowCursorFeedback.None);
 
     private void UpdateInteractionCursor(Point screen)
     {
@@ -957,7 +964,9 @@ internal sealed partial class MainForm : Form
             var frame = _stage.HitTestMotionTrackAnchor(screen);
             var moving = _motionTrackDragSession is not null || _motionTrackSelectedFrames.Contains(frame);
             if (IsSelectionArrow(_tool)) ApplySelectionArrowCursor(moving ? ArrowCursorFeedback.Move : ArrowCursorFeedback.None);
-            else _stage.Cursor = moving ? Cursors.SizeAll : Cursors.Default;
+            else _stage.Cursor = moving
+                ? EngineCursor(ArrowCursorFeedback.Move)
+                : EngineCursor(ArrowCursorFeedback.None);
             return;
         }
 
@@ -1018,7 +1027,9 @@ internal sealed partial class MainForm : Form
             _stage.ClearBrushTipCursor();
             _stage.ClearFillToolCursor();
             ClearFillHoverPreview();
-            _stage.Cursor = _tool == ToolMode.Hand ? Cursors.SizeAll : SelectionToolCursor();
+            _stage.Cursor = _tool == ToolMode.Hand
+                ? EngineCursor(ArrowCursorFeedback.Move)
+                : SelectionToolCursor();
             return;
         }
         if (UpdateSceneLightGizmoCursor(screen)) return;
@@ -1028,7 +1039,7 @@ internal sealed partial class MainForm : Form
             _stage.ClearBrushTipCursor();
             _stage.ClearFillToolCursor();
             ClearFillHoverPreview();
-            _stage.Cursor = Cursors.Cross;
+            _stage.Cursor = EngineCursor(ArrowCursorFeedback.Crosshair);
             return;
         }
         if (IsSceneReferenceView())
@@ -1036,7 +1047,9 @@ internal sealed partial class MainForm : Form
             _stage.ClearBrushTipCursor();
             _stage.ClearFillToolCursor();
             ClearFillHoverPreview();
-            _stage.Cursor = _tool == ToolMode.Hand ? Cursors.SizeAll : SelectionToolCursor();
+            _stage.Cursor = _tool == ToolMode.Hand
+                ? EngineCursor(ArrowCursorFeedback.Move)
+                : SelectionToolCursor();
             return;
         }
 
@@ -1045,7 +1058,7 @@ internal sealed partial class MainForm : Form
             _stage.ClearBrushTipCursor();
             _stage.ClearFillToolCursor();
             ClearFillHoverPreview();
-            _stage.Cursor = Cursors.IBeam;
+            _stage.Cursor = EngineCursor(ArrowCursorFeedback.Caret);
             return;
         }
 
@@ -1063,7 +1076,7 @@ internal sealed partial class MainForm : Form
             _stage.ClearFillToolCursor();
             ClearFillHoverPreview();
             _stage.SetBrushTipCursor(screen, ActiveBrushShape(), ActiveStrokeUnits(), _tool == ToolMode.Eraser);
-            _stage.Cursor = Cursors.Cross;
+            _stage.Cursor = EngineCursor(ArrowCursorFeedback.Crosshair);
             return;
         }
 
@@ -1075,7 +1088,7 @@ internal sealed partial class MainForm : Form
             {
                 _stage.ClearFillToolCursor();
                 ClearFillHoverPreview();
-                _stage.Cursor = Cursors.Cross;
+                _stage.Cursor = EngineCursor(ArrowCursorFeedback.Crosshair);
                 return;
             }
             _stage.SetFillToolCursor(screen, ActiveColor());
@@ -1087,7 +1100,7 @@ internal sealed partial class MainForm : Form
         {
             _stage.ClearFillToolCursor();
             ClearFillHoverPreview();
-            _stage.Cursor = Cursors.Cross;
+            _stage.Cursor = EngineCursor(ArrowCursorFeedback.Crosshair);
             return;
         }
 
@@ -1095,7 +1108,7 @@ internal sealed partial class MainForm : Form
         {
             _stage.ClearFillToolCursor();
             ClearFillHoverPreview();
-            _stage.Cursor = Cursors.Cross;
+            _stage.Cursor = EngineCursor(ArrowCursorFeedback.Crosshair);
             return;
         }
 
@@ -1104,8 +1117,8 @@ internal sealed partial class MainForm : Form
             _stage.ClearFillToolCursor();
             ClearFillHoverPreview();
             _stage.Cursor = _stage.HitTestGradientOverlay(screen).Kind == GradientHandleKind.None
-                ? Cursors.Cross
-                : Cursors.SizeAll;
+                ? EngineCursor(ArrowCursorFeedback.Crosshair)
+                : EngineCursor(ArrowCursorFeedback.Move);
             return;
         }
 
@@ -1181,7 +1194,7 @@ internal sealed partial class MainForm : Form
             if (_distortVisualHandleActive
                 || _stage.TryHitTestDistortVisualHandle(screen, out _))
             {
-                _stage.Cursor = Cursors.SizeAll;
+                _stage.Cursor = _stage.SelectionArrowCursorFor(false, ArrowCursorFeedback.Move);
                 return;
             }
 
@@ -1352,43 +1365,66 @@ internal sealed partial class MainForm : Form
         return false;
     }
 
-    private static Cursor CursorForTransformHandle(TransformHandleKind handle)
+    private static bool IsTransformScaleHandle(TransformHandleKind handle) => handle is
+        TransformHandleKind.TopLeft or TransformHandleKind.TopRight
+            or TransformHandleKind.BottomLeft or TransformHandleKind.BottomRight
+            or TransformHandleKind.Top or TransformHandleKind.Bottom
+            or TransformHandleKind.Left or TransformHandleKind.Right
+            or TransformHandleKind.SkewTop or TransformHandleKind.SkewBottom
+            or TransformHandleKind.SkewLeft or TransformHandleKind.SkewRight;
+
+    private Cursor CursorForTransformHandle(TransformHandleKind handle)
     {
+        // 双向箭头要跟随变换框当前的旋转角度，否则旋转后箭头方向会与实际拉伸方向相反。
+        var frameDegrees = IsTransformScaleHandle(handle) ? _stage.TransformOverlayAxisDegrees : 0f;
         return handle switch
         {
-            TransformHandleKind.TopLeft or TransformHandleKind.BottomRight => Cursors.SizeNWSE,
-            TransformHandleKind.TopRight or TransformHandleKind.BottomLeft => Cursors.SizeNESW,
-            TransformHandleKind.Top or TransformHandleKind.Bottom => Cursors.SizeNS,
-            TransformHandleKind.Left or TransformHandleKind.Right => Cursors.SizeWE,
-            TransformHandleKind.Move => Cursors.SizeAll,
+            TransformHandleKind.TopLeft or TransformHandleKind.BottomRight =>
+                _stage.SelectionArrowCursorFor(false, ArrowCursorFeedback.ScaleDiagonalDown, frameDegrees),
+            TransformHandleKind.TopRight or TransformHandleKind.BottomLeft =>
+                _stage.SelectionArrowCursorFor(false, ArrowCursorFeedback.ScaleDiagonalUp, frameDegrees),
+            TransformHandleKind.Top or TransformHandleKind.Bottom =>
+                _stage.SelectionArrowCursorFor(false, ArrowCursorFeedback.ScaleVertical, frameDegrees),
+            TransformHandleKind.Left or TransformHandleKind.Right =>
+                _stage.SelectionArrowCursorFor(false, ArrowCursorFeedback.ScaleHorizontal, frameDegrees),
+            TransformHandleKind.Move => _stage.SelectionArrowCursorFor(false, ArrowCursorFeedback.Move),
             TransformHandleKind.Rotate
                 or TransformHandleKind.RotateTopLeft
                 or TransformHandleKind.RotateTopRight
                 or TransformHandleKind.RotateBottomRight
-                or TransformHandleKind.RotateBottomLeft => Cursors.Hand,
-            TransformHandleKind.SkewTop or TransformHandleKind.SkewBottom => Cursors.SizeWE,
-            TransformHandleKind.SkewLeft or TransformHandleKind.SkewRight => Cursors.SizeNS,
-            TransformHandleKind.Focus => Cursors.Cross,
-            _ => Cursors.Default
+                or TransformHandleKind.RotateBottomLeft => _stage.SelectionArrowCursorFor(false, ArrowCursorFeedback.Rotate),
+            TransformHandleKind.SkewTop or TransformHandleKind.SkewBottom =>
+                _stage.SelectionArrowCursorFor(false, ArrowCursorFeedback.ScaleHorizontal, frameDegrees),
+            TransformHandleKind.SkewLeft or TransformHandleKind.SkewRight =>
+                _stage.SelectionArrowCursorFor(false, ArrowCursorFeedback.ScaleVertical, frameDegrees),
+            TransformHandleKind.Focus => EngineCursor(ArrowCursorFeedback.Crosshair),
+            _ => _stage.SelectionArrowCursorFor(false, ArrowCursorFeedback.None)
         };
     }
 
-    private static Cursor CursorForEditHandle(EditHandleKind handle)
+    private Cursor CursorForEditHandle(EditHandleKind handle)
     {
-        return handle switch
+        var feedback = handle switch
         {
-            EditHandleKind.BoundsTopLeft or EditHandleKind.BoundsBottomRight => Cursors.SizeNWSE,
-            EditHandleKind.BoundsTopRight or EditHandleKind.BoundsBottomLeft => Cursors.SizeNESW,
-            EditHandleKind.TextAreaLeft or EditHandleKind.TextAreaRight => Cursors.SizeWE,
-            EditHandleKind.LineStart or EditHandleKind.LineEnd or EditHandleKind.BezierControl or EditHandleKind.BezierControl2 => Cursors.Cross,
-            _ => Cursors.Default
+            EditHandleKind.BoundsTopLeft or EditHandleKind.BoundsBottomRight => ArrowCursorFeedback.ScaleDiagonalDown,
+            EditHandleKind.BoundsTopRight or EditHandleKind.BoundsBottomLeft => ArrowCursorFeedback.ScaleDiagonalUp,
+            EditHandleKind.TextAreaLeft or EditHandleKind.TextAreaRight => ArrowCursorFeedback.ScaleHorizontal,
+            EditHandleKind.LineStart or EditHandleKind.LineEnd => ArrowCursorFeedback.Node,
+            EditHandleKind.BezierControl or EditHandleKind.BezierControl2 => ArrowCursorFeedback.Bend,
+            _ => ArrowCursorFeedback.None
         };
+        return EngineCursor(feedback);
     }
 
     private void HookEvents()
     {
         HookSceneOpticsEvents();
-        _workspaceTabs.SelectedViewChanged += (_, e) => ShowWorkspace(e.SelectedView);
+        _workspaceTabs.SelectedViewChanged += (_, e) =>
+        {
+            ShowWorkspace(e.SelectedView);
+            if (e.SelectedView == WorkspaceView.SceneEditor) ScheduleCanvasSetupPrompt();
+        };
+        Shown += (_, _) => ScheduleCanvasSetupPrompt();
         _workspaceTabs.ShotPageRequested += (_, _) =>
         {
             _timeline.SetActiveTabGroup(AnimationTimeline.ShotTabGroupId);
@@ -1986,7 +2022,9 @@ internal sealed partial class MainForm : Form
         AppLog.Info("Creating new empty project");
         _projectPackagePath = "";
         _sceneViewDimensions.Clear();
-        AssignProjectDocument(VectorProject.CreateEmpty(), "", dirty: false);
+        var project = VectorProject.CreateEmpty();
+        project.Name = UiLocalization.T("Untitled Project");
+        AssignProjectDocument(project, "", dirty: false);
         _libraryVaultPanel.BindProject(_project, () => _frame);
         _sceneEditStage.CreateEmpty();
         _drawingObjectUnderlayStage.CreateEmpty();
@@ -2893,7 +2931,7 @@ internal sealed partial class MainForm : Form
             if (frameChanged
                 && _playing
                 && IsSceneCompositionContext()
-                && _playbackCompositionPreloader is not null)
+                && _playbackCompositionPreloader is { HeldCompositionOnly: false })
             {
                 playbackCompositionApplied = TryApplyPlaybackComposition(next, out var appliedFrame);
                 if (!playbackCompositionApplied && _playbackCompositionPreloader is not null)
@@ -3060,7 +3098,7 @@ internal sealed partial class MainForm : Form
     {
         if (keyData == Keys.Escape && CancelTextDraftDrag()) return true;
         if (_textSettingsPanel.ContentFocused && HandleTextEditKey(keyData)) return true;
-        if (keyData == Keys.Escape && _timeline.CancelHeightResize()) return true;
+        if (keyData == Keys.Escape && _timeline?.EndHeightResize(canceled: true) == true) return true;
         if (keyData == Keys.Escape && _canvasRotationHeld) { EndCanvasRotation(cancel: true); return true; }
         if (_stageNumericMode != '\0' && _stage.ContainsFocus && !ContainsFocusedEditor(this)
             && HandleStageNumericTransformKey(keyData)) return true;

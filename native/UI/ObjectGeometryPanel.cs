@@ -1,33 +1,25 @@
+using System.Drawing.Drawing2D;
+
 namespace VectorAnimationEngine;
 
 internal enum ObjectTransformField { X, Y, Width, Height, Rotation }
 
 internal sealed class ObjectGeometryPanel : UserControl
 {
-    private readonly ShotDirectorPanel.CameraSectionToggle _disclosure = new("Object transform", expanded: false);
-    private readonly ShotDirectorPanel.CameraSectionToggle _leftHeader = new("Object transform", expanded: false)
-        { Text = "Object transform", UseInspectorSectionText = true, Visible = false };
-    private readonly Control _title;
-    private readonly Label _scope = new() { AutoEllipsis = true, UseMnemonic = false };
+    private readonly ShotDirectorPanel.CameraSectionToggle _header = new("Position and Size", expanded: true)
+        { Text = "Position and Size", UseInspectorSectionText = true, TabIndex = 0 };
     private readonly Label[] _captions = new[] { "X", "Y", "Width", "Height", "Rotation" }
         .Select(InspectorModuleStyle.CreateFieldLabel).ToArray();
     private readonly ModernNumericUpDown[] _values = Enumerable.Range(0, 5).Select(_ => new ModernNumericUpDown()).ToArray();
-    private readonly Label _ratioCaption = InspectorModuleStyle.CreateFieldLabel("Keep aspect ratio");
-    private readonly ModernToggleSwitch _keepRatio = new() { AutoSize = false, AccessibleName = "Keep aspect ratio" };
-    private readonly Label _source = InspectorModuleStyle.CreateTextLabel();
-    private readonly Button _appearance = new() { Text = "Appearance" };
+    private readonly SvgToggleButton _keepRatio = new(SvgIconKind.RatioUnlocked, "Keep aspect ratio")
+        { IconOnly = true, IconSize = 15, Cursor = Cursors.Hand, TabIndex = 5 };
     private readonly ToolTip _toolTip = new();
+    private readonly CollapseMotion _collapse;
     private string _bindingToken = "";
     private bool _ready;
     private bool _updating;
     private bool _interacting;
     private bool _ratioPreference;
-    private bool _expanded;
-    private bool _textGeometry;
-    private bool _bitmapGeometry;
-    private bool UsesLeftHeader => _textGeometry || _bitmapGeometry;
-    private int ScopeRowHeight => UsesLeftHeader ? 0 : 30;
-    private int SourceRowHeight => _bitmapGeometry ? 0 : 32;
 
     public ObjectGeometryPanel()
     {
@@ -35,21 +27,12 @@ internal sealed class ObjectGeometryPanel : UserControl
         BackColor = Theme.Panel;
         Font = Theme.UiFont();
         ForeColor = Theme.Text;
-        AccessibleName = "Object transform";
+        AccessibleName = "Position and Size";
         AccessibleRole = AccessibleRole.Pane;
         SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-        _title = InspectorModuleStyle.CreateSectionHeader("Object transform", _disclosure, () =>
-        {
-            _expanded = _disclosure.Expanded;
-            _leftHeader.SetExpanded(_expanded);
-            UpdateExpansion();
-        });
-        Theme.StyleToolbarButton(_leftHeader);
-        _leftHeader.Click += (_, _) => _disclosure.SetExpanded(_leftHeader.Expanded);
-        _scope.Font = Theme.UiFont();
-        _scope.ForeColor = Theme.PanelSecondaryText;
-        Theme.StyleStandardButton(_appearance);
-        _appearance.Click += (_, _) => AppearanceRequested?.Invoke(this, EventArgs.Empty);
+        _collapse = new CollapseMotion(this, ApplyLayout);
+        Theme.StyleToolbarButton(_header);
+        _header.Click += (_, _) => UpdateExpansion();
         Theme.StyleToolTip(_toolTip);
         for (var index = 0; index < _values.Length; index++)
         {
@@ -63,6 +46,8 @@ internal sealed class ObjectGeometryPanel : UserControl
             editor.Suffix = field == ObjectTransformField.Rotation ? "°" : "px";
             editor.ShowSuffix = true;
             InspectorModuleStyle.StyleField(editor);
+            editor.UseAccentText = true;
+            editor.LightweightAppearance = true;
             var gestureToken = "";
             editor.InteractionStarted += (_, _) =>
             {
@@ -92,124 +77,113 @@ internal sealed class ObjectGeometryPanel : UserControl
                     ValueCommitted?.Invoke(field, (float)editor.Value, _keepRatio.Checked);
             };
         }
-        _keepRatio.CheckedChanged += (_, _) => { if (!_updating) _ratioPreference = _keepRatio.Checked; };
-        Controls.AddRange([_title, _leftHeader, _scope, _source, _appearance, _ratioCaption, _keepRatio, .. _captions, .. _values]);
+        _keepRatio.CheckedChanged += (_, _) =>
+        {
+            if (!_updating) _ratioPreference = _keepRatio.Checked;
+            _keepRatio.Icon = _keepRatio.Checked ? SvgIconKind.RatioLocked : SvgIconKind.RatioUnlocked;
+            Invalidate();
+        };
+        _keepRatio.EnabledChanged += (_, _) => Invalidate();
+        Controls.AddRange([_header, _keepRatio, .. _captions, .. _values]);
         Height = PreferredHeight;
         _ready = true;
         UpdateExpansion();
         UiLocalization.Watch(this);
+        UpdateRatioToolTip();
+        UiLocalization.LanguageChanged += UpdateRatioToolTip;
     }
 
-    public int PreferredHeight => ScaleMetric(_expanded
-        ? (_appearance.Enabled ? 332 : 288) + ScopeRowHeight + SourceRowHeight : 52);
-    public event EventHandler? AppearanceRequested;
+    public int PreferredHeight => ScaleMetric((int)Math.Round(52 + 200 * _collapse.Progress(_header)));
     public event Action<ObjectTransformField, float, bool>? ValueCommitted;
     public event Action<ObjectTransformField, float, bool>? ValuePreviewed;
     public event EventHandler? InteractionStarted;
     public event EventHandler? InteractionCompleted;
     public event EventHandler? InteractionCanceled;
 
-    public void SetGeometry(RectangleF geometry, string? source, bool appearanceAvailable,
+    private const int FirstFieldTop = 44;
+    private const int FieldPitch = 40;
+    private const int FieldHeight = 32;
+    private const int ContentLogicalHeight = 5 * FieldPitch;
+
+    public void SetGeometry(RectangleF geometry,
         float rotationDegrees = 0, bool editable = true, bool group = false, string bindingToken = "",
-        bool relativeRotation = false, bool heightEditable = true, bool mixedSelection = false,
-        bool lightweightInputs = false, bool textGeometry = false, bool bitmapGeometry = false)
+        bool relativeRotation = false, bool heightEditable = true, bool mixedSelection = false)
     {
         if (_interacting && _bindingToken == bindingToken) return;
         _bindingToken = bindingToken;
-        var layoutChanged = _textGeometry != textGeometry || _bitmapGeometry != bitmapGeometry;
-        _textGeometry = textGeometry;
-        _bitmapGeometry = bitmapGeometry;
         _updating = true;
         try
         {
             var values = new[] { geometry.X, geometry.Y, geometry.Width, geometry.Height, rotationDegrees };
-            var captionColor = bitmapGeometry ? Theme.AccentLabel : Theme.PanelSecondaryText;
             for (var index = 0; index < values.Length; index++)
             {
                 _values[index].Value = Math.Clamp((decimal)values[index], _values[index].Minimum, _values[index].Maximum);
                 _values[index].Enabled = editable && (index != 3 || heightEditable);
-                _captions[index].ForeColor = captionColor;
-                _values[index].LightweightAppearance = lightweightInputs || bitmapGeometry;
-                _values[index].UseAccentText = bitmapGeometry;
             }
             _captions[4].Text = UiLocalization.T(group || relativeRotation ? "Rotate by" : "Rotation");
             _captions[2].Text = UiLocalization.T(heightEditable ? "Width" : "Length");
-            _captions[3].Text = UiLocalization.T(heightEditable ? "Height" : "Selection height");
-            _toolTip.SetToolTip(_values[3], heightEditable ? "" : UiLocalization.T("Edit line thickness on the Appearance page."));
-            _scope.Text = UiLocalization.T(mixedSelection
+            var heightHint = heightEditable ? "" : UiLocalization.T("Edit line thickness on the Appearance page.");
+            _toolTip.SetToolTip(_captions[3], heightEditable ? "" : UiLocalization.T("Selection height"));
+            _toolTip.SetToolTip(_values[3], heightHint);
+            var hint = UiLocalization.T(mixedSelection
                 ? "Select either drawing objects or instances to edit transforms."
                 : group
                 ? "Multiple objects: center position, proportional group size and relative rotation."
                 : relativeRotation ? "Whole-object bounds in document pixels (px); rotation is applied as an increment."
                 : "Center position and local size in document pixels (px). Edits affect the whole object.");
-            _toolTip.SetToolTip(_scope, _scope.Text);
+            _header.AccessibleDescription = hint;
+            _toolTip.SetToolTip(_header, hint);
             for (var index = 0; index < _values.Length; index++) _values[index].AccessibleName = _captions[index].Text;
+            if (!heightEditable) _values[3].AccessibleName = UiLocalization.T("Selection height");
             _keepRatio.Enabled = editable && !group;
             _keepRatio.Checked = group || _ratioPreference;
-            _ratioCaption.Enabled = editable;
-            _ratioCaption.ForeColor = captionColor;
-            var sourceText = source ?? UiLocalization.T("Geometry");
-            if (_source.Text != sourceText) _source.Text = sourceText;
-            _source.AccessibleDescription = sourceText;
-            _toolTip.SetToolTip(_source, sourceText);
-            _appearance.Enabled = appearanceAvailable;
-            _appearance.Visible = _expanded && appearanceAvailable;
         }
         finally { _updating = false; }
-        if (layoutChanged) UpdateExpansion();
-        else PerformLayout();
     }
 
     private void UpdateExpansion()
     {
-        SuspendLayout();
-        try
-        {
-            _title.Visible = !UsesLeftHeader;
-            _leftHeader.Visible = UsesLeftHeader;
-            foreach (Control control in Controls)
-                if (control != _title && control != _leftHeader)
-                    control.Visible = _expanded && (control != _appearance || _appearance.Enabled)
-                        && (control != _scope || ScopeRowHeight > 0)
-                        && (control != _source || SourceRowHeight > 0);
-            foreach (var editor in _values) editor.TabStop = _expanded;
-            _keepRatio.TabStop = _appearance.TabStop = _expanded;
-            Height = PreferredHeight;
-            _title.Invalidate();
-        }
-        finally { ResumeLayout(performLayout: true); }
+        foreach (var editor in _values) editor.TabStop = _header.Expanded;
+        _keepRatio.TabStop = _header.Expanded;
+        _collapse.Toggle(_header, _header.Expanded);
     }
 
     protected override void OnLayout(LayoutEventArgs eventArgs)
     {
         base.OnLayout(eventArgs);
+        ApplyLayout();
+    }
+
+    private void ApplyLayout()
+    {
         if (!_ready) return;
         var inset = ScaleMetric(16);
         var width = Math.Max(1, Width - inset * 2);
         var split = (int)Math.Floor(width * 0.48f);
-        _title.Dock = DockStyle.None;
-        _title.SetBounds(inset, ScaleMetric(8), width, ScaleMetric(28));
-        _title.TabIndex = 0;
-        _leftHeader.Bounds = _title.Bounds;
-        _leftHeader.TabIndex = 0;
-        _scope.SetBounds(inset, ScaleMetric(44), width, ScaleMetric(20));
-        var firstFieldTop = 44 + ScopeRowHeight;
+        _header.SetBounds(inset, ScaleMetric(8), width, ScaleMetric(28));
+        const int lockWidth = 20;
+        var lockLeft = inset + Math.Clamp(split - ScaleMetric(lockWidth) - ScaleMetric(8), 0, ScaleMetric(40));
+        var captionWidth = Math.Max(1, split - ScaleMetric(8));
         for (var index = 0; index < _values.Length; index++)
         {
+            var top = ScaleMetric(FirstFieldTop + index * FieldPitch);
+            var revealed = _collapse.ShowsRow(_header, index * FieldPitch + FieldHeight, ContentLogicalHeight);
             _captions[index].Dock = DockStyle.None;
-            var top = ScaleMetric(firstFieldTop + index * 40);
-            _captions[index].SetBounds(inset, top, Math.Max(1, split - ScaleMetric(8)), ScaleMetric(32));
-            _values[index].SetBounds(inset + split, top, Math.Max(1, width - split), ScaleMetric(32));
-            _values[index].TabIndex = index + 1;
+            _captions[index].Visible = revealed;
+            _values[index].Visible = revealed;
+            if (!revealed) continue;
+            var labelWidth = index is 2 or 3 ? Math.Max(1, lockLeft - inset - ScaleMetric(2)) : captionWidth;
+            _captions[index].SetBounds(inset, top, labelWidth, ScaleMetric(FieldHeight));
+            _values[index].SetBounds(inset + split, top, Math.Max(1, width - split), ScaleMetric(FieldHeight));
+            _values[index].TabIndex = index + (index == 4 ? 2 : 1);
         }
-        _ratioCaption.Dock = DockStyle.None;
-        var ratioTop = ScaleMetric(firstFieldTop + 200);
-        _ratioCaption.SetBounds(inset, ratioTop, Math.Max(1, split - ScaleMetric(8)), ScaleMetric(32));
-        _keepRatio.SetBounds(inset + split, ratioTop, Math.Max(1, width - split), ScaleMetric(32));
-        _keepRatio.TabIndex = 6;
-        _source.SetBounds(inset, ScaleMetric(firstFieldTop + 240), width, ScaleMetric(20));
-        _appearance.SetBounds(inset, ScaleMetric(firstFieldTop + 240 + SourceRowHeight), width, ScaleMetric(32));
-        _appearance.TabIndex = 7;
+        var showRatio = _collapse.ShowsRow(_header, 3 * FieldPitch + FieldHeight, ContentLogicalHeight);
+        _keepRatio.Visible = showRatio;
+        if (showRatio)
+        {
+            var centerY = (ScaleMetric(FirstFieldTop + 2 * FieldPitch + FieldHeight) + ScaleMetric(FirstFieldTop + 3 * FieldPitch)) / 2;
+            _keepRatio.SetBounds(lockLeft, centerY - ScaleMetric(10), ScaleMetric(lockWidth), ScaleMetric(20));
+        }
         var height = PreferredHeight;
         if (Height != height) Height = height;
     }
@@ -218,6 +192,7 @@ internal sealed class ObjectGeometryPanel : UserControl
     {
         base.OnPaint(eventArgs);
         InspectorModuleStyle.DrawBottomDivider(this, eventArgs.Graphics);
+        if (_collapse.ShowsContent(_header)) DrawRatioGuides(eventArgs.Graphics);
     }
 
     protected override void OnDpiChangedAfterParent(EventArgs eventArgs)
@@ -228,8 +203,34 @@ internal sealed class ObjectGeometryPanel : UserControl
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) _toolTip.Dispose();
+        if (disposing)
+        {
+            _collapse.Dispose();
+            UiLocalization.LanguageChanged -= UpdateRatioToolTip;
+            _toolTip.Dispose();
+        }
         base.Dispose(disposing);
+    }
+
+    private void UpdateRatioToolTip() =>
+        _toolTip.SetToolTip(_keepRatio, UiLocalization.T("Keep aspect ratio"));
+
+    private void DrawRatioGuides(Graphics graphics)
+    {
+        var color = SystemInformation.HighContrast
+            ? _keepRatio.Enabled ? SystemColors.ControlText : SystemColors.GrayText
+            : Theme.Mix(BackColor, _keepRatio.Checked && _keepRatio.Enabled ? Theme.AccentLabel : Theme.PanelSecondaryText,
+                _keepRatio.Enabled ? 0.65f : 0.25f);
+        var x = _keepRatio.Left + _keepRatio.Width / 2 - ScaleMetric(4);
+        var length = ScaleMetric(5);
+        var top = _keepRatio.Top - 1;
+        var bottom = _keepRatio.Bottom;
+        using var pen = new Pen(color, ScaleMetric(1));
+        var smoothing = graphics.SmoothingMode;
+        graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        graphics.DrawLine(pen, x, top, x - length, top - length);
+        graphics.DrawLine(pen, x, bottom, x - length, bottom + length);
+        graphics.SmoothingMode = smoothing;
     }
 
     private int ScaleMetric(int value) => Math.Max(1, (int)Math.Round(value * DeviceDpi / 96f));

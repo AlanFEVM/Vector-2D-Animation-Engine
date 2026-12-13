@@ -147,6 +147,7 @@ internal sealed partial class MainForm
 
     protected override void OnDpiChanged(DpiChangedEventArgs e)
     {
+        _timeline?.EndHeightResize(canceled: true);
         base.OnDpiChanged(e);
         SynchronizeResponsiveDpiMetrics(e.DeviceDpiNew);
         QueueResolutionAwareLayoutRefresh();
@@ -162,6 +163,7 @@ internal sealed partial class MainForm
 
         // Dock once with the final chrome and panel sizes. The stage can paint
         // synchronously when its size changes during a taskbar restore.
+        _timeline?.EndHeightResize(canceled: true);
         var minimized = WindowState == FormWindowState.Minimized;
         SuspendLayout();
         body.SuspendLayout();
@@ -219,7 +221,7 @@ internal sealed partial class MainForm
         _timelinePanelMinimumSize = new Size(
             ScaleResponsive(360, scale),
             TimelineStrip.MinimumExpandedHeightFor(dpi));
-        _timeline.MinimumSize = _timelinePanelMinimumSize;
+        _timeline.SetDockMinimumSize(_timelinePanelMinimumSize);
     }
 
     private void ApplyResponsiveWorkbenchLayout(ResponsiveWindowMetrics metrics)
@@ -256,21 +258,20 @@ internal sealed partial class MainForm
             UpdateWorkspaceHeaderHeight();
             if (_timelinePanelOpen)
             {
-                _timeline.MinimumSize = _timelinePanelMinimumSize;
-                _timeline.Height = metrics.TimelineHeight;
+                _timeline.SetDockMinimumSize(_timelinePanelMinimumSize);
+                SetTimelinePanelHeight(metrics.TimelineHeight);
                 _timeline.Visible = true;
             }
             else
             {
-                _timeline.MinimumSize = new Size(_timelinePanelMinimumSize.Width, 0);
-                _timeline.Height = 0;
+                _timeline.SetDockMinimumSize(new Size(_timelinePanelMinimumSize.Width, 0));
+                SetTimelinePanelHeight(0);
                 _timeline.Visible = false;
             }
 
             if (_vaultDrawer is { } vaultDrawer)
             {
                 vaultDrawer.Width = metrics.VaultWidth;
-                _libraryVaultPanel.Width = metrics.VaultWidth;
                 _vaultDrawerVisibleWidth = _vaultDrawerOpen ? metrics.VaultWidth : 0;
                 ApplyVaultDrawerClip();
                 PositionVaultToolStrip();

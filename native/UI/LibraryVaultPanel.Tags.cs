@@ -549,6 +549,7 @@ internal sealed partial class LibraryVaultPanel
                 value.Dock = DockStyle.Fill;
                 value.Margin = new Padding(0, 1, 0, 1);
                 Theme.StyleNumeric(value);
+                ModernSlider.StyleReadout(value);
                 value.ValueChanged += (_, _) => RgbChannelChanged(channel, (int)value.Value);
                 _rgbEditor.Controls.Add(value, 2, index + 1);
             }

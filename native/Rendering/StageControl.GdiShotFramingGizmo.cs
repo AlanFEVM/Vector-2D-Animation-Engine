@@ -1,4 +1,5 @@
 using System.Drawing.Drawing2D;
+using System.Diagnostics;
 using System.Drawing.Imaging;
 
 namespace VectorAnimationEngine;
@@ -15,6 +16,46 @@ internal sealed partial class StageControl
     private ShotPreviewSourceState? _shotPreviewSourceState;
     private long _planarShotContentRevision;
     internal long ShotPreviewSourceBuildCount { get; private set; }
+    internal long ShotPreviewCaptureCount { get; private set; }
+    internal double LastShotPreviewCaptureMilliseconds { get; private set; }
+    internal string LastShotPreviewCaptureBackend { get; private set; } = "";
+    // Split of the recording half, so the cost of the shot projection, the parallax pose
+    // pass, terrain chunk submission and the object draw can be told apart.
+    internal double LastShotPreviewPrepareMilliseconds { get; set; }
+    internal double LastShotPreviewParallaxMilliseconds { get; set; }
+    internal double LastShotPreviewTileMilliseconds { get; set; }
+    internal double LastShotPreviewDrawMilliseconds { get; set; }
+    internal string LastShotPreviewScenePath { get; set; } = "";
+
+    // Captures are measured so a slow camera preview can be attributed to the Stage
+    // render or the monitor capture without guessing. Reported like slow navigation:
+    // once when the monitor starts capturing, then at most once per two seconds.
+    private const double SlowShotPreviewCaptureMilliseconds = 1000d / 60;
+    private long _lastSlowShotPreviewLog;
+    private bool _shotPreviewCaptureReported;
+
+    private void RecordShotPreviewCapture(double milliseconds, string backend, Size requested)
+    {
+        ShotPreviewCaptureCount++;
+        LastShotPreviewCaptureMilliseconds = milliseconds;
+        LastShotPreviewCaptureBackend = backend;
+        var now = Stopwatch.GetTimestamp();
+        var split = FormattableString.Invariant(
+            $"record={_direct2DRenderer.LastShotPreviewSceneRecordMilliseconds:0.00} ms, composite={_direct2DRenderer.LastShotPreviewCompositeMilliseconds:0.00} ms, readback={_direct2DRenderer.LastShotPreviewReadbackMilliseconds:0.00} ms, prepare={LastShotPreviewPrepareMilliseconds:0.00} ms, parallax={LastShotPreviewParallaxMilliseconds:0.00} ms, tiles={LastShotPreviewTileMilliseconds:0.00} ms, draw={LastShotPreviewDrawMilliseconds:0.00} ms, path={LastShotPreviewScenePath}, objects={LastStats.DrawnObjects}, atoms={LastStats.VisibleAtoms}, tileDraws={LastStats.TileDraws}");
+        if (!_shotPreviewCaptureReported)
+        {
+            _shotPreviewCaptureReported = true;
+            _lastSlowShotPreviewLog = now;
+            AppLog.Info(FormattableString.Invariant(
+                $"Camera monitor capture started: total={milliseconds:0.00} ms, backend={backend}, requested={requested.Width}x{requested.Height}, {split}, stage={LastFrameRenderMilliseconds:0.00} ms, frame={Frame}, playing={PlaybackActive}."));
+            return;
+        }
+        if (milliseconds < SlowShotPreviewCaptureMilliseconds
+            || Stopwatch.GetElapsedTime(_lastSlowShotPreviewLog, now).TotalMilliseconds < 2000) return;
+        _lastSlowShotPreviewLog = now;
+        AppLog.Info(FormattableString.Invariant(
+            $"Slow camera monitor capture: total={milliseconds:0.00} ms, backend={backend}, requested={requested.Width}x{requested.Height}, {split}, captures={ShotPreviewCaptureCount}, stage={LastFrameRenderMilliseconds:0.00} ms, frame={Frame}, playing={PlaybackActive}."));
+    }
 
     internal ShotPreviewSourceState CreateShotPreviewSourceState(bool usesPlanarCamera = false)
     {
@@ -534,12 +575,18 @@ internal sealed partial class StageControl
     {
         var nestedCapture = _shotPreviewCaptureInProgress;
         _shotPreviewCaptureInProgress = true;
+        var started = Stopwatch.GetTimestamp();
+        var captured = false;
         try
         {
-            return TryCaptureShotPreviewCore(settings, targetSize, out bitmap, parallaxAnchor, timeSeconds, microMotion, gpuOutput);
+            captured = TryCaptureShotPreviewCore(settings, targetSize, out bitmap, parallaxAnchor, timeSeconds, microMotion, gpuOutput);
+            return captured;
         }
         finally
         {
+            if (!nestedCapture)
+                RecordShotPreviewCapture(Stopwatch.GetElapsedTime(started).TotalMilliseconds,
+                    captured ? LastShotPreviewCaptureBackend : "failed", targetSize);
             _shotPreviewCaptureInProgress = nestedCapture;
             if (!nestedCapture && _stagePaintDeferredByShotCapture)
             {
@@ -669,6 +716,7 @@ internal sealed partial class StageControl
             }
 
             bitmap = result;
+            LastShotPreviewCaptureBackend = "stage-source";
             return true;
         }
         catch

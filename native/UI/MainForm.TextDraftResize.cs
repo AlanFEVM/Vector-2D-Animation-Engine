@@ -81,13 +81,16 @@ internal sealed partial class MainForm
                 TabStop = false,
                 BorderStyle = BorderStyle.FixedSingle,
                 Size = new Size(TextDraftHandleSize, TextDraftHandleSize),
-                Cursor = edge switch
+                Cursor = _stage.SelectionArrowCursorFor(false, edge switch
                 {
-                    TextDraftEdge.Left or TextDraftEdge.Right => Cursors.SizeWE,
-                    TextDraftEdge.TopLeft or TextDraftEdge.BottomRight => Cursors.SizeNWSE,
-                    TextDraftEdge.TopRight or TextDraftEdge.BottomLeft => Cursors.SizeNESW,
-                    _ => Cursors.SizeNS
-                }
+                    TextDraftEdge.Left or TextDraftEdge.Right
+                        => StageControl.SelectionArrowCursorFeedback.ScaleHorizontal,
+                    TextDraftEdge.TopLeft or TextDraftEdge.BottomRight
+                        => StageControl.SelectionArrowCursorFeedback.ScaleDiagonalDown,
+                    TextDraftEdge.TopRight or TextDraftEdge.BottomLeft
+                        => StageControl.SelectionArrowCursorFeedback.ScaleDiagonalUp,
+                    _ => StageControl.SelectionArrowCursorFeedback.ScaleVertical
+                })
             };
             handle.MouseDown += (_, e) =>
             {

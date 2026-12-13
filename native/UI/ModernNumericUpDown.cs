@@ -139,7 +139,11 @@ internal sealed class ModernNumericUpDown : UserControl
         _editor.MouseCaptureChanged += HandleEditorCaptureChanged;
         _editor.MouseWheel += HandleChildMouseWheel;
         _editor.MouseEnter += (_, _) => UpdateHoverState();
-        _editor.MouseLeave += (_, _) => UpdateHoverState();
+        _editor.MouseLeave += (_, _) =>
+        {
+            if (LightweightAppearance) SetHovered(false);
+            else UpdateHoverState();
+        };
         _editor.GotFocus += (_, _) => RetargetVisual();
         _editor.TextChanged += (_, _) =>
         {
@@ -327,7 +331,9 @@ internal sealed class ModernNumericUpDown : UserControl
     protected override void OnMouseLeave(EventArgs e)
     {
         base.OnMouseLeave(e);
-        UpdateHoverState();
+        // A lightweight field can lose the parent's mouse tracking when the pointer
+        // leaves the inner editor, so clear the hover state instead of re-testing it.
+        SetHovered(false);
     }
 
     protected override void OnMouseWheel(MouseEventArgs e)
@@ -422,7 +428,7 @@ internal sealed class ModernNumericUpDown : UserControl
         {
             TextRenderer.DrawText(e.Graphics, Suffix, Font, _suffixBounds,
                 SystemInformation.HighContrast ? ForeColor
-                    : Theme.ReadableText(fill.Color, Enabled ? UseAccentText ? Theme.AccentLabel : Theme.Muted : Theme.DisabledText),
+                    : Theme.ReadableText(fill.Color, Enabled ? Theme.Muted : Theme.DisabledText),
                 TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding
                 | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
         }
@@ -991,7 +997,11 @@ internal sealed class ModernNumericUpDown : UserControl
     private void UpdateHoverState()
     {
         if (!IsHandleCreated || IsDisposed) return;
-        var hovered = ClientRectangle.Contains(PointToClient(Control.MousePosition));
+        SetHovered(ClientRectangle.Contains(PointToClient(Control.MousePosition)));
+    }
+
+    private void SetHovered(bool hovered)
+    {
         if (_hovered == hovered) return;
         _hovered = hovered;
         RetargetVisual();
@@ -1016,9 +1026,10 @@ internal sealed class ModernNumericUpDown : UserControl
     {
         var background = ResolveVisualColor();
         if (BackColor != background) BackColor = background;
-        var preferredText = UseAccentText ? Theme.AccentLabel : UseSecondaryText ? Theme.SecondaryText : Theme.Text;
+        var preferredText = UseSecondaryText ? Theme.SecondaryText : Theme.Text;
         var foreground = SystemInformation.HighContrast
             ? Enabled ? SystemColors.WindowText : SystemColors.GrayText
+            : Enabled && UseAccentText ? Theme.Accent
             : Theme.ReadableText(background, Enabled ? preferredText : Theme.DisabledText);
         if (ForeColor != foreground) ForeColor = foreground;
         if (_editor.BackColor != background) _editor.BackColor = background;

@@ -132,6 +132,7 @@ internal sealed partial class MainForm
         var pivot = new PointF(VectorUnits.FromPixels(geometry.X), VectorUnits.FromPixels(geometry.Y));
         if (field == ObjectTransformField.Rotation && _inspectorGeometryGesture && relativeRotation)
             _inspectorGeometryLastRotation = value;
+        _retainedTransformFrame = default;
         if (instances.Count > 0)
         {
             ApplyInspectorInstanceTransform(pivot, moveX, moveY, scaleX, scaleY, deltaDegrees);

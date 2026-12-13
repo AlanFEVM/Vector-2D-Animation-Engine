@@ -15,9 +15,9 @@ pwsh -NoProfile -STA -File scripts/export-wiki-images.ps1 -Theme White -Workspac
 pwsh -NoProfile -STA -File scripts/export-wiki-images.ps1 -Theme Charcoal -WorkspaceColor '#585454' -CornerStyle SubtleRounded -GridOpacity 100 -UpdateWiki
 ```
 
-`-Theme` 支持 `Dark`、`White`、`Charcoal`。`-WorkspaceColor` 使用六位十六进制颜色。`-Image` 支持 `All`、`tool-palette`、`stage-area`、`stage-context-menu`、`stage-context-menu-selection`、`scene-canvas-start-detail`、`scene-canvas-dialog`、`stage-view-controls`、`grid-cartesian`、`grid-polar`、`grid-golden-spiral`。
+`-Theme` 支持 `Dark`、`White`、`Charcoal`。`-WorkspaceColor` 使用六位十六进制颜色。`-Image` 支持 `All`、`tool-palette`、`stage-area`、`stage-context-menu`、`stage-context-menu-selection`、`scene-canvas-dialog`、`stage-view-controls`、`grid-cartesian`、`grid-polar`、`grid-golden-spiral`。
 
-右键菜单分别导出无选区和选中示例图形两种状态，通过实际菜单打开流程更新命令。画布引导图直接导出真实引导控件；顶部控制区按控件实时边界裁切，将网格、吸附、视图按钮三排紧凑排列，不使用固定屏幕坐标。
+右键菜单分别导出无选区和选中示例图形两种状态，通过实际菜单打开流程更新命令。画布设置图直接导出真实设置窗口；顶部控制区按控件实时边界裁切，将网格、吸附、视图按钮三排紧凑排列，不使用固定屏幕坐标。
 
 属性面板可导出工具页和对象页示例，包含右侧分类与子页导航。两张图使用相同窗口尺寸，通过实际选择和工具激活流程切换，不修改用户正在编辑的工程。命令行同时指定两张图片时使用：
 

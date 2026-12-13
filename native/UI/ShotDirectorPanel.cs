@@ -291,6 +291,10 @@ internal sealed partial class ShotDirectorPanel : UserControl
         };
         _cameraList.MouseLeave += (_, _) => _help.SetToolTip(_cameraList, "");
         _cameraList.SelectedIndexChanged += (_, _) => SelectCameraFromList();
+        _collapse = new CollapseMotion(this, LayoutDesignedCamera);
+        foreach (var disclosure in new[] { _lensDisclosure, _transformDisclosure, _displayDisclosure, _microMotionDisclosure })
+            _collapse.SetExpanded(disclosure, disclosure.Expanded);
+        ParallaxEditor.SizeChanged += (_, _) => LayoutDesignedCamera();
         InitializeDesignedCamera();
         UiLocalization.Watch(this);
         UpdateCommandStates();
@@ -1027,7 +1031,11 @@ internal sealed partial class ShotDirectorPanel : UserControl
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) _help.Dispose();
+        if (disposing)
+        {
+            _collapse.Dispose();
+            _help.Dispose();
+        }
         base.Dispose(disposing);
     }
 

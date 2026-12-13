@@ -2,8 +2,8 @@ namespace VectorAnimationEngine;
 
 internal sealed partial class DocumentInfoPanel
 {
-    private bool _playbackViewExpanded;
-    private int PlaybackViewHeight => _playbackViewExpanded ? 272 : 48;
+    private bool _playbackViewExpanded = true;
+    private int PlaybackViewHeight => 48 + (int)Math.Round(224 * _collapse.Progress(_enterPlaybackTitle));
     private readonly SvgIconButton _enterPlaybackTitle = new(SvgIconKind.ChevronRight)
         { IsDisclosureHeader = true, Text = "Playback settings", AccessibleName = "Playback settings" };
     private readonly Label _enterFitCaption = Caption("Playback fit mode");
@@ -81,17 +81,9 @@ internal sealed partial class DocumentInfoPanel
 
     private void UpdatePlaybackViewDisclosure()
     {
-        SuspendLayout();
-        try
-        {
-            foreach (var control in new Control[] { _enterFitRow, _enterScaleCaption,
-                _enterMarginCaption, _enterScale, _enterMargin, _enterRestore, _enterViewHint })
-                control.Visible = _playbackViewExpanded;
-            _enterPlaybackTitle.Icon = _playbackViewExpanded ? SvgIconKind.ChevronDown : SvgIconKind.ChevronRight;
-            _enterPlaybackTitle.AccessibleDescription = UiLocalization.T(_playbackViewExpanded ? "Expanded" : "Collapsed");
-            Height = PreferredHeight;
-        }
-        finally { ResumeLayout(performLayout: true); }
+        _enterPlaybackTitle.Icon = _playbackViewExpanded ? SvgIconKind.ChevronDown : SvgIconKind.ChevronRight;
+        _enterPlaybackTitle.AccessibleDescription = UiLocalization.T(_playbackViewExpanded ? "Expanded" : "Collapsed");
+        _collapse.Toggle(_enterPlaybackTitle, _playbackViewExpanded);
         Invalidate();
     }
 
@@ -137,6 +129,11 @@ internal sealed partial class DocumentInfoPanel
         Place(_enterMargin, 112, Theme.ControlHeight, half + gap, half);
         Place(_enterRestore, 160, Theme.ControlHeight);
         Place(_enterViewHint, 204, 48);
+        _enterFitRow.Visible = _collapse.ShowsRow(_enterPlaybackTitle, 72, 224);
+        _enterScaleCaption.Visible = _enterMarginCaption.Visible = _collapse.ShowsRow(_enterPlaybackTitle, 108, 224);
+        _enterScale.Visible = _enterMargin.Visible = _collapse.ShowsRow(_enterPlaybackTitle, 144, 224);
+        _enterRestore.Visible = _collapse.ShowsRow(_enterPlaybackTitle, 192, 224);
+        _enterViewHint.Visible = _collapse.ShowsRow(_enterPlaybackTitle, 252, 224);
     }
 
     private sealed record PlaybackFitChoice(string Text)

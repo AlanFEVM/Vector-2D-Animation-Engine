@@ -123,27 +123,31 @@ internal sealed partial class ShotDirectorPanel
         _microMotionDisclosure.SetBounds(left, top, width, ScaleMetric(28));
         _microMotionDisclosure.TabIndex = tabIndex++;
         top += ScaleMetric(36);
-        _microMotionEnabled.Visible = _microMotionDisclosure.Expanded;
-        _microMotionEnabledCaption.Visible = _microMotionDisclosure.Expanded;
-        _microMotionEnabled.TabStop = _microMotionDisclosure.Expanded && _microMotionEnabled.Enabled;
-        if (_microMotionDisclosure.Expanded)
+        var rowStep = ScaleMetric(RowStep);
+        var rowHeight = ScaleMetric(RowHeight);
+        var editors = MicroMotionEditors.ToArray();
+        var blockHeight = (1 + editors.Length) * rowStep;
+        var enabledRevealed = _collapse.ShowsRow(_microMotionDisclosure, rowHeight, blockHeight);
+        _microMotionEnabled.Visible = enabledRevealed;
+        _microMotionEnabledCaption.Visible = enabledRevealed;
+        _microMotionEnabled.TabStop = enabledRevealed && _microMotionEnabled.Enabled;
+        if (enabledRevealed)
         {
             LayoutDesignedField(_microMotionEnabled, top, right, _microMotionEnabledCaption);
             _microMotionEnabled.TabIndex = tabIndex++;
-            top += ScaleMetric(RowStep);
         }
-        foreach (var editor in MicroMotionEditors)
+        for (var index = 0; index < editors.Length; index++)
         {
-            var visible = _microMotionDisclosure.Expanded;
-            editor.Visible = visible;
-            if (editor.Tag is Label label) label.Visible = visible;
-            editor.TabStop = visible && editor.Enabled;
-            if (!visible) continue;
+            var editor = editors[index];
+            var revealed = _collapse.ShowsRow(_microMotionDisclosure, (index + 1) * rowStep + rowHeight, blockHeight);
+            editor.Visible = revealed;
+            if (editor.Tag is Label label) label.Visible = revealed;
+            editor.TabStop = revealed && editor.Enabled;
+            if (!revealed) continue;
             editor.TabIndex = tabIndex++;
-            LayoutDesignedField(editor, top, right);
-            top += ScaleMetric(RowStep);
+            LayoutDesignedField(editor, top + (index + 1) * rowStep, right);
         }
-        return top;
+        return top + (int)Math.Round(blockHeight * _collapse.Progress(_microMotionDisclosure));
     }
 
     private void ApplyMicroMotionEditorState(bool editable)

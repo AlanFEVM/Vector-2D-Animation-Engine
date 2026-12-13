@@ -181,6 +181,7 @@ internal sealed class LayerBlendModePanel : Panel
     public event EventHandler<LayerBlendModeChangedEventArgs>? BlendModeChanged;
 
     internal bool ShowDivider { get; set; } = true;
+    internal bool AllowPartialHeight { get; set; }
     internal Rectangle BlendFieldBounds => _blendMode.Bounds with { X = _blendMode.Left + (_blendMode.Parent?.Left ?? 0) };
 
     public int PreferredPanelHeight => Math.Max(
@@ -196,6 +197,7 @@ internal sealed class LayerBlendModePanel : Panel
         var rowHeight = _blendMode.Height + _blendMode.Margin.Vertical;
         if (row.RowStyles[0].Height != rowHeight) row.RowStyles[0].Height = rowHeight;
         if (row.Height != rowHeight + row.Padding.Vertical) row.Height = rowHeight + row.Padding.Vertical;
+        if (AllowPartialHeight) return;
         var requiredHeight = PreferredPanelHeight;
         if (MinimumSize.Height != requiredHeight)
             MinimumSize = new Size(MinimumSize.Width, requiredHeight);

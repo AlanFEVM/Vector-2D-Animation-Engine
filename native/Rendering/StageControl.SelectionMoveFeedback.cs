@@ -23,6 +23,8 @@ internal sealed partial class StageControl
     private PointF[][] _blockMoveCoverage = [];
     private long _selectionMoveCoverageRevision = -1;
     private float _selectionMoveCoverageZoom;
+    private long _selectionMoveCurrentCoverageRevision = -1;
+    private PointF[][] _selectionMoveCurrentCoverage = [];
     private Dictionary<int, PointF[][]>? _bitmapMoveOutlineContours;
     private long _bitmapMoveOutlineGeometry;
     private long _bitmapMoveOutlineSummary;
@@ -108,6 +110,8 @@ internal sealed partial class StageControl
         _blockMoveCoverageLayer = -1;
         _blockMoveCoverage = [];
         _selectionMoveCoverageRevision = -1;
+        _selectionMoveCurrentCoverageRevision = -1;
+        _selectionMoveCurrentCoverage = [];
         _bitmapMoveOutlineContours = null;
         _bitmapMoveOutlineCheckedRevision = -1;
         _bitmapMoveOutlineTranslationValid = false;
@@ -212,6 +216,35 @@ internal sealed partial class StageControl
             new PointF((float)point.x, (float)point.y)).ToArray()).ToArray();
         _selectionMoveOcclusion.Add(key, contours);
         return contours;
+    }
+
+    /// <summary>
+    /// 移动中实体当前所占的世界覆盖范围（填色与描边）。原位置辅助残影必须先排除这些区域，
+    /// 否则残影会透过移动中的实体显示，看起来像是没有遮挡。
+    /// </summary>
+    internal PointF[][] SelectionMoveCurrentCoverage()
+    {
+        if (!SelectionMoveFeedbackActive) return [];
+        if (_selectionMoveCurrentCoverageRevision == SelectionGeometryRevision)
+            return _selectionMoveCurrentCoverage;
+        _selectionMoveCurrentCoverageRevision = SelectionGeometryRevision;
+        var coverage = new PathsD();
+        foreach (var index in _selectionMoveOrigins.Keys)
+        {
+            if ((uint)index >= Scene.ObjectCount || !Scene.IsObjectActive(index, Frame)) continue;
+            if (Scene.HasFill(index)) coverage.AddRange(SelectionMoveObjectCoverage(index, SceneRenderPass.Fill));
+            if (Scene.HasStroke(index)) coverage.AddRange(SelectionMoveObjectCoverage(index, SceneRenderPass.Stroke));
+        }
+        if (coverage.Count == 0)
+        {
+            _selectionMoveCurrentCoverage = [];
+            return _selectionMoveCurrentCoverage;
+        }
+        var union = Clipper.Union(coverage, new PathsD(), FillRule.NonZero, 4);
+        _selectionMoveCurrentCoverage = union
+            .Select(contour => contour.Select(point => new PointF((float)point.x, (float)point.y)).ToArray())
+            .ToArray();
+        return _selectionMoveCurrentCoverage;
     }
 
     internal bool TryGetBlockMoveLayerCoverage(int layer, out PointF[][] contours)
@@ -339,35 +372,47 @@ internal sealed partial class StageControl
             var screen = RectangleF.FromLTRB(topLeft.X, topLeft.Y, bottomRight.X, bottomRight.Y);
             bounds = bounds.IsEmpty ? screen : RectangleF.Union(bounds, screen);
         }
-        DrawSelectionMoveOpacity(graphics, bounds, SelectionMoveOriginOpacity, surface =>
+        // 移动中的实体必须完全遮挡原位置残影：先把实体当前覆盖范围从残影中排除。
+        var clip = graphics.Save();
+        try
         {
-            try
+            var moving = SelectionMoveCurrentCoverage();
+            if (moving.Length > 0)
             {
-                foreach (var entry in _selectionMoveOrigins)
+                using var occluder = SelectionMoveScreenPath(moving);
+                graphics.SetClip(occluder, CombineMode.Exclude);
+            }
+            DrawSelectionMoveOpacity(graphics, bounds, SelectionMoveOriginOpacity, surface =>
+            {
+                try
                 {
-                    var state = surface.Save();
-                    try
+                    foreach (var entry in _selectionMoveOrigins)
                     {
-                        foreach (var clip in SelectionMoveOriginClips(entry.Key))
+                        var state = surface.Save();
+                        try
                         {
-                            using var path = SelectionMoveScreenPath(clip);
-                            surface.SetClip(path, CombineMode.Intersect);
+                            foreach (var entryClip in SelectionMoveOriginClips(entry.Key))
+                            {
+                                using var path = SelectionMoveScreenPath(entryClip);
+                                surface.SetClip(path, CombineMode.Intersect);
+                            }
+                            Scene = entry.Value.Scene;
+                            if (entry.Value.SharedBitmapScene)
+                                DrawObjectUnclipped(surface, entry.Value.ObjectIndex, SceneRenderPass.Fill);
+                            else
+                                DrawSceneGdi(surface, entry.Value.Scene, int.MaxValue, forceObjectRenderer: true);
                         }
-                        Scene = entry.Value.Scene;
-                        if (entry.Value.SharedBitmapScene)
-                            DrawObjectUnclipped(surface, entry.Value.ObjectIndex, SceneRenderPass.Fill);
-                        else
-                            DrawSceneGdi(surface, entry.Value.Scene, int.MaxValue, forceObjectRenderer: true);
-                    }
-                    finally
-                    {
-                        Scene = source;
-                        surface.Restore(state);
+                        finally
+                        {
+                            Scene = source;
+                            surface.Restore(state);
+                        }
                     }
                 }
-            }
-            finally { Scene = source; }
-        });
+                finally { Scene = source; }
+            });
+        }
+        finally { graphics.Restore(clip); }
     }
 
     private void DrawSelectionMoveOpacity(Graphics graphics, RectangleF bounds, float opacity, Action<Graphics> draw)

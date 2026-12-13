@@ -119,7 +119,7 @@ internal sealed partial class MainForm
         _lastMouse = screen;
         _startScreen = screen;
         _startWorld = null;
-        _stage.Cursor = Cursors.SizeAll;
+        _stage.Cursor = EngineCursor(StageControl.SelectionArrowCursorFeedback.Move);
         return true;
     }
 
@@ -434,7 +434,7 @@ internal sealed partial class MainForm
         _stage.ClearBrushTipCursor();
         _stage.ClearFillToolCursor();
         ClearFillHoverPreview();
-        _stage.Cursor = Cursors.SizeAll;
+        _stage.Cursor = EngineCursor(StageControl.SelectionArrowCursorFeedback.Move);
         return true;
     }
 

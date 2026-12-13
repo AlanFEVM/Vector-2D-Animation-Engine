@@ -11,7 +11,7 @@ param(
     [bool]$SimpleSelectionHighlight = $true,
     [ValidateRange(0, 100)]
     [int]$GridOpacity = 100,
-    [ValidateSet('All', 'tool-palette', 'stage-area', 'stage-context-menu', 'stage-context-menu-selection', 'scene-canvas-start-detail', 'scene-canvas-dialog', 'stage-view-controls', 'grid-cartesian', 'grid-polar', 'grid-golden-spiral', 'properties-panel', 'properties-object')]
+    [ValidateSet('All', 'tool-palette', 'stage-area', 'stage-context-menu', 'stage-context-menu-selection', 'scene-canvas-dialog', 'stage-view-controls', 'grid-cartesian', 'grid-polar', 'grid-golden-spiral', 'properties-panel', 'properties-object')]
     [string[]]$Image = @('All'),
     [switch]$SkipBuild,
     [switch]$UpdateWiki
@@ -148,13 +148,6 @@ try {
     $tabs.WorldGridOpacity = $GridOpacity
     Call $form 'RefreshToolButtons' | Out-Null
     Export-Control (Field $form '_toolPalette') 'tool-palette.png'
-    $welcome = Field $form '_canvasWelcome'
-    $welcome.Visible = $true
-    try {
-        Call $form 'LayoutCanvasWelcome' | Out-Null
-        Export-Control $welcome 'scene-canvas-start-detail.png'
-    }
-    finally { $welcome.Visible = $false }
 
     # Compose tightly cropped real controls in their original top-to-bottom order.
     $gridControls = Field $tabs '_gridControls'

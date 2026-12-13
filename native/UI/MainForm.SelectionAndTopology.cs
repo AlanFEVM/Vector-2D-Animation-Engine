@@ -649,7 +649,13 @@ internal sealed partial class MainForm : Form
         CancelPenCurve();
         CancelFreehandStroke();
         _stage.ClearMarquee();
-        _stage.Cursor = _viewZooming || _viewReferenceZooming ? Cursors.SizeNS : Cursors.SizeAll;
+        _stage.Cursor = _viewZooming || _viewReferenceZooming
+            ? EngineCursor(StageControl.SelectionArrowCursorFeedback.ScaleVertical)
+            : _viewPanning || _viewReferencePanning
+                ? EngineCursor(StageControl.SelectionArrowCursorFeedback.PanHand)
+                : EngineCursor(StageControl.SelectionArrowCursorFeedback.Move);
+        _panHandCursorActive = _viewPanning || _viewReferencePanning;
+        _panHandGrabbing = false;
     }
 
     private void EndGlobalViewDrag()
@@ -661,6 +667,8 @@ internal sealed partial class MainForm : Form
         _viewReferencePanning = false;
         _viewReferenceZooming = false;
         _firstCanvasPanMove = false;
+        _panHandCursorActive = false;
+        _panHandGrabbing = false;
         _stage.EndReference3DOpticalInteractionPreview();
         _stage.Capture = false;
         RefreshInteractionCursorAtPointer();
@@ -794,10 +802,12 @@ internal sealed partial class MainForm : Form
         _viewReferencePanning = IsSceneReferenceView();
         _viewPanning = !_viewReferencePanning;
         _firstCanvasPanMove = _viewPanning;
+        _panHandCursorActive = false;
+        _panHandGrabbing = false;
         _stage.ClearBrushTipCursor();
         _stage.ClearFillToolCursor();
         ClearFillHoverPreview();
-        _stage.Cursor = Cursors.SizeAll;
+        _stage.Cursor = EngineCursor(StageControl.SelectionArrowCursorFeedback.Move);
         return true;
     }
 
@@ -809,6 +819,9 @@ internal sealed partial class MainForm : Form
     private long _lastViewNavigationInput;
     private long _lastNavigationStatusUpdate;
     private bool _firstCanvasPanMove;
+    // 只有中键画布平移会使用手形光标：按住张开、拖动握紧；空格临时平移保持原有箭头。
+    private bool _panHandCursorActive;
+    private bool _panHandGrabbing;
     private bool CanvasNavigationFeedbackSuspended =>
         CanvasViewDragActive || _transientViewNavigationActive || _spacePanHeld;
 
@@ -897,7 +910,15 @@ internal sealed partial class MainForm : Form
         var dy = e.Y - previous.Y;
         _lastMouse = e.Location;
         // Navigation owns this move before tool hover, snapping or geometry queries.
-        if (_viewReferencePanning) _stage.PanReferenceCamera(dx, dy);
+        if (_viewReferencePanning)
+        {
+            _stage.PanReferenceCamera(dx, dy);
+            if (_panHandCursorActive && !_panHandGrabbing)
+            {
+                _panHandGrabbing = true;
+                _stage.Cursor = EngineCursor(StageControl.SelectionArrowCursorFeedback.PanHandGrab);
+            }
+        }
         else if (_viewReferenceZooming) _stage.DollyReferenceCameraByPixels(dy);
         else if (_viewPanning && (dx != 0 || dy != 0))
         {
@@ -906,6 +927,11 @@ internal sealed partial class MainForm : Form
             {
                 _firstCanvasPanMove = false;
                 _stage.PresentPendingInteractiveFrame(force: true);
+            }
+            if (_panHandCursorActive && !_panHandGrabbing)
+            {
+                _panHandGrabbing = true;
+                _stage.Cursor = EngineCursor(StageControl.SelectionArrowCursorFeedback.PanHandGrab);
             }
         }
         else if (_viewZooming)
@@ -1020,7 +1046,7 @@ internal sealed partial class MainForm : Form
         _stage.ClearBrushTipCursor();
         _stage.ClearFillToolCursor();
         ClearFillHoverPreview();
-        _stage.Cursor = Cursors.Cross;
+        _stage.Cursor = EngineCursor(StageControl.SelectionArrowCursorFeedback.Crosshair);
         return true;
     }
     private void ReleaseTemporaryEyedropper()
@@ -1046,7 +1072,7 @@ internal sealed partial class MainForm : Form
         _stage.ClearBrushTipCursor();
         _stage.ClearFillToolCursor();
         ClearFillHoverPreview();
-        _stage.Cursor = _spacePanPointerActive ? Cursors.SizeAll : Cursors.Hand;
+        _stage.Cursor = EngineCursor(StageControl.SelectionArrowCursorFeedback.Move);
         return true;
     }
 
@@ -1744,6 +1770,11 @@ internal sealed partial class MainForm : Form
     {
         ArgumentNullException.ThrowIfNull(instance);
         ClearSceneOpticsLightSelection();
+        if (!_selectedSceneInstanceIds.Contains(instance.Id)
+            || !additive && (_selectedSceneInstanceIds.Count != 1 || _selectedObjects.Count != 0))
+        {
+            _retainedTransformFrame = default;
+        }
         if (!string.Equals(_selectedSceneInstanceId, instance.Id, StringComparison.Ordinal)) _transformFocus = null;
         if (!additive) _selectedSceneInstanceIds.Clear();
         _selectedSceneInstanceIds.Add(instance.Id);
@@ -1789,6 +1820,11 @@ internal sealed partial class MainForm : Form
         }
 
         ClearSceneOpticsLightSelection();
+        if (!_selectedSceneInstanceIds.SetEquals(selected.Select(instance => instance.Id))
+            || !preserveDrawingSelection && _selectedObjects.Count != 0)
+        {
+            _retainedTransformFrame = default;
+        }
         _selectedSceneInstanceIds.Clear();
         foreach (var instance in selected) _selectedSceneInstanceIds.Add(instance.Id);
         var nextPrimary = primary is not null && _selectedSceneInstanceIds.Contains(primary.Id)
@@ -1857,6 +1893,7 @@ internal sealed partial class MainForm : Form
         _selectedSceneInstanceObjectIndices = [];
         _sceneInstanceMoveActive = false;
         _transformFocus = null;
+        _retainedTransformFrame = default;
         _stage.SetDrawingObjectSelectionOverlay(RectangleF.Empty);
         _stage.ClearReference3DSelection();
         _stage.ClearSpatialTransformGizmo(gizmoMotion);
@@ -2245,6 +2282,15 @@ internal sealed partial class MainForm : Form
             _transformCurrentBounds = frozenFrame.Bounds;
             _stage.SetDistortOverlay(false, default);
             _stage.SetTransformOverlay(true, frozenFrame, frozenFocus, referenceTransform);
+            return;
+        }
+
+        if (_tool == ToolMode.Transform && _retainedTransformFrame.IsValid
+            && (_selectedObjects.Count != 0 || SelectedSceneInstance() is not null))
+        {
+            _stage.SetDistortOverlay(false, default);
+            _stage.SetTransformOverlay(true, _retainedTransformFrame,
+                ActiveTransformFocus(_retainedTransformFrame), referenceTransform);
             return;
         }
 

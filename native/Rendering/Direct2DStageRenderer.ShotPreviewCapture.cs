@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Numerics;
@@ -19,6 +20,12 @@ internal sealed partial class Direct2DStageRenderer
     private bool _shotPreviewCaptureFailed;
     private ShotPreviewGpuOutput? _shotPreviewOutput;
     private IntPtr _failedShotPreviewWindow;
+
+    // Camera-monitor capture is split into the scene recording (content) and the final
+    // composite so a slow preview can be attributed to one side of that split.
+    internal double LastShotPreviewSceneRecordMilliseconds { get; private set; }
+    internal double LastShotPreviewCompositeMilliseconds { get; private set; }
+    internal double LastShotPreviewReadbackMilliseconds { get; private set; }
 
     internal bool HasShotPreviewOutput(IntPtr window) => _shotPreviewOutput?.Window == window;
 
@@ -102,6 +109,7 @@ internal sealed partial class Direct2DStageRenderer
         var previousTransform = context.Transform;
         var previousOptics = stage.Reference3DGpuOpticsEnabled;
         var drawing = false;
+        var recordStarted = Stopwatch.GetTimestamp();
         try
         {
             var format = new Vortice.DCommon.PixelFormat(Format.B8G8R8A8_UNorm,
@@ -140,6 +148,8 @@ internal sealed partial class Direct2DStageRenderer
             drawing = false;
             result.CheckError();
             commands.Close().CheckError();
+            LastShotPreviewSceneRecordMilliseconds = Stopwatch.GetElapsedTime(recordStarted).TotalMilliseconds;
+            var compositeStarted = Stopwatch.GetTimestamp();
             var outputTarget = gpuOutput?.Target ?? _shotPreviewCaptureTarget
                 ?? throw new InvalidOperationException("The shot preview output target is unavailable.");
             context.Target = outputTarget;
@@ -175,9 +185,12 @@ internal sealed partial class Direct2DStageRenderer
             drawing = false;
             result.CheckError();
             context.Target = previousTarget;
+            LastShotPreviewCompositeMilliseconds = Stopwatch.GetElapsedTime(compositeStarted).TotalMilliseconds;
+            var readbackStarted = Stopwatch.GetTimestamp();
             if (gpuOutput is not null)
             {
                 gpuOutput.Present();
+                LastShotPreviewReadbackMilliseconds = Stopwatch.GetElapsedTime(readbackStarted).TotalMilliseconds;
                 return true;
             }
             _shotPreviewCaptureReadback ??= context.CreateBitmap(new SizeI(size.Width, size.Height), IntPtr.Zero, 0,
@@ -206,6 +219,7 @@ internal sealed partial class Direct2DStageRenderer
                 finally { bitmap.UnlockBits(data); }
             }
             finally { _shotPreviewCaptureReadback.Unmap(); }
+            LastShotPreviewReadbackMilliseconds = Stopwatch.GetElapsedTime(readbackStarted).TotalMilliseconds;
             return true;
         }
         catch (Exception exception)
@@ -244,6 +258,11 @@ internal sealed partial class Direct2DStageRenderer
     private RenderStats DrawShotPreviewScene(StageControl stage,
         IReadOnlyDictionary<string, Matrix4x4>? layerTransforms, bool drawGrid = false)
     {
+        var started = Stopwatch.GetTimestamp();
+        stage.LastShotPreviewParallaxMilliseconds = 0;
+        stage.LastShotPreviewTileMilliseconds = 0;
+        stage.LastShotPreviewDrawMilliseconds = 0;
+        stage.LastShotPreviewScenePath = "draw";
         stage.BeginScenePassOrder();
         if (drawGrid) DrawGrid(stage);
         if (stage.SolidShotBackgroundArgb is null) DrawCanvasBackground(stage);
@@ -255,6 +274,7 @@ internal sealed partial class Direct2DStageRenderer
             && TryGetBlockTileView(stage, tiles, out var origin, out var scale)
             && (layerTransforms is null || layerTransforms.Values.All(transform => scale * transform.M11 * tiles.CellSize >= 1)))
         {
+            stage.LastShotPreviewScenePath = "tiles";
             stage.RecordEditableScenePass();
             if (stage.RendersReferenceProjection
                 && (tiles.ReferenceOverlayLayers.Length > 0 || tiles.ReferenceBackdropLayers.Length > 0))
@@ -265,15 +285,18 @@ internal sealed partial class Direct2DStageRenderer
                     : TryDrawReferenceBitmapLayers(stage, tiles.ReferenceBackdropLayers, out var bitmaps)
                         ? bitmaps : DrawReference3DCurrentScene(stage, tiles.ReferenceBackdropLayers);
                 var tiled = RenderStats.Combine(backdrop, DrawShotBlockTiles(stage, tiles, origin, scale, layerTransforms));
+                stage.LastShotPreviewTileMilliseconds = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
                 return tiles.ReferenceOverlayLayers.Length > 0
                     ? RenderStats.Combine(tiled, DrawReference3DCurrentScene(stage, tiles.ReferenceOverlayLayers)) : tiled;
             }
             var terrain = DrawShotBlockTiles(stage, tiles, origin, scale, layerTransforms);
+            stage.LastShotPreviewTileMilliseconds = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
             if (tiles.OverlayLayerEnd > 0)
                 return RenderStats.Combine(terrain, DrawBlockTileOverlay(stage, tiles.OverlayLayerEnd));
             return terrain;
         }
         using var parallax = stage.BeginShotParallax(layerTransforms);
+        stage.LastShotPreviewParallaxMilliseconds = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
         if (stage.RendersReferenceProjection) return DrawReference3DScene(stage);
         var editable = stage.Scene;
         var combined = default(RenderStats);
@@ -305,7 +328,9 @@ internal sealed partial class Direct2DStageRenderer
             }
             stage.Scene = editable;
             stage.RecordEditableScenePass();
-            return RenderStats.Combine(combined, DrawScene(stage, int.MaxValue, forceObjectRenderer: true));
+            var drawn = DrawScene(stage, int.MaxValue, forceObjectRenderer: true);
+            stage.LastShotPreviewDrawMilliseconds = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+            return RenderStats.Combine(combined, drawn);
         }
         finally { stage.Scene = editable; }
     }

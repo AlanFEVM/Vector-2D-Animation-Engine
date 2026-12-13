@@ -730,18 +730,24 @@ internal sealed partial class MainForm
         _shotFramingHintVisible = true;
     }
 
-    private static Cursor CursorForShotFramingHandle(ShotFramingHandleKind handle) => handle switch
+    private Cursor CursorForShotFramingHandle(ShotFramingHandleKind handle) => handle switch
     {
-        ShotFramingHandleKind.TopLeft or ShotFramingHandleKind.BottomRight => Cursors.SizeNWSE,
-        ShotFramingHandleKind.TopRight or ShotFramingHandleKind.BottomLeft => Cursors.SizeNESW,
-        ShotFramingHandleKind.Top or ShotFramingHandleKind.Bottom => Cursors.SizeNS,
-        ShotFramingHandleKind.Left or ShotFramingHandleKind.Right => Cursors.SizeWE,
-        ShotFramingHandleKind.Rotate => Cursors.Hand,
-        ShotFramingHandleKind.CameraRotateX
+        ShotFramingHandleKind.TopLeft or ShotFramingHandleKind.BottomRight
+            => EngineCursor(StageControl.SelectionArrowCursorFeedback.ScaleDiagonalDown),
+        ShotFramingHandleKind.TopRight or ShotFramingHandleKind.BottomLeft
+            => EngineCursor(StageControl.SelectionArrowCursorFeedback.ScaleDiagonalUp),
+        ShotFramingHandleKind.Top or ShotFramingHandleKind.Bottom
+            => EngineCursor(StageControl.SelectionArrowCursorFeedback.ScaleVertical),
+        ShotFramingHandleKind.Left or ShotFramingHandleKind.Right
+            => EngineCursor(StageControl.SelectionArrowCursorFeedback.ScaleHorizontal),
+        ShotFramingHandleKind.Rotate
+            or ShotFramingHandleKind.CameraRotateX
             or ShotFramingHandleKind.CameraRotateY
-            or ShotFramingHandleKind.CameraRotateZ => Cursors.Hand,
-        ShotFramingHandleKind.CameraLens => Cursors.SizeWE,
-        _ => Cursors.SizeAll
+            or ShotFramingHandleKind.CameraRotateZ
+            => EngineCursor(StageControl.SelectionArrowCursorFeedback.Rotate),
+        ShotFramingHandleKind.CameraLens
+            => EngineCursor(StageControl.SelectionArrowCursorFeedback.ScaleHorizontal),
+        _ => EngineCursor(StageControl.SelectionArrowCursorFeedback.Move)
     };
 
     private static Vector3 ShotCameraPositionAxis(ShotFramingHandleKind handle) => handle switch
@@ -797,7 +803,7 @@ internal sealed partial class MainForm
     private void RenderShotPreviewFrame()
     {
         if (_syncingFrame || !_shotDirectorInitialized || !_shotPreviewOverlay.Visible
-            || _shotPreviewOverlay.IsResizing || _resizingWorkbenchWindow || _timeline.HeightResizeActive) return;
+            || _shotPreviewOverlay.IsResizing || _resizingWorkbenchWindow || TimelineHeightResizeActive) return;
         var scene = IsSceneBuildingContext() ? ActiveScene() : null;
         var shot = scene is not null && _activeShotId.Length > 0 ? scene.FindShot(_activeShotId) : null;
         if (shot is not null && !IsSceneShotAllowed(shot))

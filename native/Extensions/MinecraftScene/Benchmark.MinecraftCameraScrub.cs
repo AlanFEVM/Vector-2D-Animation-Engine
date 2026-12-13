@@ -507,26 +507,36 @@ internal static partial class Benchmark
             var draws = renderer.BlockTileCacheDraws;
             var batchedTerrain = renderer.DrewBlockTilesThisFrame;
             var samples = new List<double>();
+            var exposure = MinecraftArtworkExposure(scene, 1);
+            var exposureChanges = 0;
             foreach (var frame in Enumerable.Range(2, 18).Concat(Enumerable.Range(1, 18).Reverse()))
             {
+                var nextExposure = MinecraftArtworkExposure(scene, frame);
+                if (nextExposure != exposure) exposureChanges++;
                 var painted = stage.RenderedFrameCount;
                 var started = Stopwatch.GetTimestamp();
                 mouseMove.Invoke(timeline, [Pointer(frame)]);
                 WaitForMinecraftStagePresentation(stage, painted);
                 samples.Add(Stopwatch.GetElapsedTime(started).TotalMilliseconds);
                 Require(stage.Frame == frame && stage.RenderedFrameCount > painted
-                    && stage.LastStats.DrawnObjects == renderedObjects,
+                    && (nextExposure != exposure || stage.LastStats.DrawnObjects == renderedObjects),
                     $"The artwork scrub failed to present frame {frame} with the held artwork: "
                     + $"actual={stage.Frame}, timeline={timeline.CurrentFrame}, painted={stage.RenderedFrameCount - painted}, "
                     + $"objects={stage.LastStats.DrawnObjects}/{renderedObjects}, direct2d={stage.LastFrameUsedDirect2D}.");
-                Require(ReferenceEquals(stage.UnderlayScene, underlay) && underlay.GeometryRevision == geometry,
-                    "Dragging within the same exposure rebuilt the Symbol underlay.");
+                if (nextExposure == exposure)
+                    Require(ReferenceEquals(stage.UnderlayScene, underlay) && underlay.GeometryRevision == geometry,
+                        "Dragging within the same exposure rebuilt the Symbol underlay.");
+                exposure = nextExposure;
+                underlay = stage.UnderlayScene!;
+                geometry = underlay.GeometryRevision;
+                renderedObjects = stage.LastStats.DrawnObjects;
             }
             Console.WriteLine(FormattableString.Invariant(
                 $"minecraft_artwork_scrub frames={samples.Count} visible={renderedObjects} viewport={stage.Width}x{stage.Height} direct2d={stage.LastFrameUsedDirect2D} tiles={renderer.BlockTileCacheDraws - draws} builds={renderer.BlockTileCacheBuilds - builds} avg_ms={samples.Average():0.###} p95_ms={samples.Order().ElementAt((int)Math.Ceiling(samples.Count * .95) - 1):0.###} max_ms={samples.Max():0.###}"));
             if (performance) ReportMinecraftBudget("mixed_artwork_scrub", samples, MinecraftInteractiveBudget, 100);
             if (batchedTerrain)
-                Require(renderer.BlockTileCacheBuilds == builds && renderer.BlockTileCacheDraws - draws >= samples.Count,
+                Require(renderer.BlockTileCacheBuilds - builds <= exposureChanges
+                    && renderer.BlockTileCacheDraws - draws >= samples.Count,
                     "The artwork scrub did not reuse the terrain chunks.");
 
             if (checkBlankCel)
@@ -562,6 +572,12 @@ internal static partial class Benchmark
         Require(stage.RenderedFrameCount > before, "The requested Minecraft stage frame did not present.");
     }
 
+    private static int MinecraftArtworkExposure(SceneDefinition scene, int frame) => scene.Layers
+        .Select(layer => scene.DrawingScene.Timeline.FindTrackByTargetId(layer.Id))
+        .OfType<AnimationTimelineTrack>()
+        .Select(track => frame >= track.Duration ? track.Duration : track.EvaluateExposure(frame).SourceKeyframeFrame)
+        .DefaultIfEmpty(0).Max();
+
     private static void VerifyMinecraftCameraScrub(VectorProject project, SceneDefinition scene, string manifest,
         string fixture, bool checkBlankCel = false, bool performance = false, bool playbackOnly = false,
         string? importDirectory = null)
@@ -591,6 +607,17 @@ internal static partial class Benchmark
         var mouseUp = RequireMethod(typeof(TimelineStrip), "OnMouseUp");
         var renderMonitor = RequireMethod(typeof(MainForm), "RenderShotPreviewFrame");
         var renderPlanEpoch = RequireField(typeof(StageControl), "_reference3DRenderPlanEpoch");
+        static int BlockCount(VectorScene drawing, int frame, SceneCompositionResult? composition = null)
+        {
+            var count = 0;
+            foreach (var index in drawing.GetActiveObjectIndices(frame))
+            {
+                if (composition is not null && (!composition.TryGetOwner(index, out var owner)
+                    || !string.IsNullOrEmpty(owner.InstanceId))) continue;
+                if (drawing.TryGetBitmapObjectData(index, out var bitmap) && bitmap.BlockGridKey is >= 0) count++;
+            }
+            return count;
+        }
         if (fixture == "package" && performance)
         {
             form.WindowState = FormWindowState.Maximized;
@@ -700,17 +727,33 @@ internal static partial class Benchmark
                     var draws = renderer.BlockTileCacheDraws;
                     var composition = stage.Scene;
                     var compositionChanges = 0;
+                    var exposure = MinecraftArtworkExposure(scene, stage.Frame);
+                    var exposureChanges = 0;
                     var minVisibleObjects = int.MaxValue;
                     var maxVisibleObjects = 0;
                     var gpu = stage.GpuAccelerationActive;
                     foreach (var frame in Enumerable.Range(3, 18).Concat(Enumerable.Range(1, 19).Reverse()))
                     {
+                        var nextExposure = MinecraftArtworkExposure(scene, frame);
+                        var stepEpoch = (long)renderPlanEpoch.GetValue(stage)!;
+                        var stepBuilds = renderer.BlockTileCacheBuilds;
                         var started = Stopwatch.GetTimestamp();
                         var painted = stage.RenderedFrameCount;
                         mouseMove.Invoke(timeline, [Pointer(frame)]);
                         if (stage.RenderedFrameCount == painted) PaintStage(stage);
                         frameSamples.Add(Stopwatch.GetElapsedTime(started).TotalMilliseconds);
                         if (!ReferenceEquals(stage.Scene, composition)) compositionChanges++;
+                        if (nextExposure == exposure)
+                        {
+                            Require(ReferenceEquals(stage.Scene, composition) && (long)renderPlanEpoch.GetValue(stage)! == stepEpoch,
+                                $"The {group} / {mode} drag invalidated unchanged terrain at frame {frame}.");
+                        }
+                        else
+                        {
+                            exposureChanges++;
+                            Require(BlockCount(stage.Scene, frame, stage.SceneCompositionResult) == BlockCount(scene.DrawingScene, frame),
+                                $"The {group} / {mode} drag presented the wrong terrain exposure at frame {frame}.");
+                        }
                         composition = stage.Scene;
                         minVisibleObjects = Math.Min(minVisibleObjects, stage.LastStats.DrawnObjects);
                         maxVisibleObjects = Math.Max(maxVisibleObjects, stage.LastStats.DrawnObjects);
@@ -722,14 +765,19 @@ internal static partial class Benchmark
                         started = Stopwatch.GetTimestamp();
                         renderMonitor.Invoke(form, null);
                         monitorSamples.Add(Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+                        if (nextExposure == exposure && gpu
+                            && (mode == ShotWorkspacePreviewMode.CameraView || !stage.Scene.HasSymbolFilters))
+                            Require(renderer.BlockTileCacheBuilds == stepBuilds,
+                                $"The {group} / {mode} drag rebuilt warmed terrain batches at frame {frame}.");
+                        exposure = nextExposure;
                     }
                     Require(overlay.HasPreview, $"No camera monitor frame in {group} / {mode}.");
                     frameSamples.Sort();
                     var p95 = frameSamples[(int)Math.Ceiling(frameSamples.Count * .95) - 1];
                     Console.WriteLine(FormattableString.Invariant(
                         $"minecraft_camera_scrub fixture={fixture} group={group} mode={mode} objects={stage.Scene.ObjectCount} visible={minVisibleObjects}-{maxVisibleObjects} viewport={stage.Width}x{stage.Height} direct2d={stage.LastFrameUsedDirect2D} gpu={gpu} draws={renderer.BlockTileCacheDraws - draws} tile_builds={renderer.BlockTileCacheBuilds - builds} compositions={compositionChanges} plan_invalidations={(long)renderPlanEpoch.GetValue(stage)! - epoch} avg_ms={frameSamples.Average():0.###} p95_ms={p95:0.###} max_ms={frameSamples[^1]:0.###} monitor_avg_ms={monitorSamples.Average():0.###}"));
-                    Require(compositionChanges == 0 && (long)renderPlanEpoch.GetValue(stage)! == epoch,
-                        $"The {group} / {mode} drag invalidated unchanged terrain within its held exposure.");
+                    Require(compositionChanges <= exposureChanges,
+                        $"The {group} / {mode} drag changed composition outside terrain exposure boundaries.");
                     if (performance)
                     {
                         ReportMinecraftBudget($"{fixture}_{group}_{mode}_scrub", frameSamples, 1000d / 30, 100);
@@ -738,8 +786,7 @@ internal static partial class Benchmark
                     // Observe Camera may retain the stationary editor artwork as a single
                     // color-composited image. Camera View must reuse the terrain chunks.
                     if (gpu && (mode == ShotWorkspacePreviewMode.CameraView || !stage.Scene.HasSymbolFilters))
-                        Require(stage.LastFrameUsedDirect2D && renderer.BlockTileCacheDraws - draws >= frameSamples.Count
-                            && renderer.BlockTileCacheBuilds == builds,
+                        Require(stage.LastFrameUsedDirect2D && renderer.BlockTileCacheDraws - draws >= frameSamples.Count,
                             $"The {group} / {mode} drag did not reuse the warmed terrain batches.");
 
                     if (checkBlankCel)

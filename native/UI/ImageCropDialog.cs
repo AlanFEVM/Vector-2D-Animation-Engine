@@ -19,6 +19,7 @@ internal sealed class ImageCropDialog : UserControl
     private readonly SvgIconButton _flipHorizontal = new(SvgIconKind.FlipHorizontal);
     private readonly SvgIconButton _flipVertical = new(SvgIconKind.FlipVertical);
     private readonly ToolTip _toolTip = new();
+    private readonly CollapseMotion _collapse;
     private Rectangle _selection;
     private RectangleF _imageBounds;
     private RectangleF _frame;
@@ -49,6 +50,7 @@ internal sealed class ImageCropDialog : UserControl
         if (FlipHorizontal) _selection.X = _sourceSize.Width - _selection.Right;
         if (FlipVertical) _selection.Y = _sourceSize.Height - _selection.Bottom;
         AccessibleName = "Edit image";
+        _collapse = new CollapseMotion(this, ApplyPreciseLayout);
         _layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         _layout.RowStyles.Add(new RowStyle(SizeType.Absolute, batch ? 54 : 44));
         _layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
@@ -119,8 +121,8 @@ internal sealed class ImageCropDialog : UserControl
         _precision.Click += (_, _) =>
         {
             EndDrag(true); _preciseExpanded = !_preciseExpanded;
-            _fields.Visible = _preciseExpanded; _layout.RowStyles[4].Height = _preciseExpanded ? 66 * DeviceDpi / 96f : 0;
             _precision.Icon = _preciseExpanded ? SvgIconKind.ChevronUp : SvgIconKind.ChevronDown;
+            _collapse.Toggle(_precision, _preciseExpanded);
         };
         secondary.Controls.Add(reset, 0, 0); secondary.Controls.Add(_precision, 1, 0); _layout.Controls.Add(secondary, 0, 3);
         string[] names = ["Crop left", "Crop top", "Crop width", "Crop height"];
@@ -134,7 +136,16 @@ internal sealed class ImageCropDialog : UserControl
         }
         _layout.Controls.Add(_fields, 0, 4);
         SetSelection(_selection);
+        _collapse.SetExpanded(_precision, _preciseExpanded);
         UiLocalization.Watch(this);
+    }
+
+    private void ApplyPreciseLayout()
+    {
+        var progress = _collapse.Progress(_precision);
+        _fields.Visible = progress > 0.0005f;
+        var height = (float)(66 * DeviceDpi / 96d) * progress;
+        if (Math.Abs(_layout.RowStyles[4].Height - height) > 0.01f) _layout.RowStyles[4].Height = height;
     }
 
     public Rectangle Selection => new(FlipHorizontal ? _sourceSize.Width - _selection.Right : _selection.X,
@@ -172,7 +183,11 @@ internal sealed class ImageCropDialog : UserControl
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) _toolTip.Dispose();
+        if (disposing)
+        {
+            _collapse.Dispose();
+            _toolTip.Dispose();
+        }
         base.Dispose(disposing);
     }
     private RectangleF ImageBounds() => _imageBounds;

@@ -45,6 +45,7 @@ internal sealed class TextSettingsPanel : UserControl
         { Text = "Character", IsDisclosureHeader = true, UseInspectorSectionText = true };
     private readonly SvgIconButton _paragraphHeader = new(SvgIconKind.ChevronDown)
         { Text = "Paragraph", IsDisclosureHeader = true, UseInspectorSectionText = true };
+    private readonly CollapseMotion _collapse;
     private bool _characterExpanded = true;
     private bool _paragraphExpanded = true;
     private bool _layoutReady;
@@ -68,8 +69,12 @@ internal sealed class TextSettingsPanel : UserControl
         AccessibleName = "Text Tool";
         AccessibleRole = AccessibleRole.Pane;
         Theme.StyleToolTip(_toolTip);
+        _collapse = new CollapseMotion(this, ApplyLayout);
 
         BuildUi();
+        _collapse.SetExpanded(_characterHeader, _characterExpanded);
+        _collapse.SetExpanded(_paragraphHeader, _paragraphExpanded);
+        _collapse.SetExpanded(_appearanceHeader, _appearanceHeader.Expanded);
         SetEditingContext(toolDefaults: false);
         SetSettings(
             DefaultFontFamilyName,
@@ -89,9 +94,10 @@ internal sealed class TextSettingsPanel : UserControl
 
     public TextHorizontalAlignment Alignment => _alignment;
 
-    public int PreferredHeight => 106 + ContentSectionHeight + 36 + (_characterExpanded ? 120 : 0)
-        + 12 + 36 + (_paragraphExpanded ? 40 : 0) + 12
-        + (_showFill ? 36 + (_appearanceHeader.Expanded ? 40 : 0) + 12 : 0);
+    public int PreferredHeight => 106 + ContentSectionHeight + 36
+        + (int)Math.Round(120 * _collapse.Progress(_characterHeader))
+        + 12 + 36 + (int)Math.Round(40 * _collapse.Progress(_paragraphHeader)) + 12
+        + (_showFill ? 36 + (int)Math.Round(40 * _collapse.Progress(_appearanceHeader)) + 12 : 0);
 
     public event EventHandler? SettingsChanged;
     public event Action<TextHorizontalAlignment>? AlignmentSelected;
@@ -191,6 +197,7 @@ internal sealed class TextSettingsPanel : UserControl
     {
         if (disposing)
         {
+            _collapse.Dispose();
             _toolTip.Dispose();
             _installedFonts.Dispose();
         }
@@ -207,7 +214,7 @@ internal sealed class TextSettingsPanel : UserControl
         InspectorModuleStyle.StylePageTitle(_title);
         _content.TabIndex = 0;
         _content.TextChanged += (_, _) => { if (!_updating) ContentChanged?.Invoke(this, EventArgs.Empty); };
-        _appearanceHeader.Click += (_, _) => PerformLayout();
+        _appearanceHeader.Click += (_, _) => _collapse.Toggle(_appearanceHeader, _appearanceHeader.Expanded);
         _fill.AccessibleName = "Font Color";
         _fill.Click += (_, _) => FillRequested?.Invoke(_fill);
         foreach (var label in new[] { _editingScope, _textType })
@@ -227,13 +234,13 @@ internal sealed class TextSettingsPanel : UserControl
         {
             _characterExpanded = !_characterExpanded;
             _characterHeader.Icon = _characterExpanded ? SvgIconKind.ChevronDown : SvgIconKind.ChevronRight;
-            PerformLayout();
+            _collapse.Toggle(_characterHeader, _characterExpanded);
         };
         _paragraphHeader.Click += (_, _) =>
         {
             _paragraphExpanded = !_paragraphExpanded;
             _paragraphHeader.Icon = _paragraphExpanded ? SvgIconKind.ChevronDown : SvgIconKind.ChevronRight;
-            PerformLayout();
+            _collapse.Toggle(_paragraphHeader, _paragraphExpanded);
         };
 
         PopulateFontFamilies();
@@ -287,6 +294,11 @@ internal sealed class TextSettingsPanel : UserControl
     protected override void OnLayout(LayoutEventArgs eventArgs)
     {
         base.OnLayout(eventArgs);
+        ApplyLayout();
+    }
+
+    private void ApplyLayout()
+    {
         if (!_layoutReady || _arranging) return;
         _arranging = true;
         try
@@ -309,52 +321,74 @@ internal sealed class TextSettingsPanel : UserControl
             _paragraphHeader.AccessibleDescription = UiLocalization.T(_paragraphExpanded ? "Expanded" : "Collapsed");
             var cursorY = ScaleMetric(142 + ContentSectionHeight);
             var tabIndex = 2;
-            void Field(Control editor, Label caption, bool visible)
+            void Field(Control editor, Label caption, bool revealed)
             {
                 caption.Dock = DockStyle.None;
-                caption.Visible = visible;
-                editor.Visible = visible;
-                editor.TabStop = visible && editor.Enabled;
-                if (!visible) return;
+                caption.Visible = revealed;
+                editor.Visible = revealed;
+                editor.TabStop = revealed && editor.Enabled;
+                if (!revealed) return;
                 var labelHeight = Math.Min(rowHeight, caption.Font.Height + ScaleMetric(4));
                 caption.SetBounds(inset, cursorY + (rowHeight - labelHeight) / 2,
                     Math.Max(1, split - inset - ScaleMetric(8)), labelHeight);
                 editor.SetBounds(split, cursorY, Math.Max(1, right - split), rowHeight);
                 editor.TabIndex = tabIndex++;
+            }
+            // Rows stay at their expanded offsets; only the block height animates, so
+            // collapsing reveals them in order and moves the sections below it.
+            var characterTop = cursorY;
+            var characterRow = 0;
+            void CharacterField(Control editor, Label caption)
+            {
+                var row = characterRow++;
+                Field(editor, caption, _collapse.ShowsRow(_characterHeader, row * 40 + 32, 120));
                 cursorY += ScaleMetric(40);
             }
-            Field(_fontFamily, _fontCaption, _characterExpanded);
-            Field(_fontStyle, _styleCaption, _characterExpanded);
-            Field(_fontSize, _sizeCaption, _characterExpanded);
-            cursorY += ScaleMetric(12);
+            CharacterField(_fontFamily, _fontCaption);
+            CharacterField(_fontStyle, _styleCaption);
+            CharacterField(_fontSize, _sizeCaption);
+            cursorY = characterTop + (int)Math.Round(ScaleMetric(120) * _collapse.Progress(_characterHeader)) + ScaleMetric(12);
             _paragraphTop = cursorY;
             _paragraphHeader.SetBounds(inset, cursorY, width, ScaleMetric(28));
             _paragraphHeader.TabIndex = tabIndex++;
             cursorY += ScaleMetric(36);
+            var alignRevealed = _collapse.ShowsRow(_paragraphHeader, 32, 40);
             _alignCaption.Dock = DockStyle.None;
-            _alignCaption.Visible = _paragraphExpanded;
-            var captionHeight = Math.Min(rowHeight, _alignCaption.Font.Height + ScaleMetric(4));
-            _alignCaption.SetBounds(inset, cursorY + (rowHeight - captionHeight) / 2,
-                Math.Max(1, split - inset - ScaleMetric(8)), captionHeight);
-            var alignLeft = split;
-            foreach (var button in new[] { _alignLeft, _alignCenter, _alignRight })
+            _alignCaption.Visible = alignRevealed;
+            if (alignRevealed)
             {
-                button.Visible = _paragraphExpanded;
-                button.TabStop = _paragraphExpanded && button.Enabled;
-                button.TabIndex = tabIndex++;
-                button.SetBounds(alignLeft, cursorY, rowHeight, rowHeight);
-                alignLeft += rowHeight + ScaleMetric(4);
+                var captionHeight = Math.Min(rowHeight, _alignCaption.Font.Height + ScaleMetric(4));
+                _alignCaption.SetBounds(inset, cursorY + (rowHeight - captionHeight) / 2,
+                    Math.Max(1, split - inset - ScaleMetric(8)), captionHeight);
+                var alignLeft = split;
+                foreach (var button in new[] { _alignLeft, _alignCenter, _alignRight })
+                {
+                    button.Visible = true;
+                    button.TabStop = button.Enabled;
+                    button.TabIndex = tabIndex++;
+                    button.SetBounds(alignLeft, cursorY, rowHeight, rowHeight);
+                    alignLeft += rowHeight + ScaleMetric(4);
+                }
             }
+            else
+            {
+                foreach (var button in new[] { _alignLeft, _alignCenter, _alignRight })
+                {
+                    button.Visible = false;
+                    button.TabStop = false;
+                }
+            }
+            cursorY += (int)Math.Round(ScaleMetric(40) * _collapse.Progress(_paragraphHeader)) + ScaleMetric(12);
             _appearanceHeader.Visible = _appearanceHeader.TabStop = _showFill;
             if (_showFill)
             {
-                cursorY += ScaleMetric(_paragraphExpanded ? 52 : 12);
                 _appearanceTop = cursorY;
                 _appearanceHeader.SetBounds(inset, cursorY, width, ScaleMetric(28));
                 _appearanceHeader.TabIndex = tabIndex++;
                 cursorY += ScaleMetric(36);
+                Field(_fill, _fontColorCaption, _collapse.ShowsRow(_appearanceHeader, 32, 40));
+                cursorY += (int)Math.Round(ScaleMetric(40) * _collapse.Progress(_appearanceHeader));
             }
-            Field(_fill, _fontColorCaption, _showFill && _appearanceHeader.Expanded);
             var preferredHeight = ScaleMetric(PreferredHeight);
             if (Height != preferredHeight) Height = preferredHeight;
             Invalidate();

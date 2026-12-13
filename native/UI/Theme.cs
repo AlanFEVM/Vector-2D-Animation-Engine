@@ -95,6 +95,7 @@ internal static partial class Theme
     public const int GapXs = 4;
     public const int GapSm = 8;
     public const int GapMd = 12;
+    public const int WorkbenchGap = 3; // Physical pixels between adjacent workbench surfaces.
 
     // Inspector density metrics. The right-hand inspector stacks several sections in one
     // scrollable column, so they share one geometry definition: a label/input row fits a

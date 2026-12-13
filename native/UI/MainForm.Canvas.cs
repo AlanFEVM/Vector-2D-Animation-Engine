@@ -5,10 +5,10 @@ internal sealed partial class MainForm
     private sealed record CanvasSettingsUndo(
         VectorProject Project, SceneDefinition Scene, SceneCanvasSettings? Before, SceneCanvasSettings? After);
 
-    private readonly CanvasWelcomePanel _canvasWelcome = new() { Visible = false };
     private readonly Stack<CanvasSettingsUndo> _canvasSettingsUndo = new();
     private readonly Stack<CanvasSettingsUndo> _canvasSettingsRedo = new();
     private bool _changingCanvasSettings;
+    private bool _canvasPromptScheduled;
     private SceneCanvasSettings? _presentedCanvasSettings;
     private ImageAssetDefinition? _presentedCanvasImage;
     private string _presentedCanvasImageKey = "";
@@ -16,41 +16,60 @@ internal sealed partial class MainForm
 
     private void InitializeCanvasWorkspace()
     {
-        _stage.Controls.Add(_canvasWelcome);
-        _canvasWelcome.ConfigureRequested += (_, _) => ShowCanvasSettings();
-        _canvasWelcome.StartRequested += (_, _) =>
-        {
-            if (ActiveScene() is not { } scene) return;
-            scene.DismissCanvasWelcome();
-            SetProjectDirty(true);
-            UpdateCanvasWorkspace();
-            _stage.Focus();
-        };
-        _stage.SizeChanged += (_, _) => LayoutCanvasWelcome();
         _documentInfoPanel.CanvasSettingsRequested += (_, _) => ShowCanvasSettings();
     }
 
-    private void ShowCanvasSettings()
+    /// <summary>
+    /// Switches into Scene &amp; Animation with a canvas that was never configured: ask up front
+    /// instead of leaving an empty stage. Canceling keeps the scene usable and dismisses the
+    /// one-time prompt, matching the previous "start creating" path.
+    /// </summary>
+    private void ScheduleCanvasSetupPrompt()
+    {
+        if (_canvasPromptScheduled || !IsHandleCreated) return;
+        _canvasPromptScheduled = true;
+        BeginInvoke(() =>
+        {
+            _canvasPromptScheduled = false;
+            PromptCanvasSetupIfNeeded();
+        });
+    }
+
+    private void PromptCanvasSetupIfNeeded()
+    {
+        if (!Visible || IsDisposed || Benchmark.IsRunning) return;
+        if (_workspaceTabs.SelectedView != WorkspaceView.SceneEditor || IsSymbolEditing) return;
+        if (ActiveScene() is not { Canvas: null, CanvasWelcomeDismissed: false } scene) return;
+        if (HasActiveCanvasPointerInteraction() || !CommitTextEdit()) return;
+        if (ShowCanvasSettings()) return;
+        scene.DismissCanvasWelcome();
+        SetProjectDirty(true);
+        UpdateCanvasWorkspace();
+        UpdateDocumentInfoPanel();
+        _stage.Focus();
+    }
+
+    private bool ShowCanvasSettings()
     {
         if (ActiveScene() is not { } scene
-            || HasActiveCanvasPointerInteraction() || !CommitTextEdit()) return;
+            || HasActiveCanvasPointerInteraction() || !CommitTextEdit()) return false;
         StopPlayback();
         FinishPointerInteractionForContextChange();
         CompleteSceneShotEdit();
         using var dialog = new SceneCanvasDialog(scene.Canvas, _project.ImageAssets, ResolveImageAssetPath);
-        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        if (dialog.ShowDialog(this) != DialogResult.OK) return false;
         var settings = dialog.Settings;
         ImageAssetDefinition? addedImage = null;
         if (dialog.SelectedImagePath is { Length: > 0 } path
             && settings.BackgroundKind == SceneBackgroundKind.Image)
         {
-            if (!TryProbeImageFile(path, out var probe)) return;
+            if (!TryProbeImageFile(path, out var probe)) return false;
             addedImage = RegisterImageAsset(probe, BitmapImageImportSettings.Default, deferRefresh: true);
-            if (addedImage is null) return;
+            if (addedImage is null) return false;
             settings = settings with { ImageAssetId = addedImage.Id };
         }
         var previous = scene.Canvas;
-        if (previous == settings) return;
+        if (previous == settings) return true;
         _changingCanvasSettings = true;
         try
         {
@@ -58,7 +77,7 @@ internal sealed partial class MainForm
             {
                 if (addedImage is not null) _project.TryRemoveImageAsset(addedImage.Id, out _);
                 ShowImageAssetError("The canvas settings could not be applied.", "");
-                return;
+                return false;
             }
             scene.DismissCanvasWelcome();
             _canvasSettingsRedo.Clear();
@@ -85,6 +104,7 @@ internal sealed partial class MainForm
         UpdateShotFramingGizmo();
         RefreshShotPreview(force: true);
         _stage.Invalidate();
+        return true;
     }
 
     private void UpdateCanvasWorkspace()
@@ -123,30 +143,6 @@ internal sealed partial class MainForm
                 settings, raster, raster is null ? SizeF.Empty : new SizeF(raster.PixelWidth, raster.PixelHeight),
                 asset?.ImportSettings.FilterMode == ImageFilterMode.Point));
         }
-        var started = scene is not null && (scene.Instances.Count > 0 || scene.ShotCount > 0 || scene.Layers.Count > 1
-            || scene.Timeline.Tracks.Any(track => track.Keyframes.Any(keyframe => keyframe.HasContent)));
-        if (started && scene is { CanvasWelcomeDismissed: false })
-        {
-            scene.DismissCanvasWelcome();
-        }
-        var welcome = IsSceneWorkspaceSelected && !_playing && !_stage.ShotWorkspacePreviewActive
-            && scene is { Canvas: null, CanvasWelcomeDismissed: false } && !started;
-        if (_canvasWelcome.Visible != welcome) _canvasWelcome.Visible = welcome;
-        if (welcome)
-        {
-            LayoutCanvasWelcome();
-            _canvasWelcome.BringToFront();
-        }
-    }
-
-    private void LayoutCanvasWelcome()
-    {
-        var scale = _stage.DeviceDpi / 96f;
-        var gap = (int)MathF.Round(24 * scale);
-        var width = Math.Min((int)MathF.Round(400 * scale), Math.Max(0, _stage.Width - gap * 2));
-        var height = Math.Min((int)MathF.Round(204 * scale), Math.Max(0, _stage.Height - gap * 2));
-        _canvasWelcome.SetBounds(Math.Max(0, (_stage.Width - width) / 2),
-            Math.Max(0, (_stage.Height - height) / 2), width, height);
     }
 
     private bool TryUndoCanvasSettings(long latestOtherSequence)

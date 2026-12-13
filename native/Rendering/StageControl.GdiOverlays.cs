@@ -278,13 +278,16 @@ internal sealed partial class StageControl : Control
         }
         else
         {
-            var worldBounds = Scene.GetObjectWorldBounds(i);
-            var rect = WorldToScreenBounds(worldBounds);
-            if (rect.Width > 0.001f && rect.Height > 0.001f)
+            if (!TransformMode && !DistortMode)
             {
-                if (!SimpleSelectionHighlightEnabled) g.DrawRectangle(_drawingObjectSelectionOuterGlowPen, rect.X, rect.Y, rect.Width, rect.Height);
-                if (!SimpleSelectionHighlightEnabled) g.DrawRectangle(_drawingObjectSelectionGlowPen, rect.X, rect.Y, rect.Width, rect.Height);
-                g.DrawRectangle(_drawingObjectSelectionPen, rect.X, rect.Y, rect.Width, rect.Height);
+                var worldBounds = Scene.GetObjectWorldBounds(i);
+                var rect = WorldToScreenBounds(worldBounds);
+                if (rect.Width > 0.001f && rect.Height > 0.001f)
+                {
+                    if (!SimpleSelectionHighlightEnabled) g.DrawRectangle(_drawingObjectSelectionOuterGlowPen, rect.X, rect.Y, rect.Width, rect.Height);
+                    if (!SimpleSelectionHighlightEnabled) g.DrawRectangle(_drawingObjectSelectionGlowPen, rect.X, rect.Y, rect.Width, rect.Height);
+                    g.DrawRectangle(_drawingObjectSelectionPen, rect.X, rect.Y, rect.Width, rect.Height);
+                }
             }
 
             if (primary && shape is not ShapeKind.Path and not ShapeKind.Text && !(TransformMode || DistortMode)) DrawBoundaryHandles(g, i);
@@ -307,6 +310,8 @@ internal sealed partial class StageControl : Control
 
     private bool DrawSelectionBoundsBox(Graphics g, RectangleF worldBounds)
     {
+        // 变换/旋转框激活时不再叠加未旋转的轴对齐包围盒，避免绿框干扰旋转操作。
+        if (TransformMode || DistortMode) return true;
         var rect = WorldToScreenBounds(worldBounds);
         if (rect.Width <= 0.001f || rect.Height <= 0.001f) return false;
         if (!SimpleSelectionHighlightEnabled) g.DrawRectangle(_drawingObjectSelectionOuterGlowPen, rect.X, rect.Y, rect.Width, rect.Height);
@@ -1635,6 +1640,7 @@ internal sealed partial class StageControl : Control
         }
         var rect = WorldToScreenBounds(_drawingObjectSelectionBounds);
         if (rect.Width <= 0 || rect.Height <= 0) return;
+        if (TransformMode || DistortMode) return;
         if (!SimpleSelectionHighlightEnabled) g.DrawRectangle(_drawingObjectSelectionOuterGlowPen, rect.X, rect.Y, rect.Width, rect.Height);
         if (!SimpleSelectionHighlightEnabled) g.DrawRectangle(_drawingObjectSelectionGlowPen, rect.X, rect.Y, rect.Width, rect.Height);
         g.DrawRectangle(_drawingObjectSelectionPen, rect.X, rect.Y, rect.Width, rect.Height);

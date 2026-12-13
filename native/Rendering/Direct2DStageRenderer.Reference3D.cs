@@ -1438,7 +1438,8 @@ internal sealed partial class Direct2DStageRenderer
             {
                 FillAntialiasedGeometry(
                     geometry,
-                    BrushFor(item.VectorLightingArgb ?? scene.Argb[objectIndex]));
+                    BrushFor(item.VectorLightingArgb ?? scene.Argb[objectIndex]),
+                    reinforceEdge: shape != ShapeKind.Text);
                 return;
             }
             var width = stage.GetReference3DStrokeWidth(objectIndex, scene.Stroke[objectIndex]);

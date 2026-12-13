@@ -64,6 +64,10 @@ internal static class UiLocalization
             ["Color opacity"] = "颜色不透明度",
             ["Uniform scale"] = "等比缩放",
             ["Display W × H"] = "显示宽 × 高",
+            ["Display width"] = "显示宽度",
+            ["Display height"] = "显示高度",
+            ["Offset X"] = "偏移 X",
+            ["Offset Y"] = "偏移 Y",
             ["Offset X / Y"] = "偏移 X / Y",
             ["Image opacity"] = "图片不透明度",
             ["Choose a symbol in the library first."] = "请先在素材库中选择一个元件。",
@@ -1040,6 +1044,9 @@ internal static class UiLocalization
             ["File Reference"] = "文件引用",
             ["Fill"] = "填色",
             ["Font Color"] = "字体颜色",
+            ["Shape Color"] = "形状颜色",
+            ["Stroke Color"] = "描边颜色",
+            ["Line Color"] = "线条颜色",
             ["Fill Tool"] = "填充工具",
             ["Flip Horizontal"] = "水平翻转",
             ["Flip Vertical"] = "垂直翻转",
@@ -1053,6 +1060,8 @@ internal static class UiLocalization
             ["Freehand Lasso Tool"] = "自由套索工具",
             ["Free Transform"] = "任意变形",
             ["More settings"] = "更多设置",
+            ["More"] = "更多",
+            ["Open Appearance settings"] = "打开完整外观设置",
             ["Operation preferences"] = "操作偏好",
             ["Image import auto-place limit"] = "图片导入自动放置上限",
             ["Batches above this number stay in the library. Drag selected assets onto the stage to place them. Set 0 to always import into the library only."] = "单批超过此数量时仅导入库。可多选库内资源拖到舞台放置。设为 0 时始终仅导入库。",
@@ -1164,6 +1173,7 @@ internal static class UiLocalization
             ["Object summary"] = "对象摘要",
             ["Object bounds"] = "对象边界",
             ["Object transform"] = "位置和大小",
+            ["Position and Size"] = "位置和大小",
             ["Rotate by"] = "旋转增量",
             ["Select either drawing objects or instances to edit transforms."] = "请单独选择绘制对象或元件实例后编辑变换。",
             ["Length (px)"] = "长度（px）",
@@ -1263,7 +1273,6 @@ internal static class UiLocalization
             ["Lightness"] = "明度",
             ["Lin"] = "线",
             ["Line Tool"] = "直线工具",
-            ["Line"] = "直线",
             ["Linear"] = "线性",
             ["Linear gradient fill"] = "线性渐变填充",
             ["Live symbols from the current project."] = "当前项目中的实时元件。",
@@ -2053,6 +2062,8 @@ internal static class UiLocalization
             ["Selected image source"] = "所选图片来源",
             ["Solid color"] = "纯色",
             ["Source"] = "来源",
+            ["Size reference"] = "尺寸参考",
+            ["Landscape"] = "横向",
             ["Swap dimensions"] = "交换宽高",
             ["The canvas settings are outside the supported range."] = "画布设置超出支持范围。",
             ["The image is imported only after you apply these settings."] = "仅在应用这些设置后才导入图片。",
@@ -2142,18 +2153,9 @@ internal static class UiLocalization
             ["Expected 1 to {0:N0} source blocks."] = "输入方块数须在 1 到 {0:N0} 之间。",
             ["Input file is empty: {0}"] = "输入文件为空：{0}",
             ["Input exceeds {0:F1} MiB ({1:F1} MiB): {2}"] = "文件超过 {0:F1} MiB 上限（实际 {1:F1} MiB）：{2}",
-            ["Scene check"] = "场景检查",
-            ["Not checked"] = "尚未检查",
-            ["Check Scene"] = "检查场景",
+            ["Scene generation"] = "场景生成",
             ["Generate Scene"] = "生成场景",
-            ["Checking scene..."] = "正在检查场景...",
-            ["{0} visible / {1} source blocks   |   {2} depth layers\n{3} × {4} px"] = "可见方块 {0} / 源方块 {1}  |  深度图层 {2}\n{3} × {4} 像素",
-            ["Missing textures ({0}):"] = "缺少贴图（{0} 种）：",
-            ["Missing textures will use the placeholder texture."] = "缺少的贴图将使用占位贴图生成。",
-            ["... and {0} more"] = "…其余 {0} 种",
-            ["Check the scene first."] = "请先检查场景。",
-            ["Scene check actions"] = "场景检查操作",
-            ["Could not check the scene."] = "无法检查场景。",
+            ["Generating scene..."] = "正在生成场景...",
             ["Invalid block size."] = "方块尺寸无效。",
             ["Invalid texture map."] = "贴图映射无效。",
             ["Invalid section bounds."] = "剖面范围无效。",
@@ -2334,8 +2336,8 @@ internal static class UiLocalization
     private static void ApplyControl(Control control)
     {
         if (!ControlStates.TryGetValue(control, out var state)) return;
-        // DrawingObjectNameLabel shows a symbol name, which is user data, not a UI string.
-        var skipText = control is TextBoxBase or ModernTextInput or DrawingScopeButton or DrawingObjectNameLabel or ComboBox or ListBox or ListView or TreeView or NumericUpDown;
+        // DrawingScopeButton shows a symbol name, which is user data, not a UI string.
+        var skipText = control is TextBoxBase or ModernTextInput or DrawingScopeButton or ComboBox or ListBox or ListView or TreeView or NumericUpDown;
         var previousApplying = _applying;
         _applying = true;
         try
@@ -2346,7 +2348,7 @@ internal static class UiLocalization
             {
                 textBox.PlaceholderText = T(state.SourcePlaceholderText);
             }
-            if (!string.IsNullOrEmpty(state.SourceAccessibleName)) control.AccessibleName = dataText || control is DrawingScopeButton or DrawingObjectNameLabel
+            if (!string.IsNullOrEmpty(state.SourceAccessibleName)) control.AccessibleName = dataText || control is DrawingScopeButton
                 ? state.SourceAccessibleName : T(state.SourceAccessibleName);
             if (!string.IsNullOrEmpty(state.SourceAccessibleDescription)) control.AccessibleDescription = T(state.SourceAccessibleDescription);
         }

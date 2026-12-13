@@ -115,7 +115,10 @@ internal enum SvgIconKind
     TimelinePlay,
     TimelinePause,
     TimelineLoop,
-    MinecraftScene
+    MinecraftScene,
+    MinecraftImportFile,
+    RatioLocked,
+    RatioUnlocked
 }
 
 internal static partial class SvgIcons
@@ -193,6 +196,7 @@ internal static partial class SvgIcons
                 break;
             }
             case SvgIconKind.MinecraftScene:
+            case SvgIconKind.MinecraftImportFile:
             {
                 const float cellHeight = 10f / 3;
                 var cellWidth = cellHeight * MathF.Sqrt(3f) / 2f;
@@ -1224,6 +1228,16 @@ internal static partial class SvgIcons
                 g.DrawLine(thinPen, P(r, 8, 7), P(r, 8, 17));
                 g.DrawLine(thinPen, P(r, 16, 7), P(r, 16, 17));
                 break;
+            case SvgIconKind.RatioLocked:
+            case SvgIconKind.RatioUnlocked:
+            {
+                var shackleTop = kind == SvgIconKind.RatioLocked ? 1 : -2;
+                DrawRectangle(g, pen, Rect(r, 3, 10, 18, 13));
+                g.DrawArc(pen, Rect(r, 6, shackleTop, 12, 12), 180, 180);
+                g.DrawLine(pen, P(r, 6, shackleTop + 6), P(r, 6, 10));
+                g.DrawLine(pen, P(r, 18, shackleTop + 6), P(r, 18, kind == SvgIconKind.RatioLocked ? 10 : 5));
+                break;
+            }
             case SvgIconKind.RestoreSize:
                 DrawRectangle(g, thinPen, Rect(r, 5, 5, 14, 14));
                 g.DrawLine(pen, P(r, 3, 12), P(r, 9, 12));
