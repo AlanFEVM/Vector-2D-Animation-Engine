@@ -97,6 +97,89 @@ internal static partial class Benchmark
             VerifyBlockTilesDuringForegroundDrag();
             VerifyBlockShotMultiplyFolder();
             VerifyTintedBlockShotParallax();
+            VerifyMixedBitmapShot();
+
+            void VerifyMixedBitmapShot()
+            {
+                var project = VectorProject.CreateEmpty();
+                var definition = project.Scenes[0];
+                definition.AddLayer(project, "Artwork");
+                definition.AddLayer(project, "Backdrop");
+                foreach (var track in definition.Timeline.Tracks) definition.Timeline.SetTrackDuration(track.Id, 2);
+                var drawing = definition.DrawingScene;
+                var grid = new SceneBlockGrid(new()
+                {
+                    Columns = 8, Rows = 8, CellPixels = 16,
+                    Layers = new() { [0] = drawing.LayerIds[0], [1] = drawing.LayerIds[2] },
+                    Palette = [new("stone", "stone", true)]
+                });
+                definition.BlockGrid = grid;
+                var cell = grid.CellSize;
+                for (var y = 0; y < 8; y++)
+                for (var x = 0; x < 8; x++)
+                    drawing.AddBitmapObject(2, grid.Center(new(x, y, 1)), new BitmapObjectData
+                    {
+                        ImageAssetId = "stone", PlacedSize = new(cell, cell), BlockGridKey = grid.Encode(new(x, y, 1))
+                    });
+                drawing.AddBitmapObject(0, grid.Center(new(4, 4, 0)), new BitmapObjectData
+                {
+                    ImageAssetId = "stone", PlacedSize = new(cell, cell), BlockGridKey = grid.Encode(new(4, 4, 0))
+                });
+                var art = drawing.AddBitmapObject(1, PointF.Empty, new BitmapObjectData
+                {
+                    ImageAssetId = "art", PlacedSize = new(4 * cell, 4 * cell)
+                });
+                var options = BitmapImageImportSettings.Default with { FilterMode = ImageFilterMode.Point };
+                var artwork = BitmapImageRasterizer.Decode(path, options);
+                var stone = BitmapImageRasterizer.Decode(Path.Combine(root, "multiply-block.png"), options);
+                BitmapImageRaster Resolve(string asset) => asset == "art" ? artwork : stone;
+                var settings = SceneShotSettings.Default with
+                {
+                    Kind = SceneShotCameraKind.TwoD, Projection = CameraProjection.Orthographic,
+                    AspectRatio = SceneShotAspectRatio.Landscape16To9, OrthographicSize = 6 * cell
+                };
+                var target = new VectorScene();
+                target.CreateEmpty();
+                using var camera = new StageControl(target)
+                {
+                    Size = new(320, 180), BitmapImageResolver = Resolve,
+                    BitmapImageKeyResolver = asset => Resolve(asset).Key, BitmapImageSamplingProvider = _ => BitmapSampling.Point
+                };
+                camera.ConfigureReferenceView(definition);
+                camera.InitializeAnimationShotTarget();
+                var gpu = (Direct2DStageRenderer)RequireField(typeof(StageControl), "_direct2DRenderer").GetValue(camera)!;
+                CheckFrame(0, Color.DarkGreen, Color.Coral);
+                var builds = gpu.BlockTileCacheBuilds;
+                var uploads = gpu.BlockTileBitmapUploads;
+                AssertTimeline(builds > 0 && uploads > 0 && drawing.MaterializeAutoKeyframeInPlace(1, 1),
+                    "The mixed camera fixture did not batch terrain or create an artwork key.");
+                var flip = VectorScene.TransformBitmapDistortions(drawing.GetRawObjectWorldBounds(art), [], p => new(-p.X, p.Y));
+                AssertTimeline(drawing.SetObjectDistortions(art, flip), "Could not flip the keyed bitmap.");
+                CheckFrame(1, Color.Coral, Color.DarkGreen);
+                AssertTimeline(gpu.BlockTileCacheBuilds == builds && gpu.BlockTileBitmapUploads == uploads
+                    && gpu.BlockTileCompositionReuses > 0, "Changing artwork rebuilt the surrounding terrain.");
+                Console.WriteLine("mixed_bitmap_shot=foreground,backdrop,flip,auto_key,terrain_reuse");
+
+                void CheckFrame(int frame, Color left, Color right)
+                {
+                    var result = SceneCompositionBuilder.Build(target, definition, project.DrawingObjects, frame);
+                    camera.SetSceneCompositionResult(result, target, requestPaint: false);
+                    camera.Frame = frame;
+                    AssertTimeline(gpu.TryCapturePlanarShotPreview(camera, settings, camera.Size, null, out var pixels)
+                        && pixels is not null, "Could not capture the mixed terrain camera.");
+                    using (pixels)
+                    {
+                        var corners = settings.ResolveWorldFrameCorners(camera.CanvasWorldWidth, camera.CanvasWorldHeight);
+                        int Sample(float x, float y) => pixels!.GetPixel(
+                            (int)((x * cell - corners[0].X) / (corners[1].X - corners[0].X) * camera.Width),
+                            (int)((y * cell - corners[0].Y) / (corners[3].Y - corners[0].Y) * camera.Height)).ToArgb();
+                        var stoneArgb = Color.FromArgb(96, 144, 192).ToArgb();
+                        AssertTimeline(Sample(-1, -1) == left.ToArgb() && Sample(1, -1) == right.ToArgb()
+                            && Sample(.5f, .5f) == stoneArgb && Sample(3, 0) == stoneArgb,
+                            $"Mixed shot lost bitmap orientation or terrain occlusion at frame {frame}.");
+                    }
+                }
+            }
 
             void VerifyBlockTilesDuringForegroundDrag()
             {

@@ -46,11 +46,34 @@ internal sealed partial class StageControl
         ClearSelectionFillDragFront(invalidate: false);
         BitmapMoveSelectionRevision++;
         if (UsesReferenceProjection) return;
+        if (objectIndices.TryGetNonEnumeratedCount(out var count) && count == 1)
+        {
+            var index = objectIndices.First();
+            if ((uint)index >= Scene.ObjectCount || !Scene.IsObjectActive(index, Frame)) return;
+            CaptureSelectionMoveOrigin(index);
+        }
+        else CaptureSelectionMoveGroup(objectIndices);
+        _selectionMoveScene = Scene;
+        _selectionMoveFrame = Frame;
+        RequestStageFrame(basePresentationChanged: true, preserveSelectionRenderCache: true);
+    }
+
+    private void CaptureSelectionMoveOrigin(int index, VectorScene? shared = null, int bitmapIndex = 0)
+    {
+        var preview = shared ?? VectorScene.CreateObjectPreviewScene(Scene, index);
+        if (preview is null) return;
+        if (shared is null) preview.LayerOpacity[0] = Scene.LayerOpacity[Scene.ObjectLayer[index]];
+        _selectionMoveOrigins.Add(index, new(preview, bitmapIndex, shared is not null));
+        var hasClip = Scene.TryGetMaskLayerIndex(Scene.ObjectLayer[index], out _) || HasSceneCompositionMaskClips(Scene);
+        _selectionMoveOriginClips.Add(index, hasClip ? SelectionMoveClipContours(index)
+            .Select(contours => contours.Select(contour => contour.ToArray()).ToArray()).ToArray() : []);
+    }
+
+    private void CaptureSelectionMoveGroup(IEnumerable<int> objectIndices)
+    {
         var active = objectIndices.Where(index => (uint)index < Scene.ObjectCount && Scene.IsObjectActive(index, Frame));
-        var ordered = objectIndices.TryGetNonEnumeratedCount(out var count) && count <= 1
-            ? active.ToArray()
-            : active.Distinct().OrderByDescending(index => Scene.ObjectLayer[index])
-                .ThenBy(index => Scene.ObjectOrder[index]).ThenBy(index => Scene.ObjectSubOrder[index]).ToArray();
+        var ordered = active.Distinct().OrderByDescending(index => Scene.ObjectLayer[index])
+            .ThenBy(index => Scene.ObjectOrder[index]).ThenBy(index => Scene.ObjectSubOrder[index]).ToArray();
         // One immutable snapshot for ordinary bitmaps avoids allocating a full
         // spatial index and LOD grid for every selected image on pointer down.
         // Keep source-to-snapshot indices explicit; clips and ordering still
@@ -66,21 +89,10 @@ internal sealed partial class StageControl
             .ToDictionary(item => item.source, item => item.index);
         foreach (var objectIndex in ordered)
         {
-            SelectionMoveOrigin origin;
             if (bitmapScene is not null && bitmapIndices!.TryGetValue(objectIndex, out var bitmapIndex))
-                origin = new(bitmapScene, bitmapIndex, true);
-            else
-            {
-                if (VectorScene.CreateObjectPreviewScene(Scene, objectIndex) is not { } preview) continue;
-                preview.LayerOpacity[0] = Scene.LayerOpacity[Scene.ObjectLayer[objectIndex]];
-                origin = new(preview, 0, false);
-            }
-            _selectionMoveOrigins.Add(objectIndex, origin);
-            _selectionMoveOriginClips.Add(objectIndex, SelectionMoveClipContours(objectIndex)
-                .Select(contours => contours.Select(contour => contour.ToArray()).ToArray()).ToArray());
+                CaptureSelectionMoveOrigin(objectIndex, bitmapScene, bitmapIndex);
+            else CaptureSelectionMoveOrigin(objectIndex);
         }
-        _selectionMoveScene = Scene;
-        _selectionMoveFrame = Frame;
         if (bitmapScene is not null && bitmaps.Length == Scene.ObjectCount
             && Scene.LayerCount == 1 && !Scene.HasDisplayLayerEffects
             && !HasSceneCompositionMaskClips(Scene)
@@ -93,7 +105,6 @@ internal sealed partial class StageControl
             _bitmapMoveOutlineSummary = Scene.SummaryRevision;
             _bitmapMoveOutlineContent = Scene.ActiveContentRevision;
         }
-        RequestStageFrame(basePresentationChanged: true, preserveSelectionRenderCache: true);
     }
 
     private bool ClearSelectionMoveFeedbackCore()
@@ -160,14 +171,26 @@ internal sealed partial class StageControl
         return true;
     }
 
-    internal PointF[][] GetSelectionMoveOcclusionContours(int objectIndex, SceneRenderPass pass)
+    private void EnsureSelectionMoveCoverageCurrent()
     {
-        if (!SelectionMoveFeedbackActive || _selectionMoveOrigins.ContainsKey(objectIndex)
-            || (uint)objectIndex >= Scene.ObjectCount) return [];
         if (_selectionMoveCoverageRevision != SelectionGeometryRevision || _selectionMoveCoverageZoom != Zoom)
         {
             _selectionMoveCoverage.Clear();
             _selectionMoveOcclusion.Clear();
+            _selectionMoveBounds = [];
+            _selectionMoveCurrentCoverageRevision = -1;
+            _selectionMoveCoverageRevision = SelectionGeometryRevision;
+            _selectionMoveCoverageZoom = Zoom;
+        }
+    }
+
+    internal PointF[][] GetSelectionMoveOcclusionContours(int objectIndex, SceneRenderPass pass)
+    {
+        if (!SelectionMoveFeedbackActive || _selectionMoveOrigins.ContainsKey(objectIndex)
+            || (uint)objectIndex >= Scene.ObjectCount) return [];
+        EnsureSelectionMoveCoverageCurrent();
+        if (_selectionMoveBounds.Length == 0)
+        {
             // Preview transforms can defer rebuilding the scene spatial index.
             // Index the live selected bounds once for this pointer frame instead.
             _selectionMoveBounds = _selectionMoveOrigins.Keys
@@ -181,8 +204,6 @@ internal sealed partial class StageControl
                 rightmost = Math.Max(rightmost, _selectionMoveBounds[i].Bounds.Right);
                 _selectionMovePrefixRight[i] = rightmost;
             }
-            _selectionMoveCoverageRevision = SelectionGeometryRevision;
-            _selectionMoveCoverageZoom = Zoom;
         }
         var key = (objectIndex, pass);
         if (_selectionMoveOcclusion.TryGetValue(key, out var cached)) return cached;
@@ -225,9 +246,27 @@ internal sealed partial class StageControl
     internal PointF[][] SelectionMoveCurrentCoverage()
     {
         if (!SelectionMoveFeedbackActive) return [];
+        // Origins can draw before the first occluding object in a new frame.
+        EnsureSelectionMoveCoverageCurrent();
         if (_selectionMoveCurrentCoverageRevision == SelectionGeometryRevision)
             return _selectionMoveCurrentCoverage;
         _selectionMoveCurrentCoverageRevision = SelectionGeometryRevision;
+        if (_selectionMoveOrigins.Count == 1)
+        {
+            var index = _selectionMoveOrigins.Keys.First();
+            // An unclipped bitmap already has one simple, closed boundary. Neither
+            // the per-fill even-odd union nor the multi-object union changes it.
+            if ((uint)index < Scene.ObjectCount && Scene.IsObjectActive(index, Frame)
+                && Scene.HasFill(index) && !Scene.HasStroke(index)
+                && Scene.TryGetBitmapObjectData(index, out var bitmap) && bitmap.VisibleContours is null
+                && !bitmap.IsBrokenApart && !TryGetObjectDistortionsForRendering(Scene, index, out _)
+                && !Scene.TryGetMaskLayerIndex(Scene.ObjectLayer[index], out _)
+                && !HasSceneCompositionMaskClips(Scene))
+            {
+                _selectionMoveCurrentCoverage = Scene.GetObjectBoundaryContours(index);
+                return _selectionMoveCurrentCoverage;
+            }
+        }
         var coverage = new PathsD();
         foreach (var index in _selectionMoveOrigins.Keys)
         {

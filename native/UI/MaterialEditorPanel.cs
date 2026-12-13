@@ -140,7 +140,7 @@ internal sealed class MaterialEditorPanel : UserControl
     private readonly ColorPaletteGrid _inlineRecentGrid = new();
     private readonly SvgIconButton _channelToggle = new(SvgIconKind.ChevronRight)
     {
-        Text = "Color channels", IsDisclosureHeader = true
+        Text = "Color channels", IsDisclosureHeader = true, UseInspectorSectionText = true
     };
     private readonly Panel _hexPanel = new();
     private readonly ModernTextInput _hexText = new();
@@ -151,7 +151,7 @@ internal sealed class MaterialEditorPanel : UserControl
     private readonly TableLayoutPanel _harmonyPanel = new();
     private readonly SvgIconButton _harmonyToggle = new(SvgIconKind.ChevronRight)
     {
-        Text = "Harmony", IsDisclosureHeader = true
+        Text = "Harmony", IsDisclosureHeader = true, UseInspectorSectionText = true
     };
     private readonly ColorPaletteGrid _builtInGrid = new();
     private readonly ColorPaletteGrid _recentGrid = new();
@@ -225,7 +225,6 @@ internal sealed class MaterialEditorPanel : UserControl
     {
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         BackColor = Theme.Panel;
-        MinimumSize = new Size(240, 0);
         Padding = new Padding(4, 0, 8, Theme.InspectorSectionPaddingVertical + 4);
         _collapse = new CollapseMotion(this, ApplyCollapseState);
         Theme.StyleToolTip(_toolTip);
@@ -609,7 +608,7 @@ internal sealed class MaterialEditorPanel : UserControl
         var row = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
-            BackColor = Theme.Panel,
+            BackColor = Color.Transparent,
             ColumnCount = 4,
             RowCount = 1,
             Margin = Padding.Empty,
@@ -720,12 +719,12 @@ internal sealed class MaterialEditorPanel : UserControl
         _channelToggle.Click += (_, _) => SetColorChannelsExpanded(!_channelsExpanded);
         content.Controls.Add(_channelToggle, 0, 10);
         _channelsPanel.Dock = DockStyle.Fill;
-        _channelsPanel.BackColor = Theme.Panel;
+        _channelsPanel.BackColor = InspectorModuleStyle.SectionSurface;
         _channelsPanel.Margin = Padding.Empty;
         _channelsPanel.Padding = new Padding(0, 0, 0, 8);
         var channelContent = new TableLayoutPanel
         {
-            Dock = DockStyle.Fill, BackColor = Theme.Panel, Margin = Padding.Empty,
+            Dock = DockStyle.Fill, BackColor = Color.Transparent, Margin = Padding.Empty,
             ColumnCount = 1, RowCount = 2
         };
         channelContent.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -735,7 +734,7 @@ internal sealed class MaterialEditorPanel : UserControl
         if (_modeRow is not null) channelContent.Controls.Add(_modeRow, 0, 0);
         _channelRows = new TableLayoutPanel
         {
-            Dock = DockStyle.Fill, BackColor = Theme.Panel, Margin = Padding.Empty,
+            Dock = DockStyle.Fill, BackColor = Color.Transparent, Margin = Padding.Empty,
             ColumnCount = 3, RowCount = 1
         };
         for (var index = 0; index < 3; index++)
@@ -743,7 +742,7 @@ internal sealed class MaterialEditorPanel : UserControl
             _channelRows.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / 3));
             var editor = new TableLayoutPanel
             {
-                Dock = DockStyle.Fill, BackColor = Theme.Panel,
+                Dock = DockStyle.Fill, BackColor = Color.Transparent,
                 Margin = new Padding(index == 0 ? 0 : 4, 0, index == 2 ? 0 : 4, 0),
                 ColumnCount = 1, RowCount = 2
             };
@@ -787,12 +786,13 @@ internal sealed class MaterialEditorPanel : UserControl
         _harmonyToggle.Dock = DockStyle.Fill;
         _harmonyToggle.Margin = new Padding(0, 8, 0, 0);
         _harmonyToggle.AccessibleName = "Color harmony rule";
+        _harmonyToggle.AccessibleDescription = UiLocalization.T("Color harmony collapsed");
         _harmonyToggle.AccessibleRole = AccessibleRole.CheckButton;
         Theme.StyleToolbarButton(_harmonyToggle);
         _harmonyToggle.Click += (_, _) => SetHarmonyExpanded(!_harmonyExpanded);
         content.Controls.Add(_harmonyToggle, 0, 13);
         _harmonyPanel.Dock = DockStyle.Fill;
-        _harmonyPanel.BackColor = Theme.Panel;
+        _harmonyPanel.BackColor = InspectorModuleStyle.SectionSurface;
         _harmonyPanel.Margin = Padding.Empty;
         _harmonyPanel.ColumnCount = 2;
         _harmonyPanel.RowCount = 2;
@@ -816,8 +816,10 @@ internal sealed class MaterialEditorPanel : UserControl
         void LayoutHarmonyRule()
         {
             var gap = Math.Max(1, (int)Math.Round(3f * _harmonyRule.DeviceDpi / 96f));
-            _harmonyPanel.RowStyles[0].Height = _harmonyRule.Height + gap * 2;
-            SetHarmonyExpanded(_harmonyExpanded);
+            var height = _harmonyRule.Height + gap * 2;
+            if (_harmonyPanel.RowStyles[0].Height == height) return;
+            _harmonyPanel.RowStyles[0].Height = height;
+            if (_harmonyExpanded) ApplyCollapseState();
         }
         _harmonyRule.SizeChanged += (_, _) => LayoutHarmonyRule();
         _harmonyRule.DpiChangedAfterParent += (_, _) => LayoutHarmonyRule();
@@ -848,15 +850,19 @@ internal sealed class MaterialEditorPanel : UserControl
     private void ApplyCollapseState()
     {
         if (_content is null) return;
-        var channels = _collapse.Progress(_channelToggle);
-        _channelsPanel.Visible = _colorEditorExpanded && channels > 0.0005f;
-        _content.RowStyles[11].Height = _colorEditorExpanded
-            ? (float)(InspectorHeight(100) * channels) : 0f;
-        var harmony = _collapse.Progress(_harmonyToggle);
-        _harmonyPanel.Visible = _colorEditorExpanded && harmony > 0.0005f;
-        _content.RowStyles[14].Height = _colorEditorExpanded
-            ? (float)((_harmonyPanel.RowStyles[0].Height + InspectorHeight(48)) * harmony) : 0f;
-        UpdatePanelHeight();
+        _content.SuspendLayout();
+        try
+        {
+            var channels = _collapse.Progress(_channelToggle);
+            var harmony = _collapse.Progress(_harmonyToggle);
+            _content.RowStyles[11].Height = _colorEditorExpanded ? InspectorHeight(100) * channels : 0f;
+            _content.RowStyles[14].Height = _colorEditorExpanded
+                ? (_harmonyPanel.RowStyles[0].Height + InspectorHeight(48)) * harmony : 0f;
+            _channelsPanel.Visible = _colorEditorExpanded && channels > 0.0005f;
+            _harmonyPanel.Visible = _colorEditorExpanded && harmony > 0.0005f;
+            UpdatePanelHeight();
+        }
+        finally { _content.ResumeLayout(performLayout: true); }
     }
 
     private void UpdateInlineRecentLayout()
@@ -960,7 +966,7 @@ internal sealed class MaterialEditorPanel : UserControl
         var label = _channelLabels[index];
         label.Dock = DockStyle.Fill;
         label.ForeColor = Theme.Muted;
-        label.BackColor = Theme.Panel;
+        label.BackColor = Color.Transparent;
         label.TextAlign = ContentAlignment.MiddleLeft;
         label.Font = Theme.UiFont(8.5f);
         label.Margin = Padding.Empty;
@@ -2602,7 +2608,7 @@ internal sealed class MaterialEditorPanel : UserControl
             Text = text,
             Dock = DockStyle.Fill,
             ForeColor = Theme.Muted,
-            BackColor = Theme.Panel,
+            BackColor = Color.Transparent,
             TextAlign = ContentAlignment.MiddleLeft,
             Font = Theme.UiFont(Theme.InspectorLabelFontSize),
             Margin = Padding.Empty

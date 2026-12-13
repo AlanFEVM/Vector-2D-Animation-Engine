@@ -1,15 +1,18 @@
+using System.Drawing.Drawing2D;
 using System.Globalization;
 
 namespace VectorAnimationEngine;
 
 internal sealed class ReleaseNotesPanel : UserControl
 {
-    private const int ScrollRailAllowance = 12;
-    private readonly Panel _focusFrame = new();
-    private readonly ThemedScrollPanel _scrollHost = new();
-    private readonly TableLayoutPanel _content = new();
-    private readonly List<Label> _wrappingLabels = [];
+    private readonly ThemedScrollPanel _scrollHost;
+    private readonly Font _titleFont;
+    private readonly Font _headingFont;
+    private readonly Font _bodyFont;
+    private readonly Font _versionFont;
+    private readonly Font _detailFont;
     private readonly UiLanguage _language;
+    internal Label DocumentTitle { get; }
 
     public ReleaseNotesPanel()
         : this(ReleaseNotesCatalog.Entries, UiLocalization.CurrentLanguage)
@@ -32,222 +35,194 @@ internal sealed class ReleaseNotesPanel : UserControl
         UiLanguage language)
     {
         ArgumentNullException.ThrowIfNull(entries);
-
         _language = Enum.IsDefined(language) ? language : UiLanguage.English;
+        var acknowledgementsOnly = acknowledgedBy is not null && entries.Count == 0;
+        var chinese = _language == UiLanguage.SimplifiedChinese;
+        var family = chinese ? "Microsoft YaHei UI" : "Segoe UI";
+        _titleFont = new Font(family, acknowledgementsOnly ? 16 : 20, FontStyle.Bold);
+        _headingFont = new Font(family, 13, FontStyle.Bold);
+        _bodyFont = new Font(family, 12);
+        _versionFont = new Font(family, 16, FontStyle.Bold);
+        _detailFont = new Font("Segoe UI", 11);
         BackColor = Theme.Panel;
-        MinimumSize = new Size(440, 300);
+        MinimumSize = new Size(320, 160);
         AccessibleRole = AccessibleRole.Document;
-        AccessibleName = UiLocalization.T("Release Notes", _language);
-        AccessibleDescription = entries.Count == 0
-            ? UiLocalization.T("No release notes are enabled for this build.", _language)
-            : string.Format(
-                CultureInfo.CurrentCulture,
-                UiLocalization.T("Release notes for version {0}", _language),
-                entries[0].Version);
-        if (acknowledgedBy is not null && entries.Count == 0)
+        AccessibleName = UiLocalization.T(acknowledgementsOnly ? "Acknowledgements" : "Release Notes", _language);
+        AccessibleDescription = UiLocalization.T(acknowledgementsOnly
+            ? "Use arrow keys, Page Up, Page Down, Home, or End to read the acknowledgements."
+            : "Use arrow keys, Page Up, Page Down, Home, or End to read the release notes.", _language);
+        _scrollHost = new ThemedScrollPanel
         {
-            AccessibleName = UiLocalization.T("Acknowledgements", _language);
-            AccessibleDescription = UiLocalization.T(
-                "Use arrow keys, Page Up, Page Down, Home, or End to read the acknowledgements.",
-                _language);
-        }
-
-        _focusFrame.BackColor = Theme.Border;
-        _focusFrame.Dock = DockStyle.Fill;
-        _focusFrame.Padding = new Padding(1);
-        _focusFrame.TabStop = false;
-        Controls.Add(_focusFrame);
-
-        _scrollHost.Dock = DockStyle.Fill;
-        _scrollHost.BackColor = Theme.Panel;
-        _scrollHost.ContentPadding = new Padding(22, 18, 22, 24);
-        _scrollHost.TabStop = true;
-        _scrollHost.TabIndex = 0;
-        _scrollHost.AccessibleRole = AccessibleRole.Document;
-        _scrollHost.AccessibleName = AccessibleName;
-        _scrollHost.AccessibleDescription = UiLocalization.T(
-            "Use arrow keys, Page Up, Page Down, Home, or End to read the release notes.",
-            _language);
-        if (acknowledgedBy is not null && entries.Count == 0)
+            Dock = DockStyle.Fill,
+            BackColor = BackColor,
+            UseDocumentScrollBar = !acknowledgementsOnly,
+            TabStop = true,
+            AccessibleRole = AccessibleRole.Document,
+            AccessibleName = AccessibleName,
+            AccessibleDescription = AccessibleDescription
+        };
+        Controls.Add(_scrollHost);
+        var page = CreateTable();
+        page.BackColor = BackColor;
+        page.Padding = acknowledgementsOnly ? new Padding(22, 18, 22, 24) : new Padding(44, 32, 44, 38);
+        if (!acknowledgementsOnly)
         {
-            _scrollHost.AccessibleDescription = UiLocalization.T(
-                "Use arrow keys, Page Up, Page Down, Home, or End to read the acknowledgements.",
-                _language);
-        }
-        _scrollHost.Enter += (_, _) => _focusFrame.BackColor = Theme.Accent;
-        _scrollHost.Leave += (_, _) => _focusFrame.BackColor = Theme.Border;
-        _scrollHost.Resize += (_, _) => UpdateWrappingWidths();
-        _focusFrame.Controls.Add(_scrollHost);
-
-        _content.AutoSize = true;
-        _content.AutoSizeMode = AutoSizeMode.GrowAndShrink;
-        _content.BackColor = Theme.Panel;
-        _content.ColumnCount = 1;
-        _content.Dock = DockStyle.Top;
-        _content.GrowStyle = TableLayoutPanelGrowStyle.AddRows;
-        _content.Margin = Padding.Empty;
-        _content.Padding = Padding.Empty;
-        _content.RowCount = 0;
-        _content.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        _scrollHost.Content.Controls.Add(_content);
-
-        _scrollHost.SuspendContentLayout();
-        _content.SuspendLayout();
-        try
-        {
-            if (entries.Count == 0 && acknowledgedBy is null)
+            void ScaleMargins()
             {
-                AddLabel(
-                    UiLocalization.T("No release notes are enabled for this build.", _language),
-                    Theme.UiFont(10),
-                    Theme.Muted,
-                    Padding.Empty);
+                var inset = Math.Min(LogicalToDeviceUnits(44), Math.Max(12, _scrollHost.ContentViewportWidth / 16));
+                page.Padding = new Padding(inset, LogicalToDeviceUnits(32), inset, LogicalToDeviceUnits(38));
             }
-            else
+            _scrollHost.Resize += (_, _) => ScaleMargins();
+            DpiChangedAfterParent += (_, _) => ScaleMargins();
+        }
+        _scrollHost.Content.Controls.Add(page);
+        var title = UiLocalization.T("Changelog", _language);
+        DocumentTitle = CreateLabel(acknowledgementsOnly ? acknowledgedBy!.ContentFor(_language).Title : title,
+            _titleFont, Theme.Text, 20);
+        AddRow(page, DocumentTitle);
+        if (!acknowledgementsOnly)
+        {
+            foreach (var entry in entries) AddRelease(page, entry);
+            if (entries.Count == 0)
             {
-                for (var index = 0; index < entries.Count; index++)
-                {
-                    if (index > 0) AddEntrySeparator();
-                    AddEntry(entries[index]);
-                }
-
-                if (acknowledgedBy is not null)
-                {
-                    if (entries.Count > 0) AddEntrySeparator();
-                    AddAcknowledgement(acknowledgedBy);
-                }
+                AddRow(page, CreateLabel(UiLocalization.T("No release notes are enabled for this build.", _language), _bodyFont, Theme.Text, 0));
+            }
+            var group = CreateLabel(UiLocalization.T("QQ group: TBD", _language), _detailFont, Theme.Muted, 0);
+            group.TextAlign = ContentAlignment.MiddleCenter;
+            group.Margin = new Padding(0, 22, 0, 0);
+            AddRow(page, group);
+        }
+        if (acknowledgedBy is not null)
+        {
+            var note = acknowledgedBy.ContentFor(_language);
+            if (!acknowledgementsOnly) AddRow(page, CreateLabel(note.Title, _titleFont, Theme.Text, 10));
+            AddRow(page, CreateLabel(note.Summary, _bodyFont, Theme.Text, 16));
+            foreach (var section in note.Sections)
+            {
+                AddRow(page, CreateLabel(section.Heading, _headingFont, Theme.Text, 8));
+                foreach (var item in section.Items) AddRow(page, CreateLabel("•  " + item, _bodyFont, Theme.Text, 8));
             }
         }
-        finally
-        {
-            _content.ResumeLayout(performLayout: true);
-            _scrollHost.ResumeContentLayout(performLayout: true);
-        }
-
-        UpdateWrappingWidths();
+        page.ResumeLayout(true);
     }
 
     internal void FocusContent() => _scrollHost.Focus();
 
-    private void AddEntry(ReleaseNoteEntry entry)
+    private void AddRelease(TableLayoutPanel page, ReleaseNoteEntry entry)
     {
-        var localized = entry.ContentFor(_language);
-        var versionText = string.Format(
-            CultureInfo.CurrentCulture,
-            UiLocalization.T("Version {0}", _language),
-            entry.Version);
-        AddLabel(versionText, Theme.UiFont(12.5f, FontStyle.Bold), Theme.AccentLabel, new Padding(0, 0, 0, 2));
-
-        var dateValue = _language == UiLanguage.SimplifiedChinese
-            ? entry.ReleaseDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
-            : entry.ReleaseDate.ToString("MMMM d, yyyy", CultureInfo.InvariantCulture);
-        var releaseDateText = string.Format(
-            CultureInfo.CurrentCulture,
-            UiLocalization.T("Released: {0}", _language),
-            dateValue);
-        AddLabel(releaseDateText, Theme.UiFont(9), Theme.Muted, new Padding(0, 0, 0, 12));
-        AddContent(localized);
-    }
-
-    private void AddAcknowledgement(ReleaseAcknowledgementEntry acknowledgedBy)
-    {
-        AddLabel(
-            UiLocalization.T("Acknowledgements", _language),
-            Theme.UiFont(12.5f, FontStyle.Bold),
-            Theme.AccentLabel,
-            new Padding(0, 0, 0, 12));
-        AddContent(acknowledgedBy.ContentFor(_language));
-    }
-
-    private void AddContent(LocalizedReleaseNote localized)
-    {
-        AddLabel(localized.Title, Theme.UiFont(10.5f, FontStyle.Bold), Theme.Text, new Padding(0, 0, 0, 8));
-        AddLabel(localized.Summary, Theme.UiFont(9.5f), Theme.Text, new Padding(0, 0, 0, 18));
-
-        foreach (var section in localized.Sections)
+        var header = new FlowLayoutPanel
         {
-            AddLabel(section.Heading, Theme.UiFont(9.7f, FontStyle.Bold), Theme.AccentLabel, new Padding(0, 0, 0, 7));
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            Dock = DockStyle.Top,
+            BackColor = Theme.AccentSurface,
+            Padding = new Padding(18, 14, 18, 16),
+            Margin = new Padding(0, 0, 0, 24)
+        };
+        var version = string.Format(CultureInfo.CurrentCulture, UiLocalization.T("Version {0}", _language), entry.Version);
+        header.Controls.Add(CreateLabel(version, _versionFont, Theme.AccentLabel, 3));
+        header.Controls.Add(CreateLabel(entry.ReleaseDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            _detailFont, Theme.Muted, 0));
+        header.Paint += PaintCurve;
+        AddRow(page, header);
+
+        foreach (var section in entry.ContentFor(_language).Sections)
+        {
+            AddRow(page, CreateLabel(section.Heading, _headingFont, Theme.Text, 12));
+            var list = CreateTable();
+            list.ColumnCount = 2;
+            list.ColumnStyles.Insert(0, new ColumnStyle(SizeType.Absolute, 22));
+            list.Margin = new Padding(0, 0, 0, 16);
             foreach (var item in section.Items)
             {
-                AddLabel($"\u2022  {item}", Theme.UiFont(9.5f), Theme.Text, new Padding(0, 0, 0, 8), item);
+                var row = list.RowCount++;
+                list.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                list.Controls.Add(CreateLabel("•", _bodyFont, Theme.Accent, 0), 0, row);
+                list.Controls.Add(CreateLabel(item, _bodyFont, Theme.Text, 14), 1, row);
             }
-            AddSpacer(8);
+            list.ResumeLayout(true);
+            AddRow(page, list);
         }
     }
 
-    private void AddEntrySeparator()
+    private static void PaintCurve(object? sender, PaintEventArgs e)
     {
-        var separator = new Panel
+        if (sender is not FlowLayoutPanel header) return;
+        var unit = header.Height / 100f;
+        var left = header.Width - 220 * unit;
+        if (left < header.Controls[0].Right + 12) return;
+        var graphics = e.Graphics;
+        var state = graphics.Save();
+        graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        graphics.TranslateTransform(left, 0);
+        graphics.ScaleTransform(unit, unit);
+        using var curve = new Pen(Theme.AccentLabel, 2.5f);
+        using var handle = new Pen(Color.FromArgb(165, Theme.AccentLabel), 1.5f);
+        using var node = new SolidBrush(Theme.Panel);
+        graphics.DrawBezier(curve, 0, 105, 44, 105, 65, 75, 108, 50);
+        graphics.DrawBezier(curve, 108, 50, 151, 25, 184, 25, 226, 50);
+        graphics.DrawLine(handle, 65, 75, 151, 25);
+        graphics.FillEllipse(node, 61, 71, 8, 8);
+        graphics.FillEllipse(node, 147, 21, 8, 8);
+        graphics.DrawEllipse(handle, 61, 71, 8, 8);
+        graphics.DrawEllipse(handle, 147, 21, 8, 8);
+        graphics.FillRectangle(node, 103, 45, 10, 10);
+        graphics.DrawRectangle(curve, 103, 45, 10, 10);
+        graphics.Restore(state);
+    }
+
+    private static TableLayoutPanel CreateTable()
+    {
+        var table = new TableLayoutPanel
         {
-            BackColor = Theme.Border,
             Dock = DockStyle.Top,
-            Height = 1,
-            Margin = new Padding(0, 16, 0, 18),
-            TabStop = false
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 1,
+            Margin = Padding.Empty
         };
-        AddRow(separator);
+        table.SuspendLayout();
+        table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        return table;
     }
 
-    private void AddSpacer(int height)
-    {
-        AddRow(new Panel
-        {
-            BackColor = Theme.Panel,
-            Dock = DockStyle.Top,
-            Height = height,
-            Margin = Padding.Empty,
-            TabStop = false
-        });
-    }
-
-    private void AddLabel(string text, Font font, Color color, Padding margin, string? accessibleName = null)
+    private Label CreateLabel(string text, Font font, Color color, int gap)
     {
         var label = new Label
         {
             AutoSize = true,
-            BackColor = Theme.Panel,
             Dock = DockStyle.Top,
             Font = font,
             ForeColor = color,
-            Margin = margin,
-            MaximumSize = new Size(560, 0),
+            Margin = new Padding(0, 0, 0, gap),
             Text = text,
-            TextAlign = ContentAlignment.TopLeft,
             UseMnemonic = false,
-            AccessibleName = accessibleName ?? text,
+            AccessibleName = text,
             AccessibleRole = AccessibleRole.StaticText
         };
-        label.MouseDown += (_, _) => _scrollHost.Focus();
-        _wrappingLabels.Add(label);
-        AddRow(label);
+        label.MouseDown += (_, _) => FocusContent();
+        return label;
     }
 
-    private void AddRow(Control control)
+    private static void AddRow(TableLayoutPanel table, Control control)
     {
-        var row = _content.RowCount++;
-        _content.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        _content.Controls.Add(control, 0, row);
+        var row = table.RowCount++;
+        table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        table.Controls.Add(control, 0, row);
     }
 
-    private void UpdateWrappingWidths()
+    protected override void Dispose(bool disposing)
     {
-        if (_wrappingLabels.Count == 0 || _scrollHost.ClientSize.Width <= 0) return;
-        var contentPadding = _scrollHost.ContentPadding;
-        var width = Math.Max(
-            200,
-            _scrollHost.ClientSize.Width
-            - ScrollRailAllowance
-            - contentPadding.Horizontal);
-        if (_wrappingLabels[0].MaximumSize.Width == width) return;
-
-        _content.SuspendLayout();
-        try
+        if (disposing)
         {
-            foreach (var label in _wrappingLabels) label.MaximumSize = new Size(width, 0);
+            _titleFont.Dispose();
+            _headingFont.Dispose();
+            _bodyFont.Dispose();
+            _versionFont.Dispose();
+            _detailFont.Dispose();
         }
-        finally
-        {
-            _content.ResumeLayout(performLayout: true);
-        }
+        base.Dispose(disposing);
     }
 }

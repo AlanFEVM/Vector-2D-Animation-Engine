@@ -34,8 +34,8 @@ internal sealed partial class MainForm
     private readonly HashSet<string> _inspectorSelectedInstanceIds = new(StringComparer.Ordinal);
     private bool _objectInspectorSelectionPending;
     private bool _inspectorToolContextActive;
-    private readonly ThemedScrollPanel _colorInspectorPage = new();
-    private readonly ThemedScrollPanel _toolInspectorPage = new();
+    private readonly ThemedScrollPanel _colorInspectorPage = new() { IsInspectorPage = true };
+    private readonly ThemedScrollPanel _toolInspectorPage = new() { IsInspectorPage = true };
     private readonly TextSettingsPanel _textToolSettingsPanel = new();
     private readonly ThemedScrollPanel _inspectorUnavailablePage = new();
     private readonly ToolContextPanel _toolContextPanel = new();
@@ -63,7 +63,6 @@ internal sealed partial class MainForm
             inspector.Controls.Add(extension);
         }
         _inspectorRailBasePadding = inspector.Padding;
-        _inspectorRail.BackColor = Theme.Panel;
         _inspectorRail.AutoScroll = true;
         _inspectorRail.AccessibleRole = AccessibleRole.PageTabList;
         _inspectorRail.AccessibleName = "Inspector categories";
@@ -179,6 +178,8 @@ internal sealed partial class MainForm
             : _tool switch
             {
                 ToolMode.Text => "Text Tool",
+                ToolMode.BlockPaint => "Block Paint Tool",
+                ToolMode.BlockErase => "Block Erase Tool",
                 ToolMode.Eraser => "Eraser Tool",
                 ToolMode.Gradient => "Gradient Tool",
                 ToolMode.Eyedropper => "Eyedropper Tool",
@@ -240,6 +241,7 @@ internal sealed partial class MainForm
             Math.Max(0, railCard.Left - gutter * 2),
             Math.Max(0, host.ClientSize.Height - gutter * 2));
         PaintCard(bodyCard);
+        fill.Color = _inspectorRail.BackColor;
         PaintCard(railCard);
     }
 
@@ -269,14 +271,16 @@ internal sealed partial class MainForm
                 host.ClientSize.Width - _inspectorRailBasePadding.Horizontal - hostInset * 2);
             var navigationHeight = compact ? railHeight + propertyHeight + 2 * gap : 0;
             var railCardWidth = width + cardInset * 2;
+            // Balance the scroll track and content gutter on the right without adding
+            // the navigation strip's padding to the property pages a second time.
+            var bodyEdge = gutter + WorkbenchCardFrame;
+            var scrollGutter = ThemedScrollPanel.ScrollTrackWidth + _basicInspectorPage.ContentPadding.Right;
             host.Padding = new Padding(
-                _inspectorRailBasePadding.Left + hostInset,
+                bodyEdge + scrollGutter,
                 _inspectorRailBasePadding.Top + navigationHeight + hostInset,
-                compact
-                    ? _inspectorRailBasePadding.Right + hostInset
-                    // Keep the page inside the body card, which stops one gutter short of the rail card.
-                    : gutter * 2 + railCardWidth + cardInset,
+                compact ? bodyEdge : bodyEdge + gutter + railCardWidth,
                 _inspectorRailBasePadding.Bottom + hostInset);
+            _inspectorRail.BackColor = compact ? Theme.Panel : Theme.IsLight ? Theme.Top : Theme.App;
             _inspectorRail.Visible = _inspectorPanelOpen;
             _inspectorRail.AutoScroll = !compact;
             if (compact)
@@ -359,8 +363,7 @@ internal sealed partial class MainForm
                     : category == _inspectorCategory ? "Visible" : "Hidden"));
             }
             _inspectorPropertyNavigation.Invalidate();
-            ApplyInspectorPageVisibility();
-            RestoreInspectorPresentationOrder();
+            RestoreInspectorPresentationOrder(ApplyInspectorPageVisibility());
         }
         finally
         {
@@ -381,7 +384,7 @@ internal sealed partial class MainForm
             args.Graphics.DrawLine(guide, inset, group.Height - 1, Math.Max(inset, group.Width - inset), group.Height - 1);
     }
 
-    private void ApplyInspectorPageVisibility()
+    private Control? ApplyInspectorPageVisibility()
     {
         var properties = _inspectorCategory == InspectorCategory.None;
         var color = _inspectorCategory == InspectorCategory.Color;
@@ -430,15 +433,15 @@ internal sealed partial class MainForm
         if (_inspectorTransition is not { Visible: true }
             || !ReferenceEquals(_inspectorTransition.Parent, _inspectorHost))
         {
-            Control page = extension ?? (unavailable ? _inspectorUnavailablePage
+            return extension ?? (unavailable ? _inspectorUnavailablePage
                 : color ? _colorInspectorPage
                 : tools ? _toolInspectorPage
                 : camera ? _shotDirectorPanel
                 : document ? _documentInspectorPage
                 : scene ? _sceneEditPage
                 : _basicInspectorPage);
-            page.BringToFront();
         }
+        return null;
     }
 
     private void ToggleInspectorCategory(InspectorCategory category)
@@ -575,12 +578,22 @@ internal sealed partial class MainForm
         RestoreInspectorPresentationOrder();
     }
 
-    private void RestoreInspectorPresentationOrder()
+    private void RestoreInspectorPresentationOrder(Control? page = null)
     {
+        // Set final indices front-to-back. Bringing every child to the front in
+        // succession forces native z-order changes even on a value-only refresh.
+        var index = 0;
+        if (_inspectorPropertyNavigation.Visible)
+        {
+            _inspectorPropertyNavigation.BringToFront();
+            if (ReferenceEquals(_inspectorPropertyNavigation.Parent, _inspectorHost)) index++;
+        }
+        if (_inspectorRail.Visible && ReferenceEquals(_inspectorRail.Parent, _inspectorHost))
+            _inspectorHost.Controls.SetChildIndex(_inspectorRail, index++);
         if (_inspectorTransition is { Visible: true } transition
-            && ReferenceEquals(transition.Parent, _inspectorHost)) transition.BringToFront();
-        if (_inspectorRail.Visible) _inspectorRail.BringToFront();
-        if (_inspectorPropertyNavigation.Visible) _inspectorPropertyNavigation.BringToFront();
+            && ReferenceEquals(transition.Parent, _inspectorHost)) _inspectorHost.Controls.SetChildIndex(transition, index);
+        else if (page is not null && ReferenceEquals(page.Parent, _inspectorHost)) _inspectorHost.Controls.SetChildIndex(page, index);
+        else page?.BringToFront();
     }
 
     private void NotifyInspectorSelectionChanged(bool drawingSelectionChanged)

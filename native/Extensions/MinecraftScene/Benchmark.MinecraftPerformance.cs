@@ -129,6 +129,7 @@ internal static partial class Benchmark
         {
             var samples = new double[count];
             var tileBuilds = renderer.BlockTileCacheBuilds;
+            var tileReuses = renderer.BlockTileCompositionReuses;
             var tileUploads = renderer.BlockTileBitmapUploads;
             var beforePaint = stage.RenderedFrameCount;
             var direct2D = 0;
@@ -143,14 +144,15 @@ internal static partial class Benchmark
                 else stage.Update();
                 timeline.Update();
                 samples[index] = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-                if (name.StartsWith("reorder_", StringComparison.Ordinal) && index == 0)
+                if (index == 0 && (name.StartsWith("reorder_", StringComparison.Ordinal) || name == "move_instance"
+                    || name.StartsWith("set_color_mode_", StringComparison.Ordinal)))
                     Console.WriteLine(FormattableString.Invariant(
                         $"minecraft_edit_first case={name} action_ms={Stopwatch.GetElapsedTime(started, actionCompletedAt).TotalMilliseconds:0.###} paint_ms={Stopwatch.GetElapsedTime(actionCompletedAt).TotalMilliseconds:0.###} stage_render_ms={stage.LastFrameRenderMilliseconds:0.###} commands_ms={stage.LastDirect2DCommandMilliseconds:0.###} present_ms={stage.LastDirect2DPresentMilliseconds:0.###} end_draw_ms={renderer.DiagnosticEndDrawMilliseconds:0.###} cache_ms={stage.LastDirect2DCacheMaintenanceMilliseconds:0.###} gc={GC.CollectionCount(0) - collections}"));
                 if (stage.LastFrameUsedDirect2D) direct2D++;
                 minimumDrawn = Math.Min(minimumDrawn, stage.LastStats.DrawnObjects);
             }
             Require(minimumDrawn > 1_000, $"{name} did not measure the populated stage.");
-            Console.WriteLine($"minecraft_edit case={name} viewport={stage.Width}x{stage.Height} min_drawn={minimumDrawn} direct2d={direct2D}/{count} gpu={stage.GpuAccelerationActive} stage_paints={stage.RenderedFrameCount - beforePaint} tile_builds={renderer.BlockTileCacheBuilds - tileBuilds} tile_uploads={renderer.BlockTileBitmapUploads - tileUploads}");
+            Console.WriteLine($"minecraft_edit case={name} viewport={stage.Width}x{stage.Height} min_drawn={minimumDrawn} direct2d={direct2D}/{count} gpu={stage.GpuAccelerationActive} stage_paints={stage.RenderedFrameCount - beforePaint} tile_builds={renderer.BlockTileCacheBuilds - tileBuilds} tile_uploads={renderer.BlockTileBitmapUploads - tileUploads} composition_reuses={renderer.BlockTileCompositionReuses - tileReuses}");
             ReportMinecraftBudget(name, samples, p95, maximum);
         }
 
@@ -254,6 +256,8 @@ internal static partial class Benchmark
             .Invoke(form, [instance, false]);
         var transform = RequireMethod(formType, "ApplyInspectorInstanceTransform");
         var position = instance.EvaluateState(0).Position;
+        var fields = inspector.Controls.Cast<Control>().Count(field => field.IsHandleCreated);
+        Console.WriteLine($"minecraft_inspector_before_move native_fields={fields}/{inspector.Controls.Count} visible={inspector.Visible} width={inspector.Width}");
         Measure("move_instance", index =>
         {
             var before = instance.EvaluateState(0).Position;
@@ -345,6 +349,32 @@ internal static partial class Benchmark
             RunMinecraftPerformanceCase(failures, () => VerifyMinecraftExport(scene, exportSnapshot, exportAssets,
                 directory, "mixed_parallax_mp4", shot.Id, checkSeams: false, encoder: encoder));
         else Console.WriteLine("minecraft_export case=mixed_parallax_mp4 skipped=ffmpeg_unavailable");
+
+        var largeSection = Path.Combine(directory, "large-camera.json");
+        File.WriteAllText(largeSection, System.Text.Json.JsonSerializer.Serialize(new
+        {
+            bounds = new { minX = 0, minY = 0, minZ = 0, maxX = 143, maxY = 95, maxZ = 31 },
+            front = "maxZ",
+            blocks = from x in Enumerable.Range(0, 144) from y in Enumerable.Range(0, 96)
+                     from z in new[] { 0, 16 } select new { x, y, z, id = "test:stone" }
+        }));
+        var largeProject = new VectorProject();
+        var largePlan = MinecraftSectionImport.Prepare(largeSection, directory, "", 16, false, default, editable: true);
+        var (large, _) = MinecraftSectionImport.CreateScene(largeProject, largePlan);
+        var largeShot = large.AddShot("Large terrain camera", 24);
+        large.UpdateShotAtFrame(largeShot.Id, 0, exportCamera);
+        var front = large.AddLayer(largeProject, "Foreground");
+        large.DrawingScene.AddObject(Array.IndexOf(large.DrawingScene.LayerIds, front.Id), PointF.Empty,
+            new SizeF(800, 400), 0, 0, Color.Orange, 0, ShapeKind.Rectangle);
+        Open(largeProject, large);
+        timeline.SetActiveTabGroup(AnimationTimeline.ShotTabGroupId);
+        Require(timeline.SelectSingleLayerTarget(largeShot.Id), "Could not select the large terrain camera.");
+        stage.SetShotWorkspacePreviewMode(ShotWorkspacePreviewMode.ObserveCamera);
+        Application.DoEvents();
+        stage.Fit();
+        PaintStage(stage);
+        Require(stage.HasSelectedShotFrame && stage.Scene.ObjectCount >= 27_648, "The large camera fixture lost terrain.");
+        VerifyMinecraftCameraNavigation(stage, "large");
     }
 
     private static void DragMinecraftTimelineLayer(SceneDefinition scene, TimelineStrip timeline,
@@ -360,7 +390,7 @@ internal static partial class Benchmark
         var oldTargetIndex = scene.Layers.ToList().FindIndex(layer => layer.Id == targetId);
         var after = oldIndex < oldTargetIndex;
         var strip = typeof(TimelineStrip);
-        var layout = RequireMethod(strip, "CreateLayout").Invoke(timeline, null)!;
+        var layout = RequireMethod(strip, "CreateLayout", Type.EmptyTypes).Invoke(timeline, null)!;
         var rowTop = (int)layout.GetType().GetProperty("RowTop")!.GetValue(layout)!;
         var rowHeight = (int)RequireField(strip, "_rowHeight").GetValue(timeline)!;
         var firstTrack = (int)RequireField(strip, "_firstVisibleTrack").GetValue(timeline)!;
@@ -463,6 +493,83 @@ internal static partial class Benchmark
         ReportMinecraftBudget(fixture + "_artwork_playback_gap", samples, 2 * MinecraftInteractiveBudget, 130);
     }
 
+    private static void VerifyMinecraftCameraNavigation(StageControl stage, string fixture)
+    {
+        var renderer = (Direct2DStageRenderer)RequireField(typeof(StageControl), "_direct2DRenderer").GetValue(stage)!;
+        var wheel = RequireMethod(typeof(StageControl), "OnMouseWheel");
+        var down = RequireMethod(typeof(StageControl), "OnMouseDown");
+        var move = RequireMethod(typeof(StageControl), "OnMouseMove");
+        var up = RequireMethod(typeof(StageControl), "OnMouseUp");
+        var view = stage.CaptureViewState();
+        var center = new Point(stage.Width / 2, stage.Height / 2);
+        MouseEventArgs Middle(int step) => new(MouseButtons.Middle, 1, center.X + step * 3, center.Y + step, 0);
+        foreach (var operation in new[] { "wheel", "pan" })
+        {
+            var samples = new List<double>();
+            var builds = renderer.BlockTileCacheBuilds;
+            var uploads = renderer.BlockTileBitmapUploads;
+            var draws = renderer.BlockTileCacheDraws;
+            var minimumDrawn = int.MaxValue;
+            var previous = view;
+            var last = Stopwatch.GetTimestamp();
+            void Presented(object? sender, EventArgs args)
+            {
+                var current = stage.CaptureViewState();
+                if (current == previous) return;
+                previous = current;
+                var now = Stopwatch.GetTimestamp();
+                samples.Add(Stopwatch.GetElapsedTime(last, now).TotalMilliseconds);
+                last = now;
+                minimumDrawn = Math.Min(minimumDrawn, stage.LastStats.DrawnObjects);
+            }
+            stage.FrameRendered += Presented;
+            try
+            {
+                if (operation == "wheel")
+                {
+                    foreach (var delta in new[] { 120, -120 })
+                    {
+                        wheel.Invoke(stage, [new MouseEventArgs(MouseButtons.None, 0, center.X, center.Y, delta)]);
+                        var timer = Stopwatch.StartNew();
+                        while (stage.SmoothZoomActive && timer.Elapsed < TimeSpan.FromSeconds(3))
+                        {
+                            Application.DoEvents();
+                            Thread.Sleep(1);
+                        }
+                        Require(!stage.SmoothZoomActive, "Camera wheel zoom never settled.");
+                    }
+                }
+                else
+                {
+                    down.Invoke(stage, [Middle(0)]);
+                    try
+                    {
+                        for (var step = 1; step <= 24; step++)
+                        {
+                            var frames = stage.RenderedFrameCount;
+                            move.Invoke(stage, [Middle(step)]);
+                            if (frames == stage.RenderedFrameCount) PaintStage(stage);
+                        }
+                    }
+                    finally { up.Invoke(stage, [Middle(24)]); }
+                }
+            }
+            finally
+            {
+                stage.FrameRendered -= Presented;
+                stage.RestoreViewState(view);
+            }
+            var name = $"{fixture}_camera_{operation}";
+            Console.WriteLine($"minecraft_navigation case={name} viewport={stage.Width}x{stage.Height} objects={stage.Scene.ObjectCount} reference={stage.RendersReferenceProjection} min_drawn={minimumDrawn} gpu={stage.GpuAccelerationActive} tile_draws={renderer.BlockTileCacheDraws - draws} tile_builds={renderer.BlockTileCacheBuilds - builds} tile_uploads={renderer.BlockTileBitmapUploads - uploads}");
+            ReportMinecraftBudget(name, samples, MinecraftInteractiveBudget, 100);
+            Require(samples.Count >= 8 && minimumDrawn > (fixture == "large" ? 15_000 : 1_000)
+                && stage.HasSelectedShotFrame && stage.LastFrameUsedDirect2D && renderer.BlockTileCacheDraws > draws
+                && renderer.BlockTileCacheBuilds == builds && renderer.BlockTileBitmapUploads == uploads,
+                $"{name} failed to navigate the populated camera workspace with warm terrain.");
+            PaintStage(stage);
+        }
+    }
+
     private static void VerifyMinecraftCameraGizmoDrag(MainForm form, SceneDefinition scene, SceneShotDefinition shot,
         StageControl stage, TimelineStrip timeline, string fixture)
     {
@@ -474,17 +581,24 @@ internal static partial class Benchmark
         stage.SetShotWorkspacePreviewMode(ShotWorkspacePreviewMode.ObserveCamera);
         Application.DoEvents();
         PaintStage(stage);
+        VerifyMinecraftCameraNavigation(stage, fixture);
         Require(stage.TryGetShotFramingGizmoGeometry(out var geometry), "Camera framing handles were not visible.");
         var edges = geometry.Corners;
+        var center = new PointF(edges.Average(p => p.X), edges.Average(p => p.Y));
         var point = Enumerable.Range(0, edges.Length).SelectMany(edge => Enumerable.Range(2, 7).Select(part =>
         {
             var from = edges[edge];
             var to = edges[(edge + 1) % edges.Length];
-            return Point.Round(new PointF(float.Lerp(from.X, to.X, part / 10f), float.Lerp(from.Y, to.Y, part / 10f)));
+            // The border hit band lies inside the frame. Rounding an exact edge can
+            // put all four test points just outside when the viewport is fractional.
+            var x = float.Lerp(from.X, to.X, part / 10f);
+            var y = float.Lerp(from.Y, to.Y, part / 10f);
+            return Point.Round(new PointF(x + Math.Sign(center.X - x), y + Math.Sign(center.Y - y)));
         })).FirstOrDefault(candidate => stage.ClientRectangle.Contains(candidate)
             && stage.HitTestShotFramingGizmo(candidate).Kind == ShotFramingHandleKind.Body);
         var start = RequireMethod(typeof(MainForm), "TryBeginShotFramingGizmoPointer");
-        Require(point != Point.Empty && start.Invoke(form, [point]) is true, "Could not capture the camera framing border.");
+        Require(point != Point.Empty, $"No camera framing border in {stage.ClientRectangle}, corners={string.Join(' ', edges)} selected={stage.HasSelectedShotFrame} visible={stage.ShotFramingGizmoVisible}.");
+        Require(start.Invoke(form, [point]) is true, $"Could not capture the camera framing border at {point}.");
         var update = RequireMethod(typeof(MainForm), "UpdateShotFramingPointer");
         var renderMonitor = RequireMethod(typeof(MainForm), "RenderShotPreviewFrame");
         var samples = new List<double>();

@@ -8,9 +8,11 @@ internal sealed partial class StageControl
     private Control? _verticalRuler;
     private Button? _rulerMenuButton;
     private string _rulerUnit = "px";
-    private bool _rulersVisible;
+    private bool _rulersVisible = true;
     private AnimatedContextMenuStrip? _rulerMenu;
     internal event EventHandler? RulerGuidesChanged;
+    internal event EventHandler? RulerVisibilityChanged;
+    internal bool RulersVisible => _rulersVisible;
     private RulerGuide? _rulerGuidePreview;
     private RulerGuide? _movingRulerGuide;
 
@@ -95,14 +97,25 @@ internal sealed partial class StageControl
         _verticalRuler = new RulerStrip(this, false);
         _rulerMenuButton = new Button
         {
-            Text = "↔", FlatStyle = FlatStyle.Flat, TabStop = true,
-            AccessibleName = "Rulers", BackColor = Color.FromArgb(38, 46, 50), ForeColor = Color.White
+            FlatStyle = FlatStyle.Flat, TabStop = false, Cursor = Cursors.Hand,
+            AccessibleName = "Rulers", BackColor = Color.FromArgb(128, 128, 128)
         };
-        _rulerMenuButton.Click += (_, _) => menu.Show(_rulerMenuButton, new Point(0, _rulerMenuButton.Height));
-        _rulerMenuButton.Visible = false;
+        _rulerMenuButton.FlatAppearance.BorderSize = 0;
+        _rulerMenuButton.Paint += (_, e) =>
+        {
+            var size = _rulerMenuButton.ClientSize.Width;
+            var diameter = size * 0.15f;
+            var offset = (size - diameter) / 2f;
+            e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            e.Graphics.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half;
+            for (var i = -1; i <= 1; i++)
+                e.Graphics.FillEllipse(Brushes.White, offset + i * size / 4f, offset, diameter, diameter);
+        };
+        _rulerMenuButton.Click += (_, _) => ShowRulerMenu(_rulerMenuButton);
         _rulerMenuButton.Disposed += (_, _) => menu.Dispose();
         Controls.AddRange([_horizontalRuler, _verticalRuler, _rulerMenuButton]);
         SizeChanged += (_, _) => LayoutRulers();
+        DpiChangedAfterParent += (_, _) => LayoutRulers();
         // Mark the child HWNDs dirty from both camera paths. WinForms folds
         // these notifications into one paint instead of blocking the stage.
         ViewChanged += (_, _) => RefreshVisibleRulers();
@@ -119,23 +132,30 @@ internal sealed partial class StageControl
 
     private void SetRulerUnit(string? unit)
     {
+        var wasVisible = _rulersVisible;
         _rulersVisible = unit is not null;
         if (unit is not null) _rulerUnit = unit;
         LayoutRulers();
+        if (wasVisible != _rulersVisible) RulerVisibilityChanged?.Invoke(this, EventArgs.Empty);
         Invalidate();
     }
 
     private void LayoutRulers()
     {
         if (_horizontalRuler is null || _verticalRuler is null || _rulerMenuButton is null) return;
-        var thickness = Math.Max(22, (int)Math.Round(24 * DeviceDpi / 96f));
-        _rulerMenuButton.SetBounds(0, 0, thickness, thickness);
-        _horizontalRuler.SetBounds(0, Math.Max(0, ClientSize.Height - thickness), Math.Max(0, ClientSize.Width - thickness), thickness);
-        _verticalRuler.SetBounds(Math.Max(0, ClientSize.Width - thickness), 0, thickness, Math.Max(0, ClientSize.Height - thickness));
-        _horizontalRuler.Visible = _verticalRuler.Visible = _rulersVisible;
+        var thickness = LogicalToDeviceUnits(20);
+        var rightEdge = Math.Max(0, ClientSize.Width - thickness);
+        _rulerMenuButton.SetBounds(rightEdge, 0, thickness, thickness);
+        _horizontalRuler.SetBounds(0, 0, rightEdge, thickness);
+        _verticalRuler.SetBounds(rightEdge, thickness, thickness, Math.Max(0, ClientSize.Height - thickness));
+        _rulerMenuButton.Visible = _horizontalRuler.Visible = _verticalRuler.Visible = _rulersVisible;
         _horizontalRuler.Invalidate();
         _verticalRuler.Invalidate();
     }
+
+    private bool IsOnRuler(Point point) => _rulersVisible &&
+        (_horizontalRuler!.Bounds.Contains(point) || _verticalRuler!.Bounds.Contains(point)
+            || _rulerMenuButton!.Bounds.Contains(point));
 
     private sealed class RulerStrip : Control
     {
@@ -212,8 +232,7 @@ internal sealed partial class StageControl
             var owner = _dragOwner;
             var original = _originalGuide;
             var stagePoint = _stage.PointToClient(PointToScreen(e.Location));
-            var delete = original is not null && (_stage._horizontalRuler!.Visible && _stage._horizontalRuler.Bounds.Contains(stagePoint)
-                || _stage._verticalRuler!.Visible && _stage._verticalRuler.Bounds.Contains(stagePoint));
+            var delete = original is not null && _stage.IsOnRuler(stagePoint);
             CancelGuideDrag();
             if (!ReferenceEquals(owner, _stage.CurrentRulerGuides) || owner is null) return;
             if (original is not null)
@@ -238,8 +257,7 @@ internal sealed partial class StageControl
             _stage._rulerGuidePreview = null;
             _stage.Invalidate();
             var screen = _stage.PointToClient(PointToScreen(location));
-            if (!_stage.ClientRectangle.Contains(screen)
-                || _stage._horizontalRuler!.Bounds.Contains(screen) || _stage._verticalRuler!.Bounds.Contains(screen)) return;
+            if (!_stage.ClientRectangle.Contains(screen) || _stage.IsOnRuler(screen)) return;
             var world = _stage.ScreenToWorld(screen);
             if (_stage.RendersReferenceProjection)
             {
@@ -257,7 +275,7 @@ internal sealed partial class StageControl
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            e.Graphics.Clear(Color.FromArgb(38, 46, 50));
+            e.Graphics.Clear(Color.FromArgb(37, 37, 37));
             var pixelsPerUnit = _stage._rulerUnit switch { "mm" => 96d / 25.4, "cm" => 96d / 2.54, "in" => 96d, _ => 1d };
             var worldPerUnit = pixelsPerUnit * VectorUnits.UnitsPerPixel;
             var rotated = _stage.PlanarCanvasRotation != 0;
@@ -281,8 +299,8 @@ internal sealed partial class StageControl
                     var point = ray.Origin - ray.Direction * (ray.Origin.Z / ray.Direction.Z);
                     return new PointF(point.X, point.Y);
                 }
-                var firstWorld = WorldAt(_horizontal ? new Point(0, Top) : new Point(Left, 0));
-                var second = WorldAt(_horizontal ? new Point(100, Top) : new Point(Left, 100));
+                var firstWorld = WorldAt(_horizontal ? new Point(0, Bottom) : new Point(Left, 0));
+                var second = WorldAt(_horizontal ? new Point(100, Bottom) : new Point(Left, 100));
                 var useX = Math.Abs(second.X - firstWorld.X) >= Math.Abs(second.Y - firstWorld.Y);
                 var change = useX ? second.X - firstWorld.X : second.Y - firstWorld.Y;
                 if (Math.Abs(change) < 0.000001f) return;
@@ -294,10 +312,18 @@ internal sealed partial class StageControl
             var rough = 90 * DeviceDpi / 96d / screenPerUnit;
             var power = Math.Pow(10, Math.Floor(Math.Log10(rough)));
             var major = new[] { 1d, 2d, 5d, 10d }.First(value => value * power >= rough) * power;
-            var step = major / 5;
+            var step = major / 10;
             var minimum = ((_horizontal ? Left : Top) - originPosition) / pixelsPerWorld / worldPerUnit;
             var maximum = ((_horizontal ? Right : Bottom) - originPosition) / pixelsPerWorld / worldPerUnit;
-            using var pen = new Pen(Color.FromArgb(151, 168, 174));
+            using var pen = new Pen(Color.FromArgb(120, 120, 120));
+            using var brush = new SolidBrush(Color.Gainsboro);
+            using var labelFont = new Font("Segoe UI", LogicalToDeviceUnits(11), GraphicsUnit.Pixel);
+            using var labelFormat = StringFormat.GenericTypographic;
+            var edge = _horizontal ? Height : Width;
+            var inset = LogicalToDeviceUnits(2);
+            var minorLength = LogicalToDeviceUnits(5);
+            var middleLength = LogicalToDeviceUnits(11);
+            e.Graphics.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
             var first = Math.Floor(Math.Min(minimum, maximum) / step);
             var last = Math.Ceiling(Math.Max(minimum, maximum) / step);
             for (var index = first; index <= last && index - first < 2048; index++)
@@ -312,20 +338,21 @@ internal sealed partial class StageControl
                         out var projected, out _)) continue;
                     position = _horizontal ? projected.X - Left : projected.Y - Top;
                 }
-                var primary = Math.Abs(index % 5) < 0.001;
-                if (_horizontal) e.Graphics.DrawLine(pen, position, 0, position, primary ? 10 : 5);
-                else e.Graphics.DrawLine(pen, 0, position, primary ? 10 : 5, position);
+                var primary = index % 10 == 0;
+                var length = primary ? edge : index % 5 == 0 ? middleLength : minorLength;
+                position = MathF.Round(position);
+                if (_horizontal) e.Graphics.DrawLine(pen, position, edge - length, position, edge - 1);
+                else e.Graphics.DrawLine(pen, 0, position, length - 1, position);
                 if (!primary) continue;
                 var label = (Math.Abs(value) < step * 0.001 ? 0 : value).ToString("0.####", CultureInfo.InvariantCulture);
                 if (_horizontal)
-                    TextRenderer.DrawText(e.Graphics, label, Font, new Point((int)position + 2, 1), Color.Gainsboro, TextFormatFlags.NoPadding);
+                    e.Graphics.DrawString(label, labelFont, brush, position + inset, 0, labelFormat);
                 else
                 {
                     var state = e.Graphics.Save();
-                    e.Graphics.TranslateTransform(1, position - 2);
-                    e.Graphics.RotateTransform(-90);
-                    using var brush = new SolidBrush(Color.Gainsboro);
-                    e.Graphics.DrawString(label, Font, brush, 0, 0);
+                    e.Graphics.TranslateTransform(Width, position + inset);
+                    e.Graphics.RotateTransform(90);
+                    e.Graphics.DrawString(label, labelFont, brush, 0, 0, labelFormat);
                     e.Graphics.Restore(state);
                 }
             }

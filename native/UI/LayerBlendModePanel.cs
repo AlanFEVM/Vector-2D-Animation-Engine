@@ -81,7 +81,7 @@ internal sealed class LayerBlendModePanel : Panel
         ForeColor = Theme.Text;
         Font = Theme.UiFont();
         Height = PanelHeight;
-        MinimumSize = new Size(248, PanelHeight);
+        MinimumSize = new Size(0, PanelHeight);
         Padding = new Padding(4, 0, 10, PanelPaddingBottom);
         AccessibleRole = AccessibleRole.Pane;
         AccessibleName = "Layer";
@@ -107,7 +107,7 @@ internal sealed class LayerBlendModePanel : Panel
             ColumnCount = 3,
             RowCount = 1,
             Margin = Padding.Empty,
-            BackColor = Theme.Panel
+            BackColor = Color.Transparent
         };
         header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 12));
@@ -129,7 +129,7 @@ internal sealed class LayerBlendModePanel : Panel
             Height = Theme.InspectorContentPaddingTop + 10 + Theme.ControlHeight + Theme.InspectorRowMarginVertical * 2,
             ColumnCount = 2,
             RowCount = 1,
-            BackColor = Theme.Panel,
+            BackColor = Color.Transparent,
             Margin = Padding.Empty,
             Padding = new Padding(4, Theme.InspectorContentPaddingTop + 10, 0, 0)
         };

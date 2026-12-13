@@ -154,7 +154,7 @@ internal sealed class ImageInspectorPanel : UserControl
         _arranging = true;
         try
         {
-            var inset = ScaleMetric(16);
+            var inset = ScaleMetric(InspectorModuleStyle.SectionInset);
             var width = Math.Max(1, ClientSize.Width - inset * 2);
             var split = (int)Math.Round(width * 0.48);
             _title.SetBounds(inset + ScaleMetric(24), ScaleMetric(16), Math.Max(1, width - ScaleMetric(24)), ScaleMetric(28));
@@ -213,9 +213,10 @@ internal sealed class ImageInspectorPanel : UserControl
     {
         base.OnPaint(eventArgs);
         SvgIcons.Draw(eventArgs.Graphics, SvgIconKind.Image,
-            new Rectangle(ScaleMetric(16), ScaleMetric(21), ScaleMetric(18), ScaleMetric(18)), Theme.PanelSecondaryText);
+            new Rectangle(ScaleMetric(InspectorModuleStyle.SectionInset), ScaleMetric(21), ScaleMetric(18), ScaleMetric(18)), Theme.PanelSecondaryText);
         InspectorModuleStyle.DrawDivider(this, eventArgs.Graphics, ScaleMetric(54));
-        InspectorModuleStyle.DrawBottomDivider(this, eventArgs.Graphics);
+        InspectorModuleStyle.DrawSection(eventArgs.Graphics, _sourceDisclosure, _settingsDisclosure.Top - ScaleMetric(8));
+        InspectorModuleStyle.DrawSection(eventArgs.Graphics, _settingsDisclosure, Height - ScaleMetric(8));
     }
 
     protected override void OnDpiChangedAfterParent(EventArgs eventArgs)

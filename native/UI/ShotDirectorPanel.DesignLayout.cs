@@ -13,6 +13,7 @@ internal sealed partial class ShotDirectorPanel
     private readonly Label _emptyCameras = DesignCaption("No camera yet", true);
     private bool _designedCameraInitialized;
     private bool _layingOutDesignedCamera;
+    private int _microMotionBottom;
     private readonly CollapseMotion _collapse;
 
     private void InitializeDesignedCamera()
@@ -21,8 +22,10 @@ internal sealed partial class ShotDirectorPanel
         InspectorModuleStyle.StylePageTitle(_title);
         _inspectorTitle.Visible = false;
         _inspector.ShowScrollBar = true;
+        _inspector.ContentPadding = new Padding(0, 0, 2, 0);
         _inspector.ScrollOverClosedSelectors = true;
         _inspector.AnimateFocusScroll = true;
+        _inspector.Content.Paint += PaintCameraSections;
         ParallaxEditor.SetSectionLayoutHandler(LayoutCameraSectionChange);
         _simpleCameraStyle.Visible = false;
         _designStyleEditor.Items.AddRange([new CameraStyleItem("Simplified"), new CameraStyleItem("Standard")]);
@@ -57,12 +60,19 @@ internal sealed partial class ShotDirectorPanel
         _removeButton.TabIndex = 5;
         _previewButton.TabIndex = 6;
         _inspector.TabIndex = 7;
-        _inspector.Content.Paint += (_, e) =>
-        {
-            foreach (var top in new[] { _transformDisclosure.Top, _displayDisclosure.Top, ParallaxEditor.Visible ? ParallaxEditor.Top : -1 })
-                if (top > ScaleMetric(12)) InspectorModuleStyle.DrawDivider(_inspector.Content, e.Graphics, top - ScaleMetric(10));
-        };
         _designedCameraInitialized = true;
+    }
+
+    private void PaintCameraSections(object? sender, PaintEventArgs e)
+    {
+        var gap = ScaleMetric(6);
+        InspectorModuleStyle.DrawSection(e.Graphics, _lensDisclosure, _transformDisclosure.Top - gap);
+        InspectorModuleStyle.DrawSection(e.Graphics, _transformDisclosure, _displayDisclosure.Top - gap, _resetCameraButton.Right);
+        InspectorModuleStyle.DrawSection(e.Graphics, _displayDisclosure, _microMotionDisclosure.Top - gap);
+        InspectorModuleStyle.DrawSection(e.Graphics, _microMotionDisclosure, _microMotionBottom);
+        if (ParallaxEditor.Visible)
+            InspectorModuleStyle.DrawSection(e.Graphics, ParallaxEditor.Heading, ParallaxEditor.Bottom,
+                offset: ParallaxEditor.Location);
     }
 
     private void InitializeDesignedSection(CameraSectionToggle disclosure)
@@ -91,10 +101,11 @@ internal sealed partial class ShotDirectorPanel
         _inspector.SuspendContentLayout();
         try
         {
-        var inset = ScaleMetric(16);
-        var width = Math.Max(1, ClientSize.Width - inset * 2);
+        var inset = ScaleMetric(InspectorModuleStyle.SectionInset);
+        var right = Math.Max(inset + 1, ClientSize.Width - ThemedScrollPanel.ScrollTrackWidth - _inspector.ContentPadding.Right - inset);
+        var width = right - inset;
         _title.SetBounds(inset + ScaleMetric(24), ScaleMetric(16), Math.Max(1, width - ScaleMetric(58)), ScaleMetric(28));
-        _previewButton.SetBounds(Width - inset - ScaleMetric(28), ScaleMetric(16), ScaleMetric(28), ScaleMetric(28));
+        _previewButton.SetBounds(right - ScaleMetric(28), ScaleMetric(16), ScaleMetric(28), ScaleMetric(28));
         _sceneCamerasCaption.Text = $"{UiLocalization.T("Scene cameras")}  {_state.Shots.Length}";
         var compactCommands = width < ScaleMetric(240);
         _addShotButton.Text = compactCommands ? string.Empty : UiLocalization.T("New camera");
@@ -102,7 +113,7 @@ internal sealed partial class ShotDirectorPanel
             : Math.Max(ScaleMetric(96), TextRenderer.MeasureText(_addShotButton.Text, _addShotButton.Font).Width
                 + ScaleMetric(Theme.ControlHeight) + ScaleMetric(14));
         _sceneCamerasCaption.SetBounds(inset, ScaleMetric(66), Math.Max(1, width - addWidth - ScaleMetric(8)), ScaleMetric(28));
-        _addShotButton.SetBounds(Width - inset - addWidth, ScaleMetric(64), addWidth, ScaleMetric(Theme.ControlHeight));
+        _addShotButton.SetBounds(right - addWidth, ScaleMetric(64), addWidth, ScaleMetric(Theme.ControlHeight));
         _cameraList.ItemHeight = ScaleMetric(40);
         var visibleRows = Math.Clamp((Height - ScaleMetric(400)) / _cameraList.ItemHeight, 1, 3);
         var listHeight = Math.Clamp(_state.Shots.Length, 1, visibleRows) * _cameraList.ItemHeight;
@@ -114,9 +125,9 @@ internal sealed partial class ShotDirectorPanel
         var commandsY = _cameraList.Bottom + ScaleMetric(4);
         _locateButton.SetBounds(inset, commandsY, compactCommands ? ScaleMetric(28) : Math.Max(1, width - ScaleMetric(104)), ScaleMetric(28));
         _locateButton.Text = compactCommands ? string.Empty : UiLocalization.T("Locate");
-        _moveUpButton.SetBounds(Width - inset - ScaleMetric(92), commandsY, ScaleMetric(28), ScaleMetric(28));
-        _moveDownButton.SetBounds(Width - inset - ScaleMetric(60), commandsY, ScaleMetric(28), ScaleMetric(28));
-        _removeButton.SetBounds(Width - inset - ScaleMetric(28), commandsY, ScaleMetric(28), ScaleMetric(28));
+        _moveUpButton.SetBounds(right - ScaleMetric(92), commandsY, ScaleMetric(28), ScaleMetric(28));
+        _moveDownButton.SetBounds(right - ScaleMetric(60), commandsY, ScaleMetric(28), ScaleMetric(28));
+        _removeButton.SetBounds(right - ScaleMetric(28), commandsY, ScaleMetric(28), ScaleMetric(28));
         var inspectorTop = commandsY + ScaleMetric(40);
         var footerHeight = ScaleMetric(30);
         _inspector.SetBounds(0, inspectorTop, ClientSize.Width, Math.Max(1, Height - inspectorTop - footerHeight));
@@ -124,47 +135,40 @@ internal sealed partial class ShotDirectorPanel
             ? $"{shot.Name} · {UiLocalization.T(shot.Framing.Kind == SceneShotCameraKind.TwoD ? "2D Camera" : "3D Camera")}" : UiLocalization.T("No camera yet");
         _cameraStatus.SetBounds(inset, Math.Max(inspectorTop, Height - footerHeight), width, footerHeight);
 
-        var right = Math.Max(inset + 1, _inspector.ContentViewportWidth - inset);
-        var fieldWidth = Math.Max(1, right - inset);
-        var y = ScaleMetric(6);
+        var y = ScaleMetric(8);
+        var sectionGap = ScaleMetric(6);
         var tabIndex = 0;
         var rowStep = ScaleMetric(RowStep);
         var rowHeight = ScaleMetric(RowHeight);
         void Heading(CameraSectionToggle disclosure, int actionWidth = 0)
         {
-            disclosure.SetBounds(inset, y, Math.Max(1, fieldWidth - actionWidth), ScaleMetric(28));
+            disclosure.SetBounds(inset, y, Math.Max(1, width - actionWidth), ScaleMetric(28));
             disclosure.TabIndex = tabIndex++;
             y += ScaleMetric(36);
         }
-        void FieldAt(Control editor, CameraSectionToggle disclosure, int blockTop, int row, int blockHeight,
-            bool applicable, int rowOffset = -1, Label? caption = null)
+        void FieldAt(Control editor, CameraSectionToggle disclosure, int blockTop, int offset, int blockHeight,
+            bool applicable, Label? caption = null)
         {
             caption ??= editor.Tag as Label;
-            var revealed = applicable
-                && _collapse.ShowsRow(disclosure, (rowOffset >= 0 ? rowOffset : row * rowStep) + rowHeight, blockHeight);
+            var revealed = applicable && _collapse.ShowsRow(disclosure, offset + rowHeight, blockHeight);
             editor.Visible = revealed;
             editor.TabStop = revealed && editor.Enabled;
             if (caption is not null) caption.Visible = revealed;
             if (!revealed) return;
             editor.TabIndex = tabIndex++;
-            LayoutDesignedField(editor, blockTop + row * rowStep, right, caption);
+            LayoutDesignedField(editor, blockTop + offset, right, caption);
         }
         // Rows keep their expanded offsets; only the block height animates, so a section
         // reveals its rows in order and slides the sections below it.
         Heading(_lensDisclosure);
         var lensRows = 5 + (_experimental3DEnabled ? 3 : 0);
-        var lensHeight = lensRows * rowStep + ScaleMetric(8);
+        var lensHeight = lensRows * rowStep;
         var lensTop = y;
         var lensRow = 0;
         void LensField(Control editor, bool applicable = true)
         {
-            if (!applicable)
-            {
-                FieldAt(editor, _lensDisclosure, lensTop, 0, lensHeight, false);
-                return;
-            }
-            var row = lensRow++;
-            FieldAt(editor, _lensDisclosure, lensTop, row, lensHeight, true);
+            FieldAt(editor, _lensDisclosure, lensTop, lensRow * rowStep, lensHeight, applicable);
+            if (applicable) lensRow++;
         }
         LensField(_nameEditor);
         LensField(_aspectRatioEditor);
@@ -175,61 +179,49 @@ internal sealed partial class ShotDirectorPanel
         var orthographic = (_projectionEditor.SelectedItem as ProjectionItem)?.Projection == CameraProjection.Orthographic;
         LensField(_focalLength, _experimental3DEnabled || !orthographic);
         LensField(_orthographicSize, _experimental3DEnabled || orthographic);
-        y = lensTop + (int)Math.Round(lensHeight * _collapse.Progress(_lensDisclosure));
-        _resetCameraButton.SetBounds(right - ScaleMetric(88), y, ScaleMetric(88), ScaleMetric(28));
-        Heading(_transformDisclosure, ScaleMetric(96));
+        y = lensTop + (int)Math.Round(lensHeight * _collapse.Progress(_lensDisclosure)) + sectionGap;
+        var resetWidth = ScaleMetric(compactCommands ? 32 : 88);
+        _resetCameraButton.Text = compactCommands ? string.Empty : UiLocalization.T("Reset");
+        _resetCameraButton.SetBounds(right - resetWidth, y, resetWidth, ScaleMetric(28));
+        Heading(_transformDisclosure, resetWidth + ScaleMetric(4));
         _resetCameraButton.TabIndex = tabIndex++;
         _resetCameraButton.BringToFront();
-        var groupHeight = _positionX.Parent?.Height ?? 0;
-        var groupStep = groupHeight + ScaleMetric(FieldGap);
-        var transformHeight = groupStep * 2 + (_experimental3DEnabled ? 0 : rowStep) + ScaleMetric(8);
         var transformTop = y;
-        void AxisRow(params ModernNumericUpDown[] editors)
+        // Measure the current axes even while collapsed. Planar rotation occupies just one row.
+        var gap = ScaleMetric(FieldGap);
+        var position = LayoutAxisRow(transformTop, right, _positionX, _positionY, _positionZ);
+        var rotation = LayoutAxisRow(position.Bottom + gap, right, _rotationX, _rotationY, _rotationZ);
+        var zoomOffset = rotation.Bottom + gap - transformTop;
+        var transformHeight = zoomOffset + (_experimental3DEnabled ? 0 : rowStep);
+        void RevealAxes(Control group, ModernNumericUpDown first)
         {
-            var group = editors[0].Parent!;
-            var row = group == _positionX.Parent ? 0 : 1;
-            var revealed = _collapse.ShowsRow(_transformDisclosure, row * groupStep + groupHeight, transformHeight);
+            var revealed = _collapse.ShowsRow(_transformDisclosure, group.Bottom - transformTop, transformHeight);
             group.Visible = revealed;
-            if (editors[0].Tag is Label caption) caption.Visible = revealed;
-            if (!revealed)
-            {
-                group.TabStop = false;
-                return;
-            }
-            group.TabIndex = tabIndex++;
-            LayoutAxisRow(transformTop + row * groupStep, right, editors);
+            if (first.Tag is Label caption) caption.Visible = revealed;
+            if (revealed) group.TabIndex = tabIndex++;
         }
-        AxisRow(_positionX, _positionY, _positionZ);
-        AxisRow(_rotationX, _rotationY, _rotationZ);
-        var zoomRevealed = !_experimental3DEnabled
-            && _collapse.ShowsRow(_transformDisclosure, groupStep * 2 + rowHeight, transformHeight);
-        _zoomEditor.Visible = zoomRevealed;
-        if (_zoomEditor.Tag is Label zoomCaption) zoomCaption.Visible = zoomRevealed;
-        _zoomEditor.TabStop = zoomRevealed && _zoomEditor.Enabled;
-        if (zoomRevealed)
-        {
-            _zoomEditor.TabIndex = tabIndex++;
-            LayoutDesignedField(_zoomEditor, transformTop + groupStep * 2, right);
-        }
-        y = transformTop + (int)Math.Round(transformHeight * _collapse.Progress(_transformDisclosure));
+        RevealAxes(position, _positionX);
+        RevealAxes(rotation, _rotationX);
+        FieldAt(_zoomEditor, _transformDisclosure, transformTop, zoomOffset, transformHeight, !_experimental3DEnabled);
+        y = transformTop + (int)Math.Round(transformHeight * _collapse.Progress(_transformDisclosure)) + sectionGap;
         Heading(_displayDisclosure);
-        var displayHeight = rowStep * 2 + ScaleMetric(8);
+        var displayHeight = rowStep * 2;
         var displayTop = y;
         FieldAt(_designStyleEditor, _displayDisclosure, displayTop, 0, displayHeight, true, caption: _styleCaption);
-        FieldAt(_previewModeEditor, _displayDisclosure, displayTop, 1, displayHeight, true);
-        y = displayTop + (int)Math.Round(displayHeight * _collapse.Progress(_displayDisclosure));
-        y = LayoutMicroMotion(y, right, ref tabIndex);
+        FieldAt(_previewModeEditor, _displayDisclosure, displayTop, rowStep, displayHeight, true);
+        y = displayTop + (int)Math.Round(displayHeight * _collapse.Progress(_displayDisclosure)) + sectionGap;
+        _microMotionBottom = LayoutMicroMotion(y, right, ref tabIndex);
+        y = _microMotionBottom + sectionGap;
         var showParallax = ActiveShot()?.Framing.Kind == SceneShotCameraKind.TwoD;
         ParallaxEditor.Visible = showParallax;
         if (showParallax)
         {
             ParallaxEditor.TabIndex = tabIndex++;
-            y += ScaleMetric(8);
-            ParallaxEditor.SetBounds(inset, y, fieldWidth, ParallaxEditor.Height);
+            ParallaxEditor.SetBounds(inset, y, width, ParallaxEditor.Height);
             y += ParallaxEditor.Height + ScaleMetric(8);
         }
         if (_curveEditor is { Visible: true } curveEditor)
-            curveEditor.SetBounds(inset, y, fieldWidth, curveEditor.Height);
+            curveEditor.SetBounds(inset, y, width, curveEditor.Height);
         }
         finally
         {
@@ -245,7 +237,7 @@ internal sealed partial class ShotDirectorPanel
 
     private void LayoutDesignedField(Control editor, int top, int right, Label? caption = null)
     {
-        var left = ScaleMetric(16);
+        var left = ScaleMetric(InspectorModuleStyle.SectionInset);
         var start = DesignedFieldStart(right);
         caption ??= editor.Tag as Label;
         if (caption is not null)
@@ -258,12 +250,15 @@ internal sealed partial class ShotDirectorPanel
     }
 
     private int DesignedFieldStart(int right)
-        => ScaleMetric(16) + (int)Math.Floor((right - ScaleMetric(16)) * 0.48f);
+    {
+        var left = ScaleMetric(InspectorModuleStyle.SectionInset);
+        return left + (int)Math.Floor((right - left) * 0.48f);
+    }
 
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
-        SvgIcons.Draw(e.Graphics, SvgIconKind.Camera, new Rectangle(ScaleMetric(16), ScaleMetric(21), ScaleMetric(18), ScaleMetric(18)), Theme.PanelSecondaryText);
+        SvgIcons.Draw(e.Graphics, SvgIconKind.Camera, new Rectangle(ScaleMetric(InspectorModuleStyle.SectionInset), ScaleMetric(21), ScaleMetric(18), ScaleMetric(18)), Theme.PanelSecondaryText);
         InspectorModuleStyle.DrawDivider(this, e.Graphics, ScaleMetric(54));
         InspectorModuleStyle.DrawDivider(this, e.Graphics, _inspector.Top - ScaleMetric(6));
         InspectorModuleStyle.DrawDivider(this, e.Graphics, _cameraStatus.Top);

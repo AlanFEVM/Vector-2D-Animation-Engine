@@ -3,7 +3,7 @@ namespace VectorAnimationEngine;
 internal sealed class MinecraftSceneExtensionPanel : UserControl
 {
     private readonly Label _title = new() { Text = "Minecraft Scene", UseMnemonic = false };
-    private readonly ThemedScrollPanel _scroll = new();
+    private readonly ThemedScrollPanel _scroll = new() { IsInspectorPage = true, ScrollOverClosedSelectors = true };
     private readonly ModernTextInput _source = new() { ReadOnly = true, AccessibleName = "Section JSON" };
     private readonly ModernTextInput _textures = new() { ReadOnly = true, AccessibleName = "Texture folder" };
     private readonly ModernTextInput _mapping = new() { ReadOnly = true, AccessibleName = "Texture map (optional)" };
@@ -51,7 +51,7 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
     private bool _syncingTool;
     private bool _blockSectionExpanded = true;
 
-    private sealed record Section(Label Heading, ShotDirectorPanel.CameraSectionToggle Toggle,
+    private sealed record Section(InspectorModuleStyle.Section Group,
         (Label Caption, Control Editor)[] Fields, Control[] FullWidthRows);
 
     private Task? _loadEditorBlockNames;
@@ -84,7 +84,7 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
         BackColor = Theme.Panel;
         AccessibleName = "Minecraft Scene";
         SetStyle(ControlStyles.ResizeRedraw, true);
-        _scroll.ShowScrollBar = false;
+        _scroll.ContentPadding = new Padding(0, 0, 2, 4);
         InspectorModuleStyle.StylePageTitle(_title);
         Theme.StyleToolTip(_tooltips);
         InspectorModuleStyle.StyleField(_size);
@@ -128,19 +128,22 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
                 Field("Block lighting", _lighting), Field("Night vision", _nightVision), Field("Lighting quality", _lightQuality)]),
             CreateSection("Scene generation", [], [_status, _generate, _horizon])
         ];
-        _blockSectionExpanded = _sections[0].Toggle.Expanded;
+        _blockSectionExpanded = _sections[0].Group.Heading.Expanded;
         Controls.AddRange([_title, _scroll]);
         _scroll.Content.SizeChanged += (_, _) => LayoutInspector();
-        _scroll.Content.Paint += (_, e) =>
-        {
-            for (var i = 1; i < _sections.Length; i++)
-                InspectorModuleStyle.DrawDivider(_scroll.Content, e.Graphics, _sections[i].Heading.Top - ScaleMetric(10));
-        };
         _status.TextChanged += (_, _) => LayoutInspector();
         _editStatus.TextChanged += (_, _) => LayoutInspector();
 
         _generate.Click += async (_, _) => await GenerateAsync();
-        foreach (var path in new[] { _source, _textures, _mapping }) path.TextChanged += (_, _) => ResetPlan();
+        foreach (var path in new[] { _source, _textures, _mapping })
+        {
+            _tooltips.SetToolTip(path, path.Text);
+            path.TextChanged += (_, _) =>
+            {
+                _tooltips.SetToolTip(path, path.Text);
+                ResetPlan();
+            };
+        }
         _size.ValueChanged += (_, _) => ResetPlan();
         _lighting.CheckedChanged += (_, _) =>
         {
@@ -217,14 +220,11 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
     internal void BeginChunkEditing(SceneBlockChunk chunk)
     {
         if (_activeChunk == chunk) return;
+        if (_activeChunk is null) _blockSectionExpanded = _sections[0].Group.Heading.Expanded;
         _activeChunk = chunk;
         UpdateBlockControls();
-        if (!_sections[0].Toggle.Expanded)
-        {
-            _blockSectionExpanded = false;
-            _sections[0].Toggle.SetExpanded(true);
-        }
-        UiLocalization.SetDataText(_sections[0].Heading, () => _grid is { SectionDepth: > 0 }
+        _sections[0].Group.Heading.SetExpanded(true);
+        UiLocalization.SetDataText(_sections[0].Group.Heading, () => _grid is { SectionDepth: > 0 }
             ? $"{UiLocalization.T("MC Chunk")} ({chunk.X}, {chunk.Y}, {chunk.Z})"
             : $"{UiLocalization.T("MC Chunk")} ({chunk.X}, {chunk.Y})");
         LayoutInspector();
@@ -235,9 +235,8 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
         if (_activeChunk is null) return;
         _activeChunk = null;
         UpdateBlockControls();
-        UiLocalization.SetDataText(_sections[0].Heading, () => UiLocalization.T("Block editing"));
-        if (!_blockSectionExpanded) _sections[0].Toggle.SetExpanded(false);
-        _blockSectionExpanded = _sections[0].Toggle.Expanded;
+        UiLocalization.SetDataText(_sections[0].Group.Heading, () => UiLocalization.T("Block editing"));
+        _sections[0].Group.Heading.SetExpanded(_blockSectionExpanded);
         LayoutInspector();
     }
 
@@ -310,7 +309,7 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
     {
         base.OnPaint(e);
         SvgIcons.Draw(e.Graphics, SvgIconKind.MinecraftScene,
-            new Rectangle(ScaleMetric(16), ScaleMetric(21), ScaleMetric(18), ScaleMetric(18)), Theme.PanelSecondaryText);
+            new Rectangle(ScaleMetric(InspectorModuleStyle.SectionInset), ScaleMetric(21), ScaleMetric(18), ScaleMetric(18)), Theme.PanelSecondaryText);
         InspectorModuleStyle.DrawDivider(this, e.Graphics, ScaleMetric(InspectorModuleStyle.PageHeaderHeight));
     }
 
@@ -319,123 +318,77 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
         if (_layingOut || IsDisposed || _sections is null) return;
         _layingOut = true;
         _scroll.SuspendContentLayout();
-        var changed = false;
         try
         {
-            var inset = ScaleMetric(16);
+            var inset = ScaleMetric(InspectorModuleStyle.SectionInset);
             var headerHeight = ScaleMetric(InspectorModuleStyle.PageHeaderHeight);
             var titleLeft = inset + ScaleMetric(24);
-            changed |= SetBoundsIfChanged(_title, titleLeft, inset,
-                ClientSize.Width - titleLeft - inset, ScaleMetric(28));
-            changed |= SetBoundsIfChanged(_scroll, 0, headerHeight,
-                ClientSize.Width, ClientSize.Height - headerHeight);
-
-            // Take the column width from the panel itself. The scroll host hides its rail, so the
-            // content is exactly as wide as the panel; reading the content control here would make
-            // this pass depend on the previous one, and a label sitting on a wrap boundary would
-            // change height on every refresh - the hover "jump" symptom.
-            var width = Math.Max(1, ClientSize.Width - 2 * inset);
-            var headingHeight = ScaleMetric(28);
+            _title.SetBounds(titleLeft, ScaleMetric(16), Math.Max(1, ClientSize.Width - titleLeft - inset), ScaleMetric(28));
+            _scroll.SetBounds(0, headerHeight, ClientSize.Width, Math.Max(1, ClientSize.Height - headerHeight));
+            var columnWidth = Math.Max(1, _scroll.ContentViewportWidth - _scroll.ContentPadding.Horizontal);
+            var width = Math.Max(1, columnWidth - 2 * inset);
             var fieldHeight = ScaleMetric(Theme.ControlHeight);
-            var rowStep = ScaleMetric(Theme.InspectorRowHeightComfortable);
             var gap = ScaleMetric(8);
-            var captionColumn = (int)Math.Floor(width * 0.48f);
-            var top = ScaleMetric(6);
-            _scroll.ContentPadding = new Padding(0, 0, 0, gap);
-
+            var split = (int)Math.Floor(width * 0.48f);
+            var top = ScaleMetric(4);
             foreach (var section in _sections)
             {
-                changed |= SetBoundsIfChanged(section.Heading, inset, top, width - headingHeight - gap, headingHeight);
-                changed |= SetBoundsIfChanged(section.Toggle, inset + Math.Max(0, width - headingHeight), top,
-                    headingHeight, headingHeight);
-                top += ScaleMetric(36);
-                var expanded = section.Toggle.Expanded;
+                var y = 0;
                 foreach (var (caption, editor) in section.Fields)
                 {
-                    changed |= SetVisibleIfChanged(caption, expanded);
-                    changed |= SetVisibleIfChanged(editor, expanded);
-                    if (!expanded) continue;
-                    var labelHeight = Math.Min(fieldHeight, caption.Font.Height + ScaleMetric(4));
-                    changed |= SetBoundsIfChanged(caption, inset, top + (fieldHeight - labelHeight) / 2,
-                        captionColumn - gap, labelHeight);
-                    changed |= SetBoundsIfChanged(editor, inset + captionColumn, top, width - captionColumn, fieldHeight);
-                    top += rowStep;
+                    if (editor is TableLayoutPanel picker)
+                    {
+                        // File paths need the whole row, especially when Clear is available.
+                        caption.SetBounds(0, y, width, caption.Font.Height + ScaleMetric(4));
+                        y = caption.Bottom + ScaleMetric(4);
+                        foreach (ColumnStyle column in picker.ColumnStyles)
+                            if (column.SizeType == SizeType.Absolute) column.Width = fieldHeight + ScaleMetric(4);
+                        picker.SetBounds(0, y, width, fieldHeight);
+                    }
+                    else
+                    {
+                        caption.SetBounds(0, y, Math.Max(1, split - gap), fieldHeight);
+                        editor.SetBounds(split, y, width - split, fieldHeight);
+                    }
+                    y += fieldHeight + gap;
                 }
                 foreach (var row in section.FullWidthRows)
                 {
-                    var visible = expanded;
-                    if (ReferenceEquals(row, _backFromChunk) && _activeChunk is null) visible = false;
-                    if (ReferenceEquals(row, _blockHint) && Editing) visible = false;
-                    if (ReferenceEquals(row, _palette) || ReferenceEquals(row, _paletteCaption)
-                        || ReferenceEquals(row, _editStatus)) visible &= Editing;
-                    if (!visible)
+                    var visible = row == _blockHint ? !Editing
+                        : row == _palette || row == _paletteCaption || row == _editStatus || row == _backFromChunk ? Editing
+                        : true;
+                    if (row is Label label && label.Text.Length == 0) visible = false;
+                    row.Visible = visible;
+                    if (!visible) continue;
+                    var height = row switch
                     {
-                        changed |= SetVisibleIfChanged(row, false);
-                        continue;
-                    }
-                    var status = row as Label;
-                    var rowHeight = status is not null
-                        ? (status.Text.Length == 0 ? 0 : TextRenderer.MeasureText(status.Text, status.Font, new Size(width, int.MaxValue),
-                            TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height)
-                        : row is MinecraftBlockPalette palette ? palette.PreferredHeight
-                        : fieldHeight;
-                    if (rowHeight <= 0)
-                    {
-                        changed |= SetVisibleIfChanged(row, false);
-                        continue;
-                    }
-                    changed |= SetVisibleIfChanged(row, true);
-                    changed |= SetBoundsIfChanged(row, inset, top, width, rowHeight);
-                    top += status is not null ? rowHeight + gap : rowHeight + ScaleMetric(4);
+                        Label status => TextRenderer.MeasureText(status.Text, status.Font, new Size(width, int.MaxValue),
+                            TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height + ScaleMetric(4),
+                        MinecraftBlockPalette palette => palette.PreferredHeight,
+                        _ => fieldHeight
+                    };
+                    row.SetBounds(0, y, width, height);
+                    y += height + gap;
                 }
-                top += gap;
+                top = section.Group.Arrange(top, columnWidth, y);
             }
         }
         finally
         {
-            _scroll.ResumeContentLayout(performLayout: true);
-            _layingOut = false;
+            try { _scroll.ResumeContentLayout(performLayout: true); }
+            finally { _layingOut = false; }
         }
-        if (changed) _scroll.Content.Invalidate();
-    }
-
-    private static bool SetBoundsIfChanged(Control control, int x, int y, int width, int height)
-    {
-        var bounds = new Rectangle(x, y, Math.Max(1, width), Math.Max(1, height));
-        if (control.Bounds == bounds) return false;
-        control.SetBounds(bounds.X, bounds.Y, bounds.Width, bounds.Height);
-        return true;
-    }
-
-    private static bool SetVisibleIfChanged(Control control, bool visible)
-    {
-        if (control.Visible == visible) return false;
-        control.Visible = visible;
-        return true;
     }
 
     private Section CreateSection(string title, (Label Caption, Control Editor)[] fields, Control[]? fullWidthRows = null,
         bool expanded = true)
     {
-        var heading = InspectorModuleStyle.CreateTextLabel();
-        heading.Text = title;
-        heading.Font = Theme.UiFont(Theme.InspectorSectionFontSize);
-        heading.ForeColor = Theme.Text;
-        heading.Margin = Padding.Empty;
-        heading.Cursor = Cursors.Hand;
-        var toggle = new ShotDirectorPanel.CameraSectionToggle(title, expanded) { Margin = Padding.Empty };
-        Theme.StyleButton(toggle);
-        heading.Click += (_, _) =>
-        {
-            toggle.Focus();
-            toggle.PerformClick();
-        };
-        toggle.Click += (_, _) => LayoutInspector();
+        var group = new InspectorModuleStyle.Section(title, LayoutInspector, expanded);
         var rows = fullWidthRows ?? [];
-        _scroll.Content.Controls.AddRange([heading, toggle]);
-        foreach (var (caption, editor) in fields) _scroll.Content.Controls.AddRange([caption, editor]);
-        _scroll.Content.Controls.AddRange(rows);
-        return new Section(heading, toggle, fields, rows);
+        foreach (var (caption, editor) in fields) group.Body.Controls.AddRange([caption, editor]);
+        group.Body.Controls.AddRange(rows);
+        _scroll.Content.Controls.Add(group);
+        return new Section(group, fields, rows);
     }
 
     private (Label Caption, Control Editor) Field(string title, Control editor)
@@ -449,7 +402,7 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
 
     private int ScaleMetric(int logical) => (int)Math.Round(logical * DeviceDpi / 96d);
 
-    private Control PathPicker(ModernTextInput input, Action choose, bool optional = false)
+    private TableLayoutPanel PathPicker(ModernTextInput input, Action choose, bool optional = false)
     {
         InspectorModuleStyle.StyleField(input);
         var picker = new TableLayoutPanel
@@ -468,8 +421,8 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
 
         void AddButton(SvgIconKind icon, string name, Action click, int column)
         {
-            var button = new SvgIconButton(icon) { AccessibleName = name, Dock = DockStyle.Fill, Margin = new Padding(4, 0, 0, 0) };
-            Theme.StyleToolbarButton(button);
+            var button = new SvgIconButton(icon) { AccessibleName = name, Dock = DockStyle.Fill, Margin = new Padding(ScaleMetric(4), 0, 0, 0) };
+            Theme.StyleStandardButton(button);
             button.Click += (_, _) => click();
             SetLocalizedToolTip(button, name);
             picker.Controls.Add(button, column, 0);

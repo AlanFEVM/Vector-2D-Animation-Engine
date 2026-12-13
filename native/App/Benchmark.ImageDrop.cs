@@ -593,7 +593,8 @@ internal static partial class Benchmark
         var inspector = (ImageInspectorPanel)RequireField(typeof(MainForm), "_imageInspector").GetValue(form)!;
         var state = (ImageInspectorState?)RequireField(typeof(ImageInspectorPanel), "_state").GetValue(inspector);
         AssertTimeline(state is not null && state.AssetId == loadedAsset.Id
-            && state.Name == loadedAsset.Name && state.SourcePath == loadedAsset.SourcePath,
+            && state.Name == loadedAsset.Name && state.SourcePath == loadedAsset.OriginalSourcePath
+            && string.Equals(state.SourcePath, Path.GetFullPath(imagePath), StringComparison.OrdinalIgnoreCase),
             "Selecting an image did not show its import information.");
         var other = project.TryAddImageAssetFromSource("Other image", imagePath, loadedAsset.Sha256,
             40, 24, 96, loadedAsset.ImportSettings with { PixelsPerUnit = 321 }, out var otherAsset);

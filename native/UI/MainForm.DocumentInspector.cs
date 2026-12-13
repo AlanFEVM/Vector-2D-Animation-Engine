@@ -7,7 +7,7 @@ namespace VectorAnimationEngine;
 internal sealed partial class MainForm
 {
     private readonly DocumentInfoPanel _documentInfoPanel = new();
-    private readonly ThemedScrollPanel _documentInspectorPage = new();
+    private readonly ThemedScrollPanel _documentInspectorPage = new() { IsInspectorPage = true };
 
     private bool IsDocumentInspectorContext => _inspectorCategory == InspectorCategory.Document;
 

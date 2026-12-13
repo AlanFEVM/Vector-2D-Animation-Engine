@@ -7,7 +7,7 @@ namespace VectorAnimationEngine;
 // like painting pixels. Search filters the tiles; the selection is shared through the owning panel.
 internal sealed class MinecraftBlockPalette : UserControl
 {
-    private readonly ModernTextInput _search = new() { AccessibleName = "Search blocks" };
+    private readonly ModernTextInput _search = new() { AccessibleName = "Search blocks", SearchAppearance = true };
     private readonly BlockTileGrid _tiles = new();
     private readonly Dictionary<string, Bitmap?> _thumbnails = new(StringComparer.Ordinal);
     private SceneBlockGrid? _grid;
@@ -19,7 +19,7 @@ internal sealed class MinecraftBlockPalette : UserControl
     internal MinecraftBlockPalette()
     {
         AutoScaleMode = AutoScaleMode.None;
-        BackColor = Theme.Panel;
+        BackColor = InspectorModuleStyle.SectionSurface;
         AccessibleName = "Block material";
         AccessibleRole = AccessibleRole.List;
         SetStyle(ControlStyles.ResizeRedraw, true);
@@ -38,7 +38,10 @@ internal sealed class MinecraftBlockPalette : UserControl
 
     internal int SelectedIndex => _selected;
 
-    internal int PreferredHeight => ScaleMetric(196);
+    private int SearchHeight => Math.Max(ScaleMetric(Theme.ControlHeight), _search.PreferredFieldHeight);
+    internal int PreferredHeight => SearchHeight + ScaleMetric(8) + _tiles.TwoRowHeight;
+
+    public override Size GetPreferredSize(Size proposedSize) => new(proposedSize.Width, PreferredHeight);
 
     internal void Bind(SceneBlockGrid? grid, Func<string, BitmapImageRaster?>? raster)
     {
@@ -68,6 +71,7 @@ internal sealed class MinecraftBlockPalette : UserControl
                 var material = grid.Palette[index];
                 if (material.AssetId is null) continue;
                 var name = MinecraftBlockNames.DisplayName(material.Name);
+                if (name.StartsWith("minecraft:", StringComparison.Ordinal)) name = name["minecraft:".Length..];
                 if (filter.Length != 0 && !name.Contains(filter, StringComparison.OrdinalIgnoreCase)
                     && !material.Name.Contains(filter, StringComparison.OrdinalIgnoreCase)) continue;
                 if (Thumbnail(material.AssetId) is { } thumbnail)
@@ -112,11 +116,9 @@ internal sealed class MinecraftBlockPalette : UserControl
     {
         base.OnLayout(e);
         if (IsDisposed) return;
-        var inset = ScaleMetric(0);
-        var searchHeight = Math.Max(ScaleMetric(Theme.ControlHeightCompact), _search.Height);
-        _search.SetBounds(inset, inset, Math.Max(1, ClientSize.Width - inset * 2), searchHeight);
-        _tiles.SetBounds(inset, searchHeight + ScaleMetric(4), Math.Max(1, ClientSize.Width - inset * 2),
-            Math.Max(1, ClientSize.Height - searchHeight - ScaleMetric(4) - inset));
+        _search.SetBounds(0, 0, ClientSize.Width, SearchHeight);
+        var gridTop = _search.Bottom + ScaleMetric(8);
+        _tiles.SetBounds(0, gridTop, ClientSize.Width, Math.Max(1, ClientSize.Height - gridTop));
     }
 
     protected override void Dispose(bool disposing)
@@ -176,8 +178,10 @@ internal sealed class MinecraftBlockPalette : UserControl
             Invalidate();
         }
 
-        private int TileSize => Math.Max(28, (int)Math.Round(52 * DeviceDpi / 96d));        private int TileGap => Math.Max(2, (int)Math.Round(4 * DeviceDpi / 96d));
-        private int CaptionHeight => Math.Max(CaptionFont.Height, (int)Math.Round(13 * DeviceDpi / 96d));
+        private int TileSize => LogicalToDeviceUnits(52);
+        private int TileGap => LogicalToDeviceUnits(6);
+        private int CaptionHeight => Math.Max(CaptionFont.Height, LogicalToDeviceUnits(14)) + LogicalToDeviceUnits(6);
+        internal int TwoRowHeight => 2 * (TileSize + CaptionHeight) + 3 * TileGap;
 
         private Font CaptionFont => _captionFont ??= new Font(Font.FontFamily, Math.Max(6f, Font.Size - 1f));
 
@@ -242,7 +246,8 @@ internal sealed class MinecraftBlockPalette : UserControl
                 }
                 using var border = new Pen(selected ? Theme.Accent : Theme.Border);
                 e.Graphics.DrawRectangle(border, iconBounds.X, iconBounds.Y, iconBounds.Width - 1, iconBounds.Height - 1);
-                var captionBounds = new Rectangle(bounds.X, iconBounds.Bottom, bounds.Width, CaptionHeight);
+                var captionBounds = new Rectangle(bounds.X, iconBounds.Bottom + LogicalToDeviceUnits(2),
+                    bounds.Width, CaptionHeight - LogicalToDeviceUnits(2));
                 TextRenderer.DrawText(e.Graphics, tile.Name, CaptionFont, captionBounds,
                     selected ? Theme.Text : Theme.Muted,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine

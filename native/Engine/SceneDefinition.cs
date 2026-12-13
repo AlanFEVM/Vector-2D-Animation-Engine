@@ -158,9 +158,10 @@ internal sealed partial class SceneDefinition : ITimelineContext, ICompositionDe
         using var batchUpdate = _timeline.BeginBatchUpdate();
         _timeline.SynchronizeTracks(TimelineTargetIds, FrameCount, populateNewTracks: false);
         var uncheckedDrawingCels = new HashSet<(string LayerId, int Frame)>();
-
+        var trackIndex = -1;
         foreach (var track in _timeline.Tracks)
         {
+            trackIndex++;
             var isShot = FindShot(track.TargetId) is not null;
             if (isShot) track.TabGroupId = AnimationTimeline.ShotTabGroupId;
             else if (track.TabGroupId == AnimationTimeline.ShotTabGroupId) track.TabGroupId = AnimationTimeline.DefaultTabGroupId;
@@ -182,12 +183,21 @@ internal sealed partial class SceneDefinition : ITimelineContext, ICompositionDe
             var layer = layersById.GetValueOrDefault(track.TargetId);
             var isMask = layer?.Kind == SceneLayerKind.Mask;
             if (!isMask && _instanceIndex.Any(track.TargetId)) continue;
+            // During layer reordering the track and packed arrays may be out of sync.
+            var drawingLayer = trackIndex < DrawingScene.LayerCount && DrawingScene.LayerIds[trackIndex] == track.TargetId
+                ? trackIndex : -1;
             for (var index = 0; index < track.Keyframes.Count; index++)
             {
                 var key = track.Keyframes[index];
                 if (!key.HasContent) continue;
-                if (!isMask) uncheckedDrawingCels.Add((track.TargetId, key.Frame));
-                else if (!MaskSceneHasContent(layer!.MaskScene, key.Frame))
+                if (isMask)
+                {
+                    if (!MaskSceneHasContent(layer!.MaskScene, key.Frame))
+                        _timeline.InsertBlankKeyframe(track.Id, key.Frame);
+                }
+                else if (!DrawingScene.TryGetIndexedCelCount(drawingLayer, key.Frame, out var count))
+                    uncheckedDrawingCels.Add((track.TargetId, key.Frame));
+                else if (count == 0)
                     _timeline.InsertBlankKeyframe(track.Id, key.Frame);
             }
         }
@@ -1855,6 +1865,7 @@ internal sealed partial class SceneDefinition : ITimelineContext, ICompositionDe
         var layer = Array.IndexOf(DrawingScene.LayerIds, layerId);
         if (layer < 0) return false;
         var sourceFrame = frame < 0 ? -1 : _timeline.EvaluateTargetExposure(layerId, frame).SourceKeyframeFrame;
+        if (frame >= 0 && DrawingScene.TryGetIndexedCelCount(layer, sourceFrame, out var count)) return count > 0;
         for (var index = 0; index < DrawingScene.ObjectCount; index++)
         {
             if (DrawingScene.ObjectLayer[index] == layer

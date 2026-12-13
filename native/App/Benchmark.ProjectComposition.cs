@@ -958,6 +958,56 @@ internal static partial class Benchmark
         Console.WriteLine($"layered_instance_lookup_budget_met={lookupBudgetMet.ToString().ToLowerInvariant()}");
     }
 
+    private static void VerifyCompositeBitmapEditing()
+    {
+        var definition = new SceneDefinition(initialFrameCount: 12);
+        var source = definition.DrawingScene;
+        var tile = new BitmapObjectData { ImageAssetId = "stone", PlacedSize = new(400, 400) };
+        using (source.BeginBulkObjectAppend(258, [0]))
+            for (var i = 0; i < 258; i++) source.AddBitmapObject(0, new((i % 16) * 400, i / 16 * 400), tile);
+        source.ObjectHidden[257] = true;
+        var original = source.CreateSnapshot();
+        var first = SceneCompositionBuilder.Build(new VectorScene(), definition, [], 0);
+        AssertTimeline(first.CompositeBitmaps.TryGetValue(0, out var terrain) && terrain.Count == 257,
+            "Hidden artwork entered the retained layer.");
+        AssertTimeline(source.InsertTimelineKeyframe(0, 4) && source.GetCelObjectIndices(0, 4).Count == 258
+            && source.GetActiveObjectIndices(5).Length == 257, "F6 lost hidden objects or changed the exposure.");
+        var second = SceneCompositionBuilder.Build(new VectorScene(), definition, [], 5);
+        AssertTimeline(ReferenceEquals(terrain, second.CompositeBitmaps[0]),
+            "An identical keyframe in another destination rebuilt the bitmap layer.");
+        var selected = source.GetCelObjectIndices(0, 4)[255];
+        AssertTimeline(source.MaterializeAutoKeyframeInPlace(0, 6) && source.ObjectKeyframeFrame[selected] == 6
+            && source.GetCelObjectIndices(0, 4)[255] != selected, "Auto Key lost the selected placement.");
+        source.UpdateBlockLighting([(selected, 0x10203040u, 0u)]);
+        var changed = SceneCompositionBuilder.Build(new VectorScene(), definition, [], 6);
+        AssertTimeline(!ReferenceEquals(terrain, changed.CompositeBitmaps[0])
+            && source.TryGetBitmapObjectData(source.GetCelObjectIndices(0, 4)[255], out var held) && held.ShadowCorners == 0,
+            "Relighting a new key changed a held Cel or reused stale artwork.");
+        AssertTimeline(source.InsertTimelineFrame(0, 2) && source.GetCelObjectIndices(0, 7)[255] == selected
+            && source.RemoveTimelineFrame(0, 2) && source.GetCelObjectIndices(0, 6)[255] == selected,
+            "Inserting and removing a frame left the Cel index stale.");
+
+        source.RestoreSnapshot(original);
+        source.UpdateBlockLighting([(255, 1u, 0u), (256, 2u, 0u)]);
+        AssertTimeline(original.BitmapObjectView[255].ShadowCorners == 0 && original.BitmapObjectView[256].ShadowCorners == 0,
+            "A write across a page boundary changed undo data.");
+        var clipped = new BitmapObjectData { ImageAssetId = "clip", PlacedSize = tile.PlacedSize,
+            VisibleContours = [[new(0, 0), new(1, 0), new(1, 1)]] };
+        source.TryUpdateBitmapObject(256, clipped);
+        var edited = source.CreateSnapshot();
+        source.RemoveObjects([255]);
+        AssertTimeline(source.TryGetBitmapObjectData(255, out var moved) && moved.ImageAssetId == "clip",
+            "Deleting a bitmap failed to compact a sparse page.");
+        moved.VisibleContours![0][0] = new(.5f, .5f);
+        AssertTimeline(edited.BitmapObjects[256].VisibleContours![0][0] == PointF.Empty,
+            "An edited clip contour leaked into a snapshot.");
+        source.RestoreSnapshot(edited);
+        AssertTimeline(source.TryGetBitmapObjectData(256, out var restored) && restored.ImageAssetId == "clip"
+            && source.GetCelObjectIndices(0, 0).Count == 258 && source.GetCelObjectIndices(0, 6).Count == 0,
+            "Dictionary snapshot restoration left stale page or Cel data.");
+        Console.WriteLine("composite_bitmap_editing=held,auto_key,lighting,shift,undo,clip,restore");
+    }
+
     private static void RunSceneCompositionRegression()
     {
         RunFillEdgeBezierCompositionRegression();

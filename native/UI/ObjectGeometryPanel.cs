@@ -12,7 +12,7 @@ internal sealed class ObjectGeometryPanel : UserControl
         .Select(InspectorModuleStyle.CreateFieldLabel).ToArray();
     private readonly ModernNumericUpDown[] _values = Enumerable.Range(0, 5).Select(_ => new ModernNumericUpDown()).ToArray();
     private readonly SvgToggleButton _keepRatio = new(SvgIconKind.RatioUnlocked, "Keep aspect ratio")
-        { IconOnly = true, IconSize = 15, Cursor = Cursors.Hand, TabIndex = 5 };
+        { IconOnly = true, IconSize = 15, OnInspectorSection = true, Cursor = Cursors.Hand, TabIndex = 5 };
     private readonly ToolTip _toolTip = new();
     private readonly CollapseMotion _collapse;
     private string _bindingToken = "";
@@ -30,7 +30,7 @@ internal sealed class ObjectGeometryPanel : UserControl
         AccessibleName = "Position and Size";
         AccessibleRole = AccessibleRole.Pane;
         SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-        _collapse = new CollapseMotion(this, ApplyLayout);
+        _collapse = new CollapseMotion(this, PerformLayout);
         Theme.StyleToolbarButton(_header);
         _header.Click += (_, _) => UpdateExpansion();
         Theme.StyleToolTip(_toolTip);
@@ -46,8 +46,6 @@ internal sealed class ObjectGeometryPanel : UserControl
             editor.Suffix = field == ObjectTransformField.Rotation ? "°" : "px";
             editor.ShowSuffix = true;
             InspectorModuleStyle.StyleField(editor);
-            editor.UseAccentText = true;
-            editor.LightweightAppearance = true;
             var gestureToken = "";
             editor.InteractionStarted += (_, _) =>
             {
@@ -157,12 +155,12 @@ internal sealed class ObjectGeometryPanel : UserControl
     private void ApplyLayout()
     {
         if (!_ready) return;
-        var inset = ScaleMetric(16);
+        var inset = ScaleMetric(InspectorModuleStyle.SectionInset);
         var width = Math.Max(1, Width - inset * 2);
         var split = (int)Math.Floor(width * 0.48f);
         _header.SetBounds(inset, ScaleMetric(8), width, ScaleMetric(28));
         const int lockWidth = 20;
-        var lockLeft = inset + Math.Clamp(split - ScaleMetric(lockWidth) - ScaleMetric(8), 0, ScaleMetric(40));
+        var lockLeft = inset + Math.Max(0, split - ScaleMetric(lockWidth) - ScaleMetric(8));
         var captionWidth = Math.Max(1, split - ScaleMetric(8));
         for (var index = 0; index < _values.Length; index++)
         {
@@ -191,8 +189,8 @@ internal sealed class ObjectGeometryPanel : UserControl
     protected override void OnPaint(PaintEventArgs eventArgs)
     {
         base.OnPaint(eventArgs);
-        InspectorModuleStyle.DrawBottomDivider(this, eventArgs.Graphics);
-        if (_collapse.ShowsContent(_header)) DrawRatioGuides(eventArgs.Graphics);
+        InspectorModuleStyle.DrawSection(eventArgs.Graphics, _header, Height - ScaleMetric(8));
+        if (_keepRatio.Visible) DrawRatioGuides(eventArgs.Graphics);
     }
 
     protected override void OnDpiChangedAfterParent(EventArgs eventArgs)

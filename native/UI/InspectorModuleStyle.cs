@@ -4,6 +4,7 @@ namespace VectorAnimationEngine;
 internal static class InspectorModuleStyle
 {
     public const int PageHeaderHeight = 54;
+    public const int SectionInset = 10;
     public const float PageTitleFontSize = 10f;
     /// <summary>Numeric and selectable inspector values stay one step above field captions.</summary>
     public const float InspectorValueFontSize = 9.5f;
@@ -59,6 +60,7 @@ internal static class InspectorModuleStyle
         var label = CreateTextLabel();
         label.Text = text;
         label.Dock = DockStyle.Fill;
+        label.BackColor = Color.Transparent;
         label.Font = Theme.UiFont(Theme.InspectorLabelFontSize);
         label.ForeColor = Theme.PanelSecondaryText;
         label.Margin = new Padding(0, Theme.GapXs, Theme.GapSm, Theme.GapXs);
@@ -92,33 +94,119 @@ internal static class InspectorModuleStyle
     public static Control CreateSectionHeader(
         string text, ShotDirectorPanel.CameraSectionToggle toggle, Action layout)
     {
-        var row = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1,
-            BackColor = Theme.Panel, Margin = Padding.Empty, Padding = Padding.Empty
-        };
-        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 28 * toggle.DeviceDpi / 96f));
-        var title = CreateTextLabel();
-        title.Text = text;
-        title.Dock = DockStyle.Fill;
-        title.Margin = Padding.Empty;
-        title.BackColor = Color.Transparent;
-        title.Font = Theme.UiFont(Theme.InspectorSectionFontSize);
-        title.ForeColor = Theme.Text;
-        title.TextAlign = ContentAlignment.MiddleLeft;
-        title.Cursor = Cursors.Hand;
-        title.Click += (_, _) =>
-        {
-            toggle.Focus();
-            toggle.PerformClick();
-        };
+        toggle.Text = text;
+        toggle.UseInspectorSectionText = true;
+        Theme.StyleToolbarButton(toggle);
         toggle.Dock = DockStyle.Fill;
         toggle.Margin = Padding.Empty;
         toggle.Click += (_, _) => layout();
-        row.Controls.Add(title, 0, 0);
-        row.Controls.Add(toggle, 1, 0);
-        return row;
+        return toggle;
+    }
+
+    public static Color SectionSurface => Theme.InspectorSectionSurface(Theme.CurrentPalette);
+
+    // Keep full-size editors in a clipped body so native text and dropdowns never
+    // have to shrink to a fraction of a row during a disclosure transition.
+    internal sealed class Section : Panel
+    {
+        private readonly CollapseMotion _motion;
+        public ShotDirectorPanel.CameraSectionToggle Heading { get; }
+        public Panel Body { get; } = new() { BackColor = SectionSurface, TabStop = false };
+
+        public Section(string title, Action layout, bool expanded = true)
+        {
+            BackColor = Theme.Panel;
+            Margin = Padding.Empty;
+            DoubleBuffered = true;
+            ResizeRedraw = true;
+            Heading = new(title, expanded) { Text = title, UseInspectorSectionText = true, TabIndex = 0 };
+            Theme.StyleToolbarButton(Heading);
+            Body.TabIndex = 1;
+            Controls.AddRange([Heading, Body]);
+            _motion = new CollapseMotion(this, layout);
+            _motion.SetExpanded(Heading, expanded);
+            Heading.Click += (_, _) => _motion.Toggle(Heading, Heading.Expanded);
+        }
+
+        public int Arrange(int top, int width, int contentHeight)
+        {
+            var inset = LogicalToDeviceUnits(SectionInset);
+            var innerWidth = Math.Max(1, width - inset * 2);
+            var reveal = _motion.Progress(Heading);
+            var revealed = (int)Math.Round(reveal * contentHeight);
+            var spacing = (int)Math.Round(reveal * LogicalToDeviceUnits(8));
+            SetBounds(0, top, width, LogicalToDeviceUnits(36) + spacing + revealed);
+            Heading.SetBounds(inset, LogicalToDeviceUnits(4), innerWidth, LogicalToDeviceUnits(28));
+            var bodyTop = LogicalToDeviceUnits(40);
+            var bodyHeight = Math.Max(0, Height - bodyTop - LogicalToDeviceUnits(4));
+            Body.SetBounds(inset, bodyTop, innerWidth, bodyHeight);
+            Body.Visible = bodyHeight > 0;
+            return Bottom;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            DrawSection(e.Graphics, Heading, Height - LogicalToDeviceUnits(2));
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) _motion.Dispose();
+            base.Dispose(disposing);
+        }
+    }
+
+    public static void StyleSectionTable(Control host, TableLayoutPanel table, params Control[] headings)
+    {
+        table.BackColor = Color.Transparent;
+        var firstSection = table.GetRow(headings[0]);
+        foreach (Control row in table.Controls)
+            if (table.GetRow(row) > firstSection && row is TableLayoutPanel) row.BackColor = SectionSurface;
+
+        void ApplyMargins()
+        {
+            var scale = host.DeviceDpi / 96f;
+            var inset = (int)Math.Round(SectionInset * scale);
+            host.Padding = new Padding(inset, host.Padding.Top, inset, host.Padding.Bottom);
+            foreach (var heading in headings)
+                heading.Margin = new Padding(0, (int)Math.Round(6 * scale), 0, (int)Math.Round(2 * scale));
+        }
+        ApplyMargins();
+        host.DpiChangedAfterParent += (_, _) => ApplyMargins();
+        table.Layout += (_, _) => host.Invalidate();
+        host.Paint += (_, e) =>
+        {
+            var bottom = table.Bottom;
+            for (var index = headings.Length - 1; index >= 0; index--)
+            {
+                var heading = headings[index];
+                if (!heading.Visible) continue;
+                DrawSection(e.Graphics, heading, bottom, offset: table.Location);
+                bottom = table.Top + heading.Top - heading.Margin.Top;
+            }
+        };
+    }
+
+    // Keep the section in the same coordinate system as its fields and scroll host.
+    // The trailing edge follows the animated layout, including partially revealed rows.
+    public static void DrawSection(Graphics graphics, Control header, int bottom, int? right = null, Point offset = default)
+    {
+        if (!header.Visible) return;
+        var scale = header.DeviceDpi / 96f;
+        var padding = (int)Math.Round((SectionInset - 1) * scale);
+        var edge = (int)Math.Round(2 * scale);
+        var separatorY = offset.Y + header.Bottom + (int)Math.Round(scale);
+        var bounds = Rectangle.FromLTRB(offset.X + header.Left - padding, offset.Y + header.Top - edge,
+            offset.X + (right ?? header.Right) + padding, Math.Max(separatorY, bottom));
+        var surface = SectionSurface;
+        var outline = SystemInformation.HighContrast ? SystemColors.ControlText
+            : Theme.Mix(surface, Theme.Text, 0.105f);
+        using var brush = new SolidBrush(surface);
+        using var border = new Pen(outline, Math.Max(1f, scale));
+        Theme.PaintUiSurface(graphics, brush, border, bounds);
+        if (bounds.Bottom > separatorY + padding)
+            graphics.DrawLine(border, bounds.Left + 1, separatorY, bounds.Right - 2, separatorY);
     }
 
     public static Color DividerColor => Theme.ControlOutline;

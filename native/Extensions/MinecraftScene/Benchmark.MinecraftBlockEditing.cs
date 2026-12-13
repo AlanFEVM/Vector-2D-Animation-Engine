@@ -431,7 +431,7 @@ internal static partial class Benchmark
         }
         finally
         {
-            var layout = RequireMethod(typeof(TimelineStrip), "CreateLayout").Invoke(timeline, null)!;
+            var layout = RequireMethod(typeof(TimelineStrip), "CreateLayout", Type.EmptyTypes).Invoke(timeline, null)!;
             var left = (int)layout.GetType().GetProperty("TrackLeft")!.GetValue(layout)!;
             RequireMethod(typeof(TimelineStrip), "OnMouseUp", [typeof(MouseEventArgs)])
                 .Invoke(timeline, [new MouseEventArgs(MouseButtons.Left, 1,
@@ -669,7 +669,7 @@ internal static partial class Benchmark
         }
         finally
         {
-            var layout = RequireMethod(typeof(TimelineStrip), "CreateLayout").Invoke(timeline, null)!;
+            var layout = RequireMethod(typeof(TimelineStrip), "CreateLayout", Type.EmptyTypes).Invoke(timeline, null)!;
             var ruler = (Rectangle)layout.GetType().GetProperty("RulerBounds")!.GetValue(layout)!;
             var left = (int)layout.GetType().GetProperty("TrackLeft")!.GetValue(layout)!;
             var first = (int)RequireField(typeof(TimelineStrip), "_firstVisibleFrame").GetValue(timeline)!;
@@ -689,7 +689,7 @@ internal static partial class Benchmark
         var frontId = grid.Layers[0];
         var rearId = grid.Layers[48];
         var trackIndex = Array.FindIndex(scene.Timeline.Tracks.ToArray(), track => track.TargetId == frontId);
-        var layout = RequireMethod(typeof(TimelineStrip), "CreateLayout").Invoke(timeline, null)!;
+        var layout = RequireMethod(typeof(TimelineStrip), "CreateLayout", Type.EmptyTypes).Invoke(timeline, null)!;
         var rowTop = (int)layout.GetType().GetProperty("RowTop")!.GetValue(layout)!;
         var position = (int)RequireMethod(typeof(TimelineStrip), "VisibleTrackPosition", [typeof(int)])
             .Invoke(timeline, [trackIndex])!;

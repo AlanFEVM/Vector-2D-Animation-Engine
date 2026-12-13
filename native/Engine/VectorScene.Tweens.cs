@@ -280,18 +280,12 @@ internal sealed partial class VectorScene
     internal int TimelineObjectCountForKeyframe(int layer, int keyframe)
     {
         if ((uint)layer >= LayerCount || keyframe < 0) return 0;
-        var count = 0;
-        for (var index = 0; index < ObjectCount; index++)
-        {
-            if (ObjectLayer[index] == layer && ObjectKeyframeFrame[index] == keyframe) count++;
-        }
-        return count;
+        return GetCelObjectIndices(layer, keyframe).Count;
     }
 
     private int[] ObjectsForKeyframe(int layer, int keyframe)
     {
-        return Enumerable.Range(0, ObjectCount)
-            .Where(index => ObjectLayer[index] == layer && ObjectKeyframeFrame[index] == keyframe)
+        return GetCelObjectIndices(layer, keyframe)
             .OrderBy(index => ObjectOrder[index])
             .ThenBy(index => ObjectSubOrder[index])
             .ToArray();

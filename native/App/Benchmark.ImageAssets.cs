@@ -570,7 +570,7 @@ internal static partial class Benchmark
         strip.MotionTrackEnabled = false;
         strip.MotionTrackRangeVisible = false;
         strip.RefreshMotionTrackControls();
-        var layout = RequireMethod(typeof(TimelineStrip), "CreateLayout").Invoke(strip, null)!;
+        var layout = RequireMethod(typeof(TimelineStrip), "CreateLayout", Type.EmptyTypes).Invoke(strip, null)!;
         var ruler = (Rectangle)layout.GetType().GetProperty("RulerBounds")!.GetValue(layout)!;
         var trackLeft = (int)layout.GetType().GetProperty("TrackLeft")!.GetValue(layout)!;
         var pointer = new Point(trackLeft + 2 * strip.FrameWidth + strip.FrameWidth / 2, ruler.Bottom - 3);
@@ -775,7 +775,7 @@ internal static partial class Benchmark
         stage.SetShotWorkspacePreviewMode(ShotWorkspacePreviewMode.CameraView);
         var timeline = (TimelineStrip)RequireField(typeof(MainForm), "_timeline").GetValue(form)!;
         using var inputScope = new ShotScrubInputScope(timeline);
-        var layout = RequireMethod(typeof(TimelineStrip), "CreateLayout").Invoke(timeline, null)!;
+        var layout = RequireMethod(typeof(TimelineStrip), "CreateLayout", Type.EmptyTypes).Invoke(timeline, null)!;
         var ruler = (Rectangle)layout.GetType().GetProperty("RulerBounds")!.GetValue(layout)!;
         var trackLeft = (int)layout.GetType().GetProperty("TrackLeft")!.GetValue(layout)!;
         var pointer = new Point(trackLeft + timeline.FrameWidth / 2, ruler.Top + ruler.Height / 2);

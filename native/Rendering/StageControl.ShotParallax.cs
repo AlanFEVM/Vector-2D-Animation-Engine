@@ -28,7 +28,7 @@ internal sealed partial class StageControl
     }
 
     internal IDisposable? BeginShotParallax(IReadOnlyDictionary<string, Matrix4x4>? layerTransforms,
-        (int Start, int End)? batchedLayers = null)
+        (int Start, int End)? batchedLayers = null, int[]? terrainRuns = null)
     {
         if (layerTransforms is not { Count: > 0 } || _referenceSceneDefinition is not { } definition
             || _sceneCompositionResult is not { } composition
@@ -83,32 +83,57 @@ internal sealed partial class StageControl
                 break;
             }
         }
-        var poses = composition.CopyPoses();
-        var posesChanged = false;
-        for (var index = 0; index < poses.Length; index++)
+        bool Batched(int layer) => batchedLayers is { } range && layer >= range.Start && layer < range.End
+            && terrainRuns?[layer] is not -1;
+
+        // Terrain receives parallax on submission. On large tiled shots visit only
+        // the remaining contiguous ranges and share the immutable base poses.
+        var ranges = composition.LayerObjectRanges;
+        var canSkipTerrain = batchedLayers.HasValue && poseCount == Scene.ObjectCount;
+        var artworkCount = poseCount;
+        if (canSkipTerrain)
+            foreach (var range in ranges)
+                if (Batched(range.Layer)) artworkCount -= range.Count;
+        if (artworkCount == 0) return null;
+
+        SceneCompositionResult projectedComposition;
+        if (artworkCount <= poseCount / 4)
         {
-            // Baked terrain takes its layer transform directly at tile submission.
-            if (batchedLayers is { } range && poses.Length == Scene.ObjectCount
-                && Scene.ObjectLayer[index] >= range.Start && Scene.ObjectLayer[index] < range.End) continue;
-            var transform = ResolveTransform(index);
-            if (transform == Matrix4x4.Identity) continue;
-            var pose = poses[index];
-            poses[index] = pose with
+            var changed = new Dictionary<int, SceneCompositionObjectPose>(artworkCount);
+            foreach (var range in ranges)
             {
-                FlatToScene = pose.FlatToScene * transform,
-                ExtrusionVector = Vector3.TransformNormal(pose.ExtrusionVector, transform)
-            };
-            posesChanged = true;
+                if (Batched(range.Layer)) continue;
+                for (var index = range.Start; index < range.Start + range.Count; index++)
+                {
+                    var transform = ResolveTransform(index);
+                    if (transform != Matrix4x4.Identity)
+                        changed.Add(index, TransformPose(composition.ObjectPoses[index], transform));
+                }
+            }
+            if (changed.Count == 0) return null;
+            projectedComposition = composition.WithPoseOverrides(changed);
         }
-        if (!posesChanged)
+        else
         {
-            // Every object renders through the batched tile path, so the parallax
-            // layer transforms are applied to the chunk bitmaps directly. Keeping
-            // the composition identity lets the render plan and projection caches
-            // stay warm instead of rebuilding the whole scene every frame.
-            return null;
+            SceneCompositionObjectPose[]? poses = null;
+            for (var index = 0; index < poseCount; index++)
+            {
+                if (canSkipTerrain && Batched(Scene.ObjectLayer[index])) continue;
+                var transform = ResolveTransform(index);
+                if (transform == Matrix4x4.Identity) continue;
+                poses ??= composition.CopyPoses();
+                poses[index] = TransformPose(poses[index], transform);
+            }
+            if (poses is null) return null;
+            projectedComposition = composition.WithPoses(poses);
         }
-        var projectedComposition = composition.WithPoses(poses);
+
+        static SceneCompositionObjectPose TransformPose(SceneCompositionObjectPose pose, Matrix4x4 transform) => pose with
+        {
+            FlatToScene = pose.FlatToScene * transform,
+            ExtrusionVector = Vector3.TransformNormal(pose.ExtrusionVector, transform)
+        };
+
         var scope = new ShotParallaxScope(this, composition, _sceneCompositionHasSpatialPoses, _shotParallaxMaskTransforms);
         _shotParallaxMaskTransforms = maskTransforms;
         _sceneCompositionResult = projectedComposition;

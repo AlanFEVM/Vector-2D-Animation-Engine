@@ -251,8 +251,10 @@ internal static partial class Benchmark
             renderMonitor.Invoke(form, null);
             Require(monitor.GpuPreviewActive && stage.HasShotPreviewOutput(monitor.GpuWindow),
                 "Reopening the expanded monitor did not recreate the GPU output.");
+            // Finish any repaint queued by the resize before counting scrub-only paints.
+            stage.Update();
 
-            var layout = RequireMethod(typeof(TimelineStrip), "CreateLayout").Invoke(timeline, null)!;
+            var layout = RequireMethod(typeof(TimelineStrip), "CreateLayout", Type.EmptyTypes).Invoke(timeline, null)!;
             var ruler = (Rectangle)layout.GetType().GetProperty("RulerBounds")!.GetValue(layout)!;
             var left = (int)layout.GetType().GetProperty("TrackLeft")!.GetValue(layout)!;
             MouseEventArgs AtFrame(int frame) => new(MouseButtons.Left, 1,
@@ -265,7 +267,7 @@ internal static partial class Benchmark
                 stage.Update();
                 renderMonitor.Invoke(form, null);
                 Require(stage.Frame == 2 && monitor.FrameRevision > displayed && stage.RenderedFrameCount == paints,
-                    "The expanded monitor failed to present a scrubbed frame without redrawing the backdrop.");
+                    $"Expanded scrub frame={stage.Frame}, monitor updates={monitor.FrameRevision - displayed}, backdrop paints={stage.RenderedFrameCount - paints}.");
             }
             finally { RequireMethod(typeof(TimelineStrip), "OnMouseUp").Invoke(timeline, [AtFrame(2)]); }
             PaintStage(stage);
@@ -483,7 +485,7 @@ internal static partial class Benchmark
         Application.DoEvents();
         Require(ReferenceEquals(stage.Scene, scene.DrawingScene) && stage.UnderlayScene is { ObjectCount: > 0 }
             && !stage.HasSelectedShotFrame, "The artwork scrub needs editable terrain and a composed Symbol underlay.");
-        var layout = RequireMethod(typeof(TimelineStrip), "CreateLayout").Invoke(timeline, null)!;
+        var layout = RequireMethod(typeof(TimelineStrip), "CreateLayout", Type.EmptyTypes).Invoke(timeline, null)!;
         var ruler = (Rectangle)layout.GetType().GetProperty("RulerBounds")!.GetValue(layout)!;
         var left = (int)layout.GetType().GetProperty("TrackLeft")!.GetValue(layout)!;
         var mouseDown = RequireMethod(typeof(TimelineStrip), "OnMouseDown");
@@ -601,7 +603,7 @@ internal static partial class Benchmark
         using var inputScope = new ShotScrubInputScope(timeline);
         var panel = (ShotDirectorPanel)RequireField(typeof(MainForm), "_shotDirectorPanel").GetValue(form)!;
         var overlay = (ShotPreviewOverlay)RequireField(typeof(MainForm), "_shotPreviewOverlay").GetValue(form)!;
-        var layoutMethod = RequireMethod(typeof(TimelineStrip), "CreateLayout");
+        var layoutMethod = RequireMethod(typeof(TimelineStrip), "CreateLayout", Type.EmptyTypes);
         var mouseDown = RequireMethod(typeof(TimelineStrip), "OnMouseDown");
         var mouseMove = RequireMethod(typeof(TimelineStrip), "OnMouseMove");
         var mouseUp = RequireMethod(typeof(TimelineStrip), "OnMouseUp");

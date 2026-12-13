@@ -5,6 +5,44 @@ namespace VectorAnimationEngine;
 
 internal sealed partial class Direct2DStageRenderer
 {
+    private readonly record struct ShotLayerState(CompositeBitmap? Terrain, int Parent, DrawingLayerKind Kind,
+        LayerBlendMode Blend, bool Visible, bool HasColor);
+
+    private static ShotLayerState[]? DescribeShotLayers(BlockTileKey key, int start, int end, int[]? runs)
+    {
+        var stage = key.Stage;
+        var scene = key.Scene;
+        if (!key.AllowOverlay || !(stage.RenderingPlanarShot || stage.UsesSpatialFrontProjection) || key.MaskClips is not null
+            || end > scene.LayerCount || runs is not null && runs.Length != scene.LayerCount
+            || stage.SceneCompositionResult is not { CompositeBitmaps.Count: > 0 } composition
+            || !ReferenceEquals(composition.CompositeScene, scene) || !ReferenceEquals(stage.SceneCompositionResultScene, scene)
+            || composition.CompositeRevisions != (key.Geometry, key.ActiveContent, key.Summary)
+            || composition.ObjectPoses.Count != scene.ObjectCount || !CanDrawTerrainReferenceBlends(stage)
+            || !stage.TryProjectScenePosition(Vector3.Zero, out _, out _)) return null;
+
+        var state = new ShotLayerState[scene.LayerCount];
+        for (var layer = 0; layer < scene.LayerCount; layer++)
+        {
+            CompositeBitmap? terrain = null;
+            if (layer >= start && layer < end && runs?[layer] is not -1 && scene.ShouldRenderLayerContent(layer)
+                && !composition.CompositeBitmaps.TryGetValue(layer, out terrain)) return null;
+            state[layer] = new(terrain, scene.GetLayerParentIndex(layer), scene.GetLayerKind(layer),
+                scene.LayerBlendModes[layer], scene.LayerVisible[layer], scene.GetLayerSymbolFilters(layer).HasEnabled);
+        }
+        // The compact composition assigns one pose to each whole range. Do not
+        // reuse a painter order across depth changes or a blank exposure.
+        foreach (var (layer, first, count) in composition.LayerObjectRanges)
+        {
+            var pose = composition.ObjectPoses[first];
+            if (pose.ExtrusionVector != Vector3.Zero || pose.FlatToScene.M13 != 0
+                || pose.FlatToScene.M23 != 0 || pose.FlatToScene.M43 != 0) return null;
+            if (state[layer].Terrain is not { } bitmap) continue;
+            if (pose != SceneCompositionObjectPose.Identity || bitmap.Count != count || !scene.IsObjectActive(first, stage.Frame))
+                return null;
+        }
+        return state;
+    }
+
     private static bool CanDrawTerrainShotBlends(StageControl stage, SceneShotSettings settings) =>
         stage.UsesPlanarShotCapture(settings) && CanDrawTerrainReferenceBlends(stage);
 
@@ -28,22 +66,50 @@ internal sealed partial class Direct2DStageRenderer
         return true;
     }
 
+    private static bool IsCoplanarShot(VectorScene scene, SceneCompositionResult composition, ReadOnlySpan<int> active)
+    {
+        foreach (var index in active)
+        {
+            if (!scene.ShouldRenderLayerContent(scene.ObjectLayer[index])) continue;
+            if (!composition.TryGetPose(index, out var pose) || pose.ExtrusionVector != Vector3.Zero
+                || pose.FlatToScene.M13 != 0 || pose.FlatToScene.M23 != 0 || pose.FlatToScene.M43 != 0) return false;
+        }
+        return true;
+    }
+
+    private static int[] BuildShotTerrainRuns(VectorScene scene, HashSet<int> artworkLayers, int start, int end)
+    {
+        var runs = new int[scene.LayerCount];
+        Array.Fill(runs, -1);
+        for (var layer = start; layer < end; layer++)
+        {
+            if (artworkLayers.Contains(layer) || !scene.ShouldRenderLayerContent(layer)
+                || scene.GetLayerKind(layer) == DrawingLayerKind.Folder
+                || scene.LayerBlendModes[layer] != LayerBlendMode.Normal)
+                continue;
+            runs[layer] = layer > start && runs[layer - 1] >= 0
+                && !scene.GetLayerSymbolFilters(layer).HasEnabled && !scene.GetLayerSymbolFilters(layer - 1).HasEnabled
+                && scene.LayerParentIds[layer] == scene.LayerParentIds[layer - 1] ? runs[layer - 1] : layer;
+        }
+        return runs;
+    }
+
     private RenderStats DrawTerrainReferenceBlends(StageControl stage, IReadOnlyDictionary<string, Matrix4x4>? transforms,
-        bool shotPreview)
+        bool shotPreview, BlockTileCache? preparedTiles = null)
     {
         var context = (ID2D1DeviceContext)_target!;
         using var mainTarget = context.Target;
         var previousTransform = context.Transform;
         var scene = stage.Scene;
         var children = LayerBlendCompositor.BuildLayerTree(scene);
-        var tiles = PrepareBlockTiles(stage, shotPreview, layered: transforms is not null, isolateShotOverlays: true);
+        var tiles = preparedTiles ?? PrepareBlockTiles(stage, shotPreview, layered: transforms is not null, isolateShotOverlays: true);
         var origin = PointF.Empty;
         var scale = 0f;
         var sawTerrain = false;
         var sawArtworkAfterTerrain = false;
         if (tiles is not null && (!TryGetBlockTileView(stage, tiles, out origin, out scale)
             || transforms is not null && transforms.Values.Any(transform => scale * transform.M11 * tiles.CellSize < 1f)
-            || !CanDrawTerrainInOrder(scene.LayerCount, isolated: false))) tiles = null;
+            || tiles.ShotTerrainRuns is null && !CanDrawTerrainInOrder(scene.LayerCount, isolated: false))) tiles = null;
 
         var stats = default(RenderStats);
         ID2D1CommandList? image = null;
@@ -52,8 +118,8 @@ internal sealed partial class Direct2DStageRenderer
         {
             endOriginal.CheckError();
             using var parallax = stage.BeginShotParallax(transforms,
-                tiles is null ? null : (tiles.OverlayLayerEnd, tiles.TerrainLayerEnd));
-            image = DrawGroup(scene.LayerCount, drawTiles: tiles is not null);
+                tiles is null ? null : (tiles.OverlayLayerEnd, tiles.TerrainLayerEnd), tiles?.ShotTerrainRuns);
+            image = DrawGroup(scene.LayerCount);
         }
         finally
         {
@@ -74,7 +140,7 @@ internal sealed partial class Direct2DStageRenderer
         return stats;
 
         bool IsTerrainLayer(int layer) => tiles is not null
-            && layer >= tiles.OverlayLayerEnd && layer < tiles.TerrainLayerEnd;
+            && layer >= tiles.OverlayLayerEnd && layer < tiles.TerrainLayerEnd && tiles.ShotTerrainRuns?[layer] is not -1;
 
         bool CanDrawTerrainInOrder(int folder, bool isolated)
         {
@@ -100,11 +166,11 @@ internal sealed partial class Direct2DStageRenderer
             return true;
         }
 
-        ID2D1CommandList? DrawGroup(int folder, bool drawTiles = false)
+        ID2D1CommandList? DrawGroup(int folder)
         {
             ID2D1CommandList? result = null;
             var layers = new List<int>();
-            var terrainDrawn = false;
+            int? lastTerrainRun = null;
             try
             {
                 DrawChildren(folder);
@@ -132,12 +198,14 @@ internal sealed partial class Direct2DStageRenderer
                     {
                         if (IsTerrainLayer(layer))
                         {
-                            if (drawTiles && !terrainDrawn)
+                            var run = tiles!.ShotTerrainRuns?[layer] ?? 0;
+                            if (lastTerrainRun != run)
                             {
                                 Flush();
-                                using var terrain = Record(DrawTiles);
-                                Composite(terrain, blendMode: null);
-                                terrainDrawn = true;
+                                using var terrain = Record(() => DrawTiles(run));
+                                if (isolated) CompositeLayer(terrain, layer);
+                                else Composite(terrain, blendMode: null);
+                                lastTerrainRun = run;
                             }
                             continue;
                         }
@@ -151,9 +219,9 @@ internal sealed partial class Direct2DStageRenderer
                 }
             }
 
-            void DrawTiles() => stats = RenderStats.Combine(stats, shotPreview
-                ? DrawShotBlockTiles(stage, tiles!, origin, scale, transforms)
-                : DrawBlockTiles(stage, tiles!, origin, scale));
+            void DrawTiles(int run) => stats = RenderStats.Combine(stats, shotPreview
+                ? DrawShotBlockTiles(stage, tiles!, origin, scale, transforms, run)
+                : DrawBlockTiles(stage, tiles!, origin, scale, terrainRun: run));
 
             void Flush()
             {
@@ -220,21 +288,30 @@ internal sealed partial class Direct2DStageRenderer
         }
     }
 
+    private RenderStats DrawReferenceArtwork(StageControl stage, IReadOnlyList<int> layers)
+    {
+        if (layers.Count == 0) return default;
+        return !stage.HasSceneCompositionMaskClips(stage.Scene) && TryDrawReferenceBitmapLayers(stage, layers, out var bitmaps)
+            ? bitmaps : DrawReference3DCurrentScene(stage, layers);
+    }
+
     private bool TryDrawReferenceBitmapLayers(StageControl stage, IReadOnlyList<int> layers, out RenderStats stats)
     {
         stats = default;
         if (stage.PlanarCanvasRotation != 0 || stage.SceneCompositionResult is not { } composition) return false;
         var scene = stage.Scene;
-        var allowOrdinaryBitmaps = stage.RenderingPlanarShot && stage.UsesSpatialFrontProjection;
-        var objects = new List<(int Index, float Depth, BitmapObjectData Data, BitmapSampling Sampling)>();
+        var allowOrdinaryBitmaps = stage.UsesSpatialFrontProjection && stage.CanRetainReferenceNavigation;
+        var objects = new List<(int Index, float Depth, BitmapObjectData Data, BitmapSampling Sampling, bool Affine)>();
         foreach (var layer in layers)
         {
+            if (!scene.ShouldRenderLayerContent(layer)) continue;
             foreach (var index in stage.GetReference3DLayerObjects(layer))
             {
-                if (scene.ShapeKind[index] != ShapeKind.Bitmap || scene.Angle[index] != 0
+                if (scene.ShapeKind[index] != ShapeKind.Bitmap
                     || !scene.TryGetBitmapObjectData(index, out var data)
-                    || data.VisibleContours is not null || data.IsBrokenApart
-                    || stage.TryGetObjectDistortionsForRendering(scene, index, out _)) return false;
+                    || data.VisibleContours is not null || data.IsBrokenApart) return false;
+                var affine = stage.TryGetObjectDistortionsForRendering(scene, index, out _);
+                if (affine ? !allowOrdinaryBitmaps : scene.Angle[index] != 0) return false;
                 var sampling = stage.BitmapImageSampling(data.ImageAssetId);
                 if (data.UsesAlignedTileEdges ? sampling != BitmapSampling.Point : !allowOrdinaryBitmaps) return false;
                 var z = 0f;
@@ -249,7 +326,7 @@ internal sealed partial class Direct2DStageRenderer
                         || matrix != Matrix4x4.CreateScale(matrix.M11, matrix.M22, 1f)
                             * Matrix4x4.CreateTranslation(matrix.M41, matrix.M42, z)) return false;
                 }
-                objects.Add((index, z, data, sampling));
+                objects.Add((index, z, data, sampling, affine));
             }
         }
         if (layers.Count > 1) objects.Sort((left, right) =>
@@ -260,8 +337,8 @@ internal sealed partial class Direct2DStageRenderer
             return result != 0 ? result : SceneRenderOrderBuffer.CompareObjects(scene, left.Index, right.Index);
         });
 
-        // Each unrotated bitmap projects as an axis-aligned quad at constant depth.
-        // Submit it in the reference painter order without constructing its clipped mesh.
+        // Submit in reference painter order. Affine shots use the original source
+        // corners, while axis-aligned quads need only the two opposite corners.
         var target = _target!;
         var antialias = target.AntialiasMode;
         var drawn = 0;
@@ -269,9 +346,16 @@ internal sealed partial class Direct2DStageRenderer
         target.AntialiasMode = AntialiasMode.Aliased;
         try
         {
-            foreach (var (index, _, data, sampling) in objects)
+            foreach (var (index, _, data, sampling, affine) in objects)
             {
                 if (stage.IsObjectHiddenForRendering(scene, index)) continue;
+                if (affine)
+                {
+                    DrawReference3DBitmap(stage, index);
+                    drawn++;
+                    atoms += scene.AtomCount[index];
+                    continue;
+                }
                 var halfWidth = scene.Width[index] * .5f;
                 var halfHeight = scene.Height[index] * .5f;
                 if (!stage.TryProjectScenePoint(index, new(scene.X[index] - halfWidth, scene.Y[index] - halfHeight), out var from, out _)

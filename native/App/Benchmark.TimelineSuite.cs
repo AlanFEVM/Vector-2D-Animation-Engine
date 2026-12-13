@@ -9,6 +9,7 @@ internal static partial class Benchmark
 
     public static void RunTimelineRegression()
     {
+        VerifyCompositeBitmapEditing();
         RunMinecraftBlockEditingRegression();
         RunPanelUsabilityRegression();
         RunSceneCanvasModelRegression();
@@ -885,6 +886,12 @@ internal static partial class Benchmark
         public void Dispose() => ReleaseHandle();
     }
 
+    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "GetWindowRect")]
+    private static extern bool GetResizePreviewBounds(IntPtr handle, out Rectangle edges);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "IsWindowVisible")]
+    private static extern bool IsResizePreviewVisible(IntPtr handle);
+
     private static void RunTimelineNativeResizeRegression()
     {
         var scene = new VectorScene();
@@ -928,6 +935,8 @@ internal static partial class Benchmark
         form.Controls.Add(status);
         form.Show();
         Application.DoEvents();
+        // Establish the pointer baseline after WinForms has scaled the host.
+        strip.SetContentHeight(192);
         strip.RefreshTimelineForHeightResize();
         form.Update();
         strip.SelectSingleFrame(resizeTrack.Id, 4);
@@ -949,6 +958,10 @@ internal static partial class Benchmark
         scene.Timeline.Changed += (_, _) => timelineNotifications++;
         var bottom = strip.Bottom;
         using var observer = new TimelineResizeMessageObserver(strip);
+        var previewField = RequireField(typeof(TimelineStrip), "_resizePreview");
+        // Capture can post a real WM_MOUSEMOVE as the strip changes bounds. Keep
+        // desktop cursor coordinates from overwriting the simulated grip position.
+        using var inputScope = new ShotScrubInputScope(strip);
         const int startY = 600;
         strip.BeginHeightResize(startY);
         void MoveGripToHeight(int height, int startHeight) => strip.UpdateHeightResize(startY + startHeight - height);
@@ -964,13 +977,21 @@ internal static partial class Benchmark
                 "Timeline height drag painted before the workspace layout was complete.");
             stageSurface.Update();
             strip.Update();
-            AssertTimeline(stagePaints > previousStagePaints && timelinePaints > previousTimelinePaints
+            // The layered resize preview owns the pixels while the strip is clipped.
+            // UpdateLayeredWindow publishes its new bounds and pixels atomically.
+            var presented = timelinePaints > previousTimelinePaints;
+            if (previewField.GetValue(strip) is NativeWindow preview)
+            {
+                presented = IsResizePreviewVisible(preview.Handle) && GetResizePreviewBounds(preview.Handle, out var edges)
+                    && Rectangle.FromLTRB(edges.X, edges.Y, edges.Width, edges.Height) == strip.RectangleToScreen(strip.ClientRectangle);
+            }
+            AssertTimeline(stagePaints > previousStagePaints && presented
                 && stageHost.Bottom == strip.Top,
                 $"Timeline resize did not repaint its nested stage surface and timeline: height={height}, "
                 + $"stagePaints={stagePaints - previousStagePaints}, timelinePaints={timelinePaints - previousTimelinePaints}, "
                 + $"stageBottom={stageHost.Bottom}, timelineTop={strip.Top}.");
             AssertTimeline(strip.ContentHeight == height,
-                "Timeline height drag did not apply its requested size immediately.");
+                $"Timeline height drag requested {height}, got {strip.ContentHeight}, minimum={strip.MinimumSize.Height}.");
             AssertTimeline(strip.Bottom == bottom && strip.Bottom <= status.Top,
                 "Native timeline resize moved its bottom edge into the status bar.");
             AssertTimeline((int)RequireField(typeof(TimelineStrip), "_firstVisibleTrack").GetValue(strip)! == 20,
@@ -1377,7 +1398,7 @@ internal static partial class Benchmark
             "Editing highlight did not respect the system animation preference.");
         var phase = RequireField(typeof(TimelineStrip), "_editingHighlightPhase");
         phase.SetValue(strip, 0f);
-        var layout = RequireMethod(typeof(TimelineStrip), "CreateLayout").Invoke(strip, null)!;
+        var layout = RequireMethod(typeof(TimelineStrip), "CreateLayout", Type.EmptyTypes).Invoke(strip, null)!;
         var grid = (Rectangle)layout.GetType().GetProperty("GridBounds")!.GetValue(layout)!;
         var ruler = (Rectangle)layout.GetType().GetProperty("RulerBounds")!.GetValue(layout)!;
         void PaintSurface(Bitmap bitmap, Region region)
@@ -1484,7 +1505,7 @@ internal static partial class Benchmark
             host.Controls.Add(strip);
             host.Show();
             Application.DoEvents();
-            var layout = RequireMethod(typeof(TimelineStrip), "CreateLayout").Invoke(strip, null)!;
+            var layout = RequireMethod(typeof(TimelineStrip), "CreateLayout", Type.EmptyTypes).Invoke(strip, null)!;
             var grid = (Rectangle)layout.GetType().GetProperty("GridBounds")!.GetValue(layout)!;
             Point Cell(int frame, int row) => new(
                 grid.Left + frame * strip.FrameWidth + strip.FrameWidth / 2,
@@ -1729,7 +1750,7 @@ internal static partial class Benchmark
         AssertTimeline(extendedStrip.EndFrame == 3
             && extendedStrip.SelectedFrameCells.SequenceEqual([new TimelineFrameCell(extendedTracks[0].Id, 40)]),
             "A distant ordinary-frame insertion changed the custom playback range or lost its target selection.");
-        var layout = RequireMethod(typeof(TimelineStrip), "CreateLayout").Invoke(extendedStrip, null)!;
+        var layout = RequireMethod(typeof(TimelineStrip), "CreateLayout", Type.EmptyTypes).Invoke(extendedStrip, null)!;
         var maximumFirstFrame = (int)RequireMethod(typeof(TimelineStrip), "MaximumFirstVisibleFrame")
             .Invoke(extendedStrip, [layout])!;
         AssertTimeline(maximumFirstFrame >= 40,
@@ -3304,7 +3325,7 @@ internal static partial class Benchmark
         using var scrollTimelineStrip = new TimelineStrip(scrollScene) { Size = new Size(760, 192) };
         var scrollAnchor = scrollScene.Timeline.Tracks[0];
         scrollTimelineStrip.SelectSingleFrame(scrollAnchor.Id, 4);
-        var scrollLayout = RequireMethod(typeof(TimelineStrip), "CreateLayout").Invoke(scrollTimelineStrip, null)!;
+        var scrollLayout = RequireMethod(typeof(TimelineStrip), "CreateLayout", Type.EmptyTypes).Invoke(scrollTimelineStrip, null)!;
         var scrollTrackLeft = (int)scrollLayout.GetType().GetProperty("TrackLeft")!.GetValue(scrollLayout)!;
         var scrollPointerX = scrollTrackLeft + 4 * scrollTimelineStrip.FrameWidth + scrollTimelineStrip.FrameWidth / 2;
         AssertTimeline(
@@ -8909,7 +8930,7 @@ internal static partial class Benchmark
         host.Show();
         Application.DoEvents();
 
-        var layout = RequireMethod(typeof(TimelineStrip), "CreateLayout").Invoke(strip, null)!;
+        var layout = RequireMethod(typeof(TimelineStrip), "CreateLayout", Type.EmptyTypes).Invoke(strip, null)!;
         var trackLeft = (int)layout.GetType().GetProperty("TrackLeft")!.GetValue(layout)!;
         var rowTop = (int)layout.GetType().GetProperty("RowTop")!.GetValue(layout)!;
         Func<int, int> frameCenter = frame => trackLeft + frame * strip.FrameWidth + strip.FrameWidth / 2;

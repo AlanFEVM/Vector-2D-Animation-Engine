@@ -10,12 +10,13 @@ namespace VectorAnimationEngine;
 internal sealed class ThemedScrollPanel : UserControl
 {
     private const int RevealDurationMilliseconds = 280;
+    private const int WsExComposited = 0x02000000;
     // Allow for message dispatch within a 16.7 ms frame at 60 Hz.
     private const int ScrollFrameIntervalMilliseconds = 14;
     private const int ScrollFrameMessage = 0x8000 + 0x26;
     private const uint TimePeriodic = 0x0001;
     private const uint TimeKillSynchronous = 0x0100;
-    private const int ScrollRailWidth = 12;
+    internal const int ScrollTrackWidth = 6;
     private const int ScrollRailInset = 3;
     private const int MinimumThumbHeight = 28;
     private const int ScrollLineHeight = 28;
@@ -100,6 +101,24 @@ internal sealed class ThemedScrollPanel : UserControl
 
     public Panel Content => _content;
 
+    internal bool IsInspectorPage { get; init; }
+    internal bool UseDocumentScrollBar { get; init; }
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var parameters = base.CreateParams;
+            // The section background, native editors and moving siblings have separate HWNDs.
+            // Composite the visible inspector page so an intermediate erase cannot reach the screen.
+            if (IsInspectorPage) parameters.ExStyle |= WsExComposited;
+            return parameters;
+        }
+    }
+
+    private int TrackInset => IsInspectorPage ? 0 : ScrollRailInset;
+    private int TrackWidth => UseDocumentScrollBar ? LogicalToDeviceUnits(11) : ScrollTrackWidth;
+    private int ScrollRailWidth => TrackWidth + 2 * TrackInset;
     public int ContentViewportWidth => Math.Max(0, ClientSize.Width - (ShowScrollBar ? ScrollRailWidth : 0));
 
     public bool ScrollOverClosedSelectors { get; set; }
@@ -171,12 +190,13 @@ internal sealed class ThemedScrollPanel : UserControl
             var height = Math.Min(openingHeight, _viewport.ClientSize.Height);
             position += top < 0 ? top : Math.Max(0, top + height - _viewport.ClientSize.Height);
         }
-        AnimateScrollTo(position);
+        AnimateScrollTo(position, expanding: openingHeight > 0);
     }
 
-    private void AnimateScrollTo(int position)
+    private void AnimateScrollTo(int position, bool expanding = false)
     {
-        var target = Math.Clamp(position, 0, MaximumScroll);
+        // The new rows may not contribute to MaximumScroll until the next layout frame.
+        var target = expanding ? Math.Max(0, position) : Math.Clamp(position, 0, MaximumScroll);
         if (!Visible || !IsHandleCreated || !UiMotion.AnimationsEnabled || target == _scrollOffset)
         {
             SetScrollPosition(target);
@@ -235,6 +255,23 @@ internal sealed class ThemedScrollPanel : UserControl
 
         var track = ScrollTrackBounds();
         var thumb = ScrollThumbBounds(track);
+        if (UseDocumentScrollBar)
+        {
+            using var brush = new SolidBrush(_draggingThumb || _scrollBarHovered ? Theme.Accent : Theme.BorderHover);
+            e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            var center = track.Left + track.Width / 2;
+            var inset = track.Top / 4;
+            var baseline = track.Top - inset;
+            using var arrow = new SolidBrush(Theme.Muted);
+            e.Graphics.FillPolygon(arrow, new Point[] { new(center, inset), new(track.Left, baseline), new(track.Right, baseline) });
+            e.Graphics.FillPolygon(arrow, new Point[] { new(center, Height - inset), new(track.Left, Height - baseline), new(track.Right, Height - baseline) });
+            var diameter = Math.Min(thumb.Width, thumb.Height);
+            if (diameter <= 0) return;
+            e.Graphics.FillEllipse(brush, thumb.X, thumb.Y, thumb.Width, diameter);
+            e.Graphics.FillRectangle(brush, thumb.X, thumb.Y + diameter / 2, thumb.Width, thumb.Height - diameter);
+            e.Graphics.FillEllipse(brush, thumb.X, thumb.Bottom - diameter, thumb.Width, diameter);
+            return;
+        }
         using var trackBrush = new SolidBrush(Theme.Field);
         using var thumbBrush = new SolidBrush(
             _draggingThumb ? Theme.Accent : _scrollBarHovered ? Theme.BorderHover : Theme.PanelHover);
@@ -248,6 +285,11 @@ internal sealed class ThemedScrollPanel : UserControl
         if (!ShowScrollBar || e.Button != MouseButtons.Left || MaximumScroll <= 0) return;
 
         var track = ScrollTrackBounds();
+        if (UseDocumentScrollBar && e.X >= ClientSize.Width - ScrollRailWidth && (e.Y < track.Top || e.Y >= track.Bottom))
+        {
+            SetScrollPosition(_scrollOffset + (e.Y < track.Top ? -ScrollLineHeight : ScrollLineHeight));
+            return;
+        }
         if (!track.Contains(e.Location)) return;
         CancelWheelScroll();
 
@@ -500,8 +542,9 @@ internal sealed class ThemedScrollPanel : UserControl
             var progress = Math.Min(1, Stopwatch.GetElapsedTime(_revealStarted).TotalMilliseconds / RevealDurationMilliseconds);
             var animationsEnabled = UiMotion.AnimationsEnabled;
             var eased = progress * progress * (3 - 2 * progress);
-            ApplyScrollPosition(!animationsEnabled ? target :
-                (int)Math.Round(_revealStartOffset + (target - _revealStartOffset) * eased));
+            var offset = !animationsEnabled ? target :
+                (int)Math.Round(_revealStartOffset + (target - _revealStartOffset) * eased);
+            ApplyScrollPosition(Math.Min(offset, MaximumScroll));
             if (progress >= 1 || !animationsEnabled) CancelWheelScroll();
             return;
         }
@@ -575,7 +618,7 @@ internal sealed class ThemedScrollPanel : UserControl
                 _content.PerformLayout();
             }
 
-            _wheelTarget = Math.Clamp(_wheelTarget, 0, MaximumScroll);
+            if (_revealStarted == 0) _wheelTarget = Math.Clamp(_wheelTarget, 0, MaximumScroll);
             // A collapse near the end can leave the current offset beyond the new
             // range. Keep the heading in place while animating back into range.
             if (!_layingOutSection && _revealStarted == 0 && !ScrollTimerRunning)
@@ -617,8 +660,9 @@ internal sealed class ThemedScrollPanel : UserControl
 
     private Rectangle ScrollTrackBounds()
     {
-        var height = Math.Max(0, ClientSize.Height - ScrollRailInset * 2);
-        return new Rectangle(ClientSize.Width - (ShowScrollBar ? ScrollRailWidth : 0) + ScrollRailInset, ScrollRailInset, 6, height);
+        var top = UseDocumentScrollBar ? LogicalToDeviceUnits(18) : ScrollRailInset;
+        var height = Math.Max(0, ClientSize.Height - top * 2);
+        return new Rectangle(ClientSize.Width - TrackWidth - TrackInset, top, TrackWidth, height);
     }
 
     private Rectangle ScrollThumbBounds(Rectangle track)

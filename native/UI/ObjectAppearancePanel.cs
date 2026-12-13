@@ -14,16 +14,13 @@ internal sealed class ObjectAppearancePanel : UserControl
     private readonly Label _widthLabel = InspectorModuleStyle.CreateFieldLabel("Width");
     private readonly Label _opacityLabel = InspectorModuleStyle.CreateFieldLabel("Opacity");
     private readonly ModernNumericUpDown _width = new();
-    private readonly ModernSlider _widthSlider = new() { CompactWidth = true, TickFrequency = 0, LargeChange = 10 };
+    private readonly ModernSlider _widthSlider = new() { CompactWidth = true, TickFrequency = 0, LargeChange = 10, OnInspectorSection = true };
     private readonly ModernNumericUpDown _opacity = new();
-    private readonly LinkLabel _more = new()
+    private readonly Button _more = new()
     {
         Text = "More",
         AccessibleName = "Open Appearance settings",
         AutoEllipsis = true,
-        BackColor = Color.Transparent,
-        LinkBehavior = LinkBehavior.HoverUnderline,
-        TextAlign = ContentAlignment.MiddleRight,
         TabIndex = 1
     };
     private bool _updating;
@@ -46,7 +43,7 @@ internal sealed class ObjectAppearancePanel : UserControl
         AccessibleName = "Appearance";
         AccessibleRole = AccessibleRole.Pane;
         SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-        _collapse = new CollapseMotion(this, ApplyLayout);
+        _collapse = new CollapseMotion(this, PerformLayout);
         InspectorModuleStyle.StylePageTitle(_title);
         _title.Text = "Appearance";
         foreach (var header in new[] { _textHeader, _shapeHeader })
@@ -55,13 +52,10 @@ internal sealed class ObjectAppearancePanel : UserControl
             var disclosure = header;
             header.Click += (_, _) => _collapse.Toggle(disclosure, disclosure.Expanded);
         }
-        _more.Font = Theme.UiFont(Theme.InspectorLabelFontSize);
-        _more.LinkColor = SystemInformation.HighContrast ? SystemColors.HotTrack : Theme.AccentLabel;
-        _more.ActiveLinkColor = _more.LinkColor;
-        _more.DisabledLinkColor = SystemInformation.HighContrast ? SystemColors.GrayText : Theme.DisabledText;
+        Theme.StyleStandardButton(_more);
         _fill.Click += (_, _) => ColorRequested?.Invoke(false, _fill);
         _stroke.Click += (_, _) => ColorRequested?.Invoke(true, _stroke);
-        _more.LinkClicked += (_, _) => MoreRequested?.Invoke(this, EventArgs.Empty);
+        _more.Click += (_, _) => MoreRequested?.Invoke(this, EventArgs.Empty);
         _width.Minimum = MaterialEditorPanel.MinimumStrokeWidth;
         _width.Maximum = MaterialEditorPanel.MaximumStrokeWidth;
         _width.DecimalPlaces = 1;
@@ -146,7 +140,7 @@ internal sealed class ObjectAppearancePanel : UserControl
     public event EventHandler? InteractionCompleted;
     public event EventHandler? InteractionCanceled;
     public int PreferredHeight => ScaleMetric(ShapeAppearance
-        ? 90 + (int)Math.Round(ShapeBlockHeight * _collapse.Progress(_shapeHeader))
+        ? 98 + (int)Math.Round(ShapeBlockHeight * _collapse.Progress(_shapeHeader))
         : _textAppearance ? 44 + (int)Math.Round(TextBlockHeight * _collapse.Progress(_textHeader))
         : (_strokeAvailable ? 182 : 142));
 
@@ -229,12 +223,12 @@ internal sealed class ObjectAppearancePanel : UserControl
     private void ApplyLayout()
     {
         if (!_ready) return;
-        var inset = ScaleMetric(16);
+        var inset = ScaleMetric(InspectorModuleStyle.SectionInset);
         var available = Math.Max(1, Width - inset * 2);
         var split = (int)Math.Floor(available * 0.48f);
         var gap = ScaleMetric(8);
-        var linkWidth = ScaleMetric(48);
-        var titleWidth = Math.Max(1, available - linkWidth - gap);
+        var actionWidth = ScaleMetric(56);
+        var titleWidth = Math.Max(1, available - actionWidth - ScaleMetric(4));
         if (_textAppearance)
         {
             LayoutSectionHeader(_textHeader, 8);
@@ -247,8 +241,8 @@ internal sealed class ObjectAppearancePanel : UserControl
             Math.Max(1, (ShapeAppearance ? available : titleWidth) - ScaleMetric(24)), ScaleMetric(28));
         if (ShapeAppearance)
         {
-            LayoutSectionHeader(_shapeHeader, 58);
-            const int blockTop = 90;
+            LayoutSectionHeader(_shapeHeader, 62);
+            const int blockTop = 98;
             var blockHeight = ShapeBlockHeight;
             var relative = 0;
             if (_fillAvailable)
@@ -281,13 +275,13 @@ internal sealed class ObjectAppearancePanel : UserControl
             row += 40;
         }
         LayoutField(_opacityLabel, _opacity, row);
-        _more.SetBounds(inset + available - linkWidth, _title.Top, linkWidth, _title.Height);
+        _more.SetBounds(inset + available - actionWidth, _title.Top, actionWidth, _title.Height);
         if (Height != PreferredHeight) Height = PreferredHeight;
 
         void LayoutSectionHeader(Control header, int top)
         {
             header.SetBounds(inset, ScaleMetric(top), titleWidth, ScaleMetric(28));
-            _more.SetBounds(inset + available - linkWidth, header.Top, linkWidth, header.Height);
+            _more.SetBounds(inset + available - actionWidth, header.Top, actionWidth, header.Height);
         }
 
         void LayoutWidth(int top)
@@ -327,10 +321,13 @@ internal sealed class ObjectAppearancePanel : UserControl
             SvgIcons.Draw(eventArgs.Graphics, ShapeAppearance
                     ? _lineAppearance ? SvgIconKind.Line : SvgIconKind.Rectangle
                     : SvgIconKind.Swatches,
-                new Rectangle(ScaleMetric(16), ScaleMetric(21), ScaleMetric(18), ScaleMetric(18)), Theme.PanelSecondaryText);
+                new Rectangle(ScaleMetric(InspectorModuleStyle.SectionInset), ScaleMetric(21), ScaleMetric(18), ScaleMetric(18)), Theme.PanelSecondaryText);
             InspectorModuleStyle.DrawDivider(this, eventArgs.Graphics, ScaleMetric(54));
         }
-        InspectorModuleStyle.DrawBottomDivider(this, eventArgs.Graphics);
+        if (_textAppearance || ShapeAppearance)
+            InspectorModuleStyle.DrawSection(eventArgs.Graphics, _textAppearance ? _textHeader : _shapeHeader,
+                Height - ScaleMetric(4), _more.Right);
+        else InspectorModuleStyle.DrawBottomDivider(this, eventArgs.Graphics);
     }
 
     protected override void OnDpiChangedAfterParent(EventArgs eventArgs)

@@ -83,10 +83,25 @@ internal static partial class Theme
         if (args.Control is { } control) RegisterCornerStyles(control);
     }
 
-    private static Color GetCornerBackground(Control control)
+    internal static Color GetCornerBackground(Control control)
     {
         for (var parent = control.Parent; parent is not null; parent = parent.Parent)
-            if (parent.BackColor != Color.Transparent && parent.BackColor.A > 0) return parent.BackColor;
+        {
+            if (parent.BackColor.A == 0)
+            {
+                control = parent;
+                continue;
+            }
+            // Some inspectors paint sections behind sibling HWNDs. The pixels outside
+            // the rounded input must match that painted surface, including during motion.
+            if (parent.BackColor == Panel && parent is System.Windows.Forms.Panel or UserControl)
+            {
+                foreach (Control sibling in parent.Controls)
+                    if (sibling is SvgIconButton { UseInspectorSectionText: true, Visible: true }
+                        && sibling.Top <= control.Top) return InspectorModuleStyle.SectionSurface;
+            }
+            return parent.BackColor;
+        }
         return SystemColors.Control;
     }
 
@@ -161,6 +176,7 @@ internal static partial class Theme
         try
         {
             graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            graphics.PixelOffsetMode = PixelOffsetMode.Half;
             graphics.FillPath(fill, outline);
             if (border is not null) graphics.DrawPath(border, outline);
         }

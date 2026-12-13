@@ -162,6 +162,7 @@ internal static class MinecraftBlockEditing
                 projection.Add(~key, new(cell, shadow));
         }
 
+        var projectionByLayer = projection.ToLookup(pair => grid.Layers[pair.Value.Cell.Depth], StringComparer.Ordinal);
         var editFrame = drawing.EditFrame;
         using var batch = drawing.Timeline.BeginBatchUpdate();
         try
@@ -175,13 +176,14 @@ internal static class MinecraftBlockEditing
                 var exposure = track.EvaluateExposure(frame);
                 if (!exposure.HasContent && id != layerId) continue;
                 var oldFaces = BlockFaces(layer, exposure.SourceKeyframeFrame);
-                var newFaces = projection.Where(pair => grid.Layers[pair.Value.Cell.Depth] == id).ToArray();
+                var newFaces = projectionByLayer[id].ToArray();
                 if (id != layerId && oldFaces.Length == newFaces.Length && oldFaces.All(FaceMatches)) continue;
 
                 drawing.InsertTimelineKeyframe(layer, frame);
                 drawing.Timeline.SetBlockCel(track, frame, grid.CaptureCel(id));
-                var stale = BlockFaces(layer, frame).Where(index => !FaceMatches(index)).ToHashSet();
-                var retainedKeys = BlockFaces(layer, frame).Where(index => !stale.Contains(index))
+                var faces = BlockFaces(layer, frame);
+                var stale = faces.Where(index => !FaceMatches(index)).ToHashSet();
+                var retainedKeys = faces.Where(index => !stale.Contains(index))
                     .Select(index => { drawing.TryGetBitmapObjectData(index, out var bitmap); return bitmap.BlockGridKey!.Value; })
                     .ToHashSet();
                 var additions = newFaces.Where(pair => !retainedKeys.Contains(pair.Key)).ToArray();
@@ -193,9 +195,8 @@ internal static class MinecraftBlockEditing
         }
         finally { drawing.EditFrame = editFrame; }
 
-        int[] BlockFaces(int layer, int owner) => Enumerable.Range(0, drawing.ObjectCount)
-            .Where(index => drawing.ObjectLayer[index] == layer && drawing.ObjectKeyframeFrame[index] == owner
-                && drawing.TryGetBitmapObjectData(index, out var bitmap) && bitmap.BlockGridKey.HasValue).ToArray();
+        int[] BlockFaces(int layer, int owner) => drawing.GetCelObjectIndices(layer, owner)
+            .Where(index => drawing.TryGetBitmapObjectData(index, out var bitmap) && bitmap.BlockGridKey.HasValue).ToArray();
 
         bool FaceMatches(int index)
         {

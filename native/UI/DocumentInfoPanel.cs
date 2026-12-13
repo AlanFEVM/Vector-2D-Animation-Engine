@@ -30,33 +30,16 @@ internal sealed partial class DocumentInfoPanel : UserControl
     private bool _updating;
     private bool _showLayerEditing;
     private bool _layingOut;
-    private int LayerEditingHeight => _showLayerEditing ? 40 : 0;
     private readonly ShotDirectorPanel.CameraSectionToggle[] _sections =
         [new("Current project"), new("Current layer"), new("Canvas & background")];
     private readonly CollapseMotion _collapse;
     private readonly Control[] _sectionHeaders = new Control[3];
-    private int CollapsedHeight
-    {
-        get
-        {
-            var layerLogical = (int)Math.Ceiling(LayerPanel.PreferredPanelHeight * 96f / DeviceDpi);
-            return (int)Math.Round(120 * (1 - _collapse.Progress(_sections[0])))
-        + (int)Math.Round((layerLogical + LayerEditingHeight) * (1 - _collapse.Progress(_sections[1])))
-                + (int)Math.Round(112 * (1 - _collapse.Progress(_sections[2])));
-        }
-    }
-
-    private int _projectBottom;
-    private int _layerBottom;
-    private int _canvasBottom;
 
     internal LayerBlendModePanel LayerPanel { get; } = new();
     public event EventHandler<string>? RenameCommitted;
     public event EventHandler? CanvasSettingsRequested;
     internal event EventHandler<bool>? LayerEditingChanged;
-    public int PreferredHeight => ScaleLogical(556 + PlaybackViewHeight
-        + (int)Math.Round((int)Math.Ceiling(LayerPanel.PreferredPanelHeight * 96f / DeviceDpi) * _collapse.Progress(_sections[1]))
-        - 98 + LayerEditingHeight - CollapsedHeight);
+    public int PreferredHeight { get; private set; }
 
     public DocumentInfoPanel()
     {
@@ -75,6 +58,7 @@ internal sealed partial class DocumentInfoPanel : UserControl
         _location.TextChanged += (_, _) => _toolTip.SetToolTip(_location, _location.Text);
         LayerPanel.MinimumSize = new Size(0, LayerPanel.PreferredPanelHeight);
         LayerPanel.ShowDivider = false;
+        LayerPanel.BackColor = Color.Transparent;
         Theme.StyleComboBox(_layerEditing);
         Theme.StyleComboBoxSelection(_layerEditing, Theme.InspectorLabelFontSize, Theme.ControlHeight);
         _layerEditing.Items.AddRange([new LayerEditingChoice("Block building"), new LayerEditingChoice("Layer editing")]);
@@ -111,6 +95,7 @@ internal sealed partial class DocumentInfoPanel : UserControl
             var toggle = _sections[index];
             toggle.Text = sectionNames[index];
             toggle.UseInspectorSectionText = true;
+            Theme.StyleToolbarButton(toggle);
             toggle.Dock = DockStyle.None;
             toggle.Click += (_, _) =>
             {
@@ -122,6 +107,7 @@ internal sealed partial class DocumentInfoPanel : UserControl
         }
         BuildPlaybackViewControls();
         foreach (var section in _sections) _collapse.SetExpanded(section, section.Expanded);
+        PerformLayout();
         UiLocalization.Watch(this);
     }
 
@@ -131,7 +117,6 @@ internal sealed partial class DocumentInfoPanel : UserControl
         _layerEditing.SelectedIndex = editLayers ? 1 : 0;
         if (_showLayerEditing == visible) return;
         _showLayerEditing = visible;
-        Height = PreferredHeight;
         PerformLayout();
     }
 
@@ -158,7 +143,6 @@ internal sealed partial class DocumentInfoPanel : UserControl
             _canvasValue.Text = info.CanvasSummary ?? UiLocalization.T("Not added");
             _backgroundValue.Text = info.BackgroundSummary ?? UiLocalization.T("Not added");
             _toolTip.SetToolTip(_backgroundValue, _backgroundValue.Text);
-            if (Height != PreferredHeight) Height = PreferredHeight;
             PerformLayout();
         }
         finally { _updating = false; }
@@ -182,7 +166,7 @@ internal sealed partial class DocumentInfoPanel : UserControl
     {
         base.OnLayout(e);
         if (_sectionHeaders[2] is null) return;
-        var inset = ScaleLogical(18);
+        var inset = ScaleLogical(InspectorModuleStyle.SectionInset);
         var width = Math.Max(0, ClientSize.Width - inset * 2);
         void Place(Control control, int top, int height, int left = 0, int? controlWidth = null) =>
             control.SetBounds(inset + ScaleLogical(left), ScaleLogical(top), controlWidth ?? width, ScaleLogical(height));
@@ -193,22 +177,23 @@ internal sealed partial class DocumentInfoPanel : UserControl
         Place(_location, 132, 24);
         Place(_scene, 170, 30);
         var projectOffset = (int)Math.Round(-120 * (1 - _collapse.Progress(_sections[0])));
-        _projectBottom = ScaleLogical(214 + projectOffset);
         Place(_sectionHeaders[0], 58, 28, controlWidth: width / 2);
         _name.Visible = _collapse.ShowsRow(_sections[0], 40, 120);
         _location.Visible = _collapse.ShowsRow(_sections[0], 70, 120);
         _scene.Visible = _collapse.ShowsRow(_sections[0], 114, 120);
         if (!_collapse.ShowsContent(_sections[0])) _nameEditor.Visible = false;
-        Place(_sectionHeaders[1], 218 + projectOffset, 36);
+        Place(_sectionHeaders[1], 220 + projectOffset, 28);
         var layerProgress = _collapse.Progress(_sections[1]);
-        var layerRevealed = _collapse.ShowsContent(_sections[1]);
-        _layerEditingCaption.Visible = _layerEditing.Visible = layerRevealed && _showLayerEditing;
-        var layerHeight = (int)Math.Round(LayerPanel.PreferredPanelHeight * layerProgress);
-        var layerTop = 258 + projectOffset + (int)Math.Round(LayerEditingHeight * layerProgress);
+        var editingHeight = _showLayerEditing ? ScaleLogical(40) : 0;
+        var blockHeight = editingHeight + LayerPanel.PreferredPanelHeight;
+        var revealedHeight = (int)Math.Round(blockHeight * layerProgress);
+        _layerEditingCaption.Visible = _layerEditing.Visible = _showLayerEditing && revealedHeight >= ScaleLogical(Theme.ControlHeight);
+        var layerHeight = Math.Max(0, revealedHeight - editingHeight);
+        var layerTop = ScaleLogical(258 + projectOffset) + Math.Min(editingHeight, revealedHeight);
         LayerPanel.AllowPartialHeight = layerProgress < 0.999f;
         LayerPanel.MinimumSize = new Size(0, LayerPanel.AllowPartialHeight ? 0 : LayerPanel.PreferredPanelHeight);
-        LayerPanel.Visible = layerRevealed;
-        LayerPanel.SetBounds(inset - ScaleLogical(4), ScaleLogical(layerTop),
+        LayerPanel.Visible = layerHeight > 0;
+        LayerPanel.SetBounds(inset - ScaleLogical(4), layerTop,
             width + ScaleLogical(14), layerHeight);
         if (_showLayerEditing)
         {
@@ -217,9 +202,8 @@ internal sealed partial class DocumentInfoPanel : UserControl
             Place(_layerEditingCaption, 258 + projectOffset, Theme.ControlHeight, controlWidth: Math.Max(0, left - inset));
             _layerEditing.SetBounds(left, ScaleLogical(258 + projectOffset), blendField.Width, ScaleLogical(Theme.ControlHeight));
         }
-        _layerBottom = LayerPanel.Bottom + ScaleLogical(4);
-        var offset = (int)Math.Ceiling(_layerBottom * 96f / DeviceDpi) - 376;
-        Place(_sectionHeaders[2], 380 + offset, 36);
+        var offset = (int)Math.Ceiling(LayerPanel.Bottom * 96f / DeviceDpi) - 372;
+        Place(_sectionHeaders[2], 380 + offset, 28);
         var captionWidth = Math.Min(ScaleLogical(76), width / 2);
         Place(_canvas, 420 + offset, 26, controlWidth: captionWidth);
         _canvasValue.SetBounds(inset + captionWidth, _canvas.Top, width - captionWidth, _canvas.Height);
@@ -231,20 +215,22 @@ internal sealed partial class DocumentInfoPanel : UserControl
         _canvasSettings.Visible = _collapse.ShowsRow(_sections[2], 102, 112);
         var canvasProgress = _collapse.Progress(_sections[2]);
         if (canvasProgress < 0.999f) offset -= (int)Math.Round(112 * (1 - canvasProgress));
-        _canvasBottom = ScaleLogical(536 + offset);
         LayoutPlaybackViewControls(inset, width, 540 + offset);
-        var desired = ScaleLogical(556 + offset + PlaybackViewHeight);
-        if (Height != desired) Height = desired;
+        PreferredHeight = ScaleLogical(556 + offset + PlaybackViewHeight);
+        if (Height != PreferredHeight) Height = PreferredHeight;
     }
 
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
         SvgIcons.Draw(e.Graphics, SvgIconKind.InspectorProperties,
-            new Rectangle(ScaleLogical(18), ScaleLogical(21), ScaleLogical(18), ScaleLogical(18)), Theme.PanelSecondaryText);
-        using var pen = new Pen(Theme.ControlOutline);
-        foreach (var top in new[] { ScaleLogical(54), _projectBottom, _layerBottom, _canvasBottom })
-            e.Graphics.DrawLine(pen, 0, top, Width, top);
+            new Rectangle(ScaleLogical(InspectorModuleStyle.SectionInset), ScaleLogical(21), ScaleLogical(18), ScaleLogical(18)), Theme.PanelSecondaryText);
+        InspectorModuleStyle.DrawDivider(this, e.Graphics, ScaleLogical(54));
+        var gap = ScaleLogical(6);
+        InspectorModuleStyle.DrawSection(e.Graphics, _sections[0], _sections[1].Top - gap, _saveState.Right);
+        InspectorModuleStyle.DrawSection(e.Graphics, _sections[1], _sections[2].Top - gap);
+        InspectorModuleStyle.DrawSection(e.Graphics, _sections[2], _enterPlaybackTitle.Top - gap);
+        InspectorModuleStyle.DrawSection(e.Graphics, _enterPlaybackTitle, Height - ScaleLogical(16));
     }
 
     protected override void Dispose(bool disposing)

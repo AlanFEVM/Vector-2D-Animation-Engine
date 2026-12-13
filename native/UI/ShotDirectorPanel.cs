@@ -115,7 +115,6 @@ internal sealed partial class ShotDirectorPanel : UserControl
     private const int RowHeight = Theme.ControlHeight;
     private const int FieldGap = 8;
     private const int RowStep = RowHeight + FieldGap;
-    private const int AxisRowGap = FieldGap;
     private const int AxisGroupPadding = 4;
     private const int ListWidth = 214;
     private const int NarrowLayoutThreshold = 520;
@@ -157,7 +156,7 @@ internal sealed partial class ShotDirectorPanel : UserControl
         HorizontalScrollbar = false,
         SelectionMode = SelectionMode.One
     };
-    private readonly ThemedScrollPanel _inspector = new() { BackColor = Theme.Panel, ShowScrollBar = false };
+    private readonly ThemedScrollPanel _inspector = new() { BackColor = Theme.Panel, IsInspectorPage = true, ShowScrollBar = false };
     private readonly ModernToggleSwitch _simpleCameraStyle = new()
     {
         Text = "Simple camera style",
@@ -533,7 +532,7 @@ internal sealed partial class ShotDirectorPanel : UserControl
             Theme.StyleNumeric(editor);
             editor.Font = Theme.UiFont(11f);
         }
-        Theme.StyleButton(_resetCameraButton);
+        Theme.StyleStandardButton(_resetCameraButton);
         _help.SetToolTip(_resetCameraButton, UiLocalization.T("Reset position and rotation. Lens, aspect ratio and parallax settings are preserved."));
         _nameEditor.AccessibleName = "Camera name";
         _detailEditor.AccessibleName = "Camera description";
@@ -567,7 +566,6 @@ internal sealed partial class ShotDirectorPanel : UserControl
         AddEditor(_zoomEditor, "Zoom");
         _inspector.Content.Controls.Add(_resetCameraButton);
         _inspector.Content.Controls.Add(ParallaxEditor);
-        ParallaxEditor.SizeChanged += (_, _) => PerformLayout();
         InitializeMicroMotion();
 
         _nameEditor.Enter += (_, _) => ShotEditStarted?.Invoke(this, EventArgs.Empty);
@@ -979,13 +977,11 @@ internal sealed partial class ShotDirectorPanel : UserControl
 
 
 
-    private void LayoutAxisRow(int y, int right, params ModernNumericUpDown[] editors)
+    private Control LayoutAxisRow(int y, int right, params ModernNumericUpDown[] editors)
     {
-        if (editors.Length == 0) return;
-        var left = ScaleMetric(16);
+        var left = ScaleMetric(InspectorModuleStyle.SectionInset);
         var start = DesignedFieldStart(right);
-        var group = editors[0].Parent;
-        if (group is null) return;
+        var group = editors[0].Parent!;
         foreach (var editor in editors)
         {
             var visible = IsCameraAxisVisible(editor);
@@ -995,16 +991,14 @@ internal sealed partial class ShotDirectorPanel : UserControl
             if (axisLabel is not null) axisLabel.Visible = visible && (_experimental3DEnabled || editor != _rotationZ);
         }
         editors = editors.Where(IsCameraAxisVisible).ToArray();
-        if (editors.Length == 0) return;
         var groupPadding = !_experimental3DEnabled && editors[0] == _rotationZ ? 0 : AxisGroupPadding;
-        group.SetBounds(start, y, Math.Max(1, right - start), ScaleMetric(RowHeight * editors.Length + groupPadding * 2));
+        var inset = groupPadding == 0 ? 0 : ScaleMetric(groupPadding);
+        group.SetBounds(start, y, Math.Max(1, right - start), ScaleMetric(RowHeight) * editors.Length + inset * 2);
         if (editors[0].Tag is Label fieldLabel)
         {
-            fieldLabel.Visible = true;
-            fieldLabel.SetBounds(left, y, Math.Max(1, start - left - ScaleMetric(6)), ScaleMetric(RowHeight + groupPadding * 2));
+            fieldLabel.SetBounds(left, y, Math.Max(1, start - left - ScaleMetric(8)), ScaleMetric(RowHeight) + inset * 2);
         }
 
-        var inset = groupPadding == 0 ? 0 : ScaleMetric(groupPadding);
         var labelWidth = !_experimental3DEnabled && editors[0] == _rotationZ ? 0 : ScaleMetric(22);
         for (var index = 0; index < editors.Length; index++)
         {
@@ -1015,6 +1009,7 @@ internal sealed partial class ShotDirectorPanel : UserControl
                 .FirstOrDefault(label => ReferenceEquals(label.Tag, editors[index]));
             axisLabel?.SetBounds(inset, editorY, labelWidth, ScaleMetric(RowHeight));
         }
+        return group;
     }
 
     private bool IsCameraAxisVisible(ModernNumericUpDown editor)

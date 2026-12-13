@@ -183,7 +183,7 @@ internal sealed partial class MainForm
         if (!IsNativeExtensionToolContext() || grid is null)
         {
             ClearMinecraftBlockBrushCursor();
-            panel.SetExtensionTools(false, [], _tool, null, 0);
+            panel.SetExtensionTools(false, [], _tool, null);
             return;
         }
         if (!_nativeToolPanelHooked)
@@ -196,7 +196,7 @@ internal sealed partial class MainForm
         _nativeBlockPalette.Select(_minecraftBlockMaterial);
         panel.SetExtensionTools(true,
             [(ToolMode.BlockPaint, "Block Paint Tool"), (ToolMode.BlockErase, "Block Erase Tool")],
-            _tool, _nativeBlockPalette, 196);
+            _tool, _nativeBlockPalette);
     }
 
     private MinecraftBlockPalette CreateNativeBlockPalette()

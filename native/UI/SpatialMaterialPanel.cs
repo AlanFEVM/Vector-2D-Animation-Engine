@@ -85,7 +85,7 @@ internal sealed class SpatialMaterialPanel : UserControl
         BackColor = Theme.Panel;
         ForeColor = Theme.Text;
         Font = Theme.UiFont();
-        Padding = new Padding(16, 6, 16, 8);
+        Padding = new Padding(InspectorModuleStyle.SectionInset, 6, InspectorModuleStyle.SectionInset, 8);
         Height = PanelHeight;
         MinimumSize = new Size(224, PanelHeight);
         AccessibleName = "3D surface material";
@@ -221,6 +221,7 @@ internal sealed class SpatialMaterialPanel : UserControl
         _receivesShadows.AccessibleName = "Material receives shadows";
         root.Controls.Add(ToggleRow("Cast shadows", _castsShadows), 0, 9);
         root.Controls.Add(ToggleRow("Receive shadows", _receivesShadows), 0, 10);
+        InspectorModuleStyle.StyleSectionTable(this, root, _surfaceSection, _shadowSection);
         LayoutSections();
     }
 
@@ -585,6 +586,7 @@ internal sealed class SpatialMaterialPanel : UserControl
 
     private static ModernSlider PercentSlider(string accessibleName) => new()
     {
+        OnInspectorSection = true,
         Minimum = 0,
         Maximum = 1000,
         Value = 0,

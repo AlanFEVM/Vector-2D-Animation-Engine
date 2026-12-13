@@ -18,15 +18,17 @@ internal sealed class ToolContextPanel : UserControl
     private readonly Button _zoomOut = new() { Text = "−", AccessibleName = "Zoom Out" };
     private readonly Button _blackArrow = new SegmentedButton { Text = "Black Arrow", AccessibleName = "Black Arrow" };
     private readonly Button _whiteArrow = new SegmentedButton { Text = "White Arrow", AccessibleName = "White Arrow" };
+    private readonly InspectorModuleStyle.Section _settingsSection;
+    private readonly InspectorModuleStyle.Section _snappingSection;
+    private readonly InspectorModuleStyle.Section _extensionSection;
     private readonly FlowLayoutPanel _extensionTools = new()
     {
         FlowDirection = FlowDirection.LeftToRight, WrapContents = false, AutoSize = false,
-        Margin = Padding.Empty, Padding = Padding.Empty, BackColor = Theme.Panel, AccessibleName = "Extension tools"
+        Margin = Padding.Empty, Padding = Padding.Empty, BackColor = InspectorModuleStyle.SectionSurface, AccessibleName = "Extension tools"
     };
     private Control? _extensionContent;
     private ToolMode[] _extensionToolModes = [];
     private ToolMode _extensionActive;
-    private int _extensionContentHeight;
     private bool _extensionVisible;
     private readonly ToolTip _toolTip = new();
     private ToolMode _tool;
@@ -49,12 +51,16 @@ internal sealed class ToolContextPanel : UserControl
         _description.Font = _unavailable.Font = Theme.UiFont();
         _description.ForeColor = _unavailable.ForeColor = Theme.PanelSecondaryText;
         _unavailable.Text = "This tool is not available in the current editing context.";
-        Controls.AddRange([_title, _description, _unavailable, _related, _zoomIn, _zoomOut]);
-        Controls.AddRange([_fillSwatch, _strokeSwatch]);
+        _settingsSection = new("Tool Settings", PerformLayout);
+        _snappingSection = new("Snapping", PerformLayout);
+        _extensionSection = new("Block editing", PerformLayout);
+        Controls.AddRange([_title, _description, _unavailable, _settingsSection, _snappingSection, _extensionSection]);
+        _settingsSection.Body.Controls.AddRange([_related, _zoomIn, _zoomOut]);
+        _settingsSection.Body.Controls.AddRange([_fillSwatch, _strokeSwatch]);
         _fillSwatch.Click += (_, _) => PaintColorRequested?.Invoke(false, _fillSwatch);
         _strokeSwatch.Click += (_, _) => PaintColorRequested?.Invoke(true, _strokeSwatch);
-        Controls.AddRange([_blackArrow, _whiteArrow]);
-        Controls.Add(_extensionTools);
+        _settingsSection.Body.Controls.AddRange([_blackArrow, _whiteArrow]);
+        _extensionSection.Body.Controls.Add(_extensionTools);
         _blackArrow.Click += (_, _) => SelectionArrowRequested?.Invoke(ToolMode.ObjectSelect);
         _whiteArrow.Click += (_, _) => SelectionArrowRequested?.Invoke(ToolMode.Select);
         foreach (var (kind, caption) in new[]
@@ -67,7 +73,7 @@ internal sealed class ToolContextPanel : UserControl
             (ToolOptionKind.AngleStep, "Angle step")
         })
         {
-            var label = InspectorModuleStyle.CreateFieldLabel(caption);
+            var label = InspectorModuleStyle.CreateFieldLabel(kind == ToolOptionKind.Snap ? "Enabled" : caption);
             Control editor;
             if (kind is ToolOptionKind.AngleStep or ToolOptionKind.StrokeWidth)
             {
@@ -106,7 +112,10 @@ internal sealed class ToolContextPanel : UserControl
                 editor = toggle;
             }
             _options.Add(kind, (label, editor));
-            Controls.AddRange([label, editor]);
+            label.Dock = DockStyle.None;
+            _toolTip.SetToolTip(label, UiLocalization.T(caption));
+            var section = IsSnappingOption(kind) ? _snappingSection : _settingsSection;
+            section.Body.Controls.AddRange([label, editor]);
         }
         foreach (var button in new[] { _related, _zoomIn, _zoomOut }) Theme.StyleStandardButton(button);
         _related.Click += (_, _) => RelatedPageRequested?.Invoke(this, EventArgs.Empty);
@@ -126,20 +135,24 @@ internal sealed class ToolContextPanel : UserControl
     // Extension-owned tools plug into this page instead of adding a second tool state: the panel
     // only shows the switcher and whatever option content the extension hands over.
     internal void SetExtensionTools(bool visible, IReadOnlyList<(ToolMode Tool, string Name)> tools, ToolMode active,
-        Control? content, int contentHeightLogical)
+        Control? content)
     {
-        _extensionVisible = visible && tools.Count != 0;
         _extensionActive = active;
-        _extensionContentHeight = contentHeightLogical;
         if (!_extensionToolModes.SequenceEqual(tools.Select(item => item.Tool)))
         {
             _extensionToolModes = tools.Select(item => item.Tool).ToArray();
-            _extensionTools.Controls.Clear();
+            foreach (var previous in _extensionTools.Controls.Cast<Control>().ToArray()) previous.Dispose();
             foreach (var (tool, name) in tools)
             {
                 var button = new SvgIconButton(MainForm.ToolIconKindFor(tool))
                 {
-                    Width = ScaleMetric(32), Height = ScaleMetric(32), Margin = new Padding(0, 0, ScaleMetric(4), 0),
+                    Margin = Padding.Empty,
+                    Text = UiLocalization.T(tool switch
+                    {
+                        ToolMode.BlockPaint => "Place block",
+                        ToolMode.BlockErase => "Remove block",
+                        _ => name
+                    }),
                     Tag = tool, AccessibleName = UiLocalization.T(name)
                 };
                 Theme.StyleButton(button);
@@ -148,11 +161,12 @@ internal sealed class ToolContextPanel : UserControl
                 _extensionTools.Controls.Add(button);
             }
         }
+        _extensionVisible = visible && tools.Count != 0;
         if (!ReferenceEquals(_extensionContent, content))
         {
-            if (_extensionContent is not null && Controls.Contains(_extensionContent)) Controls.Remove(_extensionContent);
+            if (_extensionContent is not null) _extensionSection.Body.Controls.Remove(_extensionContent);
             _extensionContent = content;
-            if (content is not null) Controls.Add(content);
+            if (content is not null) _extensionSection.Body.Controls.Add(content);
         }
         if (_extensionContent is not null) _extensionContent.Enabled = _available;
         PerformLayout();
@@ -198,6 +212,7 @@ internal sealed class ToolContextPanel : UserControl
                 : "Edit paths and geometry. Preferences: Settings > Selection and editing."
             : Description(tool));
         if (_title.Text != title) _title.Text = title;
+        layoutChanged |= _description.Text != description;
         if (_description.Text != description) _description.Text = description;
         _toolTip.SetToolTip(_description, description);
         _description.AccessibleDescription = description;
@@ -252,107 +267,127 @@ internal sealed class ToolContextPanel : UserControl
         _ => UsesDrawingOptions(_tool)
     };
 
+    private static bool IsSnappingOption(ToolOptionKind kind) => kind is ToolOptionKind.Snap
+        or ToolOptionKind.Grid or ToolOptionKind.Objects or ToolOptionKind.Angle or ToolOptionKind.AngleStep;
+
     protected override void OnLayout(LayoutEventArgs eventArgs)
     {
         base.OnLayout(eventArgs);
         if (!_ready) return;
-        var inset = ScaleMetric(16);
-        var width = Math.Max(1, Width - inset * 2);
+        var inset = ScaleMetric(InspectorModuleStyle.SectionInset);
+        var width = Math.Max(1, ClientSize.Width - inset * 2);
         var split = (int)Math.Floor(width * 0.48f);
+        var gap = ScaleMetric(8);
+        var fieldHeight = ScaleMetric(Theme.ControlHeight);
+        var step = fieldHeight + gap;
         _title.SetBounds(inset + ScaleMetric(24), ScaleMetric(16), Math.Max(1, width - ScaleMetric(24)), ScaleMetric(28));
-        var shape = MainForm.IsShapeTool(_tool);
-        _description.SetBounds(inset, ScaleMetric(66), width, ScaleMetric(shape ? 36 : 64));
-        var top = shape ? 110 : 142;
-        _blackArrow.Visible = _whiteArrow.Visible = MainForm.IsSelectionArrow(_tool);
-        _blackArrow.Enabled = _whiteArrow.Enabled = _available;
-        if (MainForm.IsSelectionArrow(_tool))
+        var top = ScaleMetric(64);
+        void PlaceDescription(Label label)
         {
-            _blackArrow.SetBounds(inset, ScaleMetric(top), Math.Max(1, (width - ScaleMetric(6)) / 2), ScaleMetric(32));
-            _whiteArrow.SetBounds(inset + (width + ScaleMetric(6)) / 2, ScaleMetric(top), Math.Max(1, (width - ScaleMetric(6)) / 2), ScaleMetric(32));
-            top += 42;
+            var size = TextRenderer.MeasureText(label.Text, label.Font, new Size(width, int.MaxValue),
+                TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+            label.SetBounds(inset, top, width, size.Height + ScaleMetric(4));
+            top = label.Bottom + gap;
         }
+        PlaceDescription(_description);
         _unavailable.Visible = !_available;
-        _unavailable.SetBounds(inset, ScaleMetric(top), width, ScaleMetric(52));
-        if (!_available) top += 60;
+        if (!_available) PlaceDescription(_unavailable);
+
+        var y = 0;
         var tabIndex = 0;
-        var showFill = ShowsFillSwatch(_tool);
-        var showStroke = ShowsStrokeSwatch(_tool);
-        _fillSwatch.Visible = showFill;
-        _strokeSwatch.Visible = showStroke;
+        void PlacePair(Control first, Control second)
+        {
+            var half = Math.Max(1, (width - gap) / 2);
+            first.SetBounds(0, y, half, fieldHeight);
+            second.SetBounds(half + gap, y, Math.Max(1, width - half - gap), fieldHeight);
+            first.TabIndex = tabIndex++;
+            second.TabIndex = tabIndex++;
+            y += step;
+        }
+        void PlaceOptions(bool snapping)
+        {
+            foreach (var (kind, row) in _options)
+            {
+                if (IsSnappingOption(kind) != snapping) continue;
+                var visible = Shows(kind);
+                row.Caption.Visible = row.Editor.Visible = visible;
+                if (!visible) continue;
+                row.Caption.SetBounds(0, y, Math.Max(1, split - gap), fieldHeight);
+                row.Editor.SetBounds(split, y, width - split, fieldHeight);
+                row.Editor.TabIndex = tabIndex++;
+                y += step;
+            }
+        }
+        void FinishSection(InspectorModuleStyle.Section section)
+        {
+            section.Visible = y > 0;
+            if (y > 0) top = section.Arrange(top, ClientSize.Width, y);
+            y = tabIndex = 0;
+        }
+        var arrows = MainForm.IsSelectionArrow(_tool);
+        _blackArrow.Visible = _whiteArrow.Visible = arrows;
+        _blackArrow.Enabled = _whiteArrow.Enabled = _available;
+        if (arrows) PlacePair(_blackArrow, _whiteArrow);
+        var fill = ShowsFillSwatch(_tool);
+        var stroke = ShowsStrokeSwatch(_tool);
+        _fillSwatch.Visible = fill;
+        _strokeSwatch.Visible = stroke;
         _fillSwatch.Enabled = _strokeSwatch.Enabled = _available;
-        if (showFill || showStroke)
+        if (fill && stroke) PlacePair(_fillSwatch, _strokeSwatch);
+        else if (fill || stroke)
         {
-            var gap = ScaleMetric(8);
-            var fillWidth = showStroke ? Math.Max(1, (width - gap) / 2) : width;
-            var rowHeight = ScaleMetric(Theme.ControlHeight);
-            if (showFill)
-            {
-                _fillSwatch.SetBounds(inset, ScaleMetric(top), fillWidth, rowHeight);
-                _fillSwatch.TabIndex = tabIndex++;
-            }
-            if (showStroke)
-            {
-                var strokeOffset = showFill ? fillWidth + gap : 0;
-                _strokeSwatch.SetBounds(inset + strokeOffset, ScaleMetric(top), Math.Max(1, width - strokeOffset), rowHeight);
-                _strokeSwatch.TabIndex = tabIndex++;
-            }
-            top += Theme.ControlHeight + 8;
+            var swatch = fill ? _fillSwatch : _strokeSwatch;
+            swatch.SetBounds(0, y, width, fieldHeight);
+            swatch.TabIndex = tabIndex++;
+            y += step;
         }
-        if (MainForm.IsSelectionArrow(_tool))
-        {
-            _blackArrow.TabIndex = tabIndex++;
-            _whiteArrow.TabIndex = tabIndex++;
-        }
-        foreach (var (kind, row) in _options)
-        {
-            row.Caption.Dock = DockStyle.None;
-            row.Caption.Visible = row.Editor.Visible = Shows(kind);
-            row.Editor.TabIndex = tabIndex++;
-            if (!Shows(kind)) continue;
-            row.Caption.SetBounds(inset, ScaleMetric(top), Math.Max(1, split - ScaleMetric(8)), ScaleMetric(32));
-            row.Editor.SetBounds(inset + split, ScaleMetric(top), Math.Max(1, width - split), ScaleMetric(32));
-            top += 40;
-        }
-        _extensionTools.Visible = _extensionVisible;
-        if (_extensionContent is not null) _extensionContent.Visible = _extensionVisible;
-        if (_extensionVisible)
-        {
-            foreach (Control control in _extensionTools.Controls)
-            {
-                if (control.Tag is not ToolMode tool) continue;
-                if (tool == _extensionActive) Theme.StyleActiveButton((Button)control);
-                else Theme.StyleButton((Button)control);
-                control.Invalidate();
-            }
-            _extensionTools.SetBounds(inset, ScaleMetric(top), width, ScaleMetric(32));
-            top += 40;
-            if (_extensionContent is not null)
-            {
-                _extensionContent.SetBounds(inset, ScaleMetric(top), width, ScaleMetric(_extensionContentHeight));
-                top += _extensionContentHeight + 8;
-            }
-        }
-        _related.Visible = _tool is not (ToolMode.Hand or ToolMode.SnapPoint or ToolMode.Eraser
+        PlaceOptions(snapping: false);
+        var related = _tool is not (ToolMode.Hand or ToolMode.SnapPoint or ToolMode.Eraser
             or ToolMode.BlockPaint or ToolMode.BlockErase);
+        _related.Visible = related;
         _related.Enabled = _available;
-        _related.TabIndex = tabIndex++;
-        _related.SetBounds(inset, ScaleMetric(top), width, ScaleMetric(32));
+        if (related)
+        {
+            _related.SetBounds(0, y, width, fieldHeight);
+            _related.TabIndex = tabIndex++;
+            y += step;
+        }
         _zoomIn.Visible = _zoomOut.Visible = _tool == ToolMode.Hand;
         _zoomIn.Enabled = _zoomOut.Enabled = _available;
-        _zoomOut.TabIndex = tabIndex++;
-        _zoomIn.TabIndex = tabIndex;
-        _zoomOut.SetBounds(inset, ScaleMetric(top), Math.Max(1, (width - ScaleMetric(8)) / 2), ScaleMetric(32));
-        _zoomIn.SetBounds(inset + (width + ScaleMetric(8)) / 2, ScaleMetric(top), Math.Max(1, (width - ScaleMetric(8)) / 2), ScaleMetric(32));
-        var height = ScaleMetric(top + (_tool is ToolMode.SnapPoint or ToolMode.Eraser ? 0 : 40) + 12);
-        if (Height != height) Height = height;
+        if (_tool == ToolMode.Hand) PlacePair(_zoomOut, _zoomIn);
+        FinishSection(_settingsSection);
+        PlaceOptions(snapping: true);
+        FinishSection(_snappingSection);
+        if (_extensionVisible)
+        {
+            var count = _extensionTools.Controls.Count;
+            var buttonWidth = Math.Max(1, (width - (count - 1) * gap) / count);
+            for (var index = 0; index < count; index++)
+            {
+                var button = (Button)_extensionTools.Controls[index];
+                button.Margin = index == 0 ? Padding.Empty : new Padding(gap, 0, 0, 0);
+                button.Size = new Size(buttonWidth, fieldHeight);
+                Theme.StyleSegmentedButton(button, button.Tag is ToolMode tool && tool == _extensionActive);
+            }
+            _extensionTools.SetBounds(0, 0, width, fieldHeight);
+            y = step;
+            if (_extensionContent is not null)
+            {
+                var desired = _extensionContent.GetPreferredSize(new Size(width, 0));
+                _extensionContent.SetBounds(0, y, width, desired.Height);
+                y = _extensionContent.Bottom + gap;
+            }
+        }
+        FinishSection(_extensionSection);
+        if (Height != top) Height = top;
     }
 
     protected override void OnPaint(PaintEventArgs eventArgs)
     {
         base.OnPaint(eventArgs);
-        SvgIcons.Draw(eventArgs.Graphics, _icon, new Rectangle(ScaleMetric(16), ScaleMetric(21), ScaleMetric(18), ScaleMetric(18)), Theme.PanelSecondaryText);
+        SvgIcons.Draw(eventArgs.Graphics, _icon, new Rectangle(ScaleMetric(InspectorModuleStyle.SectionInset),
+            ScaleMetric(21), ScaleMetric(18), ScaleMetric(18)), Theme.PanelSecondaryText);
         InspectorModuleStyle.DrawDivider(this, eventArgs.Graphics, ScaleMetric(54));
-        InspectorModuleStyle.DrawBottomDivider(this, eventArgs.Graphics);
     }
 
     protected override void OnDpiChangedAfterParent(EventArgs eventArgs)

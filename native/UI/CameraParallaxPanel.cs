@@ -63,6 +63,7 @@ internal sealed class CameraParallaxPanel : UserControl
     internal event Action<string, string>? FramingAlignmentChanged;
 
     internal bool IsDraggingDepth => _diagram.IsDragging;
+    internal Control Heading => _disclosure;
 
     private sealed record FramingAlignmentItem(string LayerId, string Label)
     {
@@ -73,12 +74,12 @@ internal sealed class CameraParallaxPanel : UserControl
     {
         // Assigned before any layout runs: AutoScaleMode and Controls.AddRange can both
         // trigger OnLayout during construction, and ArrangeControls reads the section motion.
-        _collapse = new CollapseMotion(this, ArrangeControls);
+        _collapse = new CollapseMotion(this, PerformLayout);
         _collapse.SetExpanded(_disclosure, _disclosure.Expanded);
         _collapse.SetExpanded(_advanced, _advanced.Expanded);
         AutoScaleMode = AutoScaleMode.None;
         SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-        BackColor = Theme.Panel;
+        BackColor = Color.Transparent;
         Controls.AddRange([_disclosure, _enabledCaption, _enabled, _keepSizeCaption, _keepSize, _layerTitle, _layerDirection, _layerScope, _constraintHint, _emptyLayers, _layers, _diagram,
             _closer, _farther, _advanced, _dollyCaption, _dolly, _hint]);
         Theme.StyleToolTip(_help);
@@ -104,7 +105,7 @@ internal sealed class CameraParallaxPanel : UserControl
             control.Font = Theme.UiFont();
             control.ForeColor = control == _constraintHint ? Theme.PanelSecondaryText
                 : control == _hint || control == _layerTitle || control == _layerDirection || control == _layerScope || control == _emptyLayers ? Theme.PanelSecondaryText : Theme.Text;
-            control.BackColor = Theme.Panel;
+            control.BackColor = Color.Transparent;
         }
         AddField(_strength, "Parallax strength");
         AddField(_cameraZ, "Camera Z");
@@ -234,9 +235,9 @@ internal sealed class CameraParallaxPanel : UserControl
 
     private void AddLayerRow(CameraParallaxLayer layer)
     {
-        var container = new Panel { BackColor = Theme.Panel };
+        var container = new Panel { BackColor = Color.Transparent };
         var swatch = new Panel();
-        var toggle = new ParallaxCheckBox { Font = Theme.UiFont(), BackColor = Theme.Panel };
+        var toggle = new ParallaxCheckBox { Font = Theme.UiFont(), BackColor = InspectorModuleStyle.SectionSurface };
         var name = new Label { AutoEllipsis = true, Font = Theme.UiFont(), ForeColor = Theme.Text,
             TextAlign = ContentAlignment.MiddleLeft };
         var depth = Number("Layer depth Z");
@@ -397,10 +398,10 @@ internal sealed class CameraParallaxPanel : UserControl
             label.SetBounds(0, top + (rowHeight - labelHeight) / 2, Math.Max(1, split - Scale(8)), labelHeight);
             editor.SetBounds(split, top, Math.Max(1, width - split), rowHeight);
         }
-        Toggle(_enabled, _enabledCaption, Scale(40));
+        var contentTop = Scale(36);
+        Toggle(_enabled, _enabledCaption, contentTop);
         _enabled.TabIndex = 1;
-        var contentTop = Scale(40);
-        var cursorY = Scale(80);
+        var cursorY = contentTop + Scale(40);
         var tabIndex = 2;
         void Field(Control editor)
         {
@@ -424,14 +425,13 @@ internal sealed class CameraParallaxPanel : UserControl
         _advanced.SetBounds(0, cursorY, Math.Max(1, width), Scale(28));
         _advanced.TabIndex = tabIndex++;
         cursorY += Scale(36);
+        var advancedTop = cursorY;
         Field(_horizontal);
         Field(_vertical);
         Toggle(_dolly, _dollyCaption, cursorY);
         _dolly.TabIndex = tabIndex++;
-        cursorY += Scale(40);
-        var advancedTop = cursorY - Scale(120);
-        var advancedHeight = Scale(120);
-        cursorY += Scale(8);
+        var advancedHeight = cursorY + Scale(40) - advancedTop;
+        cursorY = advancedTop + (int)Math.Round(_collapse.BlockHeight(_advanced, advancedHeight));
         var directionWidth = Math.Min(width / 2, Scale(114));
         _layerTitle.SetBounds(0, cursorY, Math.Max(1, width - directionWidth - Scale(8)), Scale(28));
         _layerDirection.SetBounds(width - directionWidth, cursorY, directionWidth, Scale(28));
@@ -486,13 +486,6 @@ internal sealed class CameraParallaxPanel : UserControl
         }
         var height = contentTop + (int)Math.Round(contentHeight * _collapse.Progress(_disclosure));
         if (Height != height) Height = height;
-    }
-
-    protected override void OnPaint(PaintEventArgs eventArgs)
-    {
-        base.OnPaint(eventArgs);
-        if (_collapse.ShowsContent(_disclosure))
-            InspectorModuleStyle.DrawDivider(this, eventArgs.Graphics, _advanced.Top - (int)Math.Round(8 * DeviceDpi / 96f));
     }
 
     private static ModernNumericUpDown Number(string name, decimal? minimum = null, decimal? maximum = null, bool percent = false)

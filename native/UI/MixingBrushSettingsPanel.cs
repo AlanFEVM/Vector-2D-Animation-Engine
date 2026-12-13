@@ -2,20 +2,17 @@ namespace VectorAnimationEngine;
 
 internal sealed class MixingBrushSettingsPanel : UserControl
 {
-    private const int PanelPaddingTop = 6;
-    private const int PanelPaddingBottom = 6;
     private const int PanelRowCount = 5;
-    private const int PanelHeight = PanelPaddingTop
-        + PanelPaddingBottom
-        + Theme.InspectorTitleHeight
-        + 40 + 80 * (PanelRowCount - 1);
+    private const int ContentHeight = 40 + 80 * (PanelRowCount - 1);
+    private readonly InspectorModuleStyle.Section _section;
+    private readonly TableLayoutPanel _content;
 
     private readonly SegmentedButton _opticalMode = new() { Text = "Optical" };
     private readonly SegmentedButton _pigmentMode = new() { Text = "Pigment" };
-    private readonly ModernSlider _strength = new();
-    private readonly ModernSlider _viscosity = new();
-    private readonly ModernSlider _paintLoad = new();
-    private readonly ModernSlider _influence = new();
+    private readonly ModernSlider _strength = new() { OnInspectorSection = true };
+    private readonly ModernSlider _viscosity = new() { OnInspectorSection = true };
+    private readonly ModernSlider _paintLoad = new() { OnInspectorSection = true };
+    private readonly ModernSlider _influence = new() { OnInspectorSection = true };
     private readonly ModernNumericUpDown _strengthValue = CreateValueInput("Mixing strength value");
     private readonly ModernNumericUpDown _viscosityValue = CreateValueInput("Mixing viscosity value");
     private readonly ModernNumericUpDown _paintLoadValue = CreateValueInput("Mixing paint load value");
@@ -30,21 +27,18 @@ internal sealed class MixingBrushSettingsPanel : UserControl
         BackColor = Theme.Panel;
         ForeColor = Theme.Text;
         Font = Theme.UiFont();
-        Height = PanelHeight;
-        MinimumSize = new Size(0, PanelHeight);
-        Padding = new Padding(16, Theme.InspectorSectionPaddingVertical, 16, Theme.InspectorSectionPaddingVertical);
+        AutoScaleMode = AutoScaleMode.None;
         AccessibleRole = AccessibleRole.Pane;
         AccessibleName = "Mixing brush settings";
 
-        var title = InspectorModuleStyle.CreateTitle("Mixing");
-        title.Dock = DockStyle.Top;
+        _section = new("Mixing", PerformLayout);
 
         var content = new TableLayoutPanel
         {
-            Dock = DockStyle.Fill,
-            BackColor = Theme.Panel,
+            Dock = DockStyle.Top,
+            BackColor = InspectorModuleStyle.SectionSurface,
             ColumnCount = 3,
-            RowCount = 5,
+            RowCount = PanelRowCount,
             Margin = Padding.Empty,
             Padding = Padding.Empty
         };
@@ -53,13 +47,13 @@ internal sealed class MixingBrushSettingsPanel : UserControl
         content.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 0));
         for (var row = 0; row < content.RowCount; row++)
         {
-            content.RowStyles.Add(new RowStyle(SizeType.Absolute, row == 0 ? 40 : 80));
+            content.RowStyles.Add(new RowStyle(SizeType.Percent, row == 0 ? 1 : 2));
         }
 
         var modeSelector = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
-            BackColor = Theme.Panel,
+            BackColor = InspectorModuleStyle.SectionSurface,
             ColumnCount = 2,
             RowCount = 1,
             Margin = Padding.Empty,
@@ -122,8 +116,9 @@ internal sealed class MixingBrushSettingsPanel : UserControl
         HookExactValue(_paintLoadValue, _paintLoad);
         HookExactValue(_influenceValue, _influence);
 
-        Controls.Add(content);
-        Controls.Add(title);
+        _content = content;
+        _section.Body.Controls.Add(content);
+        Controls.Add(_section);
         RefreshModeButtons();
         ResumeLayout(performLayout: true);
     }
@@ -132,7 +127,15 @@ internal sealed class MixingBrushSettingsPanel : UserControl
 
     public MixingBrushSettings Settings => _settings with { Mode = _mode };
 
-    public int PreferredPanelHeight => PanelHeight;
+    public int PreferredPanelHeight => _section.Height;
+
+    protected override void OnLayout(LayoutEventArgs e)
+    {
+        base.OnLayout(e);
+        if (_content is null) return;
+        _content.Height = LogicalToDeviceUnits(ContentHeight);
+        Height = _section.Arrange(0, ClientSize.Width, _content.Height);
+    }
 
     public void SetSettings(MixingBrushSettings settings)
     {
@@ -202,8 +205,8 @@ internal sealed class MixingBrushSettingsPanel : UserControl
         };
         fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 48));
         fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 52));
-        fields.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
-        fields.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
+        fields.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+        fields.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
         fields.Controls.Add(InspectorModuleStyle.CreateFieldLabel(label), 0, 0);
         fields.Controls.Add(value, 1, 0);
         fields.Controls.Add(slider, 0, 1);

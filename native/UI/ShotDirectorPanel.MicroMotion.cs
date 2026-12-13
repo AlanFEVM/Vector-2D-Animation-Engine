@@ -118,7 +118,7 @@ internal sealed partial class ShotDirectorPanel
 
     private int LayoutMicroMotion(int top, int right, ref int tabIndex)
     {
-        var left = ScaleMetric(16);
+        var left = ScaleMetric(InspectorModuleStyle.SectionInset);
         var width = Math.Max(1, right - left);
         _microMotionDisclosure.SetBounds(left, top, width, ScaleMetric(28));
         _microMotionDisclosure.TabIndex = tabIndex++;

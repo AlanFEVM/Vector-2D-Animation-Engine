@@ -117,7 +117,7 @@ internal sealed class SceneLightingPanel : UserControl
         BackColor = Theme.Panel;
         ForeColor = Theme.Text;
         Font = Theme.UiFont();
-        Padding = new Padding(16, 6, 16, 8);
+        Padding = new Padding(InspectorModuleStyle.SectionInset, 6, InspectorModuleStyle.SectionInset, 8);
         Height = PanelHeight;
         MinimumSize = new Size(224, PanelHeight);
         AccessibleName = "Scene lighting";
@@ -250,6 +250,7 @@ internal sealed class SceneLightingPanel : UserControl
         root.Controls.Add(FieldRow("Cast shadows", _castShadows), 0, 16);
         root.Controls.Add(FieldRow("Strength", _shadowStrength), 0, 17);
         root.Controls.Add(FieldRow("Softness", _shadowSoftness), 0, 18);
+        InspectorModuleStyle.StyleSectionTable(this, root, _sections);
     }
 
     private Control BuildSection(string text, ShotDirectorPanel.CameraSectionToggle toggle) =>

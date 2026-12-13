@@ -68,25 +68,47 @@ internal sealed class BitmapObjectData
         && PlacedSize.Height >= 1;
 
     public BitmapObjectData WithPlacedSize(SizeF placedSize) =>
-        WithAppearance(ShadowCorners, WarmLightCorners, LeafTextureVariant, placedSize);
+        placedSize == PlacedSize ? this : WithAppearance(ShadowCorners, WarmLightCorners, LeafTextureVariant, placedSize);
+
+    // Full images have only init-only scalar values and an immutable asset ID. A clipped
+    // image also owns editable arrays, which cannot be shared across objects or undo states.
+    internal BitmapObjectData ForNewOwner() => VisibleContours is null
+        ? this
+        : WithAppearance(ShadowCorners, WarmLightCorners, LeafTextureVariant);
+
+    internal long EstimateMemoryBytes()
+    {
+        var bytes = 64L + (string.IsNullOrEmpty(ImageAssetId) ? 0 : 26L + ImageAssetId.Length * 2L);
+        if (VisibleContours is not { } contours) return bytes;
+        bytes += 24L + contours.Length * IntPtr.Size;
+        foreach (var contour in contours) bytes += 24L + contour.Length * 8L;
+        return bytes;
+    }
 
     internal BitmapObjectData AsIndependentArtwork(string imageAssetId, bool alignTileEdges = false) =>
         WithAppearance(ShadowCorners, WarmLightCorners, LeafTextureVariant,
             imageAssetId: imageAssetId, detachFromBlockGrid: true, alignTileEdges: alignTileEdges);
 
     internal BitmapObjectData WithAppearance(uint shadows, uint warmth, byte leafTextureVariant, SizeF? placedSize = null,
-        string? imageAssetId = null, bool detachFromBlockGrid = false, bool alignTileEdges = false) => new()
+        string? imageAssetId = null, bool detachFromBlockGrid = false, bool alignTileEdges = false)
     {
-        ImageAssetId = imageAssetId ?? ImageAssetId,
-        BlockGridKey = detachFromBlockGrid ? null : BlockGridKey,
-        AlignTileEdges = AlignTileEdges || alignTileEdges || detachFromBlockGrid && BlockGridKey.HasValue,
-        ShadowCorners = shadows,
-        WarmLightCorners = warmth,
-        BiomeTintArgb = BiomeTintArgb,
-        BiomeTintGrassSide = BiomeTintGrassSide,
-        LeafTextureVariant = leafTextureVariant,
-        VisibleContours = VisibleContours,
-        IsBrokenApart = IsBrokenApart,
-        PlacedSize = placedSize ?? PlacedSize
-    };
+        if (VisibleContours is null && !detachFromBlockGrid && !alignTileEdges && imageAssetId is null
+            && placedSize is null && shadows == ShadowCorners && warmth == WarmLightCorners
+            && leafTextureVariant == LeafTextureVariant) return this;
+
+        return new BitmapObjectData
+        {
+            ImageAssetId = imageAssetId ?? ImageAssetId,
+            BlockGridKey = detachFromBlockGrid ? null : BlockGridKey,
+            AlignTileEdges = AlignTileEdges || alignTileEdges || detachFromBlockGrid && BlockGridKey.HasValue,
+            ShadowCorners = shadows,
+            WarmLightCorners = warmth,
+            BiomeTintArgb = BiomeTintArgb,
+            BiomeTintGrassSide = BiomeTintGrassSide,
+            LeafTextureVariant = leafTextureVariant,
+            VisibleContours = VisibleContours?.Select(contour => contour.ToArray()).ToArray(),
+            IsBrokenApart = IsBrokenApart,
+            PlacedSize = placedSize ?? PlacedSize
+        };
+    }
 }

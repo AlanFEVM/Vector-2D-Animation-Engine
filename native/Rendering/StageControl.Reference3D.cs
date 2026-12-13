@@ -392,9 +392,7 @@ internal sealed partial class StageControl
     private ulong _reference3DOpticsMaterialHash;
     private bool _reference3DOpticsMaterialHashValid;
     private Reference3DActiveLayerObjectCacheKey _reference3DActiveLayerObjectCacheKey;
-    private int[][] _reference3DActiveLayerObjects = [];
     private int[][] _reference3DSortedLayerObjects = [];
-    private List<int>?[] _reference3DActiveLayerBuckets = [];
     private int[] _reference3DActiveKeyframes = [];
     private float[] _reference3DObjectDepths = [];
     private long _reference3DSortedLayerObjectsEpoch = -1;
@@ -772,8 +770,7 @@ internal sealed partial class StageControl
         bool requestPaint = true)
     {
         var nextTarget = result is null ? null : targetScene ?? Scene;
-        var nextHasSpatialPoses = result?.ObjectPoses.Any(
-            pose => pose.FlatToScene != Matrix4x4.Identity) == true;
+        var nextHasSpatialPoses = result?.HasSpatialPoses == true;
         if (ReferenceEquals(_sceneCompositionResult, result)
             && ReferenceEquals(_sceneCompositionResultScene, nextTarget)
             && _sceneCompositionHasSpatialPoses == nextHasSpatialPoses)
@@ -812,8 +809,7 @@ internal sealed partial class StageControl
         // publication; the normal invalidation is performed when playback
         // stops and editing resumes.
         Scene = scene;
-        var nextHasSpatialPoses = composition.ObjectPoses.Any(
-            pose => pose.FlatToScene != Matrix4x4.Identity);
+        var nextHasSpatialPoses = composition.HasSpatialPoses;
         _sceneCompositionResult = composition;
         _sceneCompositionResultScene = scene;
         _sceneCompositionHasSpatialPoses = nextHasSpatialPoses;
@@ -1469,7 +1465,7 @@ internal sealed partial class StageControl
             scene.LayerCount,
             Frame);
         if (key == _reference3DActiveLayerObjectCacheKey
-            && _reference3DActiveLayerObjects.Length == scene.LayerCount)
+            && _reference3DSortedLayerObjects.Length == scene.LayerCount)
         {
             return;
         }
@@ -1480,36 +1476,8 @@ internal sealed partial class StageControl
         }
         scene.PopulateActiveKeyframeFrames(Frame, _reference3DActiveKeyframes);
 
-        if (_reference3DActiveLayerBuckets.Length != scene.LayerCount)
-        {
-            Array.Resize(ref _reference3DActiveLayerBuckets, scene.LayerCount);
-        }
-        for (var layer = 0; layer < scene.LayerCount; layer++)
-        {
-            _reference3DActiveLayerBuckets[layer]?.Clear();
-        }
-
-        foreach (var objectIndex in scene.GetActiveObjectIndices(Frame))
-        {
-            var objectLayer = scene.ObjectLayer[objectIndex];
-            (_reference3DActiveLayerBuckets[objectLayer] ??= new List<int>(64))
-                .Add(objectIndex);
-        }
-
-        if (_reference3DActiveLayerObjects.Length != scene.LayerCount)
-        {
-            Array.Resize(ref _reference3DActiveLayerObjects, scene.LayerCount);
+        if (_reference3DSortedLayerObjects.Length != scene.LayerCount)
             Array.Resize(ref _reference3DSortedLayerObjects, scene.LayerCount);
-        }
-        for (var layer = 0; layer < scene.LayerCount; layer++)
-        {
-            var source = _reference3DActiveLayerBuckets[layer];
-            var count = source?.Count ?? 0;
-            var objects = _reference3DActiveLayerObjects[layer] ?? [];
-            if (objects.Length != count) objects = new int[count];
-            if (count > 0) source!.CopyTo(objects, 0);
-            _reference3DActiveLayerObjects[layer] = objects;
-        }
 
         _reference3DActiveLayerObjectCacheKey = key;
         _reference3DSortedLayerObjectsEpoch = -1;
@@ -1527,26 +1495,19 @@ internal sealed partial class StageControl
         if (_reference3DLayerObjectsSorted[layer]) return;
         _reference3DLayerObjectsSorted[layer] = true;
 
-        // A separately batched terrain pass only needs its overlay layers sorted.
-        var objects = _reference3DActiveLayerObjects[layer];
-        if (objects.Length <= 1)
-        {
-            _reference3DSortedLayerObjects[layer] = objects;
-            return;
-        }
+        // Only gather the requested Cel. Terrain already submitted as chunks never
+        // needs an object list when projecting the surrounding artwork.
+        var sorted = Scene.CopyVisibleCel(layer, _reference3DActiveKeyframes[layer], _reference3DSortedLayerObjects[layer]);
+        _reference3DSortedLayerObjects[layer] = sorted;
+        if (sorted.Length <= 1) return;
         if (_reference3DObjectDepths.Length != Scene.ObjectCount)
         {
             Array.Resize(ref _reference3DObjectDepths, Scene.ObjectCount);
         }
-        foreach (var objectIndex in objects)
+        foreach (var objectIndex in sorted)
             _reference3DObjectDepths[objectIndex] = GetReference3DObjectCenterDepth(objectIndex);
-
-        var sorted = _reference3DSortedLayerObjects[layer];
-        if (sorted is null || sorted.Length != objects.Length) sorted = new int[objects.Length];
-        objects.AsSpan().CopyTo(sorted);
         _reference3DObjectDepthComparison ??= CompareReference3DObjectDepth;
         Array.Sort(sorted, _reference3DObjectDepthComparison);
-        _reference3DSortedLayerObjects[layer] = sorted;
     }
 
     private int CompareReference3DObjectDepth(int left, int right)

@@ -118,7 +118,8 @@ internal enum SvgIconKind
     MinecraftScene,
     MinecraftImportFile,
     RatioLocked,
-    RatioUnlocked
+    RatioUnlocked,
+    Ruler
 }
 
 internal static partial class SvgIcons
@@ -886,6 +887,18 @@ internal static partial class SvgIcons
                 g.DrawLine(thinPen, P(r, 6, 18), P(r, 18, 6));
                 g.DrawEllipse(pen, Rect(r, 9, 9, 6, 6));
                 break;
+            case SvgIconKind.Ruler:
+            {
+                var state = g.Save();
+                g.TranslateTransform(r.Left + r.Width / 2, r.Top + r.Height / 2);
+                g.RotateTransform(-45);
+                var ruler = new RectangleF(-r.Width / 2, -r.Height / 2, r.Width, r.Height);
+                DrawRectangle(g, pen, Rect(ruler, 0, 6, 24, 12));
+                for (var x = 4; x < 24; x += 4)
+                    g.DrawLine(thinPen, P(ruler, x, 6), P(ruler, x, x % 8 == 0 ? 12 : 10));
+                g.Restore(state);
+                break;
+            }
             case SvgIconKind.Grid:
                 for (var i = 6; i <= 18; i += 6)
                 {

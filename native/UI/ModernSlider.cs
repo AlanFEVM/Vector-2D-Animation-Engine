@@ -51,6 +51,8 @@ internal sealed class ModernSlider : Control
         _motionTimer.Tick += (_, _) => TickMotion();
     }
 
+    internal bool OnInspectorSection { get; init; }
+
     internal bool CompactWidth
     {
         get => _compactWidth;
@@ -203,7 +205,7 @@ internal sealed class ModernSlider : Control
 
         var enabled = Enabled;
         var highContrast = SystemInformation.HighContrast;
-        var controlBackground = Theme.EffectiveBackground(this);
+        var controlBackground = OnInspectorSection ? InspectorModuleStyle.SectionSurface : Theme.EffectiveBackground(this);
         // Keep the slider layered like a CSS control: a quiet track, an accent
         // progress surface, and a compact thumb. Avoid ReadableUiColor here;
         // promoting the whole rail to white makes dark themes feel inverted.
@@ -222,6 +224,11 @@ internal sealed class ModernSlider : Control
             : enabled
                 ? Theme.Mix(Theme.PanelStrong, Theme.PanelHover, 0.72f + _hoverProgress * 0.12f)
                 : Theme.DisabledSurface;
+        if (OnInspectorSection && enabled && !highContrast)
+        {
+            railColor = Theme.Mix(controlBackground, Theme.Text, 0.24f);
+            thumbColor = Theme.ReadableUiColor(controlBackground, Theme.Accent);
+        }
 
         DrawTicks(graphics, rail, enabled);
 

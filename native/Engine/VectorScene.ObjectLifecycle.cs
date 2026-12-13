@@ -1551,7 +1551,7 @@ internal sealed partial class VectorScene
 
         preview.EnsureObjectCapacity(1);
         preview.ObjectCount = 1;
-        preview.CopyObjectDataFrom(source, objectIndex, 0);
+        preview.CopyNewObjectDataFrom(source, objectIndex, 0);
         preview.ObjectLayer[0] = 0;
         preview.ObjectKeyframeFrame[0] = 0;
         preview.ObjectOrder[0] = ++preview._nextObjectOrder;
@@ -1748,6 +1748,21 @@ internal sealed partial class VectorScene
         CopyObjectDataFrom(this, from, to);
     }
 
+    // Only for newly allocated slots. Overwriting a live object must also clear
+    // any unrelated payloads left by its old shape.
+    private void CopyNewObjectDataFrom(VectorScene source, int from, int to)
+    {
+        if (source.ShapeKind[from] == VectorAnimationEngine.ShapeKind.Bitmap
+            && !source._objectDistortions.ContainsKey(from) && !source._svgStrokeStyles.ContainsKey(from)
+            && !source._hiddenBoundaryStrokeParts.ContainsKey(from) && !source.HasGradient(from)
+            && source._bitmapObjects.TryGetValue(from, out var bitmap))
+        {
+            CopyObjectScalarDataFrom(source, from, to);
+            _bitmapObjects[to] = bitmap;
+        }
+        else CopyObjectDataFrom(source, from, to);
+    }
+
     private void CopyObjectDataFrom(VectorScene source, int from, int to)
     {
         CopyObjectScalarDataFrom(source, from, to);
@@ -1927,7 +1942,8 @@ internal sealed partial class VectorScene
         MoveObjectDictionaryEntry(_importedSvgSources, from, to);
         MoveObjectDictionaryEntry(_importedSvgNames, from, to);
         MoveObjectDictionaryEntry(_importedSvgAssetIds, from, to);
-        MoveObjectDictionaryEntry(_bitmapObjects, from, to);
+        if (_bitmapObjects.TryGetValue(from, out var bitmap)) _bitmapObjects[to] = bitmap;
+        else _bitmapObjects.Remove(to);
         MoveObjectDictionaryEntry(_textObjects, from, to);
         MoveObjectDictionaryEntry(_objectDistortions, from, to);
     }
@@ -1948,7 +1964,13 @@ internal sealed partial class VectorScene
         RemapObjectDictionary(_importedSvgSources, oldToNew);
         RemapObjectDictionary(_importedSvgNames, oldToNew);
         RemapObjectDictionary(_importedSvgAssetIds, oldToNew);
-        RemapObjectDictionary(_bitmapObjects, oldToNew);
+        if (_bitmapObjects.Count > 0)
+        {
+            var remapped = new BitmapObjectStore();
+            foreach (var (index, bitmap) in _bitmapObjects)
+                if ((uint)index < oldToNew.Count && oldToNew[index] >= 0) remapped[oldToNew[index]] = bitmap;
+            _bitmapObjects = remapped;
+        }
         RemapObjectDictionary(_textObjects, oldToNew);
         RemapObjectDictionary(_objectDistortions, oldToNew);
         RemapObjectDictionary(_hiddenBoundaryStrokeParts, oldToNew);
@@ -2072,10 +2094,7 @@ internal sealed partial class VectorScene
         {
             _importedSvgNames.Remove(index);
         }
-        foreach (var index in _bitmapObjects.Keys.Where(index => index >= ObjectCount).ToArray())
-        {
-            _bitmapObjects.Remove(index);
-        }
+        _bitmapObjects.Trim(ObjectCount);
     }
 
     private void RemoveTextDataOutsideObjectCount()

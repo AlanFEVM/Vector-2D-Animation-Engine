@@ -5,6 +5,7 @@ internal sealed record TimelineMotionParentLink(string ChildTargetId, string Par
 internal sealed partial class AnimationTimeline
 {
     private readonly Dictionary<string, string> _motionParents = new(StringComparer.Ordinal);
+    internal bool HasMotionParents => _motionParents.Count > 0;
 
     internal HashSet<string> MotionDescendantTargets(IEnumerable<string> roots)
     {

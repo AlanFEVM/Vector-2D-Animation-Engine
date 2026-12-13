@@ -92,7 +92,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
             bounds.Inflate(-2, -4);
             using var background = new SolidBrush(SystemInformation.HighContrast
                 ? SystemColors.Highlight : Theme.Mix(Theme.Top, Theme.Text, e.Item.Pressed ? 0.09f : 0.055f));
-            e.Graphics.FillRectangle(background, bounds);
+            Theme.FillUiRectangle(e.Graphics, background, bounds);
         }
 
         protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
@@ -100,7 +100,8 @@ internal sealed partial class MainForm : Form, IMessageFilter
             e.TextColor = SystemInformation.HighContrast
                 ? !e.Item.Enabled ? SystemColors.GrayText
                     : e.Item.Selected || e.Item.Pressed ? SystemColors.HighlightText : SystemColors.MenuText
-                : !e.Item.Enabled ? Theme.DisabledText : Theme.ReadableText(Theme.Top, Theme.SecondaryText);
+                : !e.Item.Enabled ? Theme.DisabledText : Theme.ReadableText(Theme.Top,
+                    e.Item.Selected || e.Item.Pressed ? Theme.Text : Theme.SecondaryText);
             base.OnRenderItemText(e);
         }
     }
@@ -276,8 +277,8 @@ internal sealed partial class MainForm : Form, IMessageFilter
     private WindowChromeButton? _minimizeWindowButton;
     private WindowChromeButton? _maximizeButton;
     private WindowChromeButton? _closeWindowButton;
-    private Label? _projectTitleLabel;
     private TextBox? _projectTitleEditor;
+    private bool _editingProjectTitle;
     private SvgIconButton? _propertiesPanelButton;
     private SvgIconButton? _timelinePanelButton;
     private readonly PlaybackSettingsPanel _playbackSettings = new();
@@ -289,6 +290,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         DecimalPlaces = 1,
         Increment = 0.1m,
         UseSecondaryText = true,
+        GroupedAppearance = true,
         WheelAdjustsHoveredDigit = true,
         Suffix = "fps",
         Width = 88,
@@ -363,13 +365,13 @@ internal sealed partial class MainForm : Form, IMessageFilter
     private readonly ToolStripMenuItem _importSymbolFileMenuItem = new("Import Symbol File");
     private readonly Panel _inspectorHost = new();
     private readonly LayerBlendModePanel _layerBlendModePanel = new();
-    private readonly ThemedScrollPanel _basicInspectorPage = new();
+    private readonly ThemedScrollPanel _basicInspectorPage = new() { IsInspectorPage = true };
     private readonly TweenCurveEditorPanel _tweenCurveEditorPanel = new();
     private readonly SelectionSummaryPanel _objectInspector = new();
-    private readonly ThemedScrollPanel _sceneEditPage = new();
+    private readonly ThemedScrollPanel _sceneEditPage = new() { IsInspectorPage = true };
     private readonly Panel _animationPage = new();
     private readonly FlowLayoutPanel _toolPalette = new();
-    private const int StageActionRowLogicalHeight = 34;
+    private const int StageActionRowLogicalHeight = 36;
     private const int StageActionRowBottomPadding = 2;
     private readonly Panel _stageMetrics = new();
     private SvgIconButton? _shapeToolButton;
@@ -1253,7 +1255,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
 
     private void BuildUi()
     {
-        var top = new Panel { Dock = DockStyle.Top, Height = 50, BackColor = Theme.Top };
+        var top = new Panel { Dock = DockStyle.Top, Height = TitleRowHeight, BackColor = Theme.Top };
         _topBar = top;
         PaintBottomBorder(top);
         Controls.Add(top);
@@ -1268,36 +1270,33 @@ internal sealed partial class MainForm : Form, IMessageFilter
         _menuBar.AutoSize = false;
         _menuBar.BackColor = Theme.Top;
         _menuBar.ForeColor = Theme.SecondaryText;
-        _menuBar.Font = Theme.UiFont(8.5f);
+        _menuBar.Font = Theme.UiFont(9f);
         _menuBar.RenderMode = ToolStripRenderMode.Professional;
         _menuBar.Renderer = new MenuBarRenderer();
         _menuBar.AccessibleName = "Main menu";
         top.Controls.Add(_menuBar);
         MainMenuStrip = _menuBar;
         BuildMainMenu();
-        var mark = new Label { Text = "V2", Left = 740, Top = 10, Width = 30, Height = 30, ForeColor = Theme.Accent, BackColor = Theme.Top, Font = Theme.UiFont(10.5f, FontStyle.Bold), TextAlign = ContentAlignment.MiddleCenter };
+        var mark = new Label
+        {
+            Text = "V2", Width = 36, Height = 30,
+            ForeColor = Theme.Accent, BackColor = Theme.Top,
+            Font = Theme.UiFont(10f, FontStyle.Bold), TextAlign = ContentAlignment.MiddleCenter
+        };
         _applicationMark = mark;
         RegisterWindowDrag(mark);
         top.Controls.Add(mark);
-        _projectTitleLabel = Theme.Label("Untitled Project", 780, 13, 180, Theme.Text, Theme.UiFont(10, FontStyle.Bold));
-        _projectTitleLabel.AutoEllipsis = true;
-        _projectTitleLabel.Cursor = Cursors.Hand;
-        _projectTitleLabel.Click += (_, _) => BeginProjectTitleEdit();
-        _projectTitleLabel.MouseEnter += (_, _) => _toolTip.ShowFor(_projectTitleLabel, "Click to rename project");
-        _projectTitleLabel.MouseLeave += (_, _) => _toolTip.HideTip();
-        top.Controls.Add(_projectTitleLabel);
-
+        top.Controls.Add(_projectTabStrip);
+        RegisterWindowDrag(_projectTabStrip);
+        _projectTabStrip.RenameRequested += BeginProjectTitleEdit;
         _projectTitleEditor = new TextBox
         {
-            Left = 780,
-            Top = 13,
-            Width = 180,
-            Height = 23,
+            AccessibleName = UiLocalization.T("Click to rename project"),
             Visible = false,
             BorderStyle = BorderStyle.None,
             BackColor = Theme.Top,
             ForeColor = Theme.Text,
-            Font = Theme.UiFont(10, FontStyle.Bold)
+            Font = Theme.UiFont(9f)
         };
         _projectTitleEditor.KeyDown += (_, e) =>
         {
@@ -1324,6 +1323,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         };
         _propertiesPanelButton = new SvgIconButton(SvgIconKind.PropertiesPanel)
         {
+            IsHeaderAction = true,
             AccessibleName = "Properties panel",
             AccessibleRole = AccessibleRole.CheckButton
         };
@@ -1333,6 +1333,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         _propertiesPanelButton.MouseLeave += (_, _) => _toolTip.HideTip();
         _timelinePanelButton = new SvgIconButton(SvgIconKind.TimelinePanel)
         {
+            IsHeaderAction = true,
             AccessibleName = "Timeline panel",
             AccessibleRole = AccessibleRole.CheckButton
         };
@@ -1453,6 +1454,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
             Width = 28,
             Height = 28,
             Top = 3,
+            IsHeaderAction = true,
             AccessibleName = "Zoom in"
         };
         Theme.StyleToolbarButton(zoomIn);
@@ -1466,6 +1468,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
             Width = 28,
             Height = 28,
             Top = 3,
+            IsHeaderAction = true,
             AccessibleName = "Zoom out"
         };
         Theme.StyleToolbarButton(zoomOut);
@@ -1496,9 +1499,9 @@ internal sealed partial class MainForm : Form, IMessageFilter
             var scale = metrics.DeviceDpi / 96d;
             var rightInset = ScaleResponsive(8, scale);
             var actionGap = ScaleResponsive(12, scale);
-            var pairGap = ScaleResponsive(2, scale);
-            var groupGap = ScaleResponsive(8, scale);
-            var side = ScaleResponsive(24, scale);
+            var pairGap = ScaleResponsive(4, scale);
+            var groupGap = ScaleResponsive(12, scale);
+            var side = ScaleResponsive(26, scale);
             var contentHeight = metrics.DisplayRectangle.Height;
             foreach (var button in viewActions)
                 button.SetBounds(button.Left, (contentHeight - side) / 2, side, side);
@@ -1538,17 +1541,16 @@ internal sealed partial class MainForm : Form, IMessageFilter
                 contentRight = _eraserOptionsStrip.Left - actionGap;
             }
             var inlineSymbol = ReferenceEquals(_drawingObjectTabs.Parent, metrics);
-            var newSymbolWidth = inlineSymbol ? PreferredNewSymbolButtonWidth() : 0;
             var rowHeight = Math.Max(0, contentHeight - 1);
             var symbolLeft = _workspaceNavigationMerged ? _workspaceTabs.PreferredNavigationWidth + actionGap : 0;
             if (_drawSnappingStrip.Visible)
             {
-                var symbolWidth = inlineSymbol ? InlineSymbolWidth(includeLabels: true, newSymbolWidth) : 0;
-                var minimumSymbolWidth = inlineSymbol ? InlineSymbolWidth(includeLabels: false, newSymbolWidth) : 0;
+                var symbolWidth = inlineSymbol ? InlineSymbolWidth() : 0;
                 var symbolGap = inlineSymbol ? actionGap : 0;
-                _drawSnappingStrip.Height = rowHeight;
+                var snappingHeight = ScaleResponsive(DrawSnappingStrip.LogicalHeight, scale);
+                var snappingTop = Math.Max(0, (metrics.ClientSize.Height - snappingHeight) / 2);
+                _drawSnappingStrip.Height = snappingHeight;
                 var snappingWidth = _drawSnappingStrip.LayoutHeaderControls(
-                    contentRight - symbolLeft - minimumSymbolWidth - symbolGap,
                     contentRight - symbolLeft - symbolWidth - symbolGap);
                 var rightAlignedLeft = Math.Max(0, contentRight - snappingWidth);
                 var snappingLeft = rightAlignedLeft;
@@ -1558,13 +1560,13 @@ internal sealed partial class MainForm : Form, IMessageFilter
                     snappingLeft = Math.Clamp(centeredLeft,
                         Math.Min(symbolLeft + symbolWidth + symbolGap, rightAlignedLeft), rightAlignedLeft);
                 }
-                _drawSnappingStrip.SetBounds(snappingLeft, 0, snappingWidth, rowHeight);
+                _drawSnappingStrip.SetBounds(snappingLeft, snappingTop, snappingWidth, snappingHeight);
                 contentRight = snappingLeft - symbolGap;
             }
             if (inlineSymbol)
             {
                 _drawingObjectTabs.SetBounds(symbolLeft, 0, Math.Max(0, contentRight - symbolLeft), rowHeight);
-                LayoutInlineSymbolControls(newSymbolWidth);
+                LayoutNewSymbolButton();
             }
         }
         metrics.Resize += (_, _) => LayoutMetricActions();
@@ -1578,7 +1580,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         _projectTabStrip.NewProjectRequested += CreateNewProjectFromCommand;
         _projectTabStrip.TabSelected += SelectProjectTab;
         _projectTabStrip.TabClosed += CloseProjectTab;
-        UiComposition.MountVertical(stagePanel, [new(metrics), new(_projectTabStrip)], _stage);
+        UiComposition.MountVertical(stagePanel, [new(metrics)], _stage);
 
         var tools = _toolPalette;
         tools.Left = 6;
@@ -1795,6 +1797,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         {
             DropDown = new AnimatedContextMenuStrip(),
             Font = _menuBar.Font,
+            Padding = new Padding(8, 0, 8, 0),
             Overflow = ToolStripItemOverflow.AsNeeded
         };
         ToolStripMenuItem Command(string text, Action action, string? tag = null)
@@ -2195,6 +2198,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
             accentSaturationPercent,
             accentBrightnessPercent);
         Theme.RefreshControlTree(this, previousPalette);
+        LayoutInspectorCategoryRail();
         if (_hierarchyWindow is { IsDisposed: false })
             Theme.RefreshControlTree(_hierarchyWindow, previousPalette);
         if (previewDialog is not null && !previewDialog.IsDisposed)
@@ -2257,12 +2261,13 @@ internal sealed partial class MainForm : Form, IMessageFilter
 
     private static void PositionWindowChromeButtons(
         Control top,
+        int rowHeight,
         Control restart,
         Control minimize,
         Control maximize,
         Control close)
     {
-        var buttonTop = Math.Max(0, (top.ClientSize.Height - close.Height) / 2);
+        var buttonTop = Math.Max(0, (rowHeight - close.Height) / 2);
         close.Left = top.ClientSize.Width - close.Width - 8;
         maximize.Left = close.Left - maximize.Width - 2;
         minimize.Left = maximize.Left - minimize.Width - 2;
@@ -2274,12 +2279,12 @@ internal sealed partial class MainForm : Form, IMessageFilter
     }
 
     private static void PositionTopPlaybackFpsControls(
-        Control top,
+        int rowHeight,
         Control restart,
         Control label,
         Control input)
     {
-        var controlTop = Math.Max(0, (top.ClientSize.Height - input.Height) / 2);
+        var controlTop = Math.Max(0, (rowHeight - input.Height) / 2);
         input.Left = restart.Left - input.Width - 14;
         input.Top = controlTop;
         label.Left = input.Left - label.Width - 4;
@@ -2855,7 +2860,8 @@ internal sealed partial class MainForm : Form, IMessageFilter
     {
         control.Paint += (_, e) =>
         {
-            using var pen = new Pen(Theme.Border);
+            using var pen = new Pen(SystemInformation.HighContrast ? SystemColors.ControlText
+                : Theme.Mix(control.BackColor, Theme.Border, 0.55f));
             e.Graphics.DrawLine(pen, 0, control.Height - 1, control.Width, control.Height - 1);
         };
     }
@@ -2994,20 +3000,16 @@ internal sealed partial class MainForm : Form, IMessageFilter
     {
         var button = new SvgIconButton(SvgIconKind.Add)
         {
-            Text = UiLocalization.T("New Symbol…"),
-            Width = ScaleDrawingObjectTabMetric(124),
+            IsHeaderAction = true,
+            Width = ScaleDrawingObjectTabMetric(28),
             Height = ScaleDrawingObjectTabMetric(28),
             Margin = new Padding(ScaleDrawingObjectTabMetric(4), 0, ScaleDrawingObjectTabMetric(6), 0),
-            AutoEllipsis = true,
             AccessibleName = UiLocalization.T("New Symbol…"),
             AccessibleRole = AccessibleRole.ButtonMenu
         };
         Theme.StyleToolbarButton(button);
         button.Click += (_, _) => ShowNewSymbolMenu(button);
-        button.MouseEnter += (_, _) =>
-        {
-            if (button.Text.Length == 0) _toolTip.ShowFor(button, UiLocalization.T("New Symbol…"));
-        };
+        button.MouseEnter += (_, _) => _toolTip.ShowFor(button, UiLocalization.T("New Symbol…"));
         button.MouseLeave += (_, _) => _toolTip.HideTip();
         _addDrawingObjectTabButton = button;
         _drawingObjectTabs.Controls.Add(button);
@@ -3289,18 +3291,20 @@ internal sealed partial class MainForm : Form, IMessageFilter
 
     private void BeginProjectTitleEdit()
     {
-        if (_projectTitleEditor is null || _projectTitleLabel is null) return;
+        if (_projectTitleEditor is null) return;
+        _editingProjectTitle = true;
         _projectTitleEditor.Text = _project.Name;
-        _projectTitleLabel.Visible = false;
+        PositionProjectTitleEditor();
         _projectTitleEditor.Visible = true;
         _projectTitleEditor.BringToFront();
+        _topBar?.Invalidate();
         _projectTitleEditor.Focus();
         _projectTitleEditor.SelectAll();
     }
 
     private void CommitProjectTitleEdit()
     {
-        if (_projectTitleEditor is null || !_projectTitleEditor.Visible) return;
+        if (!_editingProjectTitle || _projectTitleEditor is null) return;
         var name = _projectTitleEditor.Text.Trim();
         EndProjectTitleEdit();
         if (string.IsNullOrWhiteSpace(name) || string.Equals(name, _project.Name, StringComparison.Ordinal)) return;
@@ -3319,9 +3323,11 @@ internal sealed partial class MainForm : Form, IMessageFilter
 
     private void EndProjectTitleEdit()
     {
-        if (_projectTitleEditor is null || _projectTitleLabel is null) return;
+        if (_projectTitleEditor is null) return;
+        // Hiding the focused editor can synchronously raise Leave, even on Escape.
+        _editingProjectTitle = false;
         _projectTitleEditor.Visible = false;
-        _projectTitleLabel.Visible = true;
+        _topBar?.Invalidate();
     }
 
     private void RenameProjectAssetFolder(string folderId)

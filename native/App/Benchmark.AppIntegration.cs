@@ -636,16 +636,22 @@ internal static partial class Benchmark
             AssertTimeline(undo.Invoke(form, null) is true, "Numeric transform undo was unavailable.");
             Near(drawing.X[bitmap], previousX, "Numeric transform undo");
             Select(bitmap);
+            // A single bitmap uses the image inspector and Stage. Only a visible
+            // summary panel owns an additional preview raster.
+            var imageStage = (StageControl)RequireField(typeof(MainForm), "_stage").GetValue(form)!;
             var preview = (Control)RequireField(typeof(SelectionSummaryPanel), "_preview").GetValue(summary)!;
-            var rasterField = RequireField(preview.GetType(), "_raster");
-            var raster = rasterField.GetValue(preview);
+            BitmapImageRaster? PreviewRaster() => summary.Visible
+                ? (BitmapImageRaster?)RequireField(preview.GetType(), "_raster").GetValue(preview)
+                : imageStage.BitmapImageResolver?.Invoke(imageId);
+            var raster = PreviewRaster();
             Refresh();
-            AssertTimeline(raster is not null && ReferenceEquals(raster, rasterField.GetValue(preview)),
+            AssertTimeline(image.Visible && raster is not null && ReferenceEquals(raster, PreviewRaster()),
                 "Bitmap preview did not reuse the cached raster.");
             var display = (ComboBox)RequireField(typeof(ImageInspectorPanel), "_displayMode").GetValue(image)!;
             display.SelectedIndex = 1;
             AssertTimeline(project.ImageAssets.Single(item => item.Id == imageId).ImportSettings.FilterMode == ImageFilterMode.Point
-                && RequireField(preview.GetType(), "_sampling").GetValue(preview) is BitmapSampling.Point,
+                && imageStage.BitmapImageSampling(imageId) == BitmapSampling.Point
+                && (!summary.Visible || RequireField(preview.GetType(), "_sampling").GetValue(preview) is BitmapSampling.Point),
                 "Image display mode did not update the shared asset and preview.");
             Near(drawing.Width[bitmap], 300, "Display mode resized custom placement");
             Near(drawing.Width[secondBitmap], 320, "Display mode resized another placement");
@@ -1140,6 +1146,12 @@ internal static partial class Benchmark
             "_settingsDisclosure").GetValue(image)!;
         AssertTimeline(!edit.Visible && requestedAsset is null, "Collapsed image settings exposed an edit action.");
         disclosure.PerformClick();
+        var expansion = System.Diagnostics.Stopwatch.StartNew();
+        while (disclosure.Expanded && !edit.Visible && expansion.ElapsedMilliseconds < 1000)
+        {
+            Application.DoEvents();
+            Thread.Sleep(1);
+        }
         AssertTimeline(disclosure.Expanded && edit.Visible && edit.Enabled, "Image settings could not be opened for an editable asset.");
         edit.PerformClick();
         AssertTimeline(requestedAsset == "asset-a", "Image settings intent lost the asset ID.");

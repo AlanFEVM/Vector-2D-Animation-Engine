@@ -90,7 +90,8 @@ internal sealed partial class MainForm
             }
             else
             {
-                if (!EnsureSelectedElementDetachedForMove(out materializeMilliseconds))
+                if (_selectedElements.Count == 0) _detachedSelectionForMove = true;
+                else if (!EnsureSelectedElementDetachedForMove(out materializeMilliseconds))
                 {
                     return;
                 }
@@ -104,20 +105,24 @@ internal sealed partial class MainForm
                 }
                 // Whole-stroke and whole-vertex moves never reshape a coincident fill; only a
                 // selection that mixes in other shapes keeps the existing boundary support.
-                translatesIndependentStroke = !_independentMarqueeStrokeMove
-                    && _selectedMoveStarts.Keys.All(index => IsFillIndependentEditShape(_scene, index));
-                if (!translatesIndependentStroke) CaptureFillBoundaryLineLinks();
+                var singleObject = _selectedMoveStarts.Count == 1 && _selectedMoveStarts.ContainsKey(_selectedObject);
+                var singleStroke = singleObject && IsFillIndependentEditShape(_scene, _selectedObject);
+                translatesIndependentStroke = !_independentMarqueeStrokeMove && (singleObject ? singleStroke
+                    : _selectedMoveStarts.Keys.All(index => IsFillIndependentEditShape(_scene, index)));
+                if (!translatesIndependentStroke && (!singleObject || singleStroke || _lineEndpointEditStarts.Count > 0))
+                    CaptureFillBoundaryLineLinks();
                 var dxWorld = world.X - _startWorld.Value.X;
                 var dyWorld = world.Y - _startWorld.Value.Y;
                 // A placement and its distortion must move together from the same
                 // pointer-down baseline. Moving only X/Y leaves visible pixels outside
                 // the persisted source envelope, where inverse hit testing cannot find them.
-                var motionTargets = _scene.ExpandMotionTransformObjects(_selectedMoveStarts.Keys, _frame);
-                if (_drawingTransformSession is null
-                    && (_stage.UsesOnlyBlockChunkBoxes || motionTargets.Length > _selectedMoveStarts.Count
-                        || _selectedMoveStarts.Keys.Any(index => _scene.TryGetObjectDistortionsView(index, out _))))
+                if (_drawingTransformSession is null && (_stage.UsesOnlyBlockChunkBoxes
+                    || _scene.Timeline.HasMotionParents || _scene.HasObjectDistortions))
                 {
-                    _drawingTransformSession = _scene.BeginTransformSession(motionTargets);
+                    var motionTargets = _scene.ExpandMotionTransformObjects(_selectedMoveStarts.Keys, _frame);
+                    if (_stage.UsesOnlyBlockChunkBoxes || motionTargets.Length > _selectedMoveStarts.Count
+                        || _selectedMoveStarts.Keys.Any(index => _scene.TryGetObjectDistortionsView(index, out _)))
+                        _drawingTransformSession = _scene.BeginTransformSession(motionTargets);
                 }
                 if (_drawingTransformSession is { } translationSession)
                 {
@@ -512,7 +517,13 @@ internal sealed partial class MainForm
             return;
         }
 
-        if (!SelectedGeometryNeedsFrameCoalescing())
+        // A single plain image has no fill links or path controls to update. Apply
+        // its translation with the current input instead of starting a line timer.
+        var singleBitmap = _activeHandle == EditHandleKind.None && _selectedMoveStarts.Count == 1 && !_scene.Timeline.HasMotionParents
+            && _selectedElements.Count == 0 && !_stage.UsesOnlyBlockChunkBoxes
+            && _scene.TryGetBitmapObjectData(_selectedObject, out var bitmap) && !bitmap.IsBrokenApart
+            && bitmap.VisibleContours is null && !_scene.TryGetObjectDistortionsView(_selectedObject, out _);
+        if (singleBitmap || !SelectedGeometryNeedsFrameCoalescing())
         {
             MoveSelectedFromPointer(world);
             return;

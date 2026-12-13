@@ -30,20 +30,20 @@ internal readonly record struct SceneCompositionBuildMetrics(
 
 internal sealed class SceneCompositionResult
 {
-    private readonly SceneCompositionObjectOwner[] _owners;
-    private readonly SceneCompositionObjectPose[] _poses;
-    private readonly SpatialOpticalMaterial[] _materials;
+    private readonly IReadOnlyList<SceneCompositionObjectOwner> _owners;
+    private readonly IReadOnlyList<SceneCompositionObjectPose> _poses;
+    private readonly IReadOnlyList<SpatialOpticalMaterial> _materials;
     private IReadOnlyDictionary<int, SceneCompositionObjectOwner>? _ownerView;
 
     public SceneCompositionResult(
-        SceneCompositionObjectOwner[]? owners = null,
-        SceneCompositionObjectPose[]? poses = null,
-        SpatialOpticalMaterial[]? materials = null)
+        IReadOnlyList<SceneCompositionObjectOwner>? owners = null,
+        IReadOnlyList<SceneCompositionObjectPose>? poses = null,
+        IReadOnlyList<SpatialOpticalMaterial>? materials = null)
     {
         _owners = owners ?? [];
-        _poses = poses ?? Enumerable.Repeat(SceneCompositionObjectPose.Identity, _owners.Length).ToArray();
-        _materials = materials ?? Enumerable.Repeat(SpatialOpticalMaterial.Default, _owners.Length).ToArray();
-        if (_poses.Length != _owners.Length || _materials.Length != _owners.Length)
+        _poses = poses ?? Enumerable.Repeat(SceneCompositionObjectPose.Identity, _owners.Count).ToArray();
+        _materials = materials ?? Enumerable.Repeat(SpatialOpticalMaterial.Default, _owners.Count).ToArray();
+        if (_poses.Count != _owners.Count || _materials.Count != _owners.Count)
         {
             throw new ArgumentException("Composition metadata must align with composition owners.");
         }
@@ -53,15 +53,38 @@ internal sealed class SceneCompositionResult
     public IReadOnlyDictionary<int, SceneCompositionObjectOwner> ObjectOwners => _ownerView ??= new IndexedOwnerMap(_owners);
     public IReadOnlyList<SceneCompositionObjectPose> ObjectPoses => _poses;
     public IReadOnlyList<SpatialOpticalMaterial> ObjectMaterials => _materials;
-    internal SceneCompositionObjectPose[] CopyPoses() => (SceneCompositionObjectPose[])_poses.Clone();
+    internal SceneCompositionObjectPose[] CopyPoses() => _poses.ToArray();
+    internal IReadOnlyList<(int Layer, int Start, int Count)> LayerObjectRanges { get; set; } = [];
+    internal IReadOnlyDictionary<int, CompositeBitmap> CompositeBitmaps { get; set; } = new Dictionary<int, CompositeBitmap>();
+    internal VectorScene? CompositeScene { get; init; }
+    internal (long Geometry, long Active, long Summary) CompositeRevisions { get; set; }
+    internal bool HasSpatialPoses => CompositeScene is not null
+        ? LayerObjectRanges.Any(range => _poses[range.Start].FlatToScene != Matrix4x4.Identity)
+        : _poses.Any(pose => pose.FlatToScene != Matrix4x4.Identity);
     public IReadOnlyDictionary<int, (int Start, int Count)> HostLayerRanges { get; internal set; }
         = new Dictionary<int, (int Start, int Count)>();
     public SceneCompositionMaskPlan LayerMasks { get; internal set; } = SceneCompositionMaskPlan.Empty;
     internal IReadOnlyDictionary<string, int> InstanceAppearanceLayers { get; set; }
         = new Dictionary<string, int>(StringComparer.Ordinal);
 
-    internal SceneCompositionResult WithPoses(SceneCompositionObjectPose[] poses) => new(_owners, poses, _materials)
+    internal SceneCompositionResult WithPoseOverrides(IReadOnlyDictionary<int, SceneCompositionObjectPose> overrides) =>
+        WithPoses(new PoseOverrides(_poses, overrides));
+
+    private sealed class PoseOverrides(IReadOnlyList<SceneCompositionObjectPose> source,
+        IReadOnlyDictionary<int, SceneCompositionObjectPose> changes) : IReadOnlyList<SceneCompositionObjectPose>
     {
+        public int Count => source.Count;
+        public SceneCompositionObjectPose this[int index] => changes.TryGetValue(index, out var pose) ? pose : source[index];
+        public IEnumerator<SceneCompositionObjectPose> GetEnumerator()
+        {
+            for (var i = 0; i < Count; i++) yield return this[i];
+        }
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    internal SceneCompositionResult WithPoses(IReadOnlyList<SceneCompositionObjectPose> poses) => new(_owners, poses, _materials)
+    {
+        LayerObjectRanges = LayerObjectRanges,
         HostLayerRanges = HostLayerRanges,
         LayerMasks = LayerMasks,
         InstanceAppearanceLayers = InstanceAppearanceLayers
@@ -69,7 +92,7 @@ internal sealed class SceneCompositionResult
 
     public bool TryGetOwner(int objectIndex, out SceneCompositionObjectOwner owner)
     {
-        if ((uint)objectIndex < _owners.Length)
+        if ((uint)objectIndex < _owners.Count)
         {
             owner = _owners[objectIndex];
             return true;
@@ -81,7 +104,7 @@ internal sealed class SceneCompositionResult
 
     public bool TryGetPose(int objectIndex, out SceneCompositionObjectPose pose)
     {
-        if ((uint)objectIndex < _poses.Length)
+        if ((uint)objectIndex < _poses.Count)
         {
             pose = _poses[objectIndex];
             return true;
@@ -93,7 +116,7 @@ internal sealed class SceneCompositionResult
 
     public bool TryGetMaterial(int objectIndex, out SpatialOpticalMaterial material)
     {
-        if ((uint)objectIndex < _materials.Length)
+        if ((uint)objectIndex < _materials.Count)
         {
             material = _materials[objectIndex];
             return true;
@@ -103,18 +126,18 @@ internal sealed class SceneCompositionResult
         return false;
     }
 
-    private sealed class IndexedOwnerMap(SceneCompositionObjectOwner[] owners) : IReadOnlyDictionary<int, SceneCompositionObjectOwner>
+    private sealed class IndexedOwnerMap(IReadOnlyList<SceneCompositionObjectOwner> owners) : IReadOnlyDictionary<int, SceneCompositionObjectOwner>
     {
-        public int Count => owners.Length;
-        public IEnumerable<int> Keys => Enumerable.Range(0, owners.Length);
+        public int Count => owners.Count;
+        public IEnumerable<int> Keys => Enumerable.Range(0, owners.Count);
         public IEnumerable<SceneCompositionObjectOwner> Values => owners;
-        public SceneCompositionObjectOwner this[int key] => (uint)key < owners.Length ? owners[key] : throw new KeyNotFoundException();
+        public SceneCompositionObjectOwner this[int key] => (uint)key < owners.Count ? owners[key] : throw new KeyNotFoundException();
 
-        public bool ContainsKey(int key) => (uint)key < owners.Length;
+        public bool ContainsKey(int key) => (uint)key < owners.Count;
 
         public bool TryGetValue(int key, out SceneCompositionObjectOwner value)
         {
-            if ((uint)key < owners.Length)
+            if ((uint)key < owners.Count)
             {
                 value = owners[key];
                 return true;
@@ -126,7 +149,7 @@ internal sealed class SceneCompositionResult
 
         public IEnumerator<KeyValuePair<int, SceneCompositionObjectOwner>> GetEnumerator()
         {
-            for (var index = 0; index < owners.Length; index++) yield return new KeyValuePair<int, SceneCompositionObjectOwner>(index, owners[index]);
+            for (var index = 0; index < owners.Count; index++) yield return new KeyValuePair<int, SceneCompositionObjectOwner>(index, owners[index]);
         }
 
         System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
@@ -277,11 +300,23 @@ internal static partial class SceneCompositionBuilder
         var hostLayerRanges = new Dictionary<int, (int Start, int Count)>();
         var timeline = sceneDefinition.Timeline;
         var localFrame = Math.Clamp(frame, 0, Math.Max(0, sceneDefinition.FrameCount - 1));
-        var directLayers = includeDirectDrawing
-            ? Enumerable.Range(0, sceneDefinition.DrawingScene.ObjectCount)
-                .Where(index => sceneDefinition.DrawingScene.IsObjectActive(index, localFrame))
-                .Select(index => (int)sceneDefinition.DrawingScene.ObjectLayer[index]).ToHashSet()
-            : [];
+        var drawing = sceneDefinition.DrawingScene;
+        var directLayers = new bool[drawing.LayerCount];
+        if (includeDirectDrawing)
+        {
+            var frames = new int[drawing.LayerCount];
+            drawing.PopulateActiveKeyframeFrames(localFrame, frames);
+            for (var layer = 0; layer < frames.Length; layer++)
+            {
+                if (frames[layer] == int.MinValue) continue;
+                foreach (var index in drawing.GetCelObjectIndices(layer, frames[layer]))
+                {
+                    if (drawing.ObjectHidden[index]) continue;
+                    directLayers[layer] = true;
+                    break;
+                }
+            }
+        }
         foreach (var sceneLayer in sceneDefinition.Layers)
         {
             if (sceneLayerFilter is not null && !sceneLayerFilter.Contains(sceneLayer.Id)) continue;
@@ -323,7 +358,7 @@ internal static partial class SceneCompositionBuilder
                     inheritedOutlineColorArgb: sceneLayer.ColorArgb);
             }
 
-            if (includeDirectDrawing && sceneLayer.Kind == SceneLayerKind.Content && directLayers.Contains(hostLayer))
+            if (sceneLayer.Kind == SceneLayerKind.Content && (uint)hostLayer < directLayers.Length && directLayers[hostLayer])
             {
                 layers.Add(new CompositionLayer(
                     sceneDefinition.DrawingScene, hostLayer, localFrame, sceneLayer.Name,
@@ -1256,10 +1291,13 @@ internal static partial class SceneCompositionBuilder
         List<SceneCompositionObjectOwner>? owners = null;
         List<SceneCompositionObjectPose>? poses = null;
         List<SpatialOpticalMaterial>? materials = null;
+        SceneCompositionResult? composite = null;
         destination.BeginDeferredAppend(expectedObjectCount, populatedDestinationLayers);
         try
         {
             packedBatch = expectedObjectCount >= 8192 && CanUsePackedBatch(layers, sourceObjectsByLayer);
+            if (!packedBatch && expectedObjectCount >= CompositeBitmap.MinimumCount)
+                composite = TryAppendCompositeBitmaps(destination, layers, sourceObjectsByLayer);
             if (packedBatch)
             {
                 var workItems = BuildWorkItems(layers, sourceObjectsByLayer, expectedObjectCount);
@@ -1289,7 +1327,7 @@ internal static partial class SceneCompositionBuilder
                     throw new InvalidOperationException("Packed composition metadata lost object-index alignment.");
                 }
             }
-            else
+            else if (composite is null)
             {
                 var ownersForBuild = new List<SceneCompositionObjectOwner>(expectedObjectCount);
                 var posesForBuild = new List<SceneCompositionObjectPose>(expectedObjectCount);
@@ -1368,12 +1406,12 @@ internal static partial class SceneCompositionBuilder
                 throw new InvalidOperationException("Composition metadata does not align with destination objects.");
             }
         }
-        else if (owners is null
+        else if (composite is null && (owners is null
             || poses is null
             || materials is null
             || owners.Count != destination.ObjectCount
             || poses.Count != destination.ObjectCount
-            || materials.Count != destination.ObjectCount)
+            || materials.Count != destination.ObjectCount))
         {
             throw new InvalidOperationException("Composition metadata does not align with destination objects.");
         }
@@ -1384,9 +1422,24 @@ internal static partial class SceneCompositionBuilder
             setupMilliseconds,
             appendMilliseconds,
             finalizeMilliseconds);
-        var result = packedBatch
+        var result = composite ?? (packedBatch
             ? new SceneCompositionResult(packedOwners!, packedPoses!, packedMaterials!)
-            : new SceneCompositionResult(owners!.ToArray(), poses!.ToArray(), materials!.ToArray());
+            : new SceneCompositionResult(owners!.ToArray(), poses!.ToArray(), materials!.ToArray()));
+        if (composite is not null)
+            result.CompositeRevisions = (destination.GeometryRevision, destination.ActiveContentRevision, destination.SummaryRevision);
+        if (composite is null && destination.ObjectCount > 0)
+        {
+            var ranges = new List<(int, int, int)>(layers.Count);
+            for (var first = 0; first < destination.ObjectCount;)
+            {
+                var layer = destination.ObjectLayer[first];
+                var end = first + 1;
+                while (end < destination.ObjectCount && destination.ObjectLayer[end] == layer) end++;
+                ranges.Add((layer, first, end - first));
+                first = end;
+            }
+            result.LayerObjectRanges = ranges;
+        }
         result.LayerMasks = maskPlan;
         result.InstanceAppearanceLayers = instanceAppearanceLayers;
         return result;
@@ -1543,39 +1596,24 @@ internal static partial class SceneCompositionBuilder
         }
 
         LastActiveObjectBucketCacheMisses++;
-        // VectorScene already maintains a revisioned active-object index. Use
-        // it instead of scanning every source object for each exposure; the
-        // per-layer sort keeps the composition order contract unchanged.
-        var activeObjects = source.GetActiveObjectIndices(frame);
-        var counts = new int[source.LayerCount];
-        foreach (var objectIndex in activeObjects)
-        {
-            var layer = source.ObjectLayer[objectIndex];
-            if ((uint)layer < (uint)counts.Length) counts[layer]++;
-        }
-
+        // Keep the sorted buckets for layers still showing the same Cel. A
+        // keyframe on another layer need not enumerate every terrain object.
         var objectsByLayer = new int[source.LayerCount][];
+        var sameContent = cache.MatchesContent(source);
         for (var layer = 0; layer < objectsByLayer.Length; layer++)
         {
-            objectsByLayer[layer] = counts[layer] == 0
-                ? []
-                : new int[counts[layer]];
-        }
-
-        Array.Clear(counts, 0, counts.Length);
-        foreach (var objectIndex in activeObjects)
-        {
-            var layer = source.ObjectLayer[objectIndex];
-            if ((uint)layer >= (uint)objectsByLayer.Length) continue;
-            objectsByLayer[layer][counts[layer]++] = objectIndex;
-        }
-
-        for (var layer = 0; layer < objectsByLayer.Length; layer++)
-        {
-            var objects = objectsByLayer[layer];
-            if (objects.Length > 1)
+            var keyframe = activeKeyframes[layer];
+            if (sameContent && cache.GetHeldLayer(layer, keyframe) is { } held)
             {
+                objectsByLayer[layer] = held;
+                continue;
+            }
+            var objects = objectsByLayer[layer] = source.CopyVisibleCel(layer, keyframe);
+            for (var i = 1; i < objects.Length; i++)
+            {
+                if (CompareSourceObjects(source, objects[i - 1], objects[i]) <= 0) continue;
                 Array.Sort(objects, (a, b) => CompareSourceObjects(source, a, b));
+                break;
             }
         }
 
@@ -1591,14 +1629,19 @@ internal static partial class SceneCompositionBuilder
         private int _layerCount = -1;
         private int[] _activeKeyframes = [];
         private int[][] _objectsByLayer = [];
+        public CompositeBitmap?[] Bitmaps { get; private set; } = [];
+
+        public bool MatchesContent(VectorScene source) => _geometryRevision == source.GeometryRevision
+                && _activeContentRevision == source.ActiveContentRevision
+                && _objectCount == source.ObjectCount
+                && _layerCount == source.LayerCount;
+
+        public int[]? GetHeldLayer(int layer, int frame) =>
+            _activeKeyframes[layer] == frame ? _objectsByLayer[layer] : null;
 
         public bool TryGet(VectorScene source, int[] activeKeyframes, out int[][] objectsByLayer)
         {
-            if (_geometryRevision == source.GeometryRevision
-                && _activeContentRevision == source.ActiveContentRevision
-                && _objectCount == source.ObjectCount
-                && _layerCount == source.LayerCount
-                && _activeKeyframes.AsSpan().SequenceEqual(activeKeyframes))
+            if (MatchesContent(source) && _activeKeyframes.AsSpan().SequenceEqual(activeKeyframes))
             {
                 objectsByLayer = _objectsByLayer;
                 return true;
@@ -1610,6 +1653,7 @@ internal static partial class SceneCompositionBuilder
 
         public void Store(VectorScene source, int[] activeKeyframes, int[][] objectsByLayer)
         {
+            if (Bitmaps.Length != source.LayerCount) Bitmaps = new CompositeBitmap?[source.LayerCount];
             _geometryRevision = source.GeometryRevision;
             _activeContentRevision = source.ActiveContentRevision;
             _objectCount = source.ObjectCount;
@@ -2419,12 +2463,11 @@ internal static partial class SceneCompositionBuilder
                 item.Angle,
                 item.ImportedSvgSource,
                 item.ImportedSvgName),
-            PreparedCompositionKind.Bitmap => destination.AddBitmapObject(
-                item.DestinationLayer,
-                item.Center,
-                (item.BitmapObjectData
-                    ?? throw new InvalidOperationException("Prepared bitmap composition is missing its image payload.")).WithPlacedSize(item.Size),
-                item.Angle),
+            PreparedCompositionKind.Bitmap => destination.AppendPackedObject(
+                item.DestinationLayer, item.Center, item.Size, item.Angle, 0, Color.White.ToArgb(),
+                Color.Transparent.ToArgb(), VectorScene.BitmapObjectAtomCount, ShapeKind.Bitmap, item.Center,
+                bitmapObjectData: (item.BitmapObjectData
+                    ?? throw new InvalidOperationException("Prepared bitmap composition is missing its image payload.")).WithPlacedSize(item.Size)),
             PreparedCompositionKind.Text => destination.AppendTextObject(
                 item.DestinationLayer,
                 item.Center,

@@ -658,6 +658,13 @@ internal static partial class Benchmark
         stage.BeginSelectionMoveFeedback([ring]);
         AssertTimeline(Covers(above, new PointF(500, 0)) && !Covers(above, new PointF(-500, 0)),
             "Move feedback exposed artwork outside the moving object's composition mask.");
+        // At zero displacement the live fill must occlude the entire origin. Move
+        // it clear before testing the clip frozen at pointer-down.
+        using (var stationary = Capture("DrawSelectionMoveOrigins"))
+            AssertTimeline(Sample(stationary, new PointF(500, 0)).A == 0,
+                "The masked origin showed through its own stationary fill.");
+        scene.TranslateObjectsForPreview([ring], 2600, 0);
+        stage.Invalidate();
         using (var maskedOrigin = Capture("DrawSelectionMoveOrigins"))
             AssertTimeline(Sample(maskedOrigin, new PointF(500, 0)).A > 0
                 && Sample(maskedOrigin, new PointF(-500, 0)).A == 0,

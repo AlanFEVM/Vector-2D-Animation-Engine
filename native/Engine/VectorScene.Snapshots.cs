@@ -14,7 +14,7 @@ internal sealed partial class VectorScene
 
     private VectorSceneSnapshot CreateSnapshot(bool cloneGeometry)
     {
-        return new VectorSceneSnapshot
+        return new VectorSceneSnapshot(_bitmapObjects)
         {
             LayerCount = LayerCount,
             RulerGuides = RulerGuideValidation.Copy(RulerGuides),
@@ -112,7 +112,6 @@ internal sealed partial class VectorScene
             ImportedSvgSources = _importedSvgSources.ToDictionary(item => item.Key, item => item.Value),
             ImportedSvgNames = _importedSvgNames.ToDictionary(item => item.Key, item => item.Value),
             ImportedSvgAssetIds = _importedSvgAssetIds.ToDictionary(item => item.Key, item => item.Value),
-            BitmapObjects = _bitmapObjects.ToDictionary(item => item.Key, item => item.Value),
             TextObjects = _textObjects.ToDictionary(item => item.Key, item => item.Value),
             ObjectDistortions = _objectDistortions.ToDictionary(
                 item => item.Key,
@@ -123,7 +122,8 @@ internal sealed partial class VectorScene
     public void RestoreSnapshot(VectorSceneSnapshot snapshot)
     {
         ValidateImportedSvgSnapshotPayload(snapshot);
-        ValidateBitmapSnapshotPayload(snapshot);
+        var bitmaps = snapshot.BitmapObjectView;
+        ValidateBitmapSnapshotPayload(snapshot, bitmaps);
         ValidateTextSnapshotPayload(snapshot);
         ValidateMixingStrokeSnapshotPayload(snapshot);
         ValidateObjectDistortionSnapshotPayload(snapshot);
@@ -404,15 +404,19 @@ internal sealed partial class VectorScene
             _importedSvgAssetIds[item.Key] = item.Value;
         }
 
-        _bitmapObjects.Clear();
-        foreach (var item in snapshot.BitmapObjects)
+        var pages = bitmaps as BitmapObjectStore;
+        _bitmapObjects = pages?.Fork() ?? new BitmapObjectStore();
+        foreach (var item in bitmaps)
         {
             var data = item.Value;
             // Early terrain pastes kept their component ID but discarded the grid key.
             // Flash import assigns component IDs to paths, so these intact bitmaps identify the old paste format.
             if (ObjectImportedComponent[item.Key] > 0 && !data.UsesAlignedTileEdges
                 && data.VisibleContours is null && !data.IsBrokenApart)
+            {
                 data = data.AsIndependentArtwork(data.ImageAssetId, alignTileEdges: true);
+            }
+            else if (pages is not null) continue;
             _bitmapObjects[item.Key] = data;
         }
 
@@ -517,15 +521,16 @@ internal sealed partial class VectorScene
         }
     }
 
-    private static void ValidateBitmapSnapshotPayload(VectorSceneSnapshot snapshot)
+    private static void ValidateBitmapSnapshotPayload(VectorSceneSnapshot snapshot,
+        IReadOnlyDictionary<int, BitmapObjectData> bitmaps)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
-        if (snapshot.BitmapObjects is null)
+        if (bitmaps is null)
         {
             throw new InvalidOperationException("The scene snapshot is missing bitmap object metadata.");
         }
 
-        foreach (var item in snapshot.BitmapObjects)
+        foreach (var item in bitmaps)
         {
             if ((uint)item.Key >= snapshot.ObjectCount
                 || item.Key >= snapshot.ShapeKind.Length
@@ -540,7 +545,7 @@ internal sealed partial class VectorScene
         for (var index = 0; index < Math.Min(snapshot.ObjectCount, snapshot.ShapeKind.Length); index++)
         {
             if (snapshot.ShapeKind[index] == VectorAnimationEngine.ShapeKind.Bitmap
-                && !snapshot.BitmapObjects.ContainsKey(index))
+                && !bitmaps.ContainsKey(index))
             {
                 throw new InvalidOperationException("The scene snapshot is missing bitmap object payload.");
             }

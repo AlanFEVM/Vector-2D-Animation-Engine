@@ -9,7 +9,8 @@ internal sealed class ShapeSettingsChangedEventArgs(ShapeSettingsState state) : 
 
 internal sealed class ShapeSettingsPanel : UserControl
 {
-    private readonly Label _vertexCountLabel = InspectorModuleStyle.CreateTextLabel();
+    private readonly InspectorModuleStyle.Section _section;
+    private readonly Label _vertexCountLabel = InspectorModuleStyle.CreateFieldLabel("Sides");
     private readonly ModernNumericUpDown _vertexCount = new();
     private ShapeKind _shape = ShapeKind.Polygon;
     private bool _updating;
@@ -19,16 +20,14 @@ internal sealed class ShapeSettingsPanel : UserControl
         BackColor = Theme.Panel;
         ForeColor = Theme.Text;
         Font = Theme.UiFont();
-        Padding = Theme.InspectorSectionPadding;
-        MinimumSize = new Size(0, PreferredHeight);
+        AutoScaleMode = AutoScaleMode.None;
+        _section = new("Shape Settings", PerformLayout);
 
         BuildUi();
         SetState(new(ShapeKind.Polygon, 6));
     }
 
-    public int PreferredHeight => Theme.InspectorTitleHeight
-        + Theme.InspectorRowHeightComfortable
-        + Theme.InspectorSectionPaddingVertical * 2;
+    public int PreferredHeight => _section.Height;
 
     internal static bool SupportsShape(ShapeKind shape) => shape is ShapeKind.Polygon or ShapeKind.Star;
 
@@ -59,45 +58,30 @@ internal sealed class ShapeSettingsPanel : UserControl
 
     private void BuildUi()
     {
-        var title = InspectorModuleStyle.CreateTitle(UiLocalization.T("Shape Settings"));
-        title.Dock = DockStyle.Top;
-        Controls.Add(title);
-
-        var content = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            BackColor = Theme.Panel,
-            ColumnCount = 2,
-            RowCount = 1,
-            Margin = Padding.Empty,
-            Padding = Padding.Empty
-        };
-        content.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 48));
-        content.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 52));
-        content.RowStyles.Add(new RowStyle(SizeType.Absolute, Theme.InspectorRowHeightComfortable));
-        Controls.Add(content);
-        content.BringToFront();
-        content.Dock = DockStyle.Top;
-        content.Height = Theme.InspectorRowHeightComfortable;
-
-        _vertexCountLabel.Dock = DockStyle.Fill;
-        _vertexCountLabel.ForeColor = Theme.Muted;
-        _vertexCountLabel.BackColor = Theme.Panel;
-        _vertexCountLabel.Font = Theme.UiFont();
-        _vertexCountLabel.TextAlign = ContentAlignment.MiddleLeft;
-        _vertexCountLabel.AutoEllipsis = true;
-        _vertexCountLabel.Margin = new Padding(0, Theme.GapXs, Theme.GapSm, Theme.GapXs);
-        content.Controls.Add(_vertexCountLabel, 0, 0);
-
-        _vertexCount.Dock = DockStyle.Fill;
-        _vertexCount.Margin = new Padding(0, Theme.GapXs, 0, Theme.GapXs);
+        _vertexCountLabel.Dock = DockStyle.None;
+        InspectorModuleStyle.StyleField(_vertexCount);
         _vertexCount.Font = Theme.UiFont(11f);
         _vertexCount.DecimalPlaces = 0;
         _vertexCount.Increment = 1m;
         _vertexCount.AccessibleName = "Polygon sides or star points";
         _vertexCount.AccessibleDescription = "Polygon sides or star points";
         _vertexCount.ValueChanged += (_, _) => UpdateSettings();
-        content.Controls.Add(_vertexCount, 1, 0);
+        _section.Body.Controls.AddRange([_vertexCountLabel, _vertexCount]);
+        Controls.Add(_section);
+        UiLocalization.Watch(this);
+    }
+
+    protected override void OnLayout(LayoutEventArgs e)
+    {
+        base.OnLayout(e);
+        if (_section is null) return;
+        _section.Arrange(0, ClientSize.Width, LogicalToDeviceUnits(40));
+        var width = _section.Body.ClientSize.Width;
+        var split = (int)Math.Floor(width * 0.48f);
+        var height = LogicalToDeviceUnits(Theme.ControlHeight);
+        _vertexCountLabel.SetBounds(0, 0, Math.Max(1, split - LogicalToDeviceUnits(8)), height);
+        _vertexCount.SetBounds(split, 0, width - split, height);
+        Height = PreferredHeight;
     }
 
     private void UpdateSettings()

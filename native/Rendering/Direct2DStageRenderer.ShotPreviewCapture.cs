@@ -104,7 +104,8 @@ internal sealed partial class Direct2DStageRenderer
     {
         bitmap = null;
         if (_disabled || _capturingShotPreview || _shotPreviewCaptureFailed || _target is not ID2D1DeviceContext context
-            || RequiresSoftwareDistortion(stage, allowGpuBitmaps: false)) return false;
+            || RequiresSoftwareDistortion(stage, allowGpuBitmaps: false,
+                planarShot: settings is { } shot && stage.UsesPlanarShotCapture(shot))) return false;
         using var previousTarget = context.Target;
         var previousTransform = context.Transform;
         var previousOptics = stage.Reference3DGpuOpticsEnabled;
@@ -275,19 +276,22 @@ internal sealed partial class Direct2DStageRenderer
             && (layerTransforms is null || layerTransforms.Values.All(transform => scale * transform.M11 * tiles.CellSize >= 1)))
         {
             stage.LastShotPreviewScenePath = "tiles";
+            if (tiles.ShotTerrainRuns is not null)
+            {
+                var layered = DrawTerrainReferenceBlends(stage, layerTransforms, shotPreview: true, preparedTiles: tiles);
+                stage.LastShotPreviewTileMilliseconds = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                return layered;
+            }
             stage.RecordEditableScenePass();
             if (stage.RendersReferenceProjection
                 && (tiles.ReferenceOverlayLayers.Length > 0 || tiles.ReferenceBackdropLayers.Length > 0))
             {
                 using var overlayParallax = stage.BeginShotParallax(layerTransforms,
                     (tiles.OverlayLayerEnd, tiles.TerrainLayerEnd));
-                var backdrop = tiles.ReferenceBackdropLayers.Length == 0 ? default
-                    : TryDrawReferenceBitmapLayers(stage, tiles.ReferenceBackdropLayers, out var bitmaps)
-                        ? bitmaps : DrawReference3DCurrentScene(stage, tiles.ReferenceBackdropLayers);
+                var backdrop = DrawReferenceArtwork(stage, tiles.ReferenceBackdropLayers);
                 var tiled = RenderStats.Combine(backdrop, DrawShotBlockTiles(stage, tiles, origin, scale, layerTransforms));
                 stage.LastShotPreviewTileMilliseconds = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-                return tiles.ReferenceOverlayLayers.Length > 0
-                    ? RenderStats.Combine(tiled, DrawReference3DCurrentScene(stage, tiles.ReferenceOverlayLayers)) : tiled;
+                return RenderStats.Combine(tiled, DrawReferenceArtwork(stage, tiles.ReferenceOverlayLayers));
             }
             var terrain = DrawShotBlockTiles(stage, tiles, origin, scale, layerTransforms);
             stage.LastShotPreviewTileMilliseconds = Stopwatch.GetElapsedTime(started).TotalMilliseconds;

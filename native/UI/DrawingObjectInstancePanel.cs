@@ -130,6 +130,7 @@ internal sealed partial class DrawingObjectInstancePanel : Panel
     };
     private readonly ModernSlider _alpha = new()
     {
+        OnInspectorSection = true,
         Minimum = 0,
         Maximum = 100,
         Value = 100,
@@ -294,6 +295,8 @@ internal sealed partial class DrawingObjectInstancePanel : Panel
         bool fpsMixed = false, bool playbackModeMixed = false, bool holdFrameMixed = false,
         IReadOnlyList<SymbolFlashColorTransform>? selectedColorEffects = null)
     {
+        var wasHolding = SelectedMode() == DrawingObjectPlaybackMode.HoldFrame;
+        var previousEffect = _colorEffect.SelectedIndex;
         _updating = true;
         try
         {
@@ -327,7 +330,8 @@ internal sealed partial class DrawingObjectInstancePanel : Panel
             _blendMode.AccessibleDescription = UiLocalization.T(blendModeMixed ? "Mixed" : "Symbol blend mode");
             UpdateAlphaPresentation();
             UpdateTintPresentation();
-            UpdateModeState();
+            var holding = SelectedMode() == DrawingObjectPlaybackMode.HoldFrame;
+            UpdateModeState(relayout: holding != wasHolding || previousEffect != _colorEffect.SelectedIndex);
         }
         finally
         {
@@ -407,6 +411,7 @@ internal sealed partial class DrawingObjectInstancePanel : Panel
         _holdFrame.ValueChanged += (_, _) => RaisePlaybackSettingsChanged(DrawingObjectPlaybackChangedFields.HoldFrame);
         _playbackMode.SelectedIndexChanged += (_, _) =>
         {
+            if (_updating) return;
             UpdateModeState();
             RaisePlaybackSettingsChanged(DrawingObjectPlaybackChangedFields.Mode);
         };
@@ -538,12 +543,12 @@ internal sealed partial class DrawingObjectInstancePanel : Panel
                 (int)_holdFrame.Value - 1, fields));
     }
 
-    private void UpdateModeState()
+    private void UpdateModeState(bool relayout = true)
     {
         var enabled = SelectedMode() == DrawingObjectPlaybackMode.HoldFrame;
         _holdFrame.Enabled = enabled && Enabled;
         _holdFrameLabel.ForeColor = enabled ? Theme.Muted : Theme.Mix(Theme.Muted, Theme.Panel, 0.55f);
-        LayoutFields();
+        if (relayout) LayoutFields();
     }
 
     private void UpdateAlphaPresentation()
@@ -590,8 +595,8 @@ internal sealed partial class DrawingObjectInstancePanel : Panel
         SuspendLayout();
         try
         {
-        var left = ScaleLayout(16);
-        var right = Math.Max(left, ClientSize.Width - ScaleLayout(16));
+        var left = ScaleLayout(InspectorModuleStyle.SectionInset);
+        var right = Math.Max(left, ClientSize.Width - left);
         var contentWidth = Math.Max(1, right - left);
         var fieldHeight = ScaleLayout(Theme.ControlHeight);
         var valueWidth = Math.Max(1, (int)Math.Round(contentWidth * 0.52f));
@@ -602,7 +607,7 @@ internal sealed partial class DrawingObjectInstancePanel : Panel
         void Heading(int index)
         {
             _sectionHeaders[index].TabIndex = tabIndex++;
-            _sectionHeaders[index].SetBounds(left, ScaleLayout(y), contentWidth, ScaleLayout(36));
+            _sectionHeaders[index].SetBounds(left, ScaleLayout(y), contentWidth, ScaleLayout(28));
             y += 36;
         }
         // A block keeps its rows at fixed offsets and only contributes its animated height,
@@ -618,21 +623,26 @@ internal sealed partial class DrawingObjectInstancePanel : Panel
             blockRow = 0;
             blockHeight = fullHeight;
         }
-        void EndBlock() => y = blockTop + _collapse.BlockHeight(blockKey, blockHeight);
-        bool Field(int labelIndex, Control editor, bool active)
+        void EndBlock() => y = blockTop + _collapse.BlockHeight(blockKey, blockHeight) + 6;
+        bool Field(int labelIndex, Control editor, bool active, int? width = null)
         {
             var label = _fieldLabels[labelIndex].Label;
             if (!active)
             {
                 label.Hide();
                 editor.Hide();
+                // Numeric fields share the same column across effect modes. Size
+                // their child editors before the native windows are created.
+                if (!editor.IsHandleCreated && editor is ModernNumericUpDown)
+                    editor.Size = new Size(width ?? valueWidth, fieldHeight);
                 return false;
             }
             var row = blockRow++;
             var top = ScaleLayout(blockTop + row * FieldPitch);
             var revealed = _collapse.ShowsRow(blockKey, row * FieldPitch + Theme.ControlHeight, blockHeight);
             label.SetBounds(left, top, Math.Max(1, valueLeft - left - ScaleLayout(8)), fieldHeight);
-            editor.SetBounds(valueLeft, top, valueWidth, fieldHeight);
+            var editorWidth = width ?? valueWidth;
+            editor.SetBounds(right - editorWidth, top, editorWidth, fieldHeight);
             if (revealed)
             {
                 editor.TabIndex = tabIndex++;
@@ -657,8 +667,7 @@ internal sealed partial class DrawingObjectInstancePanel : Panel
         BeginBlock(_sections[1], 3 * FieldPitch);
         Field(3, _anchorX, _sections[1].Expanded);
         Field(4, _anchorY, _sections[1].Expanded);
-        if (Field(7, _restoreSize, _sections[1].Expanded))
-            _restoreSize.SetBounds(right - fieldHeight, _restoreSize.Top, fieldHeight, fieldHeight);
+        Field(7, _restoreSize, _sections[1].Expanded, fieldHeight);
         EndBlock();
         var effectMode = (_colorEffect.SelectedItem as ColorEffectItem)?.Mode;
         var effectRows = 1 + (effectMode == SymbolColorEffectMode.Tint ? 1 : 0)
@@ -667,15 +676,14 @@ internal sealed partial class DrawingObjectInstancePanel : Panel
         var effectBlockHeight = tintRowTop + TintRowHeight + Theme.GapXs + FiltersButtonHeight;
         Heading(2);
         BeginBlock(_sections[2], effectBlockHeight);
-        var alphaRevealed = Field(5, _alphaValue, _sections[2].Expanded);
+        var readoutWidth = ScaleLayout(64);
+        var alphaRevealed = Field(5, _alphaValue, _sections[2].Expanded, readoutWidth);
         if (alphaRevealed)
         {
             _alpha.TabIndex = _alphaValue.TabIndex;
             _alphaValue.TabIndex = tabIndex++;
             _alpha.MinimumSize = new Size(0, ScaleLayout(24));
-            var readoutWidth = ScaleLayout(64);
             _alpha.SetBounds(valueLeft, _alphaValue.Top, Math.Max(1, valueWidth - readoutWidth), fieldHeight);
-            _alphaValue.SetBounds(right - readoutWidth, _alphaValue.Top, readoutWidth, fieldHeight);
             _alpha.Show();
         }
         else
@@ -711,6 +719,15 @@ internal sealed partial class DrawingObjectInstancePanel : Panel
         if (Height != preferredHeight) Height = preferredHeight;
         }
         finally { ResumeLayout(true); _layingOut = false; }
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        var gap = ScaleLayout(6);
+        InspectorModuleStyle.DrawSection(e.Graphics, _sections[0], _sections[1].Top - gap);
+        InspectorModuleStyle.DrawSection(e.Graphics, _sections[1], _sections[2].Top - gap);
+        InspectorModuleStyle.DrawSection(e.Graphics, _sections[2], Height - gap);
     }
 
     private int ScaleLayout(int value) => (int)Math.Round(value * DeviceDpi / 96f);

@@ -140,6 +140,14 @@ internal class ModernDialogForm : Form
     protected Panel DialogContent { get; } = new();
     protected FlowLayoutPanel DialogActions { get; } = new();
 
+    protected void UseContentTitle(Control title)
+    {
+        if (_header.Parent is not TableLayoutPanel surface) return;
+        _header.Visible = false;
+        surface.RowStyles[0].Height = 0;
+        title.MouseDown += BeginTitleDrag;
+    }
+
     protected void HideDialogActions()
     {
         if (DialogActions.Parent is not { Parent: TableLayoutPanel surface } footer) return;

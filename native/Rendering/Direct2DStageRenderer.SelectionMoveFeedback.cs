@@ -124,11 +124,14 @@ internal sealed partial class Direct2DStageRenderer
             try
             {
                 var origins = stage.SelectionMoveOrigins.Values;
-                var first = origins.First();
-                if (!first.Scene.HasDisplayLayerEffects
-                    && origins.All(origin => origin.SharedBitmapScene && ReferenceEquals(origin.Scene, first.Scene))
-                    && stage.SelectionMoveOrigins.Keys.All(index => stage.SelectionMoveOriginClips(index).Length == 0)
-                    && DrawSharedBitmapOrigins(first.Scene, origins.Select(origin => origin.ObjectIndex).ToArray())) return;
+                if (stage.SelectionMoveOrigins.Count > 1)
+                {
+                    var first = origins.First();
+                    if (!first.Scene.HasDisplayLayerEffects
+                        && origins.All(origin => origin.SharedBitmapScene && ReferenceEquals(origin.Scene, first.Scene))
+                        && stage.SelectionMoveOrigins.Keys.All(index => stage.SelectionMoveOriginClips(index).Length == 0)
+                        && DrawSharedBitmapOrigins(first.Scene, origins.Select(origin => origin.ObjectIndex).ToArray())) return;
+                }
                 foreach (var entry in stage.SelectionMoveOrigins)
                 {
                     DrawOriginClipped(stage.SelectionMoveOriginClips(entry.Key), 0, () =>

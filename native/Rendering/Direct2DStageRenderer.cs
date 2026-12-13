@@ -729,7 +729,7 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
             if (_target is null) return false;
             if (_target is not ID2D1DeviceContext && (canDrawPlanarColors || drawTerrainReferenceBlends)) return false;
             _drawPlanarColorGroups = canDrawPlanarColors;
-            if (RequiresSoftwareDistortion(stage)) return false;
+            if (RequiresSoftwareDistortion(stage, planarShot: stage.ShotWorkspacePreviewActive || stage.UsesSpatialFrontProjection)) return false;
             if (stage.ShotWorkspacePreviewActive && _target is not ID2D1DeviceContext) return false;
             try
             {
@@ -753,6 +753,7 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
             var fastPlayback = stage.PlaybackActive
                 && stage.RendersReferenceProjection;
             var blockTiles = !stage.ShotWorkspacePreviewActive && !drawTerrainReferenceBlends ? PrepareBlockTiles(stage) : null;
+            if (blockTiles?.ShotTerrainRuns is not null && _target is not ID2D1DeviceContext) blockTiles = null;
             PointF blockOrigin = default;
             var blockScale = 0f;
             if (blockTiles is not null && !TryGetBlockTileView(stage, blockTiles, out blockOrigin, out blockScale))
@@ -828,12 +829,14 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
                     LastReference3DGridMilliseconds +=
                         Stopwatch.GetElapsedTime(referenceGridStarted).TotalMilliseconds;
                     var referenceSceneStarted = Stopwatch.GetTimestamp();
-                    if (blockTiles is not null)
+                    if (blockTiles?.ShotTerrainRuns is not null)
+                        stats = DrawTerrainReferenceBlends(stage, transforms: null, shotPreview: false, blockTiles);
+                    else if (blockTiles is not null)
                     {
                         stage.RecordEditableScenePass();
-                        stats = DrawBlockTiles(stage, blockTiles, blockOrigin, blockScale);
-                        if (blockTiles.ReferenceOverlayLayers.Length > 0)
-                            stats = RenderStats.Combine(stats, DrawReference3DCurrentScene(stage, blockTiles.ReferenceOverlayLayers));
+                        var backdrop = DrawReferenceArtwork(stage, blockTiles.ReferenceBackdropLayers);
+                        stats = RenderStats.Combine(backdrop, DrawBlockTiles(stage, blockTiles, blockOrigin, blockScale));
+                        stats = RenderStats.Combine(stats, DrawReferenceArtwork(stage, blockTiles.ReferenceOverlayLayers));
                     }
                     else if (drawTerrainReferenceBlends)
                         stats = DrawTerrainReferenceBlends(stage, transforms: null, shotPreview: false);
@@ -1175,13 +1178,30 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
             || stage.DragPreviewScene?.RequiresIsolatedLayerCompositing == true;
     }
 
-    private bool RequiresSoftwareDistortion(StageControl stage, bool allowGpuBitmaps = true)
+    private bool RequiresSoftwareDistortion(StageControl stage, bool allowGpuBitmaps = true, bool planarShot = false)
     {
+        if (planarShot && stage.Scene.HasObjectDistortions && CanDrawAffineShotBitmaps(stage)) return false;
         var gpuBitmaps = allowGpuBitmaps && CanDrawGpuBitmapWarps(stage);
         return stage.SceneRequiresSoftwareDistortion(stage.Scene, gpuBitmaps)
             || stage.SceneRequiresSoftwareDistortion(stage.UnderlayScene, gpuBitmaps)
             || stage.SceneRequiresSoftwareDistortion(stage.OnionSkinScene, gpuBitmaps)
             || stage.SceneRequiresSoftwareDistortion(stage.DragPreviewScene, gpuBitmaps);
+    }
+
+    private static bool CanDrawAffineShotBitmaps(StageControl stage)
+    {
+        var scene = stage.Scene;
+        if (stage.HasDistortPreview || !CanDrawTerrainReferenceBlends(stage)
+            || !ReferenceEquals(stage.SceneCompositionResultScene, scene)
+            || stage.SceneCompositionResult is not { } composition || scene.RequiresSoftwareDistortion) return false;
+        foreach (var index in scene.DistortedObjectIndices)
+        {
+            if (!composition.TryGetPose(index, out var pose) || pose.ExtrusionVector != Vector3.Zero
+                || pose.FlatToScene.M13 != 0 || pose.FlatToScene.M23 != 0
+                || !scene.TryGetBitmapObjectData(index, out var bitmap)
+                || bitmap.IsBrokenApart || bitmap.VisibleContours is not null) return false;
+        }
+        return true;
     }
 
     private bool CanReuseBaseFrame(StageControl stage, bool useHeldExposure = false)

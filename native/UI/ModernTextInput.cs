@@ -158,7 +158,7 @@ internal sealed class ModernTextInput : UserControl
         _editor.BackColor = surface;
         _editor.ForeColor = highContrast ? Enabled ? SystemColors.WindowText : SystemColors.GrayText
             : Enabled ? ForeColor : Theme.DisabledText;
-        e.Graphics.Clear(Parent?.BackColor ?? Theme.Panel);
+        e.Graphics.Clear(Theme.GetCornerBackground(this));
         using var fill = new SolidBrush(surface);
         using var border = new Pen(quiet ? surface : Theme.ControlOutline, Math.Max(1f, DeviceDpi / 96f));
         // Leave a full device pixel outside the entire stroke, including the

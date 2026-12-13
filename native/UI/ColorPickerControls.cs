@@ -3176,7 +3176,7 @@ internal sealed class ColorTargetButton : Control
         var borderColor = Theme.ControlOutline;
         using var backgroundBrush = new SolidBrush(background);
         using var border = new Pen(borderColor);
-        e.Graphics.Clear(Parent?.BackColor ?? Theme.Panel);
+        e.Graphics.Clear(Theme.GetCornerBackground(this));
         Theme.PaintUiSurface(e.Graphics, backgroundBrush, border, ClientRectangle);
 
         var inset = Math.Max(1, (int)Math.Round(6 * DeviceDpi / 96f));

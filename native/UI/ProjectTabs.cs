@@ -9,20 +9,18 @@ internal readonly record struct ProjectTabCaption(string Name, string Path, bool
 
 internal sealed class ProjectTabs : Panel
 {
-    private const int TopGap = 6;
-    private const int TabHeight = 20;
-    private const int BottomGap = 8;
-    private const int DividerHeight = 2;
-    internal const int LogicalHeight = TopGap + TabHeight + BottomGap + DividerHeight;
-    private const int MinimumTabWidth = 86;
-    private const int MaximumTabWidth = 176;
-    private const int CloseWidth = 21;
+    private const int TopGap = 3;
+    private const int BottomGap = 3;
+    internal const int LogicalHeight = 36;
+    private const int MinimumTabWidth = 128;
+    private const int MaximumTabWidth = 224;
+    private const int CloseWidth = 27;
     private const int LeadingInset = 8;
-    private const int ActionWidth = 23;
-    private const int TabGap = 3;
+    private const int ActionWidth = 28;
+    private const int TabGap = 4;
     private const int DirtyMarkerWidth = 12;
     private Color StripSurface => SystemInformation.HighContrast
-        ? SystemColors.Control : Theme.Mix(Theme.Top, Theme.App, 0.6f);
+        ? SystemColors.Control : Theme.App;
 
     private readonly ToolTip _toolTip = new();
     private readonly AnimatedContextMenuStrip _overflowMenu = new();
@@ -34,7 +32,7 @@ internal sealed class ProjectTabs : Panel
 
     public ProjectTabs()
     {
-        BackColor = Theme.App;
+        BackColor = Theme.Top;
         Height = LogicalHeight;
         SetStyle(ControlStyles.ResizeRedraw, true);
         AccessibleRole = AccessibleRole.PageTabList;
@@ -48,9 +46,21 @@ internal sealed class ProjectTabs : Panel
         RefreshCaptions();
     }
 
+    public event Action? RenameRequested;
     public event Action? NewProjectRequested;
     public event Action<int>? TabSelected;
     public event Action<int>? TabClosed;
+
+    internal Rectangle ActiveCaptionBounds
+    {
+        get
+        {
+            var tab = _tabs[_activeIndex];
+            var bounds = tab.Caption.Bounds;
+            bounds.Offset(Left + tab.Left, Top + tab.Top);
+            return bounds;
+        }
+    }
 
     public void SetTabs(ProjectTabCaption[] captions, int activeIndex)
     {
@@ -72,7 +82,11 @@ internal sealed class ProjectTabs : Panel
     private void AddTab(int index)
     {
         var tab = new ProjectTab { TabIndex = index };
-        tab.Caption.Click += (_, _) => TabSelected?.Invoke(index);
+        tab.Caption.Click += (_, _) =>
+        {
+            if (tab.Selected) RenameRequested?.Invoke();
+            else TabSelected?.Invoke(index);
+        };
         tab.Close.Click += (_, _) => TabClosed?.Invoke(index);
         void CloseWithMiddleButton(object? sender, MouseEventArgs e)
         {
@@ -103,7 +117,9 @@ internal sealed class ProjectTabs : Panel
             tab.Caption.AccessibleName = caption.Text;
             tab.Caption.AccessibleDescription = caption.Path;
             tab.Close.AccessibleName = string.Format(UiLocalization.T("Close project {0}"), caption.DisplayName);
-            _toolTip.SetToolTip(tab.Caption, string.IsNullOrEmpty(caption.Path) ? caption.Text : caption.Path);
+            var tip = string.IsNullOrEmpty(caption.Path) ? caption.Text : caption.Path;
+            if (tab.Selected) tip += Environment.NewLine + UiLocalization.T("Click to rename project");
+            _toolTip.SetToolTip(tab.Caption, tip);
             _toolTip.SetToolTip(tab.Close, tab.Close.AccessibleName);
             tab.Invalidate(true);
         }
@@ -126,16 +142,17 @@ internal sealed class ProjectTabs : Panel
 
     protected override void OnPaintBackground(PaintEventArgs e)
     {
-        var surface = StripSurface;
-        e.Graphics.Clear(surface);
-        using var topDivider = new Pen(Theme.Border);
-        e.Graphics.DrawLine(topDivider, 0, 0, Width, 0);
-
-        var dividerHeight = Math.Min(Height, Scale(DividerHeight));
-        var dividerColor = SystemInformation.HighContrast ? SystemColors.ControlText
-            : Theme.ReadableUiColor(surface, Theme.Mix(surface, Theme.Text, 0.55f));
-        using var divider = new SolidBrush(dividerColor);
-        e.Graphics.FillRectangle(divider, 0, Height - dividerHeight, Width, dividerHeight);
+        e.Graphics.Clear(StripSurface);
+        using var border = new Pen(SystemInformation.HighContrast ? SystemColors.ControlText : Theme.Border);
+        e.Graphics.DrawLine(border, 0, 0, Width, 0);
+        e.Graphics.DrawLine(border, 0, Height - 1, Width, Height - 1);
+        var inset = Scale(10);
+        foreach (var tab in _tabs)
+        {
+            if (!tab.Visible || tab.Selected || tab.Left <= Scale(LeadingInset) || tab.TabIndex == _activeIndex + 1) continue;
+            var x = tab.Left - Scale(TabGap) / 2;
+            e.Graphics.DrawLine(border, x, inset, x, Height - inset);
+        }
     }
 
     private int Scale(int logical) => (int)Math.Round(logical * DeviceDpi / 96d);
@@ -144,7 +161,7 @@ internal sealed class ProjectTabs : Panel
     {
         var actionWidth = Math.Min(Scale(ActionWidth), Width);
         var top = Scale(TopGap);
-        var itemHeight = Math.Max(0, Height - top - Scale(BottomGap) - Scale(DividerHeight));
+        var itemHeight = Math.Max(0, Height - top - Scale(BottomGap));
         var gap = Scale(TabGap);
         var minimumTab = Scale(MinimumTabWidth) + gap;
         var x = Math.Min(Scale(LeadingInset), Math.Max(0, Width - actionWidth * 2));
@@ -210,7 +227,7 @@ internal sealed class ProjectTabs : Panel
             {
                 var scale = DeviceDpi / 96d;
                 var textWidth = TextRenderer.MeasureText(Caption.Text, Caption.Font).Width;
-                var padding = (int)Math.Round((CloseWidth + 17 + (Caption.Dirty ? DirtyMarkerWidth : 0)) * scale);
+                var padding = (int)Math.Round((CloseWidth + 18 + DirtyMarkerWidth) * scale);
                 return Math.Clamp(textWidth + padding,
                     (int)Math.Round(MinimumTabWidth * scale), (int)Math.Round(MaximumTabWidth * scale));
             }
@@ -227,16 +244,17 @@ internal sealed class ProjectTabs : Panel
         {
             base.OnLayout(e);
             var closeWidth = Math.Min(Width, (int)Math.Round(CloseWidth * DeviceDpi / 96d));
-            Caption.SetBounds(0, 1, Width - closeWidth, Math.Max(0, Height - 1));
-            Close.SetBounds(Caption.Right, 1, closeWidth, Caption.Height);
+            var indicator = Math.Max(1, (int)Math.Round(2 * DeviceDpi / 96d));
+            Caption.SetBounds(0, 0, Width - closeWidth, Math.Max(0, Height - indicator));
+            Close.SetBounds(Caption.Right, 0, closeWidth, Caption.Height);
         }
 
         protected override void OnPaintBackground(PaintEventArgs e)
         {
             e.Graphics.Clear((Parent as ProjectTabs)?.StripSurface ?? Theme.Top);
             if (!Selected) return;
-            using var accent = new Pen(SystemInformation.HighContrast ? SystemColors.Highlight : Theme.Accent);
-            e.Graphics.DrawLine(accent, 0, 0, Width - 1, 0);
+            using var accent = new SolidBrush(SystemInformation.HighContrast ? SystemColors.Highlight : Theme.Accent);
+            e.Graphics.FillRectangle(accent, 0, Caption.Bottom, Width, Height - Caption.Bottom);
         }
     }
 
@@ -291,16 +309,16 @@ internal sealed class ProjectTabs : Panel
             var highContrast = SystemInformation.HighContrast;
             var stripSurface = ((tab?.Parent ?? Parent) as ProjectTabs)?.StripSurface ?? Theme.Top;
             var surface = highContrast && (selected || hovered) ? SystemColors.Highlight
-                : selected ? Theme.Mix(Theme.Top, Theme.Text, hovered ? 0.1f : 0.06f)
+                : selected ? Theme.Mix(Theme.Panel, Theme.Accent, hovered ? 0.14f : 0.07f)
                 : hovered ? Theme.Mix(stripSurface, Theme.Text, _pressed ? 0.10f : 0.06f) : stripSurface;
             e.Graphics.Clear(surface);
 
             var foreground = highContrast
                 ? !Enabled ? SystemColors.GrayText : selected || hovered ? SystemColors.HighlightText : SystemColors.ControlText
-                : !Enabled ? Theme.DisabledText : selected || hovered ? Theme.Text : Theme.SecondaryText;
+                : !Enabled ? Theme.DisabledText : hovered ? Theme.Text : selected && _icon is null ? Theme.PanelValueText : Theme.SecondaryText;
             if (_icon is { } icon)
             {
-                var size = Math.Min(Math.Min(Width, Height), Scale(icon == SvgIconKind.Close ? 14 : 18));
+                var size = Math.Min(Math.Min(Width, Height), Scale(icon == SvgIconKind.Close ? 16 : 20));
                 var bounds = new Rectangle((Width - size) / 2, (Height - size) / 2, size, size);
                 if (_hovered && Enabled && tab is not null)
                 {
@@ -311,8 +329,8 @@ internal sealed class ProjectTabs : Panel
             }
             else
             {
-                var inset = Scale(8);
-                var markerWidth = Dirty ? Scale(DirtyMarkerWidth) : 0;
+                var inset = Scale(11);
+                var markerWidth = Scale(DirtyMarkerWidth);
                 var bounds = new Rectangle(inset, 0, Math.Max(0, Width - inset - markerWidth - Scale(2)), Height);
                 var textColor = Theme.ReadableText(surface, foreground);
                 TextRenderer.DrawText(e.Graphics, Text, Font, bounds, textColor, CaptionFlags);
@@ -320,7 +338,8 @@ internal sealed class ProjectTabs : Panel
                 {
                     var markerFlags = CaptionFlags & ~TextFormatFlags.EndEllipsis;
                     var textWidth = TextRenderer.MeasureText(e.Graphics, Text, Font, Size.Empty, markerFlags).Width;
-                    var marker = new Rectangle(bounds.Left + Math.Min(textWidth, bounds.Width), 0, markerWidth, Height);
+                    var marker = new Rectangle(bounds.Left + Math.Min(textWidth, bounds.Width) + Scale(3),
+                        0, markerWidth, Height);
                     TextRenderer.DrawText(e.Graphics, "*", Font, marker, textColor, markerFlags);
                 }
             }

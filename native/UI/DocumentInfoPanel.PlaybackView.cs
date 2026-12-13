@@ -5,12 +5,12 @@ internal sealed partial class DocumentInfoPanel
     private bool _playbackViewExpanded = true;
     private int PlaybackViewHeight => 48 + (int)Math.Round(224 * _collapse.Progress(_enterPlaybackTitle));
     private readonly SvgIconButton _enterPlaybackTitle = new(SvgIconKind.ChevronRight)
-        { IsDisclosureHeader = true, Text = "Playback settings", AccessibleName = "Playback settings" };
+        { IsDisclosureHeader = true, UseInspectorSectionText = true, Text = "Playback settings", AccessibleName = "Playback settings" };
     private readonly Label _enterFitCaption = Caption("Playback fit mode");
     private readonly TableLayoutPanel _enterFitRow = new()
     {
         ColumnCount = 2, RowCount = 1, Margin = Padding.Empty,
-        BackColor = Theme.Panel
+        BackColor = Color.Transparent
     };
     private readonly ComboBox _enterFit = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     private readonly Label _enterScaleCaption = Caption("Playback scale (%)");
@@ -129,11 +129,12 @@ internal sealed partial class DocumentInfoPanel
         Place(_enterMargin, 112, Theme.ControlHeight, half + gap, half);
         Place(_enterRestore, 160, Theme.ControlHeight);
         Place(_enterViewHint, 204, 48);
-        _enterFitRow.Visible = _collapse.ShowsRow(_enterPlaybackTitle, 72, 224);
-        _enterScaleCaption.Visible = _enterMarginCaption.Visible = _collapse.ShowsRow(_enterPlaybackTitle, 108, 224);
-        _enterScale.Visible = _enterMargin.Visible = _collapse.ShowsRow(_enterPlaybackTitle, 144, 224);
-        _enterRestore.Visible = _collapse.ShowsRow(_enterPlaybackTitle, 192, 224);
-        _enterViewHint.Visible = _collapse.ShowsRow(_enterPlaybackTitle, 252, 224);
+        var bottom = ScaleLogical(top + PlaybackViewHeight);
+        _enterFitRow.Visible = _enterFitRow.Bottom <= bottom;
+        _enterScaleCaption.Visible = _enterMarginCaption.Visible = _enterScaleCaption.Bottom <= bottom;
+        _enterScale.Visible = _enterMargin.Visible = _enterScale.Bottom <= bottom;
+        _enterRestore.Visible = _enterRestore.Bottom <= bottom;
+        _enterViewHint.Visible = _enterViewHint.Bottom <= bottom;
     }
 
     private sealed record PlaybackFitChoice(string Text)

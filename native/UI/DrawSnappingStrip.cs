@@ -2,7 +2,8 @@ namespace VectorAnimationEngine;
 
 internal sealed class DrawSnappingStrip : UserControl
 {
-    private const int ToggleWidth = 24;
+    internal const int LogicalHeight = 30;
+    private const int ToggleWidth = 28;
     private const int GridSizeWidth = 72;
     private const int AngleStepWidth = 62;
     private readonly DrawSettings _settings;
@@ -22,6 +23,7 @@ internal sealed class DrawSnappingStrip : UserControl
         Width = 76,
         Suffix = "vu",
         UseSecondaryText = true,
+        GroupedAppearance = true,
         AccessibleName = "Grid vu"
     };
     private readonly ModernNumericUpDown _angleStep = new()
@@ -32,6 +34,7 @@ internal sealed class DrawSnappingStrip : UserControl
         Increment = 1,
         Width = 68,
         Suffix = "°",
+        GroupedAppearance = true,
         UseSecondaryText = true,
         AccessibleName = "Angle snap degrees"
     };
@@ -71,7 +74,8 @@ internal sealed class DrawSnappingStrip : UserControl
     public DrawSnappingStrip(DrawSettings settings, MainForm? historyOwner = null)
     {
         _settings = settings;
-        Height = 31;
+        Height = LogicalHeight;
+        DoubleBuffered = true;
         BackColor = Theme.Top;
         ForeColor = Theme.Text;
         Font = Theme.UiFont();
@@ -83,7 +87,7 @@ internal sealed class DrawSnappingStrip : UserControl
         BuildUi();
         BuildSnapOptions();
         BuildOverflowButton();
-        Width = LayoutHeaderControls(int.MaxValue, int.MaxValue);
+        Width = LayoutHeaderControls(int.MaxValue);
         foreach (var grid in new[] { _gridSize, _menuGridSize })
             TrackSetting(grid, () => _settings.GridSize, value => _settings.GridSize = value);
         foreach (var angle in new[] { _angleStep, _menuAngleStep })
@@ -143,51 +147,55 @@ internal sealed class DrawSnappingStrip : UserControl
         Controls.Add(_overflowButton);
     }
 
-    public int LayoutHeaderControls(int availableWidth, int widthForNumericControls)
+    public int LayoutHeaderControls(int availableWidth)
     {
         var side = ScaleLogical(ToggleWidth);
-        var gap = ScaleLogical(2);
-        var inset = ScaleLogical(3);
-        var top = Math.Max(0, (ClientSize.Height - side) / 2);
+        var gap = ScaleLogical(4);
+        var inset = ScaleLogical(6);
+        var controlHeight = ScaleLogical(26);
+        var top = Math.Max(0, (ClientSize.Height - controlHeight) / 2);
         var toggleWidth = 6 * (side + gap) + 2 * inset;
         var expandedWidth = toggleWidth + ScaleLogical(GridSizeWidth) + ScaleLogical(AngleStepWidth)
             + ScaleLogical(1) + 3 * gap;
-        var expanded = widthForNumericControls >= expandedWidth;
+        var expanded = availableWidth >= expandedWidth;
         var overflow = availableWidth < toggleWidth;
         var width = expanded ? expandedWidth : overflow ? side + 2 * inset : toggleWidth;
 
         _strip.SuspendLayout();
         try
         {
-            _strip.Padding = new Padding(inset, top, inset, 0);
+            Padding = new Padding(inset, top, inset, Math.Max(0, ClientSize.Height - top - controlHeight));
             foreach (var toggle in _strip.Controls.OfType<SvgToggleButton>())
             {
-                toggle.Size = new Size(side, side);
+                toggle.Size = new Size(side, controlHeight);
                 toggle.Margin = new Padding(0, 0, gap, 0);
             }
-            _gridSize.MinimumSize = new Size(0, side);
-            _gridSize.Size = new Size(ScaleLogical(GridSizeWidth), side);
+            _gridSize.MinimumSize = new Size(0, controlHeight);
+            _gridSize.Size = new Size(ScaleLogical(GridSizeWidth), controlHeight);
             _gridSize.Margin = new Padding(0, 0, gap, 0);
-            _angleStep.MinimumSize = new Size(0, side);
-            _angleStep.Size = new Size(ScaleLogical(AngleStepWidth), side);
+            _angleStep.MinimumSize = new Size(0, controlHeight);
+            _angleStep.Size = new Size(ScaleLogical(AngleStepWidth), controlHeight);
             _separator.Size = new Size(ScaleLogical(1), ScaleLogical(16));
-            _separator.Margin = new Padding(gap, ScaleLogical(4), gap, 0);
+            _separator.Margin = new Padding(gap, (controlHeight - _separator.Height) / 2, gap, 0);
             _gridSize.Visible = expanded;
             _angleStep.Visible = expanded;
             _separator.Visible = expanded;
         }
         finally { _strip.ResumeLayout(true); }
         _strip.Visible = !overflow;
-        _overflowButton.SetBounds(inset, top, side, side);
+        _overflowButton.SetBounds(inset, top, side, controlHeight);
         _overflowButton.Visible = overflow;
         return width;
     }
+
+    private static Color GroupSurface => SystemInformation.HighContrast
+        ? SystemColors.Control : Theme.Mix(Theme.Top, Theme.Text, 0.065f);
 
     private void BuildUi()
     {
         var strip = _strip;
         strip.Dock = DockStyle.Fill;
-        strip.BackColor = Theme.Top;
+        strip.BackColor = GroupSurface;
         strip.WrapContents = false;
         strip.Margin = Padding.Empty;
         Controls.Add(strip);
@@ -274,6 +282,11 @@ internal sealed class DrawSnappingStrip : UserControl
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
+        var surface = GroupSurface;
+        if (_strip.BackColor != surface) _strip.BackColor = surface;
+        using var fill = new SolidBrush(surface);
+        using var border = new Pen(SystemInformation.HighContrast ? SystemColors.ControlText : Theme.ControlOutline);
+        Theme.PaintUiSurface(e.Graphics, fill, border, ClientRectangle);
         if (_helpLanguage != UiLocalization.CurrentLanguage) RefreshHelp();
     }
 
@@ -414,7 +427,7 @@ internal sealed class DrawSnappingStrip : UserControl
     {
         IconOnly = true,
         ShowCheckedBackground = true,
-        IconSize = 28,
+        IconSize = 24,
         AutoSize = false
     };
 }

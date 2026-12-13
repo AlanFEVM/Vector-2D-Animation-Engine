@@ -292,10 +292,9 @@ internal sealed partial class MainForm
             scope.Width = scope.PreferredScopeWidth;
             scope.Height = ScaleDrawingObjectTabMetric(28);
         }
-        if (separateRow) LayoutInlineSymbolControls(PreferredNewSymbolButtonWidth());
+        if (separateRow) LayoutNewSymbolButton();
         _workspaceTabs.Height = ScaleDrawingObjectTabMetric(WorkspaceTabs.TopNavigationHeight);
         UpdateStageActionRowHeight();
-        _projectTabStrip.Height = ScaleDrawingObjectTabMetric(ProjectTabs.LogicalHeight);
         var height = mergeNavigation ? 0 : _workspaceTabs.Height + (separateRow ? rowHeight : 0);
         if (_workspaceHeader.Height != height) _workspaceHeader.Height = height;
         _stageMetrics.PerformLayout();
@@ -326,32 +325,20 @@ internal sealed partial class MainForm
         _stageMetrics.Height = ScaleDrawingObjectTabMetric(StageActionRowLogicalHeight) + bottomPadding;
     }
 
-    private int InlineSymbolWidth(bool includeLabels, int newSymbolWidth)
+    private int InlineSymbolWidth()
     {
         var scope = _activeDrawingObjectTabButton;
         var scopeWidth = scope is null ? 0 : scope.Width + scope.Margin.Horizontal;
-        if (!includeLabels && _addDrawingObjectTabButton is { } button)
-            newSymbolWidth = ScaleDrawingObjectTabMetric(28) + button.Margin.Horizontal;
-        return _drawingObjectTabs.Padding.Horizontal + scopeWidth + newSymbolWidth;
+        var addWidth = _addDrawingObjectTabButton is { } button
+            ? ScaleDrawingObjectTabMetric(28) + button.Margin.Horizontal : 0;
+        return _drawingObjectTabs.Padding.Horizontal + scopeWidth + addWidth;
     }
 
-    private int PreferredNewSymbolButtonWidth()
+    private void LayoutNewSymbolButton()
     {
-        if (_addDrawingObjectTabButton is not { } button) return 0;
-        var textWidth = TextRenderer.MeasureText(UiLocalization.T("New Symbol…"), button.Font).Width;
-        return textWidth + ScaleDrawingObjectTabMetric(44) + button.Margin.Horizontal;
-    }
-
-    private void LayoutInlineSymbolControls(int preferredButtonWidth)
-    {
-        if (_addDrawingObjectTabButton is not { Visible: true } button) return;
-        var available = _drawingObjectTabs.ClientSize.Width - _drawingObjectTabs.Padding.Horizontal;
-        if (_activeDrawingObjectTabButton is { } scope) available -= scope.Width + scope.Margin.Horizontal;
-        var showButtonText = available >= preferredButtonWidth;
-        var buttonWidth = showButtonText ? preferredButtonWidth - button.Margin.Horizontal : ScaleDrawingObjectTabMetric(28);
-        var text = showButtonText ? UiLocalization.T("New Symbol…") : string.Empty;
-        if (button.Text != text) button.Text = text;
+        if (_addDrawingObjectTabButton is not { } button) return;
         button.AccessibleName = UiLocalization.T("New Symbol…");
-        button.Size = new Size(buttonWidth, ScaleDrawingObjectTabMetric(28));
+        var side = ScaleDrawingObjectTabMetric(28);
+        button.Size = new Size(side, side);
     }
 }

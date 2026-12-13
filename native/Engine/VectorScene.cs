@@ -213,7 +213,7 @@ internal sealed partial class VectorScene : ITimelineContext
     private readonly Dictionary<int, string> _importedSvgAssetIds = new();
     // Placed bitmap objects point at a managed image asset; the pixels are stored once
     // per asset rather than once per placed object.
-    private readonly Dictionary<int, BitmapObjectData> _bitmapObjects = new();
+    private BitmapObjectStore _bitmapObjects = new();
     private readonly Dictionary<int, TextObjectData> _textObjects = new();
     // Distortion is an object-level display transform. Keep source geometry intact and
     // apply this ordered stack only when producing display/query coordinates.

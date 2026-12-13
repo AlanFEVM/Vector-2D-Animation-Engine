@@ -53,11 +53,12 @@ internal class SvgIconButton : Button
     // Keep the button interactive so it can explain the workspace requirement.
     public bool IsContextUnavailable { get; set; }
 
-    // Disclosure headers express expansion through the chevron, not a selected toolbar surface.
+    // Inspector headers keep a stable surface while the chevron shows the expansion state.
     public bool IsDisclosureHeader { get; set; }
     public bool UseInspectorSectionText { get; set; }
     public bool IsInspectorPageHeader { get; set; }
 
+    internal bool IsHeaderAction { get; init; }
     public bool IsOverlayIcon { get; set; }
 
     protected override AccessibleObject CreateAccessibilityInstance() => new ButtonStateAccessibleObject(this);
@@ -117,13 +118,13 @@ internal class SvgIconButton : Button
         var borderless = role is ButtonVisualRole.Toolbar or ButtonVisualRole.Segmented;
         var parentBack = Parent?.BackColor ?? Theme.Top;
         var fillsButton = !borderless || active || hover > 0.01f || Capture;
-        var actualBackground = IsDisclosureHeader
-            ? parentBack
-            : fillsButton ? BackColor : parentBack;
+        var section = IsDisclosureHeader && UseInspectorSectionText;
+        var actualBackground = section ? InspectorModuleStyle.SectionSurface
+            : IsDisclosureHeader || !fillsButton ? parentBack : BackColor;
+        if (IsHeaderAction && active && !SystemInformation.HighContrast)
+            actualBackground = Capture ? Theme.AccentPressedSurface : Theme.Mix(Theme.AccentSurface, Theme.AccentHoverSurface, hover);
         var disclosureEmphasized = IsDisclosureHeader && ((!IsInspectorPageHeader && active) || hover > 0.01f || Capture);
-        var disclosureText = UseInspectorSectionText
-            ? Theme.Mix(Theme.PanelSecondaryText, Theme.PanelValueText, 0.8f)
-            : Theme.PanelSecondaryText;
+        var disclosureText = section ? Theme.Text : Theme.PanelSecondaryText;
         var foreground = SystemInformation.HighContrast
             ? IsDisclosureHeader
                 ? !available ? SystemColors.GrayText : disclosureEmphasized ? SystemColors.HotTrack : SystemColors.ControlText
@@ -131,7 +132,9 @@ internal class SvgIconButton : Button
             : available
                 ? Theme.ReadableText(actualBackground, IsDisclosureHeader ? disclosureEmphasized ? Theme.AccentLabel : disclosureText : ForeColor)
                 : Theme.ReadableText(actualBackground, Theme.DisabledText);
-        if (!IsDisclosureHeader && toolbar && Theme.IsLight && !active && available && !SystemInformation.HighContrast)
+        if (IsHeaderAction && available && !active && !SystemInformation.HighContrast)
+            foreground = Theme.ReadableText(actualBackground, hover > 0.05f ? Theme.Text : Theme.PanelSecondaryText);
+        else if (!IsDisclosureHeader && toolbar && Theme.IsLight && !active && available && !SystemInformation.HighContrast)
         {
             foreground = Theme.ReadableUiColor(actualBackground, Theme.Muted);
         }
@@ -140,11 +143,12 @@ internal class SvgIconButton : Button
             : Theme.ControlOutline;
         var borderWidth = Math.Max(1f, DeviceDpi / 96f);
         using var border = new Pen(borderColor, borderWidth);
-        e.Graphics.Clear(parentBack);
-        var drawsBorder = !IsDisclosureHeader && (!borderless || active || hover > 0.05f || Focused);
+        e.Graphics.Clear(section ? actualBackground : parentBack);
+        var drawsBorder = section && SystemInformation.HighContrast
+            || !IsDisclosureHeader && (!IsHeaderAction || SystemInformation.HighContrast) && (!borderless || active || hover > 0.05f || Focused);
         using var surface = new SolidBrush(actualBackground);
         Theme.PaintUiSurface(e.Graphics, surface, drawsBorder ? border : null, ClientRectangle);
-        if (!IsDisclosureHeader && toolbar && active)
+        if (!IsDisclosureHeader && toolbar && active && !IsHeaderAction)
         {
             using var activeBar = new SolidBrush(SystemInformation.HighContrast ? SystemColors.HighlightText : Theme.Accent);
             var barInset = ScaleLogical(4);
@@ -157,9 +161,10 @@ internal class SvgIconButton : Button
         }
 
         var hasLabel = !string.IsNullOrWhiteSpace(Text);
-        var iconSlot = IsDisclosureHeader ? ScaleLogical(22) : hasLabel ? Math.Min(ScaleLogical(Theme.IconButtonSize), Height) : Width;
+        var iconSlot = IsDisclosureHeader ? ScaleLogical(section ? 26 : 22) : hasLabel ? Math.Min(ScaleLogical(Theme.IconButtonSize), Height) : Width;
+        var chevronSize = ScaleLogical(section ? 20 : 16);
         var iconBounds = IsDisclosureHeader
-            ? new Rectangle(ScaleLogical(3), (Height - ScaleLogical(16)) / 2, ScaleLogical(16), ScaleLogical(16))
+            ? new Rectangle(ScaleLogical(3), (Height - chevronSize) / 2, chevronSize, chevronSize)
             : hasLabel
             ? new Rectangle(ScaleLogical(2), 0, iconSlot, Height)
             : ClientRectangle;
@@ -175,7 +180,9 @@ internal class SvgIconButton : Button
         }
         var iconPadding = ShowsLabelBelowIcon
             ? Math.Min(ScaleLogical(3), Math.Max(0, (iconBounds.Width - 1) / 2)) : 0;
-        _iconCache.Draw(e.Graphics, Icon, Rectangle.Inflate(iconBounds, -iconPadding, -iconPadding), foreground);
+        var iconColor = section && available && Icon == SvgIconKind.ChevronDown && !SystemInformation.HighContrast
+            ? Theme.ReadableUiColor(actualBackground, Theme.AccentLabel) : foreground;
+        _iconCache.Draw(e.Graphics, Icon, Rectangle.Inflate(iconBounds, -iconPadding, -iconPadding), iconColor);
         if (hasLabel)
         {
             var labelFont = ShowsLabelBelowIcon ? _belowIconLabelFont ??= Theme.UiFont(8f) : Font;
@@ -386,11 +393,13 @@ internal sealed class SvgToggleButton : CheckBox
 
     public bool ShowCheckedBackground { get; set; }
 
+    internal bool OnInspectorSection { get; init; }
+
     public int IconSize { get; set; }
 
     protected override void OnPaint(PaintEventArgs e)
     {
-        var parentBack = Parent?.BackColor ?? Theme.Panel;
+        var parentBack = OnInspectorSection ? InspectorModuleStyle.SectionSurface : Parent?.BackColor ?? Theme.Panel;
         if (IconOnly)
         {
             if (Parent is TimelineStrip) parentBack = Theme.Panel;

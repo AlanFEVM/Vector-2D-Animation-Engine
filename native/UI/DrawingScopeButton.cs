@@ -139,14 +139,16 @@ internal sealed class DrawingScopeButton : Button
         var bounds = Rectangle.Inflate(ClientRectangle, -1, -1);
         if (bounds.Width <= 0 || bounds.Height <= 0) return;
         var surface = SystemInformation.HighContrast ? SystemColors.Control
-            : Theme.Mix(Theme.PanelStrong, Theme.Accent, _pressed ? 0.18f : _hover ? 0.12f : 0.04f);
+            : _pressed ? Theme.AccentSurface : _hover ? Theme.PanelHover : Theme.Field;
         var foreground = !Enabled ? Theme.DisabledText
-            : SystemInformation.HighContrast ? SystemColors.ControlText : Theme.Text;
+            : SystemInformation.HighContrast ? SystemColors.ControlText : Theme.PanelValueText;
         using (var fill = new SolidBrush(surface))
             Theme.FillUiRectangle(e.Graphics, fill, bounds);
-        using (var border = new Pen(SystemInformation.HighContrast ? SystemColors.ControlText
-            : _hover && Enabled ? Theme.Accent : Theme.ControlOutline, Math.Max(1, scale)))
+        if (SystemInformation.HighContrast || _hover && Enabled)
+        {
+            using var border = new Pen(SystemInformation.HighContrast ? SystemColors.ControlText : Theme.ControlOutline, Math.Max(1, scale));
             Theme.DrawUiRectangle(e.Graphics, border, bounds);
+        }
         var iconSize = (int)Math.Round(16 * scale);
         SvgIcons.Draw(e.Graphics, _current ? SvgIconKind.Objects : SvgIconKind.Pencil,
             new Rectangle((int)(8 * scale), (Height - iconSize) / 2, iconSize, iconSize), foreground);

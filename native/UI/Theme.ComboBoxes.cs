@@ -141,18 +141,19 @@ internal static partial class Theme
             var outline = highContrast ? active ? SystemColors.Highlight : SystemColors.WindowText
                 : ControlOutline;
             var scale = _box.DeviceDpi / 96f;
-            graphics.Clear(_box.Parent?.BackColor ?? Panel);
+            graphics.Clear(GetCornerBackground(_box));
             using var fill = new SolidBrush(background);
             using var border = new Pen(outline, Math.Max(1f, scale));
             // Reserve a pixel outside the stroke so its antialiasing cannot be
             // cut at the bottom/right edge, including partial native repaints.
             PaintUiSurface(graphics, fill, quiet ? null : border, Rectangle.Inflate(_box.ClientRectangle, -1, -1));
             var arrowWidth = (int)Math.Round(24 * scale);
-            var padding = (int)Math.Round(7 * scale);
+            var padding = (int)Math.Round(8 * scale);
             var rtl = _box.RightToLeft == RightToLeft.Yes;
             var bounds = new Rectangle(rtl ? arrowWidth : padding, 1,
                 Math.Max(0, _box.ClientSize.Width - arrowWidth - padding), Math.Max(0, _box.ClientSize.Height - 2));
-            var flags = TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
+            var flags = TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis
+                | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
             flags |= rtl ? TextFormatFlags.Right | TextFormatFlags.RightToLeft : TextFormatFlags.Left;
             var label = _box.SelectedIndex >= 0 ? _box.GetItemText(_box.SelectedItem) : _box.Text;
             var fontSize = _selectionFontSize ?? _box.Font.SizeInPoints;

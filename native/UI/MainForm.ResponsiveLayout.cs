@@ -289,6 +289,16 @@ internal sealed partial class MainForm
         }
     }
 
+    private const int TitleRowHeight = 38;
+
+    private void PositionProjectTitleEditor()
+    {
+        if (_projectTitleEditor is not { } editor) return;
+        var caption = _projectTabStrip.ActiveCaptionBounds;
+        editor.SetBounds(caption.Left, caption.Top + (caption.Height - editor.PreferredHeight) / 2,
+            caption.Width, editor.PreferredHeight);
+    }
+
     private void LayoutTopBar()
     {
         if (_layingOutTopBar || _topBar is null
@@ -304,15 +314,22 @@ internal sealed partial class MainForm
         _layingOutTopBar = true;
         try
         {
+            var scale = DeviceDpi / 96d;
+            var rowHeight = ScaleResponsive(TitleRowHeight, scale);
             PositionWindowChromeButtons(
-                _topBar,
+                _topBar, rowHeight,
                 _settingsWindowButton,
                 _minimizeWindowButton,
                 _maximizeButton,
                 _closeWindowButton);
 
-            var scale = DeviceDpi / 96d;
             var gap = ScaleResponsive(8, scale);
+            var menuLeft = gap;
+            if (_applicationMark is { } mark)
+            {
+                mark.SetBounds(gap, 0, ScaleResponsive(36, scale), rowHeight - 1);
+                menuLeft = mark.Right;
+            }
             // Reserve the window controls first; MenuStrip otherwise docks over this entire row.
             var contentRight = _settingsWindowButton.Left - gap;
             // A language change can move items out of overflow and update their preferred widths.
@@ -322,50 +339,20 @@ internal sealed partial class MainForm
                 var menuWidth = _menuBar.Padding.Horizontal + _menuBar.Items.Cast<ToolStripItem>()
                     .Where(item => item.Available)
                     .Sum(item => item.GetPreferredSize(Size.Empty).Width + item.Margin.Horizontal);
-                var availableWidth = Math.Max(1, contentRight - gap);
+                var availableWidth = Math.Max(1, contentRight - menuLeft);
                 _menuBar.CanOverflow = menuWidth > availableWidth;
-                _menuBar.SetBounds(gap, Math.Max(0, (_topBar.Height - _menuBar.Height) / 2),
+                _menuBar.SetBounds(menuLeft, Math.Max(0, (rowHeight - _menuBar.Height) / 2),
                     Math.Min(menuWidth, availableWidth), _menuBar.Height);
                 _menuBar.PerformLayout();
             }
-            var titleLeft = _menuBar.Right + gap;
-            if (_applicationMark is { } mark)
-            {
-                mark.Visible = contentRight - titleLeft >= ScaleResponsive(150, scale);
-                if (mark.Visible)
-                {
-                    mark.Left = titleLeft;
-                    mark.Top = Math.Max(0, (_topBar.Height - mark.Height) / 2);
-                    titleLeft = mark.Right + gap;
-                }
-            }
-
-            if (_projectTitleLabel is { } title && _projectTitleEditor is { } editor)
-            {
-                var titleWidth = Math.Max(0, Math.Min(ScaleResponsive(180, scale), contentRight - titleLeft));
-                title.Left = editor.Left = titleLeft;
-                title.Width = editor.Width = titleWidth;
-                title.Visible = !editor.Visible && titleWidth >= ScaleResponsive(60, scale);
-                var titleHeight = Math.Max(
-                    ScaleResponsive(24, DeviceDpi / 96d),
-                    title.PreferredHeight);
-                title.Height = titleHeight;
-                title.Top = Math.Max(0, (_topBar.ClientSize.Height - titleHeight) / 2);
-                editor.Top = Math.Max(0, (_topBar.ClientSize.Height - editor.PreferredHeight) / 2);
-            }
-
-            var fpsFits = (_projectTitleLabel?.Right ?? _menuBar.Right) + gap
-                <= _settingsWindowButton.Left - _topPlaybackFps.Width - _topPlaybackFpsLabel.Width - 18;
-            _topPlaybackFps.Visible = fpsFits;
-            _topPlaybackFpsLabel.Visible = fpsFits;
-            if (fpsFits)
-            {
-                PositionTopPlaybackFpsControls(
-                    _topBar,
-                    _settingsWindowButton,
-                    _topPlaybackFpsLabel,
-                    _topPlaybackFps);
-            }
+            PositionTopPlaybackFpsControls(rowHeight, _settingsWindowButton, _topPlaybackFpsLabel, _topPlaybackFps);
+            var dragSpace = ScaleResponsive(80, scale);
+            var fpsFits = _menuBar.Right + gap + dragSpace <= _topPlaybackFpsLabel.Left;
+            _topPlaybackFps.Visible = _topPlaybackFpsLabel.Visible = fpsFits;
+            var tabsHeight = ScaleResponsive(ProjectTabs.LogicalHeight, scale);
+            _topBar.Height = rowHeight + tabsHeight;
+            _projectTabStrip.SetBounds(0, rowHeight, _topBar.ClientSize.Width, tabsHeight);
+            if (_editingProjectTitle) PositionProjectTitleEditor();
             _settingsWindowButton.BringToFront();
             _minimizeWindowButton.BringToFront();
             _maximizeButton.BringToFront();

@@ -8,6 +8,7 @@ namespace VectorAnimationEngine;
 internal sealed partial class VectorScene
 {
     internal bool HasObjectDistortions => _objectDistortions.Count > 0;
+    internal IEnumerable<int> DistortedObjectIndices => _objectDistortions.Keys;
 
     internal bool HasNonBitmapDistortions
     {

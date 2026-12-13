@@ -78,7 +78,36 @@ internal sealed class VectorSceneSnapshot
     public Dictionary<int, string> ImportedSvgSources { get; init; } = new();
     public Dictionary<int, string> ImportedSvgNames { get; init; } = new();
     public Dictionary<int, string> ImportedSvgAssetIds { get; init; } = new();
-    public Dictionary<int, BitmapObjectData> BitmapObjects { get; init; } = new();
+    private volatile BitmapObjectStore? _bitmapPages;
+    private Dictionary<int, BitmapObjectData>? _bitmapObjects;
+
+    public VectorSceneSnapshot() => _bitmapObjects = new();
+    internal VectorSceneSnapshot(BitmapObjectStore bitmaps) => _bitmapPages = bitmaps.Fork();
+
+    // Undo and playback can read the persistent pages directly. Project codecs and
+    // clipboard remapping still get their own mutable dictionary in the original format.
+    internal IReadOnlyDictionary<int, BitmapObjectData> BitmapObjectView =>
+        _bitmapPages is { } pages ? pages : _bitmapObjects!;
+
+    public Dictionary<int, BitmapObjectData> BitmapObjects
+    {
+        get
+        {
+            if (_bitmapPages is { } pages)
+            {
+                var objects = new Dictionary<int, BitmapObjectData>(pages.Count);
+                foreach (var (index, data) in pages) objects.Add(index, data.ForNewOwner());
+                Interlocked.CompareExchange(ref _bitmapObjects, objects, null);
+                _bitmapPages = null;
+            }
+            return _bitmapObjects!;
+        }
+        init
+        {
+            _bitmapObjects = value;
+            _bitmapPages = null;
+        }
+    }
     public Dictionary<int, TextObjectData> TextObjects { get; init; } = new();
     public Dictionary<int, DistortWarp[]> ObjectDistortions { get; init; } = new();
 
@@ -291,16 +320,7 @@ internal sealed class VectorSceneSnapshot
         bytes += 72L * ImportedSvgAssetIds.Count;
         foreach (var assetId in ImportedSvgAssetIds.Values) bytes += StringBytes(assetId);
 
-        // Each entry is a small payload: the asset id string plus two floats and the
-        // dictionary overhead. Pixel data lives in the project image library, not here.
-        bytes += 64L * BitmapObjects.Count;
-        foreach (var bitmap in BitmapObjects.Values)
-        {
-            bytes += StringBytes(bitmap.ImageAssetId);
-            if (bitmap.VisibleContours is not { } contours) continue;
-            bytes += ArrayBytes(contours.Length, IntPtr.Size);
-            foreach (var contour in contours) bytes += ArrayBytes(contour.Length, 8);
-        }
+        bytes += _bitmapPages?.EstimatedBytes ?? BitmapObjects.Values.Sum(bitmap => bitmap.EstimateMemoryBytes());
 
         bytes += 72L * ObjectDistortions.Count;
         foreach (var distortions in ObjectDistortions.Values)

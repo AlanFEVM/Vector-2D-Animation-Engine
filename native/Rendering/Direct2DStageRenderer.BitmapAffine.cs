@@ -27,7 +27,9 @@ internal sealed partial class Direct2DStageRenderer
             || start != 0 || objects.Count == 0 || stage.UsesReferenceProjection && !_recordingPlanarColorGroup
             || stage.HasSceneCompositionMaskClips(scene)) return false;
         _affineBitmapLayer.Clear();
-        var colorGroupTiles = _recordingPlanarColorGroup;
+        // Detached terrain can contain thousands of small images. Submit aligned
+        // tiles in painter order instead of subtracting every earlier rectangle.
+        var alignedTiles = _recordingPlanarColorGroup || objects.Count >= MinimumBatchedBlocks;
         var gpuWarp = allowGpuWarp && _bitmapWarp is not null && !_bitmapWarpUnavailable
             && !_capturingShotPreview && !stage.SelectionMoveFeedbackActive && IsBitmapWarpEditing(stage);
         foreach (var index in objects)
@@ -38,7 +40,7 @@ internal sealed partial class Direct2DStageRenderer
             if (!batchMoveFeedback && ReferenceEquals(scene, stage.Scene) && stage.SelectionMoveFeedbackActive
                 && !stage.SelectionMoveOrigins.ContainsKey(index)) return false;
             scene.TryGetBitmapObjectData(index, out var data);
-            if (colorGroupTiles && data is not null
+            if (_recordingPlanarColorGroup && alignedTiles && data is not null
                 && stage.TryGetSnappedPlanarBlockBitmapFrame(scene, index, data,
                     stage.BitmapImageSampling(data.ImageAssetId), out var snapped))
             {
@@ -70,9 +72,9 @@ internal sealed partial class Direct2DStageRenderer
                 {
                     var sampling = stage.BitmapImageSampling(data.ImageAssetId);
                     frame = SnapAffineBlockBitmapFrame(stage, scene, index, data, frame, sampling);
-                    colorGroupTiles &= sampling == BitmapSampling.Point && data.VisibleContours is null && !data.IsBrokenApart;
+                    alignedTiles &= sampling == BitmapSampling.Point && data.VisibleContours is null && !data.IsBrokenApart;
                 }
-                else colorGroupTiles = false;
+                else alignedTiles = false;
                 _affineBitmapLayer.Add((index, frame, null, false, data));
             }
         }
@@ -84,7 +86,7 @@ internal sealed partial class Direct2DStageRenderer
             var coverageStarted = System.Diagnostics.Stopwatch.GetTimestamp();
             // Small tiles cost less to draw in painter order than to test against
             // every opaque rectangle when recording a color group or moving a chunk.
-            if (colorGroupTiles || stage.SelectionMoveFeedbackActive && stage.UsesOnlyBlockChunkBoxes)
+            if (alignedTiles || stage.SelectionMoveFeedbackActive && stage.UsesOnlyBlockChunkBoxes)
             {
                 _coveredBitmaps.Clear();
                 _exposedBitmapRegions.Clear();

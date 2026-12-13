@@ -1433,6 +1433,12 @@ internal sealed partial class MainForm : Form
         };
         _workspaceTabs.WorldGridOpacityChanged += (_, _) => _stage.WorldGridOpacity = _workspaceTabs.WorldGridOpacity / 100f;
         _workspaceTabs.RulerMenuRequested += (sender, _) => { if (sender is Control anchor) _stage.ShowRulerMenu(anchor); };
+        _workspaceTabs.SetRulerButtonVisible(!_stage.RulersVisible);
+        _stage.RulerVisibilityChanged += (_, _) =>
+        {
+            _workspaceTabs.SetRulerButtonVisible(!_stage.RulersVisible);
+            if (_workspaceNavigationMerged) _stageMetrics.PerformLayout();
+        };
         _stage.RulerGuidesChanged += (_, _) => SetProjectDirty(true);
         _workspaceTabs.WorldGridTypeChanged += (_, _) => _stage.WorldGridType = _workspaceTabs.WorldGridType;
         _brushTipPanel.PressureOptionsChanged += (_, _) =>
@@ -2375,7 +2381,6 @@ internal sealed partial class MainForm : Form
     private void UpdateProjectTitle()
     {
         UiLocalization.SetDataText(this, () => $"{ActiveProjectCaption.Text} - Vector 2D Animation Engine");
-        if (_projectTitleLabel is not null) UiLocalization.SetDataText(_projectTitleLabel, () => ActiveProjectCaption.Text);
         RefreshProjectTabs();
     }
 

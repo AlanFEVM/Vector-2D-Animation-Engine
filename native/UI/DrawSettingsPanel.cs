@@ -9,7 +9,8 @@ internal sealed class DrawSettingsPanel : UserControl
     private readonly ToolTip _toolTip = new();
     private readonly SvgToggleButton _keepRatio = Toggle("Ratio", SvgIconKind.Ratio);
     private readonly ModernNumericUpDown _shapeVertexCount = new();
-    private readonly ModernSlider _pencilSmoothing = new() { CompactWidth = true };
+    private readonly ModernSlider _pencilSmoothing = new() { CompactWidth = true, OnInspectorSection = true };
+    private InspectorModuleStyle.Section? _pencilSection;
     private readonly ModernNumericUpDown _pencilSmoothingValue = new();
     private readonly Panel _eraserOptions = new();
     private readonly CheckBox _eraseLines = EraserOption("Stroke");
@@ -54,13 +55,11 @@ internal sealed class DrawSettingsPanel : UserControl
 
     // Rows are Shape + Aspect + optional Sides/Points + the comfortable smoothing row; the
     // optional eraser row is a separate docked strip below the content table.
-    public int PreferredHeight => SectionBaseHeight
+    public int PreferredHeight => _pencilSection?.Height ?? SectionBaseHeight
         + Theme.InspectorRowHeightComfortable
-        + (_pencilPresentation
-            ? 0
-            : FieldRowHeight + Theme.InspectorRowHeight
-              + (_shapeDetailVisible ? FieldRowHeight : 0)
-              + (_eraserOptions.Visible ? Theme.InspectorRowHeight : 0));
+        + FieldRowHeight + Theme.InspectorRowHeight
+        + (_shapeDetailVisible ? FieldRowHeight : 0)
+        + (_eraserOptions.Visible ? Theme.InspectorRowHeight : 0);
 
     private static int SectionBaseHeight =>
         Theme.InspectorTitleHeight
@@ -71,8 +70,15 @@ internal sealed class DrawSettingsPanel : UserControl
     {
         if (_pencilPresentation) return;
         _pencilPresentation = true;
-        _title.Text = "Pencil";
-        _content!.RowStyles[0].Height = 0;
+        _title.Visible = false;
+        Padding = Padding.Empty;
+        MinimumSize = Size.Empty;
+        _pencilSection = new("Pencil", PerformLayout);
+        _pencilSection.Body.Controls.Add(_content!);
+        Controls.Add(_pencilSection);
+        _content!.Padding = Padding.Empty;
+        _content.BackColor = InspectorModuleStyle.SectionSurface;
+        _content.RowStyles[0].Height = 0;
         _content.RowStyles[1].Height = 0;
         _content.RowStyles[2].Height = 0;
         _content.RowStyles[3].Height = Theme.InspectorRowHeightComfortable;
@@ -84,6 +90,16 @@ internal sealed class DrawSettingsPanel : UserControl
         _shapeVertexCount.Visible = false;
         _eraserOptions.Visible = false;
         NotifyPreferredHeightChanged();
+    }
+
+    protected override void OnLayout(LayoutEventArgs e)
+    {
+        base.OnLayout(e);
+        if (_pencilSection is null || _content is null) return;
+        var height = LogicalToDeviceUnits(Theme.InspectorRowHeightComfortable);
+        _content.RowStyles[3].Height = height;
+        _content.Height = height;
+        Height = _pencilSection.Arrange(0, ClientSize.Width, height);
     }
 
     public event EventHandler? PreferredHeightChanged;
@@ -205,7 +221,7 @@ internal sealed class DrawSettingsPanel : UserControl
         var smoothingRow = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
-            BackColor = Theme.Panel,
+            BackColor = InspectorModuleStyle.SectionSurface,
             ColumnCount = 3,
             RowCount = 1,
             Margin = Padding.Empty
@@ -295,13 +311,19 @@ internal sealed class DrawSettingsPanel : UserControl
 
     private void NotifyPreferredHeightChanged()
     {
+        if (_pencilPresentation)
+        {
+            PerformLayout();
+            PreferredHeightChanged?.Invoke(this, EventArgs.Empty);
+            return;
+        }
         if (_content is not null)
         {
             _content.Dock = DockStyle.Top;
             _content.Height = Theme.InspectorContentPaddingTop
                 + (int)_content.RowStyles.Cast<RowStyle>().Sum(style => style.Height);
         }
-        MinimumSize = new Size(0, _pencilPresentation ? PreferredHeight : PreferredHeight - 12);
+        MinimumSize = new Size(0, PreferredHeight - 12);
         PreferredHeightChanged?.Invoke(this, EventArgs.Empty);
     }
 

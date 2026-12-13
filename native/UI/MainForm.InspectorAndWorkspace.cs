@@ -6,6 +6,47 @@ namespace VectorAnimationEngine;
 
 internal sealed partial class MainForm : Form
 {
+    private bool _instanceFieldsScheduled;
+
+    private void PrepareInstanceFields()
+    {
+        // The first inspector edit used to create every native editor and then
+        // resize it. Prepare small groups on low-priority UI timer messages.
+        _instanceFieldsScheduled = true;
+        var pending = new Queue<Control>([_drawingObjectInstancePanel, _objectGeometryPanel]);
+        var timer = new System.Windows.Forms.Timer { Interval = 10 };
+        Disposed += Stop;
+        timer.Tick += (_, _) =>
+        {
+            if (Disposing || IsDisposed || _stage.Capture || _timeline.Capture) return;
+            var started = Stopwatch.GetTimestamp();
+            var budget = _playing ? 1 : 3;
+            while (pending.TryDequeue(out var field))
+            {
+                if (field.IsDisposed || field.Parent is not { } parent) continue;
+                if (!field.Visible && ReferenceEquals(parent, _basicInspectorPage.Content))
+                {
+                    // Dock skips hidden pages. The content can still have its constructor
+                    // width, which would resize every native editor on first selection.
+                    var rail = _basicInspectorPage.ClientSize.Width - _basicInspectorPage.ContentViewportWidth;
+                    var width = _inspectorHost.DisplayRectangle.Width - rail - parent.Padding.Horizontal;
+                    if (width > 0) field.Width = width;
+                }
+                if (!field.IsHandleCreated) _ = field.Handle;
+                foreach (Control child in field.Controls) pending.Enqueue(child);
+                if (Stopwatch.GetElapsedTime(started).TotalMilliseconds >= budget) return;
+            }
+            Stop(null, EventArgs.Empty);
+        };
+        timer.Start();
+
+        void Stop(object? sender, EventArgs args)
+        {
+            Disposed -= Stop;
+            timer.Dispose();
+        }
+    }
+
     private void UpdateInspector(bool refreshLineEndpointStyles = true)
     {
         var presentation = ResolveInspectorPresentation(ResolvePendingObjectInspectorCategory());
@@ -91,6 +132,8 @@ internal sealed partial class MainForm : Form
         RefreshSceneOpticsInspector();
         drawingParameterPanelsMoved |= PlaceDrawingObjectInstancePanel(
             _inspectorCategory == InspectorCategory.Color && sceneInstance is not null);
+        if (!_instanceFieldsScheduled && IsHandleCreated && (sceneInstance is not null || IsSceneBuildingContext()))
+            PrepareInstanceFields();
         if (sceneInstance is null) _drawingObjectInstancePanel.Hide();
         _colorMaterialAvailable = _inspectorToolContextActive || sceneInstance is not null || !validSelection.Any(index =>
             IsImportedSvgObject(index) || _scene.ShapeKind[index] == ShapeKind.Bitmap);

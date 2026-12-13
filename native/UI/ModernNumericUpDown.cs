@@ -418,12 +418,12 @@ internal sealed class ModernNumericUpDown : UserControl
                 ? ContainsFocus ? SystemColors.Highlight : SystemColors.WindowText
                 : _inputError.Length > 0 ? Theme.Danger : Theme.ControlOutline,
             Math.Max(1f, DeviceDpi / 96f));
-        e.Graphics.Clear(Parent?.BackColor ?? Theme.Panel);
+        e.Graphics.Clear(Theme.GetCornerBackground(this));
         if (!SystemInformation.HighContrast && (IsLightweightIdle
             || GroupedAppearance && !ContainsFocus && _inputError.Length == 0))
             e.Graphics.FillRectangle(fill, ClientRectangle);
         else
-            Theme.PaintUiSurface(e.Graphics, fill, border, ClientRectangle);
+            Theme.PaintUiSurface(e.Graphics, fill, border, Rectangle.Inflate(ClientRectangle, -1, -1));
         if (!_suffixBounds.IsEmpty)
         {
             TextRenderer.DrawText(e.Graphics, Suffix, Font, _suffixBounds,
@@ -472,10 +472,12 @@ internal sealed class ModernNumericUpDown : UserControl
         var availableHeight = Math.Max(2, ClientSize.Height - stepperInset * 2);
         var increaseHeight = Math.Max(1, availableHeight / 2);
         var editorHeight = Math.Max(1, TextRenderer.MeasureText("0", Font).Height);
+        var textRight = buttonLeft - suffixWidth;
+        var textLeft = Math.Min(ScaleLogicalPixels(GroupedAppearance ? 4 : 8), Math.Max(border, textRight / 6));
         _editor.SetBounds(
-            border + ScaleLogicalPixels(4),
+            textLeft,
             Math.Max(border, (ClientSize.Height - editorHeight) / 2),
-            Math.Max(1, buttonLeft - suffixWidth - border - ScaleLogicalPixels(4)),
+            Math.Max(1, textRight - textLeft - (suffixWidth > 0 ? ScaleLogicalPixels(3) : 0)),
             editorHeight);
         _increaseButton.SetBounds(buttonLeft, stepperInset, buttonWidth, increaseHeight);
         _decreaseButton.SetBounds(buttonLeft, stepperInset + increaseHeight, buttonWidth, Math.Max(1, availableHeight - increaseHeight));
@@ -1014,7 +1016,7 @@ internal sealed class ModernNumericUpDown : UserControl
     {
         if (SystemInformation.HighContrast) return Enabled ? SystemColors.Window : SystemColors.Control;
         if (IsLightweightIdle)
-            return Parent?.BackColor ?? Theme.Panel;
+            return Parent is null ? Theme.Panel : Theme.GetCornerBackground(this);
         if (!Enabled) return Theme.DisabledSurface;
         if (IsScrubbing || _stepperInteracting) return Theme.Mix(Theme.Field, Theme.AccentSurface, 0.72f);
         if (ContainsFocus) return Theme.Mix(Theme.Field, Theme.AccentSurface, 0.42f);

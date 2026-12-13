@@ -22,16 +22,17 @@ internal sealed partial class Direct2DStageRenderer
     internal long BlockTileCacheBuilds { get; private set; }
     internal long BlockTileCacheDraws { get; private set; }
     internal long BlockTileBitmapUploads { get; private set; }
+    internal long BlockTileCompositionReuses { get; private set; }
     internal double BlockTileSourceProbeMilliseconds { get; private set; }
     internal bool DrewBlockTilesThisFrame { get; private set; }
 
     private readonly record struct BlockTileKey(StageControl Stage, VectorScene Scene, long Geometry,
         long ActiveContent, long Summary, long Presentation, int Frame, SceneBlockChunk? Isolation,
         SceneBlockGrid? Grid, long PlacementRevision, object? ReferenceView, bool AllowOverlay, bool Layered,
-        bool IsolateShotOverlays,
+        bool IsolateShotOverlays, bool PlanarColors,
         IReadOnlyList<SceneCompositionMaskClip>? MaskClips,
         IReadOnlyDictionary<int, (int Start, int Count)>? UnderlayLayerRanges);
-    private readonly record struct BlockTilePassKey(string? LayerId, int PlacementLayer, int FirstLayer);
+    private readonly record struct BlockTilePassKey(string? LayerId, int PlacementLayer, int FirstLayer, int ColorLayer);
     private readonly record struct BlockChunkKey(SceneBlockChunk Coordinate, BlockTilePassKey Pass);
     private readonly record struct BlockView(float X, float Y, float Scale);
     private readonly record struct BlockTile(int X, int Y, int Depth, PointF Offset, BitmapObjectData Data, bool Thin);
@@ -49,7 +50,8 @@ internal sealed partial class Direct2DStageRenderer
     private sealed class BlockTileCache(BlockTileKey key, float cellSize,
         Dictionary<string, BitmapImageRasterKey> sources) : IDisposable
     {
-        public BlockTileKey Key { get; } = key;
+        public BlockTileKey Key { get; set; } = key;
+        public ShotLayerState[]? ShotLayers { get; init; }
         public float CellSize { get; } = cellSize;
         public int FrontmostTileLayer { get; init; }
         public int OverlayLayerEnd { get; init; }
@@ -58,6 +60,9 @@ internal sealed partial class Direct2DStageRenderer
         public List<int> VisiblePlanarObjects { get; } = [];
         public int[] ReferenceOverlayLayers { get; init; } = [];
         public int[] ReferenceBackdropLayers { get; init; } = [];
+        // Layer -> first layer of its contiguous terrain run. -1 keeps the
+        // layer on the normal artwork path, including its own parallax.
+        public int[]? ShotTerrainRuns { get; init; }
         public Dictionary<string, BitmapImageRasterKey> Sources { get; } = sources;
         public Dictionary<BlockChunkKey, BlockChunk> Chunks { get; } = [];
         // Slabs of one footprint share a screen rect, so they must keep the
@@ -97,8 +102,6 @@ internal sealed partial class Direct2DStageRenderer
             || stage.OnionSkinScene is not null
             || stage.DragPreviewScene is not null && (reference || shotPreview)
             || stage.InstanceMovePreviewObjects is not null
-            || stage.SelectionDragPreviewActive || stage.RequiresObjectRendererForDragPreview(scene)
-            || stage.SceneHasDistortionsForRendering(scene)
             || stage.CompositionMasksFor(scene) is not null
             || reference && (!stage.UsesSpatialFrontProjection || !stage.CanRetainReferenceNavigation)
             || Environment.GetEnvironmentVariable("VECTOR_DISABLE_BLOCK_TILE_CACHE") == "1") return null;
@@ -112,10 +115,19 @@ internal sealed partial class Direct2DStageRenderer
         if (heldCompositionFrame is { } heldFrame) contentFrame = heldFrame;
         else if (stage.PlaybackActive && !TryGetBlockPlaybackExposure(scene, stage.Frame, out contentFrame)) return null;
         var allowOverlay = (!reference || grid is not null)
-            && (!stage.PlaybackActive || stage.HeldBlockPlaybackFrame is not null || layeredUnderlay)
+            && (!stage.PlaybackActive || stage.HeldBlockPlaybackFrame is not null || layeredUnderlay
+                || shotPreview && stage.RenderingPlanarShot && stage.SceneCompositionResult?.CompositeBitmaps.Count > 0)
             && !isolated
             && (!hasUnderlay || layeredUnderlay);
         var splitPlanarPasses = allowOverlay && !reference && !shotPreview && grid is not null;
+        if (splitPlanarPasses)
+        {
+            if (stage.PreviewTouchesBlockTiles(scene)) return null;
+        }
+        else if (stage.SelectionDragPreviewActive || stage.RequiresObjectRendererForDragPreview(scene)
+            || stage.SceneHasDistortionsForRendering(scene)
+                && !((shotPreview ? stage.RenderingPlanarShot : stage.UsesSpatialFrontProjection)
+                    && allowOverlay && CanDrawAffineShotBitmaps(stage))) return null;
         var backmostMovingLayer = -1;
         if (stage.SelectionMoveFeedbackActive)
         {
@@ -134,15 +146,23 @@ internal sealed partial class Direct2DStageRenderer
             scene.SummaryRevision, scene.LayerPresentationRevision, contentFrame,
             isolated ? isolationChunk : null, grid, grid?.PlacementRevision ?? 0,
             reference ? stage.CreateReferenceNavigationContentKey(heldCompositionFrame, blockTiles: true) : null,
-            allowOverlay, layered, isolateShotOverlays, maskClips, layeredUnderlay ? stage.UnderlayHostLayerRanges : null);
+            allowOverlay, layered, isolateShotOverlays, splitPlanarPasses && _drawPlanarColorGroups,
+            maskClips, layeredUnderlay ? stage.UnderlayHostLayerRanges : null);
         var now = Stopwatch.GetTimestamp();
         var view = reference
             ? new BlockView(stage.ReferenceTargetX, stage.ReferenceTargetY, stage.ReferenceZoomScale)
             : new BlockView(stage.CameraX, stage.CameraY, stage.Zoom);
         if (rejectedKey == key) return null;
+        // A different pose, tint or Cel on an artwork layer can replace the flattened
+        // composition. Only its layer boundaries matter to the unchanged terrain passes.
+        var rebind = currentCache is { ShotLayers: { } priorLayers } candidate && candidate.Key != key
+            && candidate.Key.Stage == stage && candidate.Key.Grid == grid && candidate.Key.PlacementRevision == key.PlacementRevision
+            && candidate.Key.Layered == layered && candidate.Key.IsolateShotOverlays == isolateShotOverlays
+            && DescribeShotLayers(key, candidate.OverlayLayerEnd, candidate.TerrainLayerEnd, candidate.ShotTerrainRuns)
+                is { } nextLayers && priorLayers.AsSpan().SequenceEqual(nextLayers);
         // An animation frame can replace the underlay and its flattened indices.
         // The terrain passes only depend on which host layers contain that underlay.
-        if (currentCache is { } retained && (retained.Key == key
+        if (currentCache is { } retained && (retained.Key == key || rebind
             || key.UnderlayLayerRanges is { } ranges && retained.Key.UnderlayLayerRanges is { } retainedRanges
                 && retained.Key == (key with { UnderlayLayerRanges = retainedRanges })
                 && ranges.Count == retainedRanges.Count && ranges.Keys.All(retainedRanges.ContainsKey)))
@@ -153,7 +173,7 @@ internal sealed partial class Direct2DStageRenderer
             // A content or presentation change misses the key immediately.
             // While the pointer is captured or the view moves, bound filesystem probes and still check
             // on a stationary paint so external texture edits stay visible.
-            if ((cameraMoved || stage.PlaybackActive || stage.BlockChunkDragActive || stage.Capture)
+            if (!rebind && (cameraMoved || stage.PlaybackActive || stage.BlockChunkDragActive || stage.Capture)
                 && now - retained.LastSourceProbe < BlockSourceProbeInterval)
                 return retained;
             var probeStarted = Stopwatch.GetTimestamp();
@@ -168,20 +188,29 @@ internal sealed partial class Direct2DStageRenderer
             BlockTileSourceProbeMilliseconds = Stopwatch.GetElapsedTime(probeStarted).TotalMilliseconds;
             if (sourcesMatch)
             {
+                if (rebind)
+                {
+                    retained.Key = key;
+                    BlockTileCompositionReuses++;
+                }
                 retained.LastSourceProbe = now;
                 return retained;
             }
         }
         var previous = currentCache;
+        // Derived camera frames can have different object indices. Only transfer
+        // resources whose complete, ordered pixel descriptors still match below.
         if (previous is not null && (previous.Key.Stage != stage || previous.Key.Scene != scene
-            && !(shotPreview && heldCompositionFrame.HasValue && grid is not null && previous.Key.Grid == grid)))
+            && !(shotPreview && grid is not null && previous.Key.Grid == grid)))
         {
             previous.Dispose();
             currentCache = null;
             rejectedKey = null;
             previous = null;
         }
-        if (scene.HasDisplayLayerEffects && !isolateShotOverlays)
+        var splitPlanarColors = splitPlanarPasses && _drawPlanarColorGroups && !scene.HasLayerOutline
+            && scene.LayerKinds.All(kind => kind == DrawingLayerKind.Drawing) && scene.LayerOpacity.All(value => value == 1f);
+        if ((scene.HasDisplayLayerEffects || scene.HasSymbolFilters) && !isolateShotOverlays && !splitPlanarColors)
         {
             return Reject();
         }
@@ -190,8 +219,14 @@ internal sealed partial class Direct2DStageRenderer
         var isolatedHidden = new HashSet<int>();
         var untaggedSources = new HashSet<string>(StringComparer.Ordinal);
         var shotComposition = stage.SceneCompositionResult;
-        var planarShotTerrain = isolateShotOverlays && shotPreview && reference && !isolated
-            && stage.RenderingPlanarShot && grid is not null && maskClips is null
+        // Observe Camera uses the same front projection as the planar shot, but draws
+        // into the editor target. A detached copy of a block is ordinary artwork there
+        // too. It must not disqualify the native grid just because it moved off-grid.
+        var planarEditor = !shotPreview && reference && stage.UsesSpatialFrontProjection
+            && shotComposition is { CompositeBitmaps.Count: > 0 } && CanDrawTerrainReferenceBlends(stage);
+        var planarShotTerrain = reference && !isolated
+            && (planarEditor || shotPreview && stage.RenderingPlanarShot) && grid is not null && maskClips is null
+            && (isolateShotOverlays || CanDrawTerrainReferenceBlends(stage))
             && shotComposition is not null && scene.LayerOpacity.All(opacity => opacity == 1f)
             && !scene.HasLayerOutline && stage.TryProjectScenePosition(Vector3.Zero, out _, out _);
         var cellSize = 0f;
@@ -199,6 +234,7 @@ internal sealed partial class Direct2DStageRenderer
         var admitted = 0;
         PointF origin = default;
         var activeObjects = scene.GetActiveObjectIndices(stage.Frame);
+        int[]? shotTerrainRuns = null;
         var layerIds = layered ? new Dictionary<int, string>() : null;
         var hasLayerOffsets = grid is { HasLayerOffsets: true };
         var placementOffsets = new Dictionary<int, PointF>();
@@ -206,6 +242,10 @@ internal sealed partial class Direct2DStageRenderer
         var terrainLayerEnd = scene.LayerCount;
         var frontmostTileLayer = scene.LayerCount;
         var objectLayers = splitPlanarPasses ? new List<int>?[scene.LayerCount] : [];
+        var planarColorLayers = new bool[objectLayers.Length];
+        if (splitPlanarColors)
+            for (var layer = 0; layer < planarColorLayers.Length; layer++)
+                planarColorLayers[layer] = scene.GetLayerSymbolFilters(layer).ColorTransform.Enabled;
         if (layeredUnderlay)
         {
             for (var layer = 0; layer < scene.LayerCount; layer++)
@@ -214,12 +254,13 @@ internal sealed partial class Direct2DStageRenderer
         }
         if (allowOverlay)
         {
-            var findNativeTerrainRange = shotPreview && reference && grid is not null
+            var findNativeTerrainRange = (shotPreview || planarEditor) && reference && grid is not null
                 && (isolateShotOverlays || maskClips is null && !scene.HasDisplayLayerEffects
                     && scene.LayerOpacity.All(opacity => opacity == 1f));
             var firstNativeTileLayer = scene.LayerCount;
             var lastNativeTileLayer = -1;
             var artworkLayers = findNativeTerrainRange ? new HashSet<int>() : null;
+            var hasTintedTerrain = false;
             foreach (var index in activeObjects)
             {
                 var layer = scene.ObjectLayer[index];
@@ -227,7 +268,8 @@ internal sealed partial class Direct2DStageRenderer
                 if (splitPlanarPasses)
                 {
                     if (objectLayers[layer] is null
-                        && (!TryGetBlockTileData(index, out var bitmap) || bitmap.BlockGridKey is null))
+                        && (scene.LayerBlendModes[layer] != LayerBlendMode.Normal
+                            || !TryGetBlockTileData(index, out var bitmap) || bitmap.BlockGridKey is null))
                         objectLayers[layer] = [];
                     continue;
                 }
@@ -241,8 +283,9 @@ internal sealed partial class Direct2DStageRenderer
                         && stage.SceneCompositionResult?.TryGetOwner(index, out var owner) == true
                         && string.IsNullOrEmpty(owner.InstanceId) && !string.IsNullOrEmpty(owner.SceneLayerId)
                         && scene.LayerBlendModes[layer] == LayerBlendMode.Normal
-                        && !scene.GetLayerSymbolFilters(layer).HasEnabled)
+                        && (!scene.GetLayerSymbolFilters(layer).HasEnabled || isolateShotOverlays && (stage.RenderingPlanarShot || planarEditor)))
                     {
+                        hasTintedTerrain |= scene.HasSymbolFilters && scene.GetLayerSymbolFilters(layer).ColorTransform.Enabled;
                         firstNativeTileLayer = Math.Min(firstNativeTileLayer, layer);
                         lastNativeTileLayer = Math.Max(lastNativeTileLayer, layer);
                     }
@@ -253,14 +296,24 @@ internal sealed partial class Direct2DStageRenderer
                 }
                 if (layer >= overlayLayerEnd && !isTile) overlayLayerEnd = layer + 1;
             }
-            if (artworkLayers is { Count: > 0 } && lastNativeTileLayer >= firstNativeTileLayer)
+            if (artworkLayers is not null && (artworkLayers.Count > 0 || hasTintedTerrain)
+                && lastNativeTileLayer >= firstNativeTileLayer)
             {
                 // Keep the contiguous native slabs together even with separate artwork
                 // above and below them. A mixed slab needs its original object ordering.
-                if (!artworkLayers.Any(layer => layer >= firstNativeTileLayer && layer <= lastNativeTileLayer))
+                if (!hasTintedTerrain && !artworkLayers.Any(layer => layer >= firstNativeTileLayer && layer <= lastNativeTileLayer))
                 {
                     overlayLayerEnd = firstNativeTileLayer;
                     terrainLayerEnd = lastNativeTileLayer + 1;
+                }
+                else if ((stage.RenderingPlanarShot || planarEditor) && maskClips is null && shotComposition is not null
+                    && CanDrawTerrainReferenceBlends(stage) && IsCoplanarShot(scene, shotComposition, activeObjects))
+                {
+                    // Split before and after every mixed layer. The layer compositor
+                    // will insert each run back at its original position in the tree.
+                    overlayLayerEnd = firstNativeTileLayer;
+                    terrainLayerEnd = lastNativeTileLayer + 1;
+                    shotTerrainRuns = BuildShotTerrainRuns(scene, artworkLayers, overlayLayerEnd, terrainLayerEnd);
                 }
                 else if (isolateShotOverlays) return Reject();
             }
@@ -269,23 +322,27 @@ internal sealed partial class Direct2DStageRenderer
         // memory-budget fallback that merges depth slabs at the same footprint.
         var firstLayerInPass = new int[objectLayers.Length];
         var planarObjectLayers = new List<BlockTileObjectLayer>();
+        var passStart = 0;
         for (var layer = 0; layer < objectLayers.Length; layer++)
         {
             if (objectLayers[layer] is { } layerObjects) planarObjectLayers.Add(new(layer, layerObjects));
-            firstLayerInPass[layer] = planarObjectLayers.Count == 0 ? 0 : planarObjectLayers[^1].Layer + 1;
+            firstLayerInPass[layer] = planarColorLayers[layer] ? layer : passStart;
+            if (objectLayers[layer] is not null || planarColorLayers[layer]) passStart = layer + 1;
         }
         // The ordinary reference pass applies the overlay masks after terrain.
         // A mask that touches a batched block must use the full object path.
         if (maskClips is not null && maskClips.Any(clip => ReferenceEquals(clip.TargetScene, scene)
             && clip.TargetObjectIndices.Any(index => (uint)index < scene.ObjectCount
                 && scene.ObjectLayer[index] >= overlayLayerEnd && scene.ObjectLayer[index] < terrainLayerEnd))) return Reject();
-        if (scene.RequiresIsolatedLayerCompositing && Enumerable.Range(overlayLayerEnd, terrainLayerEnd - overlayLayerEnd)
+        if (!splitPlanarColors && scene.RequiresIsolatedLayerCompositing && Enumerable.Range(overlayLayerEnd, terrainLayerEnd - overlayLayerEnd)
             .Any(layer => scene.LayerBlendModes[layer] != LayerBlendMode.Normal
+                && shotTerrainRuns?[layer] is not -1
                 && (terrainLayerEnd == scene.LayerCount || scene.ShouldRenderLayerContent(layer)))) return Reject();
         foreach (var index in activeObjects)
         {
             var layer = scene.ObjectLayer[index];
-            if (layer < overlayLayerEnd || layer >= terrainLayerEnd || !scene.ShouldRenderLayerContent(layer)) continue;
+            if (layer < overlayLayerEnd || layer >= terrainLayerEnd || shotTerrainRuns?[layer] is -1
+                || !scene.ShouldRenderLayerContent(layer)) continue;
             if (splitPlanarPasses && objectLayers[layer] is { } layerObjects)
             {
                 layerObjects.Add(index);
@@ -295,6 +352,7 @@ internal sealed partial class Direct2DStageRenderer
             if (layer <= backmostMovingLayer) return null;
             frontmostTileLayer = Math.Min(frontmostTileLayer, layer);
             if (!TryGetBlockTileData(index, out var data)) return Reject();
+            if (shotTerrainRuns is not null && scene.HasGradient(index)) return Reject();
             if (planarShotTerrain && (data.BlockGridKey is not >= 0 || scene.HasGradient(index)
                 || !shotComposition!.TryGetPose(index, out var terrainPose)
                 || terrainPose != SceneCompositionObjectPose.Identity)) planarShotTerrain = false;
@@ -387,7 +445,7 @@ internal sealed partial class Direct2DStageRenderer
         // Use the same painter order even when transparent foliage overlaps a
         // block on another depth layer. The reference plan is built unculled once.
         int[] order;
-        if (planarShotTerrain && HasOrderedPlanarShotTerrainPass(activeObjects))
+        if (shotTerrainRuns is not null || planarShotTerrain && HasOrderedPlanarShotTerrainPass(activeObjects))
         {
             // These opaque, coplanar bitmap quads have one front fill each. The isolated
             // compositor orders the surrounding artwork separately; projecting every block
@@ -488,7 +546,9 @@ internal sealed partial class Direct2DStageRenderer
         BlockTilePassKey PassKey(int index)
         {
             var layer = scene.ObjectLayer[index];
-            return new(layerIds?[layer], hasLayerOffsets ? layer : -1, splitPlanarPasses ? firstLayerInPass[layer] : 0);
+            var firstLayer = splitPlanarPasses ? firstLayerInPass[layer] : shotTerrainRuns?[layer] ?? 0;
+            return new(layerIds?[layer], hasLayerOffsets ? layer : -1, firstLayer,
+                splitPlanarPasses && planarColorLayers[layer] ? layer : -1);
         }
         BlockChunkKey ChunkKey(int index, bool mergeDepth)
         {
@@ -566,6 +626,8 @@ internal sealed partial class Direct2DStageRenderer
             FrontmostTileLayer = frontmostTileLayer,
             OverlayLayerEnd = overlayLayerEnd,
             TerrainLayerEnd = terrainLayerEnd,
+            ShotTerrainRuns = shotTerrainRuns,
+            ShotLayers = shotPreview || planarEditor ? DescribeShotLayers(key, overlayLayerEnd, terrainLayerEnd, shotTerrainRuns) : null,
             PlanarObjectLayers = planarObjectLayers.ToArray(),
             ReferenceOverlayLayers = reference ? Enumerable.Range(0, overlayLayerEnd).Reverse().ToArray() : [],
             ReferenceBackdropLayers = reference && !isolateShotOverlays
@@ -704,7 +766,7 @@ internal sealed partial class Direct2DStageRenderer
                 chunk = samePass;
                 return true;
             }
-            if (previous.Key.Presentation == key.Presentation && previous.Key.Geometry == key.Geometry)
+            if (previous.Key.Scene == scene && previous.Key.Presentation == key.Presentation && previous.Key.Geometry == key.Geometry)
                 return false;
 
             // Layer moves can renumber painter passes. Use the new pass and placement,
@@ -730,6 +792,7 @@ internal sealed partial class Direct2DStageRenderer
             data = default!;
             return scene.ShapeKind[index] == ShapeKind.Bitmap && (uint)scene.Argb[index] >> 24 == 255
                 && scene.Angle[index] == 0
+                && (!scene.HasObjectDistortions || !scene.TryGetObjectDistortionsView(index, out _))
                 && scene.TryGetBitmapObjectData(index, out data)
                 && data.BlockGridKey is not < 0 && data.VisibleContours is null && !data.IsBrokenApart
                 && (scene.Width[index] == scene.Height[index]
@@ -855,7 +918,7 @@ internal sealed partial class Direct2DStageRenderer
     }
 
     private RenderStats DrawShotBlockTiles(StageControl stage, BlockTileCache cache, PointF origin, float scale,
-        IReadOnlyDictionary<string, Matrix4x4>? layerTransforms)
+        IReadOnlyDictionary<string, Matrix4x4>? layerTransforms, int? terrainRun = null)
     {
         // Adjacent chunks share exact edges. Aliased coverage keeps them joined without
         // rounding each rectangle and changing its texel scale as the camera moves.
@@ -864,13 +927,13 @@ internal sealed partial class Direct2DStageRenderer
         target.AntialiasMode = AntialiasMode.Aliased;
         try
         {
-            return DrawBlockTiles(stage, cache, origin, scale, layerTransforms, shotPreview: true);
+            return DrawBlockTiles(stage, cache, origin, scale, layerTransforms, shotPreview: true, terrainRun: terrainRun);
         }
         finally { target.AntialiasMode = antialias; }
     }
 
     private RenderStats DrawBlockTiles(StageControl stage, BlockTileCache cache, PointF origin, float scale,
-        IReadOnlyDictionary<string, Matrix4x4>? layerTransforms = null, bool shotPreview = false)
+        IReadOnlyDictionary<string, Matrix4x4>? layerTransforms = null, bool shotPreview = false, int? terrainRun = null)
     {
         var visible = 0;
         var draws = 0;
@@ -883,7 +946,24 @@ internal sealed partial class Direct2DStageRenderer
         var worldBounds = nextObjectLayer >= 0 ? stage.VisibleWorldBounds() : RectangleF.Empty;
         foreach (var pass in cache.Passes)
         {
+            if (terrainRun.HasValue && pass.Key.FirstLayer != terrainRun) continue;
             DrawPlanarObjectLayers(pass.Key.FirstLayer);
+            if (pass.Key.ColorLayer >= 0) DrawColorPass(pass);
+            else DrawPass(pass);
+        }
+        DrawPlanarObjectLayers(0);
+        BlockTileCacheDraws++;
+        DrewBlockTilesThisFrame = true;
+        return new RenderStats(visible + objectDrawn, visible + objectDrawn, atoms, draws, scanned, false);
+
+        void DrawColorPass(BlockTilePass pass)
+        {
+            var color = stage.Scene.GetLayerSymbolFilters(pass.Key.ColorLayer).ColorTransform;
+            DrawPlanarColorGroup((ID2D1DeviceContext)_target!, color, 1f, null, () => DrawPass(pass));
+        }
+
+        void DrawPass(BlockTilePass pass)
+        {
             var chunkOrigin = origin;
             var chunkScale = scale;
             if (pass.Key.LayerId is { } layerId && layerTransforms?.TryGetValue(layerId, out var transform) == true)
@@ -894,7 +974,7 @@ internal sealed partial class Direct2DStageRenderer
             if (pass.Faces.Count == 0)
             {
                 foreach (var chunk in pass.Chunks) DrawChunk(chunk, chunkOrigin, chunkScale);
-                continue;
+                return;
             }
 
             // At a fractional scale two antialiased rectangles each cover only part
@@ -912,10 +992,6 @@ internal sealed partial class Direct2DStageRenderer
                 if (antialias != AntialiasMode.Aliased) target.AntialiasMode = antialias;
             }
         }
-        DrawPlanarObjectLayers(0);
-        BlockTileCacheDraws++;
-        DrewBlockTilesThisFrame = true;
-        return new RenderStats(visible + objectDrawn, visible + objectDrawn, atoms, draws, scanned, false);
 
         void DrawChunk(BlockChunk chunk, PointF chunkOrigin, float chunkScale, bool mixedFaces = false)
         {
@@ -995,13 +1071,20 @@ internal sealed partial class Direct2DStageRenderer
                 foreach (var index in layer.Objects)
                 {
                     var bounds = scene.GetObjectWorldBounds(index);
-                    if (bounds.Right < worldBounds.Left || bounds.Left > worldBounds.Right
-                        || bounds.Bottom < worldBounds.Top || bounds.Top > worldBounds.Bottom) continue;
+                    if ((bounds.Right < worldBounds.Left || bounds.Left > worldBounds.Right
+                        || bounds.Bottom < worldBounds.Top || bounds.Top > worldBounds.Bottom)
+                        && !(stage.HasDistortPreview && stage.TryGetObjectDistortionsForRendering(scene, index, out _))) continue;
                     visibleObjects.Add(index);
                     atoms += scene.AtomCount[index];
                 }
                 if (visibleObjects.Count == 0 && !stage.TryGetUnderlayLayerRange(scene, layer.Layer, out _)) continue;
-                DrawLayerObjects(stage, scene, layer.Layer, visibleObjects, 0);
+                var color = scene.GetLayerSymbolFilters(layer.Layer).ColorTransform;
+                var mode = scene.LayerBlendModes[layer.Layer];
+                if (_drawPlanarColorGroups && (color.Enabled || mode != LayerBlendMode.Normal))
+                    DrawPlanarColorGroup((ID2D1DeviceContext)_target!, color, scene.LayerOpacity[layer.Layer],
+                        PlanarBlendMode(mode), () => DrawLayerObjects(stage, scene, layer.Layer, visibleObjects, 0), mode,
+                        mode == LayerBlendMode.Dissolve ? LayerBlendCompositor.GetDissolveSeed(scene, layer.Layer) : 0);
+                else DrawLayerObjects(stage, scene, layer.Layer, visibleObjects, 0);
                 objectDrawn += visibleObjects.Count;
             }
         }

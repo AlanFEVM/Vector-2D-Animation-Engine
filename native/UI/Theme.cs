@@ -417,6 +417,7 @@ internal static partial class Theme
     private static Color RemapBackgroundColor(Color color, ThemePalette from, ThemePalette to)
     {
         if (color.IsEmpty || color.A == 0) return color;
+        if (SameRgb(color, InspectorSectionSurface(from))) return WithAlpha(InspectorSectionSurface(to), color.A);
         if (SameRgb(color, from.App)) return WithAlpha(to.App, color.A);
         if (SameRgb(color, from.Top)) return WithAlpha(to.Top, color.A);
         if (SameRgb(color, from.Panel)) return WithAlpha(to.Panel, color.A);
@@ -731,6 +732,9 @@ internal static partial class Theme
     internal static Color ControlOutline => SystemInformation.HighContrast
         ? SystemColors.WindowText : Mix(Panel, Border, 0.55f);
 
+    internal static Color InspectorSectionSurface(ThemePalette palette) => SystemInformation.HighContrast
+        ? SystemColors.Control : Mix(palette.Panel, palette.Text, IsLightPalette(palette) ? 0.055f : 0.078f);
+
     internal static Color MenuSelectionSurface => Mix(PanelStrong, Accent, 0.28f);
 
     internal static Color ReadableText(Color background, Color preferred)
@@ -925,7 +929,8 @@ internal static partial class Theme
         var disclosure = button is SvgIconButton { IsDisclosureHeader: true };
         var fontSize = button is SvgIconButton { IsInspectorPageHeader: true } ? InspectorModuleStyle.PageTitleFontSize : disclosure ? InspectorSectionFontSize
             : button is SegmentedButton { CompactText: true } ? InspectorLabelFontSize : 9.5f;
-        var fontStyle = FontStyle.Regular;
+        var fontStyle = button is SvgIconButton { IsDisclosureHeader: true, UseInspectorSectionText: true }
+            ? FontStyle.Bold : FontStyle.Regular;
         if (!string.Equals(button.Font.Name, "Segoe UI", StringComparison.Ordinal)
             || Math.Abs(button.Font.Size - fontSize) > 0.01f
             || button.Font.Style != fontStyle)

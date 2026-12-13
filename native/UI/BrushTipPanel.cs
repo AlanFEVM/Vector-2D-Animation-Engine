@@ -2,11 +2,10 @@ namespace VectorAnimationEngine;
 
 internal sealed class BrushTipPanel : UserControl
 {
-    private const int SettingsTop = 144;
     private const int RowPitch = 40;
 
-    private readonly Label _title = new();
-    private readonly Label _strokeTitle = InspectorModuleStyle.CreateFieldLabel("Brush stroke");
+    private readonly InspectorModuleStyle.Section _tip;
+    private readonly InspectorModuleStyle.Section _stroke;
     private readonly Button _import = new();
     private readonly ToolTip _toolTip = new();
     private readonly List<(Label Caption, Control Input, Label? Value)> _rows = [];
@@ -20,16 +19,16 @@ internal sealed class BrushTipPanel : UserControl
     private BrushPreset[] _brushPresets = [];
     private BrushPreset? _appliedPreset;
     private ToolMode _presetTool = ToolMode.Brush;
-    private readonly ModernSlider _frequency = new();
+    private readonly ModernSlider _frequency = new() { OnInspectorSection = true };
     private readonly Label _frequencyValue = InspectorModuleStyle.CreateTextLabel();
     private readonly ModernToggleSwitch _continuous = new();
-    private readonly ModernSlider _hardness = new();
+    private readonly ModernSlider _hardness = new() { OnInspectorSection = true };
     private readonly Label _hardnessValue = InspectorModuleStyle.CreateTextLabel();
     private readonly ComboBox _traditionalTip = new();
     private readonly ModernNumericUpDown _traditionalWidth = new();
-    private readonly ModernSlider _traditionalDirection = new();
+    private readonly ModernSlider _traditionalDirection = new() { OnInspectorSection = true };
     private readonly Label _traditionalDirectionValue = InspectorModuleStyle.CreateTextLabel();
-    private readonly ModernSlider _pressureSmoothing = new();
+    private readonly ModernSlider _pressureSmoothing = new() { OnInspectorSection = true };
     private readonly Label _pressureSmoothingValue = InspectorModuleStyle.CreateTextLabel();
     private readonly List<ModernSlider> _pressureInputs = [];
     private bool _pressureMode;
@@ -37,8 +36,6 @@ internal sealed class BrushTipPanel : UserControl
     private bool _traditionalRowsVisible;
     private bool _layoutReady;
     private bool _arranging;
-    private bool _compactLayout;
-    private int _strokeTop;
 
     public BrushTipPanel()
     {
@@ -50,9 +47,9 @@ internal sealed class BrushTipPanel : UserControl
         AccessibleName = "Brush Tip";
         AccessibleRole = AccessibleRole.Pane;
         SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-        InspectorModuleStyle.StylePageTitle(_title);
-        _title.Text = "Brush Tip";
-        _strokeTitle.Dock = DockStyle.None;
+        _tip = new("Brush Tip", PerformLayout);
+        _stroke = new("Brush stroke", PerformLayout);
+        Controls.AddRange([_tip, _stroke]);
         _name.ForeColor = Theme.PanelSecondaryText;
         _name.Font = Theme.UiFont(Theme.InspectorLabelFontSize);
         _preview.AccessibleName = "Brush tip preview";
@@ -74,7 +71,7 @@ internal sealed class BrushTipPanel : UserControl
             if (_preset.SelectedIndex == 0) SoftRoundRequested?.Invoke(this, EventArgs.Empty);
             else if (_preset.SelectedIndex == 1) TraditionalBrushRequested?.Invoke(this, EventArgs.Empty);
         };
-        Controls.AddRange([_title, _strokeTitle, _preview, _name, _import, _preset]);
+        _tip.Body.Controls.AddRange([_preview, _name, _import, _preset]);
 
         _size.Minimum = ApplicationSettings.MinimumBrushSizePoints;
         _size.Maximum = ApplicationSettings.MaximumBrushSizePoints;
@@ -96,7 +93,7 @@ internal sealed class BrushTipPanel : UserControl
         Theme.StyleStandardButton(_managePresets);
         _toolTip.SetToolTip(_managePresets, UiLocalization.T("Manage brush presets"));
         _managePresets.Click += (_, _) => ShowBrushPresets(manage: true);
-        Controls.Add(_managePresets);
+        _tip.Body.Controls.Add(_managePresets);
 
         _traditionalTip.DropDownStyle = ComboBoxStyle.DropDownList;
         _traditionalTip.AccessibleName = "Traditional brush tip shape";
@@ -169,7 +166,7 @@ internal sealed class BrushTipPanel : UserControl
             ("Taper", 0, 100, 0), ("Velocity", -100, 100, 0), ("Pressure", 0, 100, 100)
         })
         {
-            var slider = new ModernSlider { AccessibleName = label };
+            var slider = new ModernSlider { AccessibleName = label, OnInspectorSection = true };
             var value = InspectorModuleStyle.CreateTextLabel();
             slider.MinimumSize = new Size(1, 24);
             ConfigureSlider(slider, minimum, maximum, initial, 20);
@@ -213,9 +210,9 @@ internal sealed class BrushTipPanel : UserControl
         int[] values = [options.Stabilizer, options.Smoothing, options.Roundness,
             options.Angle, options.Taper, options.Velocity, options.Pressure];
         for (var index = 0; index < values.Length; index++) _pressureInputs[index].Value = values[index];
-        _title.Text = UiLocalization.T(enabled ? "Pressure Brush Tool" : "Brush Tip");
+        _tip.Heading.Text = UiLocalization.T(enabled ? "Pressure Brush Tool" : "Brush Tip");
         _preview.Visible = _name.Visible = _import.Visible = _preset.Visible = !enabled;
-        _strokeTitle.Visible = !enabled;
+        _stroke.Visible = !enabled;
         _updating = false;
         PerformLayout();
         PreferredHeightChanged?.Invoke(this, EventArgs.Empty);
@@ -311,8 +308,7 @@ internal sealed class BrushTipPanel : UserControl
         : TraditionalBrushTipKind.Round;
     public int TraditionalWidthPercent => (int)_traditionalWidth.Value;
     public int TraditionalDirectionDegrees => _traditionalDirection.Value;
-    public int PreferredHeight => _pressureMode ? ScaleMetric(64 + RowPitch * 9 + 16) : ScaleMetric(SettingsTop + (_compactLayout ? 44 : 0)
-        + RowPitch * (_traditionalRowsVisible ? 9 : 6) + 48);
+    public int PreferredHeight { get; private set; }
 
     public void SetBrushShape(BrushShape brushShape)
     {
@@ -368,6 +364,7 @@ internal sealed class BrushTipPanel : UserControl
 
     private static void ConfigureSlider(ModernSlider slider, int minimum, int maximum, int value, int tickFrequency)
     {
+        slider.CompactWidth = true;
         slider.Minimum = minimum;
         slider.Maximum = maximum;
         slider.Value = value;
@@ -387,16 +384,17 @@ internal sealed class BrushTipPanel : UserControl
         if (input is ComboBox or ModernNumericUpDown) InspectorModuleStyle.StyleField(input);
         input.Dock = DockStyle.None;
         _rows.Add((labelControl, input, value));
-        Controls.Add(labelControl);
-        Controls.Add(input);
+        var strokeRow = input == _frequency || input == _continuous || input == _hardness || input == _pressureSmoothing;
+        var body = strokeRow ? _stroke.Body : _tip.Body;
+        body.Controls.AddRange([labelControl, input]);
         if (value is null) return;
         value.Dock = DockStyle.None;
         value.AutoSize = false;
-        value.BackColor = Theme.Panel;
+        value.BackColor = Color.Transparent;
         value.ForeColor = Theme.PanelSecondaryText;
         value.Font = Theme.UiFont(Theme.InspectorLabelFontSize);
         value.TextAlign = ContentAlignment.MiddleRight;
-        Controls.Add(value);
+        body.Controls.Add(value);
     }
 
     private void SetTraditionalRowsVisible(bool visible)
@@ -414,29 +412,26 @@ internal sealed class BrushTipPanel : UserControl
         _arranging = true;
         try
         {
-            var compact = ClientSize.Width < ScaleMetric(300);
-            var preferredHeightChanged = _compactLayout != compact;
-            _compactLayout = compact;
-            var inset = ScaleMetric(16);
-            var width = Math.Max(1, ClientSize.Width - inset * 2);
-            var right = inset + width;
+            var width = Math.Max(1, ClientSize.Width - 2 * ScaleMetric(InspectorModuleStyle.SectionInset));
             var rowHeight = ScaleMetric(Theme.ControlHeight);
-            var split = inset + (int)Math.Round(width * 0.48);
-            _title.SetBounds(inset + ScaleMetric(24), ScaleMetric(16), Math.Max(1, width - ScaleMetric(24)), ScaleMetric(28));
-            _preview.SetBounds(inset, ScaleMetric(70), ScaleMetric(56), ScaleMetric(56));
-            var detailsLeft = inset + ScaleMetric(68);
-            var detailsWidth = Math.Max(1, right - detailsLeft);
-            _name.AutoEllipsis = true;
-            _name.AutoSize = false;
-            _name.SetBounds(detailsLeft, ScaleMetric(compact ? 86 : 66), detailsWidth, ScaleMetric(24));
-            var actionLeft = compact ? inset : detailsLeft;
-            var actionWidth = compact ? width : detailsWidth;
-            var actionTop = ScaleMetric(compact ? 138 : 94);
-            var importWidth = Math.Min(ScaleMetric(64), actionWidth / 2);
-            _import.SetBounds(actionLeft, actionTop, importWidth, rowHeight);
-            var presetLeft = actionLeft + importWidth + ScaleMetric(6);
-            _preset.SetBounds(presetLeft, actionTop, Math.Max(1, right - presetLeft), rowHeight);
-            var cursorY = ScaleMetric(_pressureMode ? 64 : SettingsTop + (compact ? 44 : 0));
+            var step = ScaleMetric(RowPitch);
+            var gap = ScaleMetric(8);
+            var split = (int)Math.Floor(width * 0.48f);
+            var tipY = 0;
+            var strokeY = 0;
+            if (!_pressureMode)
+            {
+                var compact = width < ScaleMetric(280);
+                _preview.SetBounds(0, 0, ScaleMetric(60), ScaleMetric(60));
+                var detailsLeft = _preview.Right + gap;
+                _name.SetBounds(detailsLeft, compact ? ScaleMetric(18) : 0, Math.Max(1, width - detailsLeft), ScaleMetric(24));
+                var actionLeft = compact ? 0 : detailsLeft;
+                var actionTop = compact ? _preview.Bottom + gap : _preview.Bottom - rowHeight;
+                _import.SetBounds(actionLeft, actionTop, Math.Min(ScaleMetric(64), width / 2), rowHeight);
+                var presetLeft = _import.Right + gap;
+                _preset.SetBounds(presetLeft, actionTop, Math.Max(1, width - presetLeft), rowHeight);
+                tipY = _import.Bottom + gap;
+            }
             var tabIndex = 2;
             foreach (var (caption, input, value) in _rows)
             {
@@ -447,43 +442,32 @@ internal sealed class BrushTipPanel : UserControl
                 caption.Visible = input.Visible = rowVisible;
                 if (value is not null) value.Visible = rowVisible;
                 if (!rowVisible) continue;
-                if (input == _frequency)
-                {
-                    _strokeTop = cursorY;
-                    _strokeTitle.SetBounds(inset, cursorY + ScaleMetric(8), width, ScaleMetric(24));
-                    cursorY += ScaleMetric(40);
-                }
-                var captionHeight = Math.Min(rowHeight, caption.Font.Height + ScaleMetric(4));
-                caption.SetBounds(inset, cursorY + (rowHeight - captionHeight) / 2,
-                    Math.Max(1, split - inset - ScaleMetric(8)), captionHeight);
-                var valueWidth = value is null ? 0 : ScaleMetric(38);
-                input.SetBounds(split, cursorY, Math.Max(1, right - split - valueWidth), rowHeight);
+                var strokeRow = input.Parent == _stroke.Body;
+                var y = strokeRow ? strokeY : tipY;
+                caption.SetBounds(0, y, Math.Max(1, split - gap), rowHeight);
+                var valueWidth = value is null ? 0 : ScaleMetric(42);
+                var reserved = input == _applyPreset ? rowHeight + ScaleMetric(4) : valueWidth;
+                input.SetBounds(split, y, Math.Max(1, width - split - reserved), rowHeight);
                 input.TabIndex = tabIndex++;
                 if (input == _applyPreset)
                 {
-                    var buttonWidth = ScaleMetric(28);
-                    _applyPreset.Width = Math.Max(1, _applyPreset.Width - buttonWidth - ScaleMetric(4));
-                    _managePresets.SetBounds(right - buttonWidth, cursorY, buttonWidth, rowHeight);
+                    _managePresets.SetBounds(width - rowHeight, y, rowHeight, rowHeight);
                     _managePresets.TabIndex = tabIndex++;
                 }
-                value?.SetBounds(right - valueWidth, cursorY, valueWidth, rowHeight);
-                cursorY += ScaleMetric(RowPitch);
+                value?.SetBounds(width - valueWidth, y, valueWidth, rowHeight);
+                if (strokeRow) strokeY += step;
+                else tipY += step;
             }
-            if (Height != PreferredHeight) Height = PreferredHeight;
-            if (preferredHeightChanged) PreferredHeightChanged?.Invoke(this, EventArgs.Empty);
-            Invalidate();
+            var bottom = _tip.Arrange(0, ClientSize.Width, tipY);
+            if (!_pressureMode) bottom = _stroke.Arrange(bottom, ClientSize.Width, strokeY);
+            if (PreferredHeight != bottom)
+            {
+                PreferredHeight = bottom;
+                Height = bottom;
+                PreferredHeightChanged?.Invoke(this, EventArgs.Empty);
+            }
         }
         finally { _arranging = false; }
-    }
-
-    protected override void OnPaint(PaintEventArgs eventArgs)
-    {
-        base.OnPaint(eventArgs);
-        SvgIcons.Draw(eventArgs.Graphics, SvgIconKind.Brush,
-            new Rectangle(ScaleMetric(16), ScaleMetric(21), ScaleMetric(18), ScaleMetric(18)), Theme.PanelSecondaryText);
-        InspectorModuleStyle.DrawDivider(this, eventArgs.Graphics, ScaleMetric(54));
-        if (!_pressureMode) InspectorModuleStyle.DrawDivider(this, eventArgs.Graphics, _strokeTop);
-        InspectorModuleStyle.DrawBottomDivider(this, eventArgs.Graphics);
     }
 
     protected override void OnDpiChangedAfterParent(EventArgs eventArgs)

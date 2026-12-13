@@ -940,18 +940,21 @@ internal sealed partial class VectorScene
         int destinationFrame)
     {
         ArgumentNullException.ThrowIfNull(source);
-        if (ReferenceEquals(source, this))
-        {
-            var snapshotSource = new VectorScene();
-            snapshotSource.RestoreSnapshot(CreateSnapshot());
-            return CopyTimelineFrameFrom(snapshotSource, sourceLayer, sourceFrame, destinationLayer, destinationFrame);
-        }
         if ((uint)sourceLayer >= source.LayerCount
             || (uint)destinationLayer >= LayerCount
             || sourceFrame < 0
             || destinationFrame < 0)
         {
             return false;
+        }
+
+        // Overwriting live objects compacts packed indices. An empty destination only
+        // appends, so the source Cel stays valid without a snapshot of the entire scene.
+        if (ReferenceEquals(source, this) && GetCelObjectIndices(destinationLayer, destinationFrame).Count > 0)
+        {
+            var snapshotSource = new VectorScene();
+            snapshotSource.RestoreSnapshot(CreateSnapshot());
+            return CopyTimelineFrameFrom(snapshotSource, sourceLayer, sourceFrame, destinationLayer, destinationFrame);
         }
 
         var sourceTrack = source.TimelineTrackForLayer(sourceLayer);
@@ -964,13 +967,10 @@ internal sealed partial class VectorScene
             return InsertTimelineBlankKeyframe(destinationLayer, destinationFrame);
         }
 
-        var sourceObjects = Enumerable.Range(0, source.ObjectCount)
-            .Where(index => source.ObjectLayer[index] == sourceLayer
-                && source.ObjectKeyframeFrame[index] == sourceExposure.SourceKeyframeFrame)
-            .ToArray();
+        var sourceObjects = source.GetCelObjectIndices(sourceLayer, sourceExposure.SourceKeyframeFrame);
         var blockCel = sourceTrack.TargetId == destinationTrack.TargetId
             ? sourceTrack.KeyframeAt(sourceExposure.SourceKeyframeFrame)?.BlockCel : null;
-        if (sourceObjects.Length == 0 && blockCel is null)
+        if (sourceObjects.Count == 0 && blockCel is null)
         {
             return InsertTimelineBlankKeyframe(destinationLayer, destinationFrame);
         }
@@ -1057,24 +1057,10 @@ internal sealed partial class VectorScene
             }
         }
 
-        var objectsByCel = new Dictionary<(int Layer, int Keyframe), List<int>>(candidates.Count);
+        var populated = new List<((int Layer, int Keyframe, float Opacity, bool IsPrevious) Candidate, IReadOnlyList<int> Objects)>(candidates.Count);
         foreach (var candidate in candidates)
         {
-            objectsByCel.TryAdd((candidate.Layer, candidate.Keyframe), []);
-        }
-
-        for (var objectIndex = 0; objectIndex < ObjectCount; objectIndex++)
-        {
-            if (objectsByCel.TryGetValue((ObjectLayer[objectIndex], ObjectKeyframeFrame[objectIndex]), out var objects))
-            {
-                objects.Add(objectIndex);
-            }
-        }
-
-        var populated = new List<((int Layer, int Keyframe, float Opacity, bool IsPrevious) Candidate, List<int> Objects)>(candidates.Count);
-        foreach (var candidate in candidates)
-        {
-            var objects = objectsByCel[(candidate.Layer, candidate.Keyframe)];
+            var objects = GetCelObjectIndices(candidate.Layer, candidate.Keyframe);
             if (objects.Count > 0) populated.Add((candidate, objects));
         }
 
@@ -1265,18 +1251,12 @@ internal sealed partial class VectorScene
     {
         var track = TimelineTrackForLayer(layer);
         if (track is null || count <= 0) return false;
+        using var batchUpdate = Timeline.BeginBatchUpdate();
         frame = Math.Max(0, frame);
         if (frame > track.Duration) Timeline.SetTrackDuration(track.Id, frame);
         if (!Timeline.InsertFrame(track.Id, frame, count)) return false;
 
-        for (var i = 0; i < ObjectCount; i++)
-        {
-            if (ObjectLayer[i] == layer && ObjectKeyframeFrame[i] > frame)
-            {
-                ObjectKeyframeFrame[i] += count;
-            }
-        }
-
+        ShiftCelFrames(layer, frame + 1, count);
         RefreshLegacyExposureBounds(layer);
         return true;
     }
@@ -1295,59 +1275,51 @@ internal sealed partial class VectorScene
             && continuation.SourceKeyframeFrame < removeEnd
             ? continuation.SourceKeyframeFrame
             : -1;
+        using var batchUpdate = Timeline.BeginBatchUpdate();
         if (removeCount <= 0 || !Timeline.RemoveFrame(track.Id, frame, removeCount)) return false;
 
-        var removed = new List<int>();
-        for (var i = 0; i < ObjectCount; i++)
-        {
-            if (ObjectLayer[i] != layer) continue;
-            var sourceFrame = ObjectKeyframeFrame[i];
-            if (sourceFrame == preservedSourceFrame) ObjectKeyframeFrame[i] = frame;
-            else if (sourceFrame >= frame && sourceFrame < removeEnd) removed.Add(i);
-            else if (sourceFrame >= removeEnd) ObjectKeyframeFrame[i] -= removeCount;
-        }
-
-        if (removed.Count > 0) RemoveObjects(removed);
+        ShiftCelFrames(layer, frame, -removeCount, preservedSourceFrame);
         RefreshLegacyExposureBounds(layer);
         return true;
     }
 
-    public bool InsertTimelineKeyframe(int layer, int frame)
+    private void ShiftCelFrames(int layer, int start, int offset, int preservedSourceFrame = -1)
     {
-        var track = TimelineTrackForLayer(layer);
-        if (track is null || frame < 0) return false;
-
-        var current = frame < track.Duration
-            ? track.EvaluateExposure(frame)
-            : track.EvaluateExposure(track.Duration - 1);
-        if (frame < track.Duration
-            && current.IsKeyframe
-            && current.SourceKind == TimelineKeyframeKind.Populated)
+        EnsureCelIndex();
+        if (_celObjectsByLayer[layer] is not { } cels) return;
+        var shifted = new Dictionary<int, List<int>>(cels.Count);
+        var removed = new List<int>();
+        foreach (var (source, objects) in cels)
         {
-            return false;
+            var destination = source;
+            if (source >= start)
+            {
+                destination = source + offset;
+                if (source == preservedSourceFrame) destination = start;
+                if (destination < start)
+                {
+                    removed.AddRange(objects);
+                    continue;
+                }
+                foreach (var index in objects) ObjectKeyframeFrame[index] = destination;
+            }
+            // A legacy document can retain objects at a frame without an explicit key.
+            // Regroup those objects in packed order if the carried Cel lands on that frame.
+            if (!shifted.TryAdd(destination, objects)) _celObjectCount = -1;
         }
-        var sourceObjects = current.HasContent
-            ? Enumerable.Range(0, ObjectCount)
-                .Where(index => ObjectLayer[index] == layer && ObjectKeyframeFrame[index] == current.SourceKeyframeFrame)
-                .ToArray()
-            : [];
-        var carriesExternalContent = current.HasContent
-            && HasExternalLayerKeyframeContent(layer, current.SourceKeyframeFrame);
 
-        if (frame >= track.Duration) Timeline.SetTrackDuration(track.Id, frame + 1);
-
-        var inserted = sourceObjects.Length > 0 || carriesExternalContent
-            ? Timeline.InsertKeyframe(track.Id, frame)
-            : Timeline.InsertBlankKeyframe(track.Id, frame);
-        if (!inserted) return false;
-        if (track.KeyframeAt(current.SourceKeyframeFrame)?.BlockCel is { } blockCel)
-            Timeline.SetBlockCel(track, frame, blockCel);
-        CloneObjectsIntoKeyframe(sourceObjects, frame);
-        RefreshLegacyExposureBounds(layer);
-        return true;
+        _celObjectsByLayer[layer] = shifted;
+        _activeObjectIndexFrame = int.MinValue;
+        if (removed.Count > 0) RemoveObjects(removed);
     }
 
-    public bool MaterializeAutoKeyframeInPlace(int layer, int frame)
+    public bool InsertTimelineKeyframe(int layer, int frame) =>
+        InsertDrawingKeyframe(layer, frame, keepSelectionInPlace: false);
+
+    public bool MaterializeAutoKeyframeInPlace(int layer, int frame) =>
+        InsertDrawingKeyframe(layer, frame, keepSelectionInPlace: true);
+
+    private bool InsertDrawingKeyframe(int layer, int frame, bool keepSelectionInPlace)
     {
         using var batchUpdate = Timeline.BeginBatchUpdate();
         var track = TimelineTrackForLayer(layer);
@@ -1356,29 +1328,23 @@ internal sealed partial class VectorScene
         var current = frame < track.Duration
             ? track.EvaluateExposure(frame)
             : track.EvaluateExposure(track.Duration - 1);
-        if (frame < track.Duration && current.IsKeyframe) return false;
+        if (frame < track.Duration && current.IsKeyframe && (keepSelectionInPlace || current.HasContent)) return false;
 
-        var sourceObjects = current.HasContent
-            ? Enumerable.Range(0, ObjectCount)
-                .Where(index => ObjectLayer[index] == layer && ObjectKeyframeFrame[index] == current.SourceKeyframeFrame)
-                .ToArray()
-            : [];
-        var carriesExternalContent = current.HasContent
-            && HasExternalLayerKeyframeContent(layer, current.SourceKeyframeFrame);
+        var sourceFrame = current.SourceKeyframeFrame;
+        var sourceObjects = current.HasContent ? GetCelObjectIndices(layer, sourceFrame) : [];
+        var hasContent = sourceObjects.Count > 0
+            || current.HasContent && HasExternalLayerKeyframeContent(layer, sourceFrame);
 
         if (frame >= track.Duration) Timeline.SetTrackDuration(track.Id, frame + 1);
-        var inserted = sourceObjects.Length > 0 || carriesExternalContent
+        var inserted = hasContent
             ? Timeline.InsertKeyframe(track.Id, frame)
             : Timeline.InsertBlankKeyframe(track.Id, frame);
         if (!inserted) return false;
-        if (track.KeyframeAt(current.SourceKeyframeFrame)?.BlockCel is { } blockCel)
+        if (track.KeyframeAt(sourceFrame)?.BlockCel is { } blockCel)
             Timeline.SetBlockCel(track, frame, blockCel);
 
-        if (sourceObjects.Length > 0)
-        {
-            CloneObjectsIntoKeyframe(sourceObjects, current.SourceKeyframeFrame);
-            foreach (var source in sourceObjects) ObjectKeyframeFrame[source] = frame;
-        }
+        if (sourceObjects.Count > 0)
+            CloneObjectsIntoKeyframe(layer, sourceFrame, frame, keepSelectionInPlace);
 
         RefreshLegacyExposureBounds(layer);
         return true;
@@ -1447,23 +1413,31 @@ internal sealed partial class VectorScene
         return keyframeFrame;
     }
 
-    private void CloneObjectsIntoKeyframe(IReadOnlyList<int> sourceObjects, int keyframeFrame)
+    private void CloneObjectsIntoKeyframe(int layer, int sourceFrame, int frame, bool keepSelectionInPlace)
     {
-        if (sourceObjects.Count == 0) return;
-
-        var sourceCount = ObjectCount;
+        var cels = _celObjectsByLayer[layer]!;
+        var sourceObjects = cels[sourceFrame];
+        var clones = new List<int>(sourceObjects.Count);
         var firstClone = ObjectCount;
         EnsureObjectCapacity(ObjectCount + sourceObjects.Count);
+        // Tail slots have no prior sparse payload. Whole bitmaps need only their
+        // scalar placement and image reference. Preserve any extra editable data.
         foreach (var source in sourceObjects)
         {
-            if ((uint)source >= sourceCount) continue;
             var destination = ObjectCount++;
-            CopyObjectData(source, destination);
-            ObjectKeyframeFrame[destination] = keyframeFrame;
+            CopyNewObjectDataFrom(this, source, destination);
+            // Auto Key keeps the selected object indices at the playhead while preserving
+            // the held source as an independent copy. F6 leaves the source in place.
+            ObjectKeyframeFrame[keepSelectionInPlace ? source : destination] = frame;
+            clones.Add(destination);
             VirtualAtomCount += AtomCount[destination];
         }
 
         CompleteIncrementalObjectAppends(firstClone, ObjectCount - firstClone);
+        if (cels.ContainsKey(frame)) return; // Existing materialized tween objects require regrouping.
+        cels.Add(frame, keepSelectionInPlace ? sourceObjects : clones);
+        if (keepSelectionInPlace) cels[sourceFrame] = clones;
+        StampCelIndex();
     }
 
     private void CloneObjectsFrom(
@@ -1494,20 +1468,13 @@ internal sealed partial class VectorScene
 
     private void RemoveObjectsForKeyframe(int layer, int keyframeFrame)
     {
-        var removed = Enumerable.Range(0, ObjectCount)
-            .Where(index => ObjectLayer[index] == layer && ObjectKeyframeFrame[index] == keyframeFrame)
-            .ToArray();
-        if (removed.Length > 0) RemoveObjects(removed);
+        var removed = GetCelObjectIndices(layer, keyframeFrame);
+        if (removed.Count > 0) RemoveObjects(removed);
     }
 
     private void SynchronizeAllKeyframeContentKinds()
     {
-        var occupied = new HashSet<(int Layer, int Frame)>();
-        for (var index = 0; index < ObjectCount; index++)
-        {
-            occupied.Add((ObjectLayer[index], ObjectKeyframeFrame[index]));
-        }
-
+        EnsureCelIndex();
         _synchronizingKeyframeContent = true;
         try
         {
@@ -1517,7 +1484,7 @@ internal sealed partial class VectorScene
                 if (track is null) continue;
                 foreach (var keyframe in track.Keyframes.ToArray())
                 {
-                    var hasContent = occupied.Contains((layer, keyframe.Frame))
+                    var hasContent = _celObjectsByLayer[layer]?.ContainsKey(keyframe.Frame) == true
                         || (keyframe.HasContent && HasExternalLayerKeyframeContent(layer, keyframe.Frame));
                     if (keyframe.HasContent == hasContent) continue;
                     if (hasContent) Timeline.InsertKeyframe(track.Id, keyframe.Frame);
@@ -1537,14 +1504,10 @@ internal sealed partial class VectorScene
     {
         if (_synchronizingKeyframeContent || (uint)layer >= LayerCount) return;
         var track = Timeline.FindTrackByTargetId(LayerIds[layer]);
-        var keyframe = track?.Keyframes
-            .Where(item => item.Frame == keyframeFrame)
-            .Select(item => (TimelineKeyframe?)item)
-            .FirstOrDefault();
+        var keyframe = track?.KeyframeAt(keyframeFrame);
         if (track is null || keyframe is null) return;
 
-        var hasContent = Enumerable.Range(0, ObjectCount)
-                .Any(index => ObjectLayer[index] == layer && ObjectKeyframeFrame[index] == keyframeFrame)
+        var hasContent = GetCelObjectIndices(layer, keyframeFrame).Count > 0
             || (keyframe.Value.HasContent && HasExternalLayerKeyframeContent(layer, keyframeFrame));
         if (keyframe.Value.HasContent == hasContent) return;
 
@@ -1574,18 +1537,20 @@ internal sealed partial class VectorScene
         var track = Timeline.FindTrackByTargetId(LayerIds[layer]);
         if (track is null) return;
 
-        var populated = track.Keyframes.Where(keyframe => keyframe.HasContent).ToArray();
-        if (populated.Length == 0)
+        var keys = track.Keyframes;
+        var first = 0;
+        while (first < keys.Count && !keys[first].HasContent) first++;
+        if (first == keys.Count)
         {
             LayerStart[layer] = 0;
             LayerEnd[layer] = -1;
             return;
         }
 
-        LayerStart[layer] = populated[0].Frame;
-        LayerEnd[layer] = populated
-            .Select(keyframe => track.EvaluateExposure(keyframe.Frame).EndFrame)
-            .Max();
+        var last = keys.Count - 1;
+        while (!keys[last].HasContent) last--;
+        LayerStart[layer] = keys[first].Frame;
+        LayerEnd[layer] = last + 1 < keys.Count ? keys[last + 1].Frame - 1 : track.Duration - 1;
     }
 
     public void SoloLayer(int layer)

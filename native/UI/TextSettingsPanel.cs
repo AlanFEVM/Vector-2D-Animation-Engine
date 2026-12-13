@@ -8,7 +8,6 @@ internal sealed class TextSettingsPanel : UserControl
 {
     private const string DefaultFontFamilyName = "Segoe UI";
     private const float DefaultFontSizePoints = 12f;
-    private const int ContentSectionHeight = 106;
 
     private sealed class StyleOption(TextFontStyle value, string label)
     {
@@ -32,7 +31,7 @@ internal sealed class TextSettingsPanel : UserControl
     private readonly Label _fontColorCaption = InspectorModuleStyle.CreateFieldLabel("Font Color");
     private readonly Label _editingScope = InspectorModuleStyle.CreateTextLabel();
     private readonly Label _textType = InspectorModuleStyle.CreateTextLabel();
-    private readonly Label _contentCaption = InspectorModuleStyle.CreateFieldLabel("Content");
+    private readonly InspectorModuleStyle.Section _contentSection;
     private readonly ModernTextInput _content = new()
     {
         Multiline = true, MaxLength = TextGeometry.MaximumContentCharacters, AccessibleName = "Content"
@@ -50,8 +49,6 @@ internal sealed class TextSettingsPanel : UserControl
     private bool _paragraphExpanded = true;
     private bool _layoutReady;
     private bool _arranging;
-    private int _paragraphTop;
-    private int _appearanceTop;
     private TextHorizontalAlignment _alignment = TextHorizontalAlignment.Left;
     private bool _settingsInitialized;
     private bool _fontSizeInteracting;
@@ -70,6 +67,7 @@ internal sealed class TextSettingsPanel : UserControl
         AccessibleRole = AccessibleRole.Pane;
         Theme.StyleToolTip(_toolTip);
         _collapse = new CollapseMotion(this, ApplyLayout);
+        _contentSection = new("Content", ApplyLayout) { TabIndex = 0 };
 
         BuildUi();
         _collapse.SetExpanded(_characterHeader, _characterExpanded);
@@ -94,10 +92,7 @@ internal sealed class TextSettingsPanel : UserControl
 
     public TextHorizontalAlignment Alignment => _alignment;
 
-    public int PreferredHeight => 106 + ContentSectionHeight + 36
-        + (int)Math.Round(120 * _collapse.Progress(_characterHeader))
-        + 12 + 36 + (int)Math.Round(40 * _collapse.Progress(_paragraphHeader)) + 12
-        + (_showFill ? 36 + (int)Math.Round(40 * _collapse.Progress(_appearanceHeader)) + 12 : 0);
+    public int PreferredHeight { get; private set; }
 
     public event EventHandler? SettingsChanged;
     public event Action<TextHorizontalAlignment>? AlignmentSelected;
@@ -208,7 +203,10 @@ internal sealed class TextSettingsPanel : UserControl
     private void BuildUi()
     {
         SuspendLayout();
-        Controls.AddRange([_title, _editingScope, _textType, _contentCaption, _content, _characterHeader, _paragraphHeader,
+        foreach (var caption in new[] { _fontCaption, _styleCaption, _sizeCaption, _alignCaption, _fontColorCaption })
+            caption.Dock = DockStyle.None;
+        _contentSection.Body.Controls.Add(_content);
+        Controls.AddRange([_title, _editingScope, _textType, _contentSection, _characterHeader, _paragraphHeader,
             _fontCaption, _styleCaption, _sizeCaption, _alignCaption, _appearanceHeader, _fontColorCaption, _fill,
             _fontFamily, _fontStyle, _fontSize, _alignLeft, _alignCenter, _alignRight]);
         InspectorModuleStyle.StylePageTitle(_title);
@@ -303,7 +301,7 @@ internal sealed class TextSettingsPanel : UserControl
         _arranging = true;
         try
         {
-            var inset = ScaleMetric(16);
+            var inset = ScaleMetric(InspectorModuleStyle.SectionInset);
             var right = Math.Max(inset + 1, ClientSize.Width - inset);
             var width = Math.Max(1, right - inset);
             var rowHeight = ScaleMetric(Theme.ControlHeight);
@@ -312,18 +310,17 @@ internal sealed class TextSettingsPanel : UserControl
             var typeWidth = Math.Min(width / 2, TextRenderer.MeasureText(_textType.Text, _textType.Font).Width + ScaleMetric(4));
             _editingScope.SetBounds(inset, ScaleMetric(62), Math.Max(1, width - typeWidth - ScaleMetric(8)), ScaleMetric(28));
             _textType.SetBounds(right - typeWidth, ScaleMetric(62), typeWidth, ScaleMetric(28));
-            _contentCaption.Dock = DockStyle.None;
-            _contentCaption.SetBounds(inset, ScaleMetric(108), width, ScaleMetric(20));
-            _content.SetBounds(inset, ScaleMetric(134), width, ScaleMetric(70));
-            _characterHeader.SetBounds(inset, ScaleMetric(106 + ContentSectionHeight), width, ScaleMetric(28));
+            var contentHeight = Math.Max(ScaleMetric(72), _content.Font.Height * 3 + ScaleMetric(16));
+            _content.SetBounds(0, 0, width, contentHeight);
+            var contentBottom = _contentSection.Arrange(ScaleMetric(102), ClientSize.Width, contentHeight + ScaleMetric(8));
+            _characterHeader.SetBounds(inset, contentBottom + ScaleMetric(4), width, ScaleMetric(28));
             _characterHeader.TabIndex = 1;
             _characterHeader.AccessibleDescription = UiLocalization.T(_characterExpanded ? "Expanded" : "Collapsed");
             _paragraphHeader.AccessibleDescription = UiLocalization.T(_paragraphExpanded ? "Expanded" : "Collapsed");
-            var cursorY = ScaleMetric(142 + ContentSectionHeight);
+            var cursorY = _characterHeader.Bottom + ScaleMetric(8);
             var tabIndex = 2;
             void Field(Control editor, Label caption, bool revealed)
             {
-                caption.Dock = DockStyle.None;
                 caption.Visible = revealed;
                 editor.Visible = revealed;
                 editor.TabStop = revealed && editor.Enabled;
@@ -347,27 +344,27 @@ internal sealed class TextSettingsPanel : UserControl
             CharacterField(_fontFamily, _fontCaption);
             CharacterField(_fontStyle, _styleCaption);
             CharacterField(_fontSize, _sizeCaption);
-            cursorY = characterTop + (int)Math.Round(ScaleMetric(120) * _collapse.Progress(_characterHeader)) + ScaleMetric(12);
-            _paragraphTop = cursorY;
+            cursorY = characterTop + (int)Math.Round(ScaleMetric(120) * _collapse.Progress(_characterHeader)) + ScaleMetric(6);
             _paragraphHeader.SetBounds(inset, cursorY, width, ScaleMetric(28));
             _paragraphHeader.TabIndex = tabIndex++;
             cursorY += ScaleMetric(36);
             var alignRevealed = _collapse.ShowsRow(_paragraphHeader, 32, 40);
-            _alignCaption.Dock = DockStyle.None;
             _alignCaption.Visible = alignRevealed;
             if (alignRevealed)
             {
                 var captionHeight = Math.Min(rowHeight, _alignCaption.Font.Height + ScaleMetric(4));
                 _alignCaption.SetBounds(inset, cursorY + (rowHeight - captionHeight) / 2,
                     Math.Max(1, split - inset - ScaleMetric(8)), captionHeight);
+                var buttonGap = ScaleMetric(4);
+                var buttonWidth = Math.Clamp((right - split - 2 * buttonGap) / 3, 1, rowHeight);
                 var alignLeft = split;
                 foreach (var button in new[] { _alignLeft, _alignCenter, _alignRight })
                 {
                     button.Visible = true;
                     button.TabStop = button.Enabled;
                     button.TabIndex = tabIndex++;
-                    button.SetBounds(alignLeft, cursorY, rowHeight, rowHeight);
-                    alignLeft += rowHeight + ScaleMetric(4);
+                    button.SetBounds(alignLeft, cursorY, buttonWidth, rowHeight);
+                    alignLeft += buttonWidth + buttonGap;
                 }
             }
             else
@@ -378,19 +375,20 @@ internal sealed class TextSettingsPanel : UserControl
                     button.TabStop = false;
                 }
             }
-            cursorY += (int)Math.Round(ScaleMetric(40) * _collapse.Progress(_paragraphHeader)) + ScaleMetric(12);
+            cursorY += (int)Math.Round(ScaleMetric(40) * _collapse.Progress(_paragraphHeader));
             _appearanceHeader.Visible = _appearanceHeader.TabStop = _showFill;
             if (_showFill)
             {
-                _appearanceTop = cursorY;
+                cursorY += ScaleMetric(6);
                 _appearanceHeader.SetBounds(inset, cursorY, width, ScaleMetric(28));
                 _appearanceHeader.TabIndex = tabIndex++;
                 cursorY += ScaleMetric(36);
-                Field(_fill, _fontColorCaption, _collapse.ShowsRow(_appearanceHeader, 32, 40));
-                cursorY += (int)Math.Round(ScaleMetric(40) * _collapse.Progress(_appearanceHeader));
             }
-            var preferredHeight = ScaleMetric(PreferredHeight);
-            if (Height != preferredHeight) Height = preferredHeight;
+            Field(_fill, _fontColorCaption, _showFill && _collapse.ShowsRow(_appearanceHeader, 32, 40));
+            if (_showFill)
+                cursorY += (int)Math.Round(ScaleMetric(40) * _collapse.Progress(_appearanceHeader));
+            PreferredHeight = cursorY + ScaleMetric(4);
+            if (Height != PreferredHeight) Height = PreferredHeight;
             Invalidate();
         }
         finally { _arranging = false; }
@@ -400,12 +398,13 @@ internal sealed class TextSettingsPanel : UserControl
     {
         base.OnPaint(eventArgs);
         SvgIcons.Draw(eventArgs.Graphics, SvgIconKind.Text,
-            new Rectangle(ScaleMetric(16), ScaleMetric(21), ScaleMetric(18), ScaleMetric(18)), Theme.PanelSecondaryText);
+            new Rectangle(ScaleMetric(InspectorModuleStyle.SectionInset), ScaleMetric(21), ScaleMetric(18), ScaleMetric(18)), Theme.PanelSecondaryText);
         InspectorModuleStyle.DrawDivider(this, eventArgs.Graphics, ScaleMetric(54));
         InspectorModuleStyle.DrawDivider(this, eventArgs.Graphics, ScaleMetric(98));
-        InspectorModuleStyle.DrawDivider(this, eventArgs.Graphics, _paragraphTop - ScaleMetric(10));
-        if (_showFill) InspectorModuleStyle.DrawDivider(this, eventArgs.Graphics, _appearanceTop - ScaleMetric(10));
-        InspectorModuleStyle.DrawBottomDivider(this, eventArgs.Graphics);
+        InspectorModuleStyle.DrawSection(eventArgs.Graphics, _characterHeader, _paragraphHeader.Top - ScaleMetric(6));
+        InspectorModuleStyle.DrawSection(eventArgs.Graphics, _paragraphHeader,
+            _showFill ? _appearanceHeader.Top - ScaleMetric(6) : Height - ScaleMetric(4));
+        if (_showFill) InspectorModuleStyle.DrawSection(eventArgs.Graphics, _appearanceHeader, Height - ScaleMetric(4));
     }
 
     protected override void OnDpiChangedAfterParent(EventArgs eventArgs)

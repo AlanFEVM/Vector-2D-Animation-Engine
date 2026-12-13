@@ -3279,6 +3279,27 @@ internal sealed partial class Direct2DStageRenderer
         var interpolation = stage.BitmapImageSampling(data.ImageAssetId) == BitmapSampling.Point
             ? BitmapInterpolationMode.NearestNeighbor
             : BitmapInterpolationMode.Linear;
+        if ((stage.RenderingPlanarShot || stage.UsesSpatialFrontProjection && stage.CanRetainReferenceNavigation)
+            && stage.TryGetBitmapAffineWorldCorners(scene, objectIndex,
+                out var topLeft, out var topRight, out var bottomLeft, out _))
+        {
+            // A flat affine placement has constant depth. Project the three source
+            // corners in UV order so a reflection keeps its negative determinant.
+            if (!stage.TryProjectScenePoint(objectIndex, topLeft, out var origin, out _)
+                || !stage.TryProjectScenePoint(objectIndex, topRight, out var right, out _)
+                || !stage.TryProjectScenePoint(objectIndex, bottomLeft, out var bottom, out _)) return;
+            var frame = new TransformOverlayFrame(origin, new(right.X - origin.X, right.Y - origin.Y),
+                new(bottom.X - origin.X, bottom.Y - origin.Y));
+            var previous = _target!.Transform;
+            try
+            {
+                DrawAffineBitmapTexture(stage, data, frame, BitmapObjectBitmap(decoded), decoded.PixelWidth,
+                    decoded.PixelHeight, ((uint)scene.Argb[objectIndex] >> 24) / 255f,
+                    interpolation == BitmapInterpolationMode.NearestNeighbor);
+            }
+            finally { _target.Transform = previous; }
+            return;
+        }
         if (interpolation == BitmapInterpolationMode.NearestNeighbor
             && stage.RenderingPlanarShot && stage.UsesSpatialFrontProjection && stage.CanRetainReferenceNavigation
             && data is { UsesAlignedTileEdges: true, VisibleContours: null, IsBrokenApart: false }
