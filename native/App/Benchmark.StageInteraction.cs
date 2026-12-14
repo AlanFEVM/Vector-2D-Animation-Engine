@@ -170,8 +170,7 @@ internal static partial class Benchmark
             settingsField.SetValue(form, settings with
             {
                 ActiveShortcutProfileId = ShortcutProfiles.TraditionalFlashProfileId,
-                CustomShortcutProfiles = [],
-                ToolbarPosition = ToolbarPosition.Left
+                CustomShortcutProfiles = []
             });
             RequireMethod(typeof(MainForm), "LayoutToolPalette").Invoke(form, null);
             var drawSettings = drawSettingsField.GetValue(form) as DrawSettings
@@ -356,18 +355,11 @@ internal static partial class Benchmark
 
             workspaceTabs.SelectedView = WorkspaceView.SceneEditor;
             Application.DoEvents();
-            // A short viewport uses a single scrollable column. Check that every
-            // tool can actually be brought fully into view, then restore the view.
-            var paletteFits = palette.Parent?.ClientRectangle.Contains(palette.Bounds) == true;
-            var originalScroll = palette.AutoScrollPosition;
-            foreach (Control button in palette.Controls)
-            {
-                if (!button.Visible) continue;
-                if (!palette.ClientRectangle.Contains(button.Bounds) && palette.VerticalScroll.Visible)
-                    palette.ScrollControlIntoView(button);
-                paletteFits &= palette.ClientRectangle.Contains(button.Bounds);
-            }
-            palette.AutoScrollPosition = new Point(-originalScroll.X, -originalScroll.Y);
+            var paletteFits = palette.Visible && palette.Parent?.ClientRectangle.Contains(palette.Bounds) == true
+                && palette.FlowDirection == FlowDirection.LeftToRight && !palette.WrapContents
+                && !palette.VerticalScroll.Visible && !palette.HorizontalScroll.Visible
+                && palette.Controls.Cast<Control>().Where(button => button.Visible)
+                    .All(button => palette.ClientRectangle.Contains(button.Bounds) && button.Top == palette.Padding.Top);
             var sceneToolSize = palette.Controls.OfType<SvgIconButton>().First(button => button.Visible).Size;
             var projectionScene = project.Scenes[0];
             if (workspaceTabs.SelectedView != WorkspaceView.SceneEditor

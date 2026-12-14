@@ -10,8 +10,10 @@ internal enum ToolShortcutPreset
 
 internal enum ToolbarPosition
 {
+    // Keep the persisted values of the former positions readable.
     Left,
-    Top
+    Top,
+    Bottom
 }
 
 internal enum ApplicationColorTheme
@@ -64,7 +66,7 @@ internal sealed record ApplicationSettings
     public const decimal MinimumBrushSizePoints = 0.1m;
     public const decimal MaximumBrushSizePoints = 128m;
     public UiLanguage Language { get; init; } = UiLanguage.English;
-    public ToolbarPosition ToolbarPosition { get; init; } = ToolbarPosition.Left;
+    public ToolbarPosition ToolbarPosition { get; init; } = ToolbarPosition.Bottom;
     public ApplicationColorTheme ColorTheme { get; init; } = ApplicationColorTheme.Dark;
     public int ThemeHueDegrees { get; init; } = DefaultThemeHueDegrees;
     public int ThemeSaturationPercent { get; init; } = DefaultThemeSaturationPercent;
@@ -221,7 +223,7 @@ internal static class ApplicationSettingsStore
             BrushSizePresets = [],
             BrushPresets = NormalizeBrushPresets(settings),
             Language = language,
-            ToolbarPosition = ToolbarPosition.Left,
+            ToolbarPosition = ToolbarPosition.Bottom,
             ColorTheme = colorTheme,
             ThemeHueDegrees = NormalizeHueDegrees(settings.ThemeHueDegrees),
             ThemeSaturationPercent = NormalizeSaturationPercent(settings.ThemeSaturationPercent),

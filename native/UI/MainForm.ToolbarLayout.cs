@@ -2,188 +2,140 @@ namespace VectorAnimationEngine;
 
 internal sealed partial class MainForm
 {
-    private void LayoutHeaderToolPalette(Control stagePanel)
+    private void LayoutToolPalette()
     {
-        if (_workspaceHeader.Parent is not Control body) return;
         var tools = _toolPalette;
-        var scale = tools.DeviceDpi / 96f;
-        var gap = Math.Max(2, (int)Math.Round(4 * scale));
-        var drawingRowVisible = _workspaceTabs.SelectedView == WorkspaceView.BasicDrawing
-            || IsSymbolEditing || ActiveBlockChunkBreadcrumb is not null;
-        var tabRight = drawingRowVisible
-            ? _drawingObjectTabs.Controls.Cast<Control>().Where(control => control.Visible)
-                .Select(control => body.PointToClient(control.PointToScreen(new Point(control.Width, 0))).X + control.Margin.Right)
-                .DefaultIfEmpty(0).Max()
-            : 0;
-        var contextGap = Math.Max(gap, (int)Math.Round(12 * scale));
-        var left = drawingRowVisible
-            ? tabRight + contextGap
-            : Math.Min((int)Math.Round(280 * scale), stagePanel.Width / 5);
-        var right = stagePanel.Right - gap;
-        var visibleTools = tools.Controls.Cast<Control>().Where(control => control.Visible).ToArray();
-        var visibleCount = Math.Max(1, visibleTools.Length);
-        var compact = right - left < (int)Math.Round(240 * scale);
-        var top = body.PointToClient(_workspaceTabs.PointToScreen(new Point(0, _workspaceTabs.Height))).Y + gap;
-        if (compact)
+        if (tools.Parent is not Control host || !tools.Visible || host.ClientSize.Width <= 0) return;
+        var bottom = host.ClientSize.Height - host.Padding.Bottom;
+        if (TimelineHeightResizeActive)
         {
-            left = stagePanel.Left + gap;
-            right = _stageMetrics.Controls.Cast<Control>().Where(control => control.Visible)
-                .Select(control => body.PointToClient(control.PointToScreen(Point.Empty)).X - gap)
-                .DefaultIfEmpty(stagePanel.Right - gap).Min();
-            top = body.PointToClient(_stageMetrics.PointToScreen(Point.Empty)).Y + gap;
+            // Follow the moving divider without laying out or refreshing every button.
+            tools.Top = Math.Max(0, bottom - tools.Height);
+            return;
         }
-        var width = Math.Max(1, right - left);
-        var toolbarButtonSize = Math.Max(20, (int)Math.Round(28 * scale));
-        var toolbarVerticalInset = Math.Max(1, (int)Math.Round(2 * scale));
-        var toolbarHeight = toolbarButtonSize + toolbarVerticalInset * 2;
+
+        int Scale(int pixels) => ScaleResponsive(pixels, tools.DeviceDpi / 96d);
+        var buttons = tools.Controls.Cast<Control>().Where(control => control.Visible).ToArray();
+        if (buttons.Length == 0) return;
+        var separators = buttons.Count(EndsToolCategory);
+        var available = Math.Max(1, host.ClientSize.Width - host.Padding.Horizontal);
+        var padding = new Padding(Scale(8), Scale(4), Scale(8), Scale(4));
+        var innerWidth = Math.Max(1, available - padding.Horizontal);
+        var height = Scale(Theme.IconButtonSize);
+        // Reduce spacing before narrowing hit areas. Even the extension controls stay on one row.
+        var extra = Math.Max(0, innerWidth - buttons.Length * height);
+        var categoryGap = separators == 0 ? 0 : Math.Min(Scale(10), extra / separators);
+        var gap = Math.Min(Scale(8), (extra - categoryGap * separators) / Math.Max(1, buttons.Length - 1));
+        var spacing = categoryGap * separators + gap * (buttons.Length - 1);
+        var buttonWidth = Math.Clamp((innerWidth - spacing) / buttons.Length, 1, Scale(60));
+        var width = padding.Horizontal + buttonWidth * buttons.Length + spacing;
+        var bounds = new Rectangle(host.Padding.Left + (available - width) / 2,
+            Math.Max(0, bottom - height - padding.Vertical), width, height + padding.Vertical);
+        var previous = tools.Bounds;
         tools.SuspendLayout();
         try
         {
-            if (!ReferenceEquals(tools.Parent, body)) body.Controls.Add(tools);
-            tools.AutoSize = false;
-            tools.FlowDirection = FlowDirection.LeftToRight;
-            tools.WrapContents = false;
-            tools.Padding = new Padding(compact ? 1 : gap, toolbarVerticalInset, compact ? 1 : gap, toolbarVerticalInset);
-            tools.AutoScroll = false;
-            tools.AutoScrollPosition = Point.Empty;
-            var buttonHeight = toolbarButtonSize;
-            var categoryBoundaryCount = visibleTools.Count(IsTopToolbarCategoryBoundary);
-            var availableMarginWidth = Math.Max(0, width - tools.Padding.Horizontal - visibleCount * buttonHeight);
-            var requestedCategoryGap = Math.Max(gap, (int)Math.Round(8 * scale));
-            var categoryGap = compact || categoryBoundaryCount == 0
-                ? 0
-                : Math.Min(requestedCategoryGap,
-                    Math.Max(0, (availableMarginWidth - visibleCount * gap) / categoryBoundaryCount));
-            var preferredButtonGap = Math.Max(gap, (int)Math.Round(12 * scale));
-            var maximumButtonGap = Math.Max(1,
-                (availableMarginWidth - categoryBoundaryCount * categoryGap) / visibleCount);
-            var buttonGap = compact ? 1 : Math.Min(preferredButtonGap, maximumButtonGap);
-            var availableButtonWidth = Math.Max(1, (width - tools.Padding.Horizontal) / visibleCount - buttonGap);
-            var buttonWidth = Math.Min(availableButtonWidth, buttonHeight);
-            foreach (Control control in tools.Controls)
+            tools.Padding = padding;
+            foreach (var button in buttons)
             {
-                var trailingGap = buttonGap + (IsTopToolbarCategoryBoundary(control) ? categoryGap : 0);
-                control.Margin = new Padding(0, 0, trailingGap, 0);
-                control.Size = new Size(buttonWidth, buttonHeight);
-                if (control is SvgIconButton button)
-                {
-                    button.ShowsLabelBelowIcon = false;
-                    button.Text = string.Empty;
-                    button.Invalidate();
-                }
+                var after = button == buttons[^1] ? 0 : gap;
+                if (EndsToolCategory(button)) after += categoryGap;
+                button.Margin = new Padding(0, 0, after, 0);
+                button.Size = new Size(buttonWidth, height);
             }
-            tools.SetBounds(left, top, width, toolbarHeight);
+            tools.Bounds = bounds;
         }
-        finally
-        {
-            tools.ResumeLayout(true);
-        }
+        finally { tools.ResumeLayout(true); }
+
         tools.BringToFront();
+        if (previous != bounds)
+        {
+            LayoutVaultDrawer();
+            // Let Windows coalesce the paints while a divider is moving.
+            if (!_workspacePanelAnimationTimer.Enabled && !_resizingWorkbenchWindow)
+                RepaintToolPaletteLayout(previous);
+        }
         LayoutVisibleToolFlyouts();
     }
 
-    private bool IsTopToolbarCategoryBoundary(Control control)
+    private bool EndsToolCategory(Control button) =>
+        ReferenceEquals(button, _transformToolGroup?.ParentButton)
+        || button.Tag is ToolMode.Text or ToolMode.Eraser;
+
+    private void PaintToolPalette(object? sender, PaintEventArgs e)
     {
-        return ReferenceEquals(control, _lassoToolGroup.ParentButton)
-            || ReferenceEquals(control, _transformToolGroup.ParentButton)
-            || control.Tag is ToolMode.Text or ToolMode.Eraser;
+        var tools = _toolPalette;
+        using var pen = new Pen(Theme.Border);
+        e.Graphics.DrawRectangle(pen, 0, 0, tools.Width - 1, tools.Height - 1);
+        var inset = ScaleResponsive(10, tools.DeviceDpi / 96d);
+        foreach (Control button in tools.Controls)
+        {
+            if (!button.Visible || !EndsToolCategory(button) || button.Margin.Right < 4) continue;
+            var x = button.Right + button.Margin.Right / 2;
+            e.Graphics.DrawLine(pen, x, inset, x, tools.Height - inset);
+        }
     }
 
     private void BindToolGroupFlyoutTrigger(SvgIconButton button, Action showFlyout)
     {
         button.MouseEnter += (_, _) =>
         {
-            if (_applicationSettings.ToolbarPosition == ToolbarPosition.Top)
-            {
-                HideToolFlyouts();
-                _toolTip.ShowFor(button, button.AccessibleName ?? "Tools");
-                return;
-            }
             _toolTip.HideTip();
             showFlyout();
         };
-        button.MouseLeave += (_, _) => _toolTip.HideTip();
         button.MouseUp += (_, mouse) =>
         {
-            if (mouse.Button != MouseButtons.Right
-                || _applicationSettings.ToolbarPosition != ToolbarPosition.Top) return;
-            _toolTip.HideTip();
-            showFlyout();
+            if (mouse.Button == MouseButtons.Right) showFlyout();
         };
-    }
-
-    private string ToolbarButtonLabel(SvgIconButton button)
-    {
-        if (ReferenceEquals(button, _selectionToolGroup.ParentButton)) return "Select";
-        if (ReferenceEquals(button, _lassoToolGroup?.ParentButton)) return "Lasso";
-        if (ReferenceEquals(button, _transformToolGroup?.ParentButton)) return "Transform";
-        if (ReferenceEquals(button, _shapeToolButton)) return "Shapes";
-        if (ReferenceEquals(button, _lineToolButton)) return "Lines";
-        if (ReferenceEquals(button, _brushToolButton)) return "Brush";
-        if (ReferenceEquals(button, _paintToolGroup.ParentButton)) return "Fill";
-        if (ReferenceEquals(button, _vaultButton)) return "Vault";
-        return button.Tag is ToolMode tool ? tool switch
-        {
-            ToolMode.Text => "Text",
-            ToolMode.Eyedropper => "Eyedropper",
-            ToolMode.Gradient => "Gradient",
-            ToolMode.SnapPoint => "Snap points",
-            ToolMode.Eraser => "Eraser",
-            _ => "Tools"
-        } : button.AccessibleName ?? "Tools";
     }
 
     private void LayoutToolFlyout(FlowLayoutPanel flyout, Control button)
     {
-        if (flyout.Parent is not Control host) return;
-        var top = _applicationSettings.ToolbarPosition == ToolbarPosition.Top;
-        if (!top)
+        if (flyout.Parent is not Control host || _toolPalette.Parent is not Control stagePanel) return;
+        var count = flyout.Controls.Cast<Control>()
+            .Count(control => control.Tag is ToolMode tool && IsToolVisibleForCurrentContext(tool));
+        if (count == 0) return;
+
+        int Scale(int pixels) => ScaleResponsive(pixels, flyout.DeviceDpi / 96d);
+        var gap = Scale(Theme.GapXs);
+        var padding = new Padding(gap);
+        var bottom = host.PointToClient(_toolPalette.PointToScreen(Point.Empty)).Y - 1;
+        var left = host.PointToClient(stagePanel.PointToScreen(Point.Empty)).X;
+        var center = host.PointToClient(button.PointToScreen(new Point(button.Width / 2, 0))).X;
+        var cellHeight = Scale(Theme.IconButtonSize);
+        // Keep the view controls clear unless the Stage is too short for readable columns.
+        var stageTop = host.PointToClient(_stage.PointToScreen(Point.Empty)).Y;
+        var columnsThatFit = Math.Max(1, (stagePanel.ClientSize.Width - padding.Horizontal + gap)
+            / (Scale(Theme.ToolFlyoutButtonWidth) + gap));
+        var minRows = (count + columnsThatFit - 1) / columnsThatFit;
+        int RowsIn(int space) => Math.Clamp((space - padding.Vertical + gap) / (cellHeight + gap), 1, count);
+        var rows = Math.Min(RowsIn(bottom), Math.Max(minRows, RowsIn(bottom - stageTop)));
+        var columns = (count + rows - 1) / rows;
+        var cellWidth = Math.Clamp((stagePanel.ClientSize.Width - padding.Horizontal + gap) / columns - gap,
+            1, Scale(Theme.ToolFlyoutButtonWidth));
+        var width = padding.Horizontal + columns * (cellWidth + gap) - gap;
+        var height = padding.Vertical + rows * (cellHeight + gap) - gap;
+        var x = Math.Clamp(center - width / 2, left, left + Math.Max(0, stagePanel.ClientSize.Width - width));
+        flyout.SuspendLayout();
+        try
         {
-            flyout.SuspendLayout();
-            flyout.AutoSize = true;
+            flyout.AutoSize = false;
             flyout.FlowDirection = FlowDirection.TopDown;
-            flyout.WrapContents = false;
+            flyout.WrapContents = true;
+            flyout.Padding = padding;
+            var index = 0;
             foreach (Control control in flyout.Controls)
             {
-                control.Width = Theme.ToolFlyoutButtonWidth;
-                control.Margin = new Padding(0, 0, 0, control == flyout.Controls[^1] ? 0 : Theme.GapXs);
+                // The parent is still hidden on first open, so use the workspace rules here.
+                if (control.Tag is not ToolMode tool || !IsToolVisibleForCurrentContext(tool)) continue;
+                control.Size = new Size(cellWidth, cellHeight);
+                control.Margin = new Padding(0, 0, index / rows == columns - 1 ? 0 : gap,
+                    index % rows == rows - 1 ? 0 : gap);
+                index++;
             }
-            flyout.ResumeLayout(true);
-            var paletteBounds = host.RectangleToClient(_toolPalette.RectangleToScreen(_toolPalette.ClientRectangle));
-            var sideAnchor = host.PointToClient(button.PointToScreen(Point.Empty));
-            var left = paletteBounds.Right + 1;
-            if (left + flyout.Width > host.ClientSize.Width && paletteBounds.Left >= flyout.Width + 1)
-                left = paletteBounds.Left - flyout.Width - 1;
-            flyout.Location = new Point(
-                Math.Clamp(left, 0, Math.Max(0, host.ClientSize.Width - flyout.Width)),
-                Math.Clamp(sideAnchor.Y, 0, Math.Max(0, host.ClientSize.Height - flyout.Height)));
-            return;
+            flyout.SetBounds(x, Math.Max(0, bottom - height), width, height);
         }
-        var items = flyout.Controls.Cast<Control>()
-            .Where(control => control.Tag is ToolMode tool && IsToolVisibleForCurrentContext(tool)).ToArray();
-        flyout.SuspendLayout();
-        flyout.AutoSize = false;
-        flyout.FlowDirection = FlowDirection.LeftToRight;
-        flyout.WrapContents = true;
-        var gap = Theme.GapXs;
-        var cellWidth = (int)Math.Round(168 * flyout.DeviceDpi / 96f);
-        var columns = Math.Clamp((host.ClientSize.Width - flyout.Padding.Horizontal) / (cellWidth + gap), 1, Math.Min(3, Math.Max(1, items.Length)));
-        var cellHeight = items.Length > 0 ? items.Max(control => control.Height) : Theme.IconButtonSize;
-        foreach (Control control in flyout.Controls)
-        {
-            control.Width = cellWidth;
-            control.Margin = new Padding(0, 0, gap, gap);
-        }
-        var rows = (int)Math.Ceiling(items.Length / (double)columns);
-        flyout.Size = new Size(
-            flyout.Padding.Horizontal + columns * (cellWidth + gap),
-            flyout.Padding.Vertical + rows * (cellHeight + gap));
-        flyout.ResumeLayout(true);
-        var anchor = host.PointToClient(button.PointToScreen(new Point(0, button.Height)));
-        anchor.Y = Math.Max(anchor.Y, host.PointToClient(_toolPalette.PointToScreen(new Point(0, _toolPalette.Height))).Y + 1);
-        flyout.Location = new Point(
-            Math.Clamp(anchor.X, 0, Math.Max(0, host.ClientSize.Width - flyout.Width)),
-            Math.Clamp(anchor.Y, 0, Math.Max(0, host.ClientSize.Height - flyout.Height)));
+        finally { flyout.ResumeLayout(true); }
     }
 
     private void LayoutVisibleToolFlyouts()

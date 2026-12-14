@@ -271,7 +271,6 @@ internal sealed partial class TimelineStrip : Control
     private bool _simpleSelectionHighlightEnabled;
     private long _editingHighlightTimestamp;
     private float _editingHighlightPhase;
-    private Rectangle _editingSelectionVisualBounds;
     private readonly SvgIconBitmapCache _headerIconCache = new();
     private (Cursor Cursor, StageControl.FillCursorHandle Handle)? _blackArrow;
     private (Cursor Cursor, StageControl.FillCursorHandle Handle)? _blackArrowMove;
@@ -286,6 +285,8 @@ internal sealed partial class TimelineStrip : Control
     private readonly List<int> _visibleTrackIndicesCache = [];
     private int[] _visibleTrackPositionsCache = [];
     private int[] _trackLayerIndicesCache = [];
+    private int[] _layerDisplayDepthsCache = [];
+    private bool[] _layerHasMaskContentCache = [];
     private readonly Dictionary<string, int> _trackIndicesByIdCache = new(StringComparer.Ordinal);
     private bool _timelineStructureCacheDirty = true;
     private long _layerFeedbackStartedMilliseconds;
@@ -294,7 +295,7 @@ internal sealed partial class TimelineStrip : Control
     private bool _layerDragPreviewValid;
     private bool _isPlaying;
     private bool _suppressActiveLayerChanged;
-    private readonly HashSet<TimelineFrameCell> _selectedFrameCells = [];
+    private HashSet<TimelineFrameCell> _selectedFrameCells = [];
     private readonly HashSet<string> _selectedLayerTrackIds = new(StringComparer.Ordinal);
     private readonly HashSet<string> _collapsedFolderLayerIds = new(StringComparer.Ordinal);
     private readonly HashSet<string> _collapsedMaskLayerIds = new(StringComparer.Ordinal);
@@ -307,8 +308,10 @@ internal sealed partial class TimelineStrip : Control
     private bool _frameTransformChanged;
     private TimelineFrameCell[] _frameTransformSourceCells = [];
     private string[] _frameTransformVisibleTrackIds = [];
-    private TimelineFrameTransformCell[] _frameTransformPairs = [];
-    private TimelineFrameCell[] _frameTransformPreviewCells = [];
+    private IReadOnlyList<TimelineFrameTransformCell> _frameTransformPairs = [];
+    private HashSet<TimelineFrameCell> _frameTransformPreviewCells = [];
+    private TimelineFrameSelectionBounds? _selectionBounds;
+    private TimelineFrameSelectionBounds? _previewBounds;
     private TimelineTweenSelection? _selectedTween;
     private string? _layerSelectionAnchorTrackId;
     private string? _draggedLayerTrackId;
@@ -937,13 +940,13 @@ internal sealed partial class TimelineStrip : Control
     }
 
     internal string FrameStatusSizingText => FormatFrameStatus(
-        new string('8', Math.Max(0, FrameCount - 1).ToString().Length));
+        new string('8', Math.Max(0, _knownFrameCount - 1).ToString().Length));
 
     private string FormatFrameStatus(string frame)
     {
         var contextName = _sceneDefinition?.Name ?? _drawingObjectDefinition?.Name ?? UiLocalization.T("Drawing Timeline");
         var name = ResolveTimelineHeaderLabel(contextName);
-        return $"{name}    {UiLocalization.T("Frame")} {frame} / {Math.Max(0, FrameCount - 1)}";
+        return $"{name}    {UiLocalization.T("Frame")} {frame} / {Math.Max(0, _knownFrameCount - 1)}";
     }
 
     public bool IsPlaying
@@ -970,6 +973,7 @@ internal sealed partial class TimelineStrip : Control
             if (next > _endFrame) _endFrame = next;
             if (_startFrame == next) return;
             _startFrame = next;
+            ResetFrameSelectionGeometry();
             CurrentFrame = _currentFrame;
             EnsureCurrentFrameVisible();
             Invalidate();
@@ -982,7 +986,11 @@ internal sealed partial class TimelineStrip : Control
         set
         {
             var next = Math.Clamp(value, 0, Math.Max(0, FrameCount - 1));
-            if (next < _startFrame) _startFrame = next;
+            if (next < _startFrame)
+            {
+                _startFrame = next;
+                ResetFrameSelectionGeometry();
+            }
             if (_endFrame == next) return;
             _endFrame = next;
             CurrentFrame = _currentFrame;
@@ -1009,7 +1017,7 @@ internal sealed partial class TimelineStrip : Control
     public void BindContext(ITimelineContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        if (_draggedLayerTrackId is not null) EndMouseDrag(canceled: true);
+        if (_draggedLayerTrackId is not null || _draggingFrameTransform) EndMouseDrag(canceled: true);
         EndLoopRangeDrag(commit: false);
         CancelMotionParentingDrag();
         CancelTabGroupDrag();
@@ -1453,16 +1461,15 @@ internal sealed partial class TimelineStrip : Control
         graphics.SetClip(content, CombineMode.Intersect);
         var layout = CreateLayout(content);
         UpdateEditingHighlightAnimation();
-        if (!preview || paintBounds.Top <= layout.RowTop) _editingSelectionVisualBounds = Rectangle.Empty;
         DrawShell(graphics, layout, clip);
         DrawParentingTimelineContent(graphics, layout, clip);
         DrawLayerFeedback(graphics, layout);
         DrawCommandFeedback(graphics, layout);
         DrawPlayhead(graphics, layout);
-        DrawHorizontalScroll(graphics, layout);
+        if (clip.Bottom > layout.ScrollTop) DrawHorizontalScroll(graphics, layout);
         DrawMotionParenting(graphics, layout);
         DrawGutterDivider(graphics, layout);
-        DrawHeaderDividers(graphics);
+        if (clip.Top < HeaderHeight) DrawHeaderDividers(graphics);
         if (preview) PaintResizeHeader(graphics);
         graphics.Restore(state);
         DrawDockFrame(graphics, bounds, content);
@@ -1749,6 +1756,8 @@ internal sealed partial class TimelineStrip : Control
         }
         if (IsOverDockGrip(e.Location) && !Capture)
         {
+            ClearMotionParentHover();
+            ClearTimelineHover();
             Cursor = CanStartHeightResize?.Invoke() != false ? Cursors.SizeNS : BlackArrowCursor;
             return;
         }
@@ -1834,7 +1843,7 @@ internal sealed partial class TimelineStrip : Control
 
         if (HitTestLoopRangeEdge(e.Location, layout) != LoopRangeEdge.None)
         {
-            ClearGutterSplitterHover(layout);
+            ClearTimelineHover();
             Cursor = Cursors.SizeWE;
             return;
         }
@@ -1842,6 +1851,7 @@ internal sealed partial class TimelineStrip : Control
         {
             if (!_hoveringGutterSplitter)
             {
+                ClearTimelineHover();
                 _hoveringGutterSplitter = true;
                 Invalidate(GutterSplitterBounds(layout));
             }
@@ -1860,6 +1870,11 @@ internal sealed partial class TimelineStrip : Control
         base.OnMouseLeave(e);
         ClearMotionParentHover();
         if (!Capture) Cursor = BlackArrowCursor;
+        ClearTimelineHover();
+    }
+
+    private void ClearTimelineHover()
+    {
         ClearGutterSplitterHover(CreateLayout());
         SetLayerControlToolTip("");
         var previousFrame = _hoverFrame;
@@ -1892,10 +1907,7 @@ internal sealed partial class TimelineStrip : Control
             previousTrack,
             previousOnionSkinHandle,
             previousHeaderCommand);
-        if (previousFrameTransformHandle != TimelineFrameTransformMode.None)
-        {
-            InvalidateFrameSelectionTransformBounds(layout);
-        }
+        InvalidateFrameTransformHandle(layout, previousFrameTransformHandle);
         if (previousTabGroup is not null) Invalidate(TabGroupBarBounds());
     }
 
@@ -1991,18 +2003,14 @@ internal sealed partial class TimelineStrip : Control
 
     private void UpdateHover(Point location, TimelineLayout layout)
     {
-        var frame = -1;
-        var track = -1;
-        if (location.X >= layout.TrackLeft
-            && location.X < layout.TrackRight
-            && (layout.RulerBounds.Contains(location) || TryGetTrackIndex(location, layout, out track)))
-        {
-            frame = FrameFromX(location.X, layout);
-        }
+        var onRow = TryGetTrackIndex(location, layout, out var track);
+        var frame = layout.RulerBounds.Contains(location) || onRow && layout.GridBounds.Contains(location)
+            ? FrameFromX(location.X, layout) : -1;
 
         var onionSkinHandle = HitTestOnionSkinRangeHandle(location, layout);
         var headerCommand = HeaderCommandAt(location, layout);
-        var frameTransformHandle = HitTestFrameSelectionTransformHandle(location, layout);
+        var frameTransformHandle = (ModifierKeys & (Keys.Control | Keys.Shift)) == Keys.None
+            ? HitTestFrameSelectionTransformHandle(location, layout) : TimelineFrameTransformMode.None;
         var previousTabGroup = _hoveredTabGroupId;
         UpdateTabGroupHover(location, layout);
         Cursor = frameTransformHandle != TimelineFrameTransformMode.None
@@ -2037,8 +2045,16 @@ internal sealed partial class TimelineStrip : Control
             previousHeaderCommand);
         if (previousFrameTransformHandle != frameTransformHandle)
         {
-            InvalidateFrameSelectionTransformBounds(layout);
+            InvalidateFrameTransformHandle(layout, previousFrameTransformHandle);
+            InvalidateFrameTransformHandle(layout, frameTransformHandle);
         }
+    }
+
+    private void InvalidateFrameTransformHandle(TimelineLayout layout, TimelineFrameTransformMode mode)
+    {
+        if (mode is TimelineFrameTransformMode.None or TimelineFrameTransformMode.Move) return;
+        var selection = GetFrameSelectionTransformBounds(layout, _selectedFrameCells);
+        if (!selection.IsEmpty) InvalidateSelectionArea(layout, FrameTransformHandleBounds(selection, mode));
     }
 
     private void InvalidateHoverTransition(
@@ -2048,21 +2064,43 @@ internal sealed partial class TimelineStrip : Control
         TimelineOnionSkinRangeHandle previousOnionSkinHandle,
         HeaderCommand previousHeaderCommand)
     {
-        InvalidateHoverCell(layout, previousFrame, previousTrack);
-        InvalidateHoverCell(layout, _hoverFrame, _hoverTrack);
-        InvalidateOnionSkinHandle(layout, previousOnionSkinHandle);
-        InvalidateOnionSkinHandle(layout, _hoveredOnionSkinRangeHandle);
-        InvalidateHeaderCommand(layout, previousHeaderCommand);
-        InvalidateHeaderCommand(layout, _hoveredHeaderCommand);
+        if (previousTrack != _hoverTrack || previousFrame != _hoverFrame)
+        {
+            InvalidateHoverCell(layout, previousFrame, previousTrack, previousFrame != _hoverFrame);
+            InvalidateHoverCell(layout, _hoverFrame, _hoverTrack, previousFrame != _hoverFrame);
+            if (previousTrack != _hoverTrack && !UsesAllTabGroupCollapse)
+            {
+                InvalidateHoverLabel(layout, previousTrack);
+                InvalidateHoverLabel(layout, _hoverTrack);
+            }
+        }
+        if (previousOnionSkinHandle != _hoveredOnionSkinRangeHandle)
+        {
+            InvalidateOnionSkinHandle(layout, previousOnionSkinHandle);
+            InvalidateOnionSkinHandle(layout, _hoveredOnionSkinRangeHandle);
+        }
+        if (previousHeaderCommand != _hoveredHeaderCommand)
+        {
+            InvalidateHeaderCommand(layout, previousHeaderCommand);
+            InvalidateHeaderCommand(layout, _hoveredHeaderCommand);
+        }
     }
 
-    private void InvalidateHoverCell(TimelineLayout layout, int frame, int trackIndex)
+    private void InvalidateHoverLabel(TimelineLayout layout, int trackIndex)
+    {
+        var row = VisibleTrackPosition(trackIndex) - _firstVisibleTrack;
+        if (row < 0 || row >= VisibleTrackCapacity(layout)) return;
+        var y = layout.RowTop + row * _rowHeight;
+        Invalidate(Rectangle.FromLTRB(DockContentBounds.Left, y, LayerGutterRight(layout), Math.Min(y + _rowHeight, layout.RowBottom)));
+    }
+
+    private void InvalidateHoverCell(TimelineLayout layout, int frame, int trackIndex, bool rulerChanged)
     {
         var column = frame - _firstVisibleFrame;
         if (frame < 0 || column < 0 || column >= VisibleFrameDrawCount(layout)) return;
 
         var left = layout.TrackLeft + column * _frameCellWidth;
-        Invalidate(new Rectangle(left, HeaderHeight, _frameCellWidth + 1, RulerHeight));
+        if (rulerChanged) Invalidate(new Rectangle(left, FrameRulerTop, _frameCellWidth + 1, RulerBandHeight));
         if (trackIndex < 0) return;
 
         var visibleRow = VisibleTrackPosition(trackIndex) - _firstVisibleTrack;
@@ -2138,9 +2176,15 @@ internal sealed partial class TimelineStrip : Control
         }
 
         var controlOffset = location.X - LayerControlsLeft(LayerGutterRight(layout));
-        if (controlOffset is < 0 or >= LayerControlsWidth || !TryGetTrackIndex(location, layout, out _))
+        if (location.X >= LayerGutterRight(layout) || !TryGetTrackIndex(location, layout, out var track))
         {
             SetLayerControlToolTip("");
+            return;
+        }
+        if (controlOffset is < 0 or >= LayerControlsWidth)
+        {
+            var overName = controlOffset < 0 && location.X >= GetTrackLabelLeft(track) + ScaleTimelineMetric(18);
+            SetLayerControlToolTip(overName ? GetPresentedTrackName(track) : "");
             return;
         }
 
@@ -2272,6 +2316,7 @@ internal sealed partial class TimelineStrip : Control
         // Windows can coalesce the last move into the button-up message.
         if (_draggingPlayhead) CurrentFrame = FrameFromX(e.X, CreateLayout());
         if (_draggingFrameSelection) UpdateFrameSelectionFromPointer(e.Location);
+        if (_draggingFrameTransform) UpdateFrameTransformFromPointer(e.Location, CreateLayout());
         CommitLayerDrag();
         EndMouseDrag(canceled: false);
     }
@@ -2302,8 +2347,16 @@ internal sealed partial class TimelineStrip : Control
         var (trackDelta, frameDelta) = ResolveWheelScrollDeltas(e.Delta, modifiers, ref _wheelRemainder);
         if (e is HandledMouseEventArgs handled) handled.Handled = true;
 
+        var previousViewport = (_firstVisibleTrack, _firstVisibleFrame);
         if (trackDelta != 0) SetFirstVisibleTrack(_firstVisibleTrack + trackDelta);
         if (frameDelta != 0) SetFirstVisibleFrame(_firstVisibleFrame + frameDelta);
+        if (!Capture && previousViewport != (_firstVisibleTrack, _firstVisibleFrame)
+            && !HandleMotionParentingMouseMove(e.Location))
+        {
+            var layout = CreateLayout();
+            UpdateHover(e.Location, layout);
+            UpdateLayerControlToolTip(e.Location, layout);
+        }
     }
 
     internal static (int TrackDelta, int FrameDelta) ResolveWheelScrollDeltas(int delta, Keys modifiers, ref int remainder)
@@ -2631,6 +2684,8 @@ internal sealed partial class TimelineStrip : Control
         _frameTransformVisibleTrackIds = [];
         _frameTransformPairs = [];
         _frameTransformPreviewCells = [];
+        _previewBounds = null;
+        _selectionBlocks = null;
         _hoveredFrameTransformHandle = TimelineFrameTransformMode.None;
         _draggedLayerTrackId = null;
         _layerDropTrack = -1;
@@ -2662,12 +2717,11 @@ internal sealed partial class TimelineStrip : Control
     private bool TryBeginFrameTransform(Point location, TimelineLayout layout)
     {
         if (_context is SceneBlockChunkTimeline) return false;
-        var sourceCells = SelectedCells();
-        if (sourceCells.Count == 0) return false;
-
         var handle = HitTestFrameSelectionTransformHandle(location, layout);
         if (handle == TimelineFrameTransformMode.None) return false;
 
+        var sourceCells = SelectedCells();
+        if (sourceCells.Count == 0) return false;
         var visibleTrackIds = VisibleTrackIndices()
             .Select(trackIndex => _timeline.Tracks[trackIndex].Id)
             .ToArray();
@@ -2683,17 +2737,10 @@ internal sealed partial class TimelineStrip : Control
         _frameTransformPointer = location;
         _frameTransformStartFrame = FrameFromX(location.X, layout);
         _frameTransformStartTrackPosition = ResolveFrameTransformTrackPosition(location, layout, visibleTrackIds.Length);
-        _frameTransformPairs = ResolveFrameTransformCells(
-                _frameTransformSourceCells,
-                _frameTransformVisibleTrackIds,
-                bounds,
-                bounds,
-                handle)
-            .ToArray();
-        _frameTransformPreviewCells = _frameTransformPairs
-            .Select(pair => pair.Destination)
-            .Distinct()
-            .ToArray();
+        // The initial preview is the selection itself. Mapping is only needed after crossing a cell.
+        _frameTransformPairs = [];
+        _frameTransformPreviewCells = [];
+        _selectionBlocks = null;
         _hoveredFrameTransformHandle = TimelineFrameTransformMode.None;
         Capture = true;
         Cursor = CursorForFrameTransform(handle);
@@ -2727,8 +2774,8 @@ internal sealed partial class TimelineStrip : Control
 
         var previousFirstVisibleTrack = _firstVisibleTrack;
         var previousFirstVisibleFrame = _firstVisibleFrame;
-        if (verticalDelta != 0) SetFirstVisibleTrack(_firstVisibleTrack + verticalDelta, invalidate: false);
-        if (horizontalDelta != 0) SetFirstVisibleFrame(_firstVisibleFrame + horizontalDelta, invalidate: false);
+        if (verticalDelta != 0) SetFirstVisibleTrack(_firstVisibleTrack + verticalDelta);
+        if (horizontalDelta != 0) SetFirstVisibleFrame(_firstVisibleFrame + horizontalDelta);
         if (_firstVisibleTrack == previousFirstVisibleTrack && _firstVisibleFrame == previousFirstVisibleFrame) return false;
 
         UpdateFrameTransformFromPointer(location, CreateLayout());
@@ -2770,23 +2817,21 @@ internal sealed partial class TimelineStrip : Control
             Math.Max(_frameTransformOriginalBounds.LastFrame, MaximumSelectableFrame(layout)),
             0,
             _frameTransformVisibleTrackIds.Length - 1);
-        var pairs = ResolveFrameTransformCells(
+        if (_frameTransformPreviewBounds == targetBounds) return;
+        InvalidateSelectionArea(layout, GetFrameSelectionTransformBounds(layout, PresentedFrameCells));
+        _frameTransformPreviewBounds = targetBounds;
+        _frameTransformPairs = ResolveFrameTransformCells(
             _frameTransformSourceCells,
             _frameTransformVisibleTrackIds,
             _frameTransformOriginalBounds,
             targetBounds,
             _frameTransformMode);
 
-        var previousBounds = _frameTransformPreviewBounds;
-        _frameTransformPreviewBounds = targetBounds;
-        _frameTransformPairs = pairs.ToArray();
-        _frameTransformPreviewCells = _frameTransformPairs
-            .Select(pair => pair.Destination)
-            .Distinct()
-            .ToArray();
-        _frameTransformChanged = !new HashSet<TimelineFrameCell>(_frameTransformSourceCells)
-            .SetEquals(_frameTransformPreviewCells);
-        if (previousBounds != targetBounds || _frameTransformChanged) Invalidate();
+        _frameTransformPreviewCells = _frameTransformPairs.Select(pair => pair.Destination).ToHashSet();
+        _previewBounds = null;
+        _selectionBlocks = null;
+        _frameTransformChanged = !_frameTransformPreviewCells.SetEquals(_frameTransformSourceCells);
+        InvalidateFrameSelectionTransformBounds(layout);
     }
 
     private int ResolveFrameTransformTrackPosition(
@@ -2833,21 +2878,20 @@ internal sealed partial class TimelineStrip : Control
 
     private void CommitFrameTransform()
     {
-        if (!_frameTransformChanged || _frameTransformPairs.Length == 0) return;
+        if (!_frameTransformChanged || _frameTransformPairs.Count == 0) return;
         FrameTransformRequested?.Invoke(
             this,
             new TimelineFrameTransformRequestedEventArgs(
                 _frameTransformMode,
-                _frameTransformPairs.ToArray()));
+                _frameTransformPairs));
     }
 
     private TimelineFrameTransformMode HitTestFrameSelectionTransformHandle(
         Point location,
         TimelineLayout layout)
     {
-        var selected = SelectedCells();
-        if (selected.Count == 0
-            || !TryResolveVisibleFrameSelectionBounds(selected, out var selection))
+        if (_context is SceneBlockChunkTimeline || !layout.GridBounds.Contains(location)
+            || !TryResolveVisibleFrameSelectionBounds(_selectedFrameCells, out var selection))
         {
             return TimelineFrameTransformMode.None;
         }
@@ -2873,7 +2917,9 @@ internal sealed partial class TimelineStrip : Control
             if (FrameTransformHandleBounds(bounds, candidate).Contains(location)) return candidate;
         }
 
-        return Rectangle.Inflate(bounds, ScaleTimelineMetric(5), ScaleTimelineMetric(5)).Contains(location)
+        // A gap inside a disjoint selection, or the cell next to a border, starts a new selection.
+        return TryGetTrackIndex(location, layout, out var track) && IsTrackEditableInCurrentPresentation(track)
+            && _selectedFrameCells.Contains(new TimelineFrameCell(_timeline.Tracks[track].Id, FrameFromX(location.X, layout)))
             ? TimelineFrameTransformMode.Move
             : TimelineFrameTransformMode.None;
     }
@@ -2909,12 +2955,27 @@ internal sealed partial class TimelineStrip : Control
         return true;
     }
 
+    private void ResetFrameSelectionGeometry()
+    {
+        _selectionBounds = null;
+        _previewBounds = null;
+        _selectionBlocks = null;
+    }
+
     private bool TryResolveVisibleFrameSelectionBounds(
-        IEnumerable<TimelineFrameCell> cells,
+        IReadOnlyCollection<TimelineFrameCell> cells,
         out TimelineFrameSelectionBounds bounds)
     {
         bounds = default;
+        if (cells.Count == 0) return false;
         EnsureTimelineStructureCache();
+        var cached = ReferenceEquals(cells, _selectedFrameCells) ? _selectionBounds
+            : ReferenceEquals(cells, _frameTransformPreviewCells) ? _previewBounds : null;
+        if (cached is { } current)
+        {
+            bounds = current;
+            return true;
+        }
 
         var hasCell = false;
         var firstFrame = int.MaxValue;
@@ -2940,6 +3001,8 @@ internal sealed partial class TimelineStrip : Control
 
         if (!hasCell) return false;
         bounds = new TimelineFrameSelectionBounds(firstFrame, lastFrame, firstTrackPosition, lastTrackPosition);
+        if (ReferenceEquals(cells, _selectedFrameCells)) _selectionBounds = bounds;
+        if (ReferenceEquals(cells, _frameTransformPreviewCells)) _previewBounds = bounds;
         return true;
     }
 
@@ -3018,16 +3081,7 @@ internal sealed partial class TimelineStrip : Control
 
         var positions = new Dictionary<string, int>(visibleTrackIds.Count, StringComparer.Ordinal);
         for (var index = 0; index < visibleTrackIds.Count; index++) positions.TryAdd(visibleTrackIds[index], index);
-        var sourceByCoordinate = new Dictionary<(int TrackPosition, int Frame), TimelineFrameCell>();
-        foreach (var source in sourceCells)
-        {
-            if (positions.TryGetValue(source.TrackId, out var trackPosition))
-            {
-                sourceByCoordinate.TryAdd((trackPosition, source.Frame), source);
-            }
-        }
-
-        var byDestination = new Dictionary<TimelineFrameCell, TimelineFrameTransformCell>();
+        var byDestination = new Dictionary<TimelineFrameCell, TimelineFrameTransformCell>(sourceCells.Count);
         if (mode == TimelineFrameTransformMode.Move)
         {
             var frameOffset = (long)target.FirstFrame - original.FirstFrame;
@@ -3052,6 +3106,12 @@ internal sealed partial class TimelineStrip : Control
             return byDestination.Values.ToArray();
         }
 
+        var sourceByCoordinate = new Dictionary<(int TrackPosition, int Frame), TimelineFrameCell>(sourceCells.Count);
+        foreach (var source in sourceCells)
+        {
+            if (positions.TryGetValue(source.TrackId, out var position))
+                sourceByCoordinate.TryAdd((position, source.Frame), source);
+        }
         for (var trackPosition = target.FirstTrackPosition; trackPosition <= target.LastTrackPosition; trackPosition++)
         {
             var sourceTrackPosition = MapScaledCoordinate(
@@ -3154,7 +3214,7 @@ internal sealed partial class TimelineStrip : Control
 
     private Rectangle GetFrameSelectionTransformBounds(
         TimelineLayout layout,
-        IReadOnlyList<TimelineFrameCell> cells)
+        IReadOnlyCollection<TimelineFrameCell> cells)
     {
         if (!TryResolveVisibleFrameSelectionBounds(cells, out var selection))
         {
@@ -3187,21 +3247,30 @@ internal sealed partial class TimelineStrip : Control
         TimelineLayout layout,
         Rectangle additionalBounds = default)
     {
-        var cells = _draggingFrameTransform && _frameTransformPreviewCells.Length > 0
-            ? _frameTransformPreviewCells
-            : SelectedCells();
-        var bounds = GetFrameSelectionTransformBounds(layout, cells);
-        if (!additionalBounds.IsEmpty)
+        var bounds = GetFrameSelectionTransformBounds(layout, PresentedFrameCells);
+        if (_draggingFrameTransform && _frameTransformPreviewCells.Count > 0)
         {
-            bounds = bounds.IsEmpty ? additionalBounds : Rectangle.Union(bounds, additionalBounds);
+            InvalidateSelectionArea(layout, GetFrameSelectionTransformBounds(layout, _selectedFrameCells));
         }
-        if (!bounds.IsEmpty) Invalidate(Rectangle.Inflate(bounds, ScaleTimelineMetric(10), ScaleTimelineMetric(10)));
+        InvalidateSelectionArea(layout, bounds);
+        InvalidateSelectionArea(layout, additionalBounds);
+    }
+
+    private HashSet<TimelineFrameCell> PresentedFrameCells =>
+        _draggingFrameTransform && _frameTransformPreviewCells.Count > 0 ? _frameTransformPreviewCells : _selectedFrameCells;
+
+    private void InvalidateSelectionArea(TimelineLayout layout, Rectangle bounds)
+    {
+        if (bounds.IsEmpty) return;
+        var margin = ScaleTimelineMetric(10);
+        var area = Rectangle.Intersect(layout.GridBounds, Rectangle.Inflate(bounds, margin, margin));
+        if (area.Width > 0 && area.Height > 0) Invalidate(area);
     }
 
     private Rectangle UnionFrameTransformBounds(
         TimelineLayout layout,
         IReadOnlyList<TimelineFrameCell> sourceCells,
-        IReadOnlyList<TimelineFrameCell> previewCells)
+        IReadOnlyCollection<TimelineFrameCell> previewCells)
     {
         var sourceBounds = GetFrameSelectionTransformBounds(layout, sourceCells);
         var previewBounds = GetFrameSelectionTransformBounds(layout, previewCells);
@@ -3618,8 +3687,8 @@ internal sealed partial class TimelineStrip : Control
 
         var previousFirstVisibleTrack = _firstVisibleTrack;
         var previousFirstVisibleFrame = _firstVisibleFrame;
-        if (verticalDelta != 0) SetFirstVisibleTrack(_firstVisibleTrack + verticalDelta, invalidate: false);
-        if (horizontalDelta != 0) SetFirstVisibleFrame(_firstVisibleFrame + horizontalDelta, invalidate: false);
+        if (verticalDelta != 0) SetFirstVisibleTrack(_firstVisibleTrack + verticalDelta);
+        if (horizontalDelta != 0) SetFirstVisibleFrame(_firstVisibleFrame + horizontalDelta);
         if (_firstVisibleTrack == previousFirstVisibleTrack && _firstVisibleFrame == previousFirstVisibleFrame) return false;
 
         UpdateFrameSelectionFromPointer(location, layout);
@@ -3722,24 +3791,25 @@ internal sealed partial class TimelineStrip : Control
         if (anchorTrack < 0 || endTrack < 0) return;
 
         var visibleTracks = VisibleTrackIndices();
-        var anchorPosition = visibleTracks.IndexOf(anchorTrack);
-        var endPosition = visibleTracks.IndexOf(endTrack);
+        var anchorPosition = VisibleTrackPosition(anchorTrack);
+        var endPosition = VisibleTrackPosition(endTrack);
         if (anchorPosition < 0 || endPosition < 0) return;
         var firstTrack = Math.Min(anchorPosition, endPosition);
         var lastTrack = Math.Max(anchorPosition, endPosition);
-        var firstFrame = Math.Min(anchor.Frame, end.Frame);
+        var firstFrame = Math.Max(StartFrame, Math.Min(anchor.Frame, end.Frame));
         var lastFrame = Math.Max(anchor.Frame, end.Frame);
-        var cells = new List<TimelineFrameCell>((lastTrack - firstTrack + 1) * (lastFrame - firstFrame + 1));
+        if (firstFrame > lastFrame) return;
+        var cells = new HashSet<TimelineFrameCell>((lastTrack - firstTrack + 1) * (lastFrame - firstFrame + 1));
         for (var trackPosition = firstTrack; trackPosition <= lastTrack; trackPosition++)
         {
-            var trackIndex = visibleTracks[trackPosition];
+            var trackId = _timeline.Tracks[visibleTracks[trackPosition]].Id;
             for (var frame = firstFrame; frame <= lastFrame; frame++)
             {
-                cells.Add(new TimelineFrameCell(_timeline.Tracks[trackIndex].Id, frame));
+                cells.Add(new TimelineFrameCell(trackId, frame));
             }
         }
 
-        SetFrameSelection(cells, anchor);
+        ApplyFrameSelection(cells, anchor);
         CurrentFrame = end.Frame;
     }
 
@@ -3752,12 +3822,17 @@ internal sealed partial class TimelineStrip : Control
             nextSelection.Add(cell);
         }
 
+        ApplyFrameSelection(nextSelection, anchor);
+    }
+
+    private void ApplyFrameSelection(HashSet<TimelineFrameCell> nextSelection, TimelineFrameCell? anchor)
+    {
         var selectionChanged = !_selectedFrameCells.SetEquals(nextSelection);
         var anchorChanged = _selectionAnchor != anchor;
         if (!selectionChanged && !anchorChanged) return;
 
-        _selectedFrameCells.Clear();
-        _selectedFrameCells.UnionWith(nextSelection);
+        if (_draggingFrameSelection && selectionChanged) InvalidateFrameSelectionTransformBounds(CreateLayout());
+        _selectedFrameCells = nextSelection;
         _selectionAnchor = anchor;
         NotifyFrameSelectionChanged(selectionChanged);
     }
@@ -3848,10 +3923,12 @@ internal sealed partial class TimelineStrip : Control
 
     private void NotifyFrameSelectionChanged(bool visualStateChanged = true)
     {
+        ResetFrameSelectionGeometry();
         if (!_draggingFrameSelection) UpdateSelectedTweenFromFrameSelection();
         if (visualStateChanged)
         {
-            Invalidate();
+            if (_draggingFrameSelection) InvalidateFrameSelectionTransformBounds(CreateLayout());
+            else Invalidate();
         }
         if (_draggingFrameSelection)
         {
@@ -4037,16 +4114,7 @@ internal sealed partial class TimelineStrip : Control
     {
         if (TrackCount == 0) return -1;
 
-        var rememberedIndex = -1;
-        if (!string.IsNullOrWhiteSpace(_activeTrackId))
-        {
-            for (var i = 0; i < TrackCount; i++)
-            {
-                if (!string.Equals(_timeline.Tracks[i].Id, _activeTrackId, StringComparison.Ordinal)) continue;
-                rememberedIndex = i;
-                break;
-            }
-        }
+        var rememberedIndex = TrackIndexForId(_activeTrackId ?? "");
 
         if (rememberedIndex >= 0
             && (_drawingObjectDefinition?.Instances.Any(instance => string.Equals(
@@ -4072,23 +4140,15 @@ internal sealed partial class TimelineStrip : Control
         {
             if (drawingScene.ActiveLayer < 0 || drawingScene.ActiveLayer >= drawingScene.LayerIds.Length) return -1;
 
-            var targetId = drawingScene.LayerIds[drawingScene.ActiveLayer];
-            for (var i = 0; i < TrackCount; i++)
-            {
-                if (string.Equals(_timeline.Tracks[i].TargetId, targetId, StringComparison.Ordinal)) return i;
-            }
-        }
-        else if (_sceneDefinition is not null)
-        {
-            var activeLayerId = _sceneDefinition.ActiveLayerId;
-            for (var i = 0; i < TrackCount; i++)
-            {
-                if (string.Equals(_timeline.Tracks[i].TargetId, activeLayerId, StringComparison.Ordinal)) return i;
-            }
+            return TrackIndexForTarget(drawingScene.LayerIds[drawingScene.ActiveLayer]);
         }
 
-        return -1;
+        return _sceneDefinition is null ? -1 : TrackIndexForTarget(_sceneDefinition.ActiveLayerId);
     }
+
+    private int TrackIndexForTarget(string targetId) =>
+        !string.IsNullOrEmpty(targetId) && _timeline.FindTrackByTargetId(targetId) is { } track
+            ? TrackIndexForId(track.Id) : -1;
 
     private string GetTrackName(int trackIndex)
     {
@@ -4162,14 +4222,8 @@ internal sealed partial class TimelineStrip : Control
 
     private int GetTrackDisplayDepth(int trackIndex)
     {
-        var drawingScene = LayerHierarchyScene();
         var layer = GetTrackLayerIndex(trackIndex);
-        if (drawingScene is null || layer < 0) return 0;
-
-        var depth = drawingScene.GetLayerDepth(layer);
-        return drawingScene.TryGetMaskLayerIndex(layer, out var maskLayer)
-            ? Math.Max(depth, drawingScene.GetLayerDepth(maskLayer) + 1)
-            : depth;
+        return (uint)layer < (uint)_layerDisplayDepthsCache.Length ? _layerDisplayDepthsCache[layer] : 0;
     }
 
     private int GetTrackLabelLeft(int trackIndex)
@@ -4203,6 +4257,8 @@ internal sealed partial class TimelineStrip : Control
         var drawingScene = LayerHierarchyScene();
         if (drawingScene is null || _shotFilterActive)
         {
+            _layerDisplayDepthsCache = [];
+            _layerHasMaskContentCache = [];
             for (var trackIndex = 0; trackIndex < TrackCount; trackIndex++)
             {
                 if ((_shotFilterActive || IsTrackInActiveTabGroup(trackIndex))
@@ -4216,62 +4272,58 @@ internal sealed partial class TimelineStrip : Control
             return;
         }
 
-        var layerIndexById = new Dictionary<string, int>(drawingScene.LayerCount, StringComparer.Ordinal);
+        var hierarchy = drawingScene.BuildLayerHierarchy();
+        _layerDisplayDepthsCache = new int[drawingScene.LayerCount];
+        _layerHasMaskContentCache = new bool[drawingScene.LayerCount];
         var trackIndexByLayer = new int[drawingScene.LayerCount];
-        Array.Fill(trackIndexByLayer, -1);
+        var inContext = new bool[drawingScene.LayerCount];
         for (var layer = 0; layer < drawingScene.LayerCount; layer++)
         {
-            layerIndexById.TryAdd(drawingScene.LayerIds[layer], layer);
-        }
-        for (var trackIndex = 0; trackIndex < TrackCount; trackIndex++)
-        {
-            var targetId = _timeline.Tracks[trackIndex].TargetId;
-            if (!layerIndexById.TryGetValue(targetId, out var layer)) continue;
+            var trackIndex = TrackIndexForTarget(drawingScene.LayerIds[layer]);
+            trackIndexByLayer[layer] = trackIndex;
+            if (trackIndex < 0) continue;
             _trackLayerIndicesCache[trackIndex] = layer;
-            if (trackIndexByLayer[layer] < 0) trackIndexByLayer[layer] = trackIndex;
-        }
-
-        var matchingLayers = new HashSet<int>();
-        for (var layer = 0; layer < drawingScene.LayerCount; layer++)
-        {
-            var trackIndex = trackIndexByLayer[layer];
-            if (trackIndex >= 0 && IsTrackInActiveTabGroup(trackIndex)
-                && IsTrackVisibleInActiveShot(trackIndex)) matchingLayers.Add(layer);
-        }
-
-        var contextLayers = new HashSet<int>(matchingLayers);
-        foreach (var layer in matchingLayers)
-        {
-            var parent = drawingScene.GetLayerParentIndex(layer);
-            for (var depth = 0; parent >= 0 && depth < drawingScene.LayerCount; depth++)
+            if (!IsTrackInActiveTabGroup(trackIndex) || !IsTrackVisibleInActiveShot(trackIndex)) continue;
+            inContext[layer] = true;
+            for (var parent = hierarchy.FolderParentOf(layer); parent >= 0 && !inContext[parent];
+                parent = hierarchy.FolderParentOf(parent))
             {
-                contextLayers.Add(parent);
-                parent = drawingScene.GetLayerParentIndex(parent);
+                inContext[parent] = true;
             }
 
-            if (drawingScene.TryGetMaskLayerIndex(layer, out var maskLayer)) contextLayers.Add(maskLayer);
+            var mask = hierarchy.MaskOf(layer);
+            if (mask >= 0) inContext[mask] = true;
         }
 
-        var displayedTracks = new bool[TrackCount];
-        foreach (var layer in drawingScene.GetLayerDisplayOrder())
+        var hiddenByFolder = new bool[drawingScene.LayerCount];
+        // Parents precede their children, including masked rows. Resolve indentation
+        // once here for both painting and pointer hit tests, even for collapsed rows.
+        foreach (var layer in hierarchy.DisplayOrder)
         {
+            var parent = hierarchy.FolderParentOf(layer);
+            hiddenByFolder[layer] = parent >= 0
+                && (hiddenByFolder[parent] || _collapsedFolderLayerIds.Contains(drawingScene.LayerIds[parent]));
+            var mask = hierarchy.MaskOf(layer);
+            var depth = parent < 0 ? 0 : _layerDisplayDepthsCache[parent] + 1;
+            if (mask >= 0)
+            {
+                depth = Math.Max(depth, _layerDisplayDepthsCache[mask] + 1);
+                _layerHasMaskContentCache[mask] = true;
+            }
+            _layerDisplayDepthsCache[layer] = depth;
             var trackIndex = trackIndexByLayer[layer];
-            if (trackIndex < 0
-                || !contextLayers.Contains(layer)
-                || IsLayerHiddenByCollapsedGroup(drawingScene, layer))
+            if (trackIndex < 0 || !inContext[layer] || hiddenByFolder[layer]
+                || mask >= 0 && _collapsedMaskLayerIds.Contains(drawingScene.LayerIds[mask]))
             {
                 continue;
             }
 
             _visibleTrackIndicesCache.Add(trackIndex);
-            displayedTracks[trackIndex] = true;
         }
 
         for (var trackIndex = 0; trackIndex < TrackCount; trackIndex++)
         {
-            if (displayedTracks[trackIndex]) continue;
             var layer = _trackLayerIndicesCache[trackIndex];
-            if (layer >= 0 && IsLayerHiddenByCollapsedGroup(drawingScene, layer)) continue;
             if (layer < 0
                 && IsTrackInActiveTabGroup(trackIndex)
                 && IsTrackVisibleInActiveShot(trackIndex))
@@ -4308,6 +4360,7 @@ internal sealed partial class TimelineStrip : Control
     private void InvalidateTimelineStructureCache()
     {
         _timelineStructureCacheDirty = true;
+        ResetFrameSelectionGeometry();
     }
 
     private int VisibleTrackCount() => VisibleTrackIndices().Count;
@@ -4336,12 +4389,9 @@ internal sealed partial class TimelineStrip : Control
 
     private bool IsTrackMaskGroup(int trackIndex)
     {
-        var drawingScene = DrawingScene();
         var layer = GetTrackLayerIndex(trackIndex);
-        return drawingScene is not null
-            && layer >= 0
-            && drawingScene.GetLayerKind(layer) == DrawingLayerKind.Mask
-            && drawingScene.GetMaskContentLayerIndex(layer) >= 0;
+        return DrawingScene() is not null
+            && (uint)layer < (uint)_layerHasMaskContentCache.Length && _layerHasMaskContentCache[layer];
     }
 
     private bool IsTrackCollapsible(int trackIndex) => IsTrackFolder(trackIndex) || IsTrackMaskGroup(trackIndex);
@@ -4472,7 +4522,11 @@ internal sealed partial class TimelineStrip : Control
     {
         var changed = _selectedFrameCells.RemoveWhere(cell => VisibleTrackPosition(TrackIndexForId(cell.TrackId)) < 0) > 0;
         if (_selectionAnchor is { } anchor && !_selectedFrameCells.Contains(anchor)) _selectionAnchor = null;
-        if (changed) FrameSelectionChanged?.Invoke(this, EventArgs.Empty);
+        if (changed)
+        {
+            ResetFrameSelectionGeometry();
+            FrameSelectionChanged?.Invoke(this, EventArgs.Empty);
+        }
     }
 
     private bool IsLayerGroupDisclosureHit(int trackIndex, Point point, TimelineLayout layout)
@@ -4947,6 +5001,7 @@ internal sealed partial class TimelineStrip : Control
         var followedTimelineEnd = _knownFrameCount <= 0 || _endFrame >= oldLastFrame;
         _knownFrameCount = FrameCount;
         var newLastFrame = Math.Max(0, _knownFrameCount - 1);
+        ResetFrameSelectionGeometry();
         _startFrame = Math.Clamp(_startFrame, 0, newLastFrame);
         _endFrame = followedTimelineEnd
             ? newLastFrame
@@ -5016,7 +5071,7 @@ internal sealed partial class TimelineStrip : Control
         var next = Math.Clamp(track, 0, maxFirst);
         if (_firstVisibleTrack == next) return;
         _firstVisibleTrack = next;
-        if (invalidate) Invalidate();
+        if (invalidate) Invalidate(Rectangle.FromLTRB(0, layout.RowTop, layout.TrackRight, layout.RowBottom));
     }
 
     private bool TryGetTrackIndex(Point point, TimelineLayout layout, out int trackIndex)
@@ -5238,7 +5293,7 @@ internal sealed partial class TimelineStrip : Control
     private int MaximumSelectableFrame(TimelineLayout layout)
     {
         return (int)Math.Min(int.MaxValue,
-            (long)Math.Max(EndFrame, FrameCount - 1) + VisibleFrameDrawCount(layout));
+            (long)Math.Max(EndFrame, _knownFrameCount - 1) + VisibleFrameDrawCount(layout));
     }
 
     private int MaximumFirstVisibleFrame(TimelineLayout layout)

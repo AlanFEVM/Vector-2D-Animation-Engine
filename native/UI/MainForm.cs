@@ -1422,8 +1422,26 @@ internal sealed partial class MainForm : Form, IMessageFilter
             Visible = false
         };
         _vaultDrawer = vaultDrawer;
+        var vaultScroll = new ThemedScrollPanel
+        {
+            Dock = DockStyle.Fill,
+            AccessibleName = UiLocalization.T("Vault"),
+            AccessibleDescription = UiLocalization.T("Project Assets")
+        };
+        // A short Stage can otherwise leave only the categories visible above the tool row.
+        void FitVaultContent()
+        {
+            var minimumHeight = ScaleResponsive(320, vaultScroll.DeviceDpi / 96d);
+            _libraryVaultPanel.MinimumSize = new Size(0, minimumHeight);
+            vaultScroll.ShowScrollBar = vaultScroll.ClientSize.Height < minimumHeight;
+        }
         _libraryVaultPanel.Dock = DockStyle.Fill;
-        vaultDrawer.Controls.Add(_libraryVaultPanel);
+        _libraryVaultPanel.Margin = Padding.Empty;
+        vaultScroll.Content.Controls.Add(_libraryVaultPanel);
+        vaultScroll.ClientSizeChanged += (_, _) => FitVaultContent();
+        vaultScroll.DpiChangedAfterParent += (_, _) => FitVaultContent();
+        vaultDrawer.Controls.Add(vaultScroll);
+        FitVaultContent();
         body.Controls.Add(vaultDrawer);
 
         _inspectorHost.Dock = DockStyle.Right;
@@ -1583,32 +1601,22 @@ internal sealed partial class MainForm : Form, IMessageFilter
         UiComposition.MountVertical(stagePanel, [new(metrics)], _stage);
 
         var tools = _toolPalette;
-        tools.Left = 6;
-        tools.Top = _stage.Top + 6;
-        tools.Width = 42;
-        tools.AutoSize = true;
-        tools.AutoSizeMode = AutoSizeMode.GrowAndShrink;
-        tools.Anchor = AnchorStyles.Top | AnchorStyles.Left;
         tools.BackColor = Theme.Top;
-        tools.FlowDirection = FlowDirection.TopDown;
+        tools.FlowDirection = FlowDirection.LeftToRight;
         tools.WrapContents = false;
-        tools.Padding = new Padding(4);
         tools.Margin = Padding.Empty;
         tools.AccessibleName = "Tools";
-        tools.Paint += (_, e) =>
-        {
-            if (_applicationSettings.ToolbarPosition == ToolbarPosition.Top) return;
-            using var pen = new Pen(Theme.Border);
-            e.Graphics.DrawRectangle(pen, 0, 0, tools.Width - 1, tools.Height - 1);
-        };
-        AddToolPairGroup(tools, stagePanel, _selectionToolGroup);
-        AddToolPairGroup(tools, stagePanel, _lassoToolGroup);
-        AddToolPairGroup(tools, stagePanel, _transformToolGroup);
-        AddShapeToolGroup(tools, stagePanel);
-        AddLineToolGroup(tools, stagePanel);
-        AddBrushToolGroup(tools, stagePanel);
+        tools.AccessibleRole = AccessibleRole.ToolBar;
+        tools.Paint += PaintToolPalette;
+        // Flyouts share the drawer's host so the leftmost groups can open above Vault.
+        AddToolPairGroup(tools, body, _selectionToolGroup);
+        AddToolPairGroup(tools, body, _lassoToolGroup);
+        AddToolPairGroup(tools, body, _transformToolGroup);
+        AddShapeToolGroup(tools, body);
+        AddLineToolGroup(tools, body);
+        AddBrushToolGroup(tools, body);
         AddTool(tools, SvgIconKind.Text, ToolMode.Text, "Text Tool");
-        AddToolPairGroup(tools, stagePanel, _paintToolGroup);
+        AddToolPairGroup(tools, body, _paintToolGroup);
         AddTool(tools, SvgIconKind.Eyedropper, ToolMode.Eyedropper, "Eyedropper Tool");
         AddTool(tools, SvgIconKind.Snap, ToolMode.SnapPoint, "Snap Point Tool");
         AddTool(tools, SvgIconKind.Eraser, ToolMode.Eraser, "Eraser Tool");
@@ -1630,7 +1638,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         vaultButton.Click += (_, _) => ToggleVaultDrawer();
         tools.Controls.Add(vaultButton);
         stagePanel.Controls.Add(tools);
-        tools.Scroll += (_, _) => HideToolFlyouts();
+        tools.VisibleChanged += (_, _) => LayoutToolPalette();
         tools.BringToFront();
         AttachSceneSpatialControls(stagePanel, metrics);
         AttachShotPreviewOverlay(stagePanel, metrics);
@@ -1656,9 +1664,12 @@ internal sealed partial class MainForm : Form, IMessageFilter
         InitializeShotDirector();
         _timeline.DockToWorkbench(_inspectorHost);
         _timeline.CanStartHeightResize = () => _timelinePanelOpen && !_workspacePanelAnimationTimer.Enabled;
+        // Keep at least one menu row above the bottom toolbar, even at maximum timeline height.
+        const int flyoutRowHeight = Theme.IconButtonSize + 2 * Theme.GapXs + 2;
         _timeline.MaximumContentHeight = () => Math.Min(
             body.ClientSize.Height - (_timeline.Height - _timeline.ContentHeight) - 148,
-            _timeline.ContentHeight + stagePanel.ClientSize.Height - (_stage.Top + Theme.IconButtonSize + 24));
+            _timeline.ContentHeight + stagePanel.ClientSize.Height
+                - (_stage.Top + _toolPalette.Height + ScaleResponsive(flyoutRowHeight, DeviceDpi / 96d)));
         _timeline.HeightResizeStarted += (_, _) =>
         {
             _stage.DeferResizePaint = true;
@@ -2417,6 +2428,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
     {
         if (_vaultDrawer is null) return;
         _vaultDrawerOpen = !_vaultDrawerOpen;
+        HideToolFlyouts();
         if (_vaultDrawerOpen)
         {
             if (!_vaultDrawer.Visible) _vaultDrawerVisibleWidth = 0;
@@ -2474,7 +2486,6 @@ internal sealed partial class MainForm : Form, IMessageFilter
         if (_vaultDrawerVisibleWidth == visibleWidth) return;
         _vaultDrawerVisibleWidth = visibleWidth;
         ApplyVaultDrawerClip();
-        PositionVaultToolStrip();
     }
 
     private void CompleteVaultDrawerAnimation()
@@ -2490,7 +2501,6 @@ internal sealed partial class MainForm : Form, IMessageFilter
             _vaultDrawerAppliedClip = null;
             previousRegion?.Dispose();
         }
-        PositionVaultToolStrip();
         _vaultDrawerTimer.Stop();
     }
 
@@ -2522,9 +2532,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
     private void SetTimelinePanelHeight(int height) => _timeline.SetContentHeight(height);
 
     /// <summary>
-    /// Keeps the Vault drawer flush with the canvas beneath the project tabs and stops it at the
-    /// top of the timeline. The drawer shares the Stage surface, so it is laid out inside the
-    /// stage content area instead of painting another rounded frame over the workbench.
+    /// Vault opens from the left. Limit its height only where it would cover the tool strip.
     /// </summary>
     private void LayoutVaultDrawer()
     {
@@ -2532,7 +2540,10 @@ internal sealed partial class MainForm : Form, IMessageFilter
         var left = stagePanel.Left + stagePanel.Padding.Left;
         var top = stagePanel.Top + _stage.Top;
         var width = Math.Max(1, _vaultDrawerExpandedWidth - stagePanel.Padding.Left);
-        var height = Math.Max(0, stagePanel.ClientSize.Height - stagePanel.Padding.Bottom - _stage.Top);
+        var bottom = stagePanel.ClientSize.Height - stagePanel.Padding.Bottom;
+        if (_toolPalette.Visible && _toolPalette.Left < stagePanel.Padding.Left + width)
+            bottom = Math.Min(bottom, _toolPalette.Top);
+        var height = Math.Max(0, bottom - _stage.Top);
         if (vaultDrawer.Left != left || vaultDrawer.Top != top
             || vaultDrawer.Width != width || vaultDrawer.Height != height)
             vaultDrawer.SetBounds(left, top, width, height);
@@ -2555,24 +2566,6 @@ internal sealed partial class MainForm : Form, IMessageFilter
         _vaultDrawer.Region = nextRegion;
         _vaultDrawerAppliedClip = clip;
         previousRegion?.Dispose();
-    }
-
-    private void PositionVaultToolStrip()
-    {
-        if (_applicationSettings.ToolbarPosition != ToolbarPosition.Left
-            || _toolPalette.Parent is not Control host
-            || !ReferenceEquals(host, _stageMetrics.Parent)) return;
-
-        var tools = _toolPalette;
-        // The palette floats over the Stage surface instead of sitting on the panel edge.
-        var left = host.Padding.Left + 6;
-        if (_vaultDrawer is { Visible: true } drawer)
-        {
-            var visibleWidth = Math.Clamp(_vaultDrawerVisibleWidth, 0, drawer.ClientSize.Width);
-            var drawerEdge = host.PointToClient(drawer.PointToScreen(new Point(visibleWidth, 0)));
-            left = Math.Max(left, drawerEdge.X + 6);
-        }
-        if (tools.Left != left) tools.Left = left;
     }
 
     private void RegisterWindowDrag(Control control)
@@ -4119,6 +4112,11 @@ internal sealed partial class MainForm : Form, IMessageFilter
         HideToolPairFlyout(_transformToolGroup);
         HideToolPairFlyout(_paintToolGroup);
         _shapeFlyoutHideAtUtc = default;
+        if (_shapeToolFlyout.Visible)
+        {
+            StartShapeFlyoutVisibilityCheck();
+            return;
+        }
         tools.PerformLayout();
         LayoutToolFlyout(_shapeToolFlyout, _shapeToolButton);
         _shapeToolFlyout.Visible = true;
@@ -4322,11 +4320,12 @@ internal sealed partial class MainForm : Form, IMessageFilter
         HideToolPairFlyout(_transformToolGroup);
         HideToolPairFlyout(_paintToolGroup);
         _brushFlyoutHideAtUtc = default;
+        _brushFlyoutHideTimer.Stop();
+        if (_brushToolFlyout.Visible) return;
         tools.PerformLayout();
         LayoutToolFlyout(_brushToolFlyout, _brushToolButton);
         _brushToolFlyout.Visible = true;
         _brushToolFlyout.BringToFront();
-        _brushFlyoutHideTimer.Stop();
         RefreshToolButtons();
     }
 
@@ -4370,11 +4369,12 @@ internal sealed partial class MainForm : Form, IMessageFilter
         HideToolPairFlyout(_transformToolGroup);
         HideToolPairFlyout(_paintToolGroup);
         _lineFlyoutHideAtUtc = default;
+        _lineFlyoutHideTimer.Stop();
+        if (_lineToolFlyout.Visible) return;
         tools.PerformLayout();
         LayoutToolFlyout(_lineToolFlyout, _lineToolButton);
         _lineToolFlyout.Visible = true;
         _lineToolFlyout.BringToFront();
-        _lineFlyoutHideTimer.Stop();
         RefreshToolButtons();
     }
 

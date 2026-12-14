@@ -1037,15 +1037,16 @@ internal static partial class Benchmark
     private static void RunTimelineHeightResizeToolPaletteRegression()
     {
         using var form = new MainForm { ShowInTaskbar = false };
-        var settingsField = RequireField(typeof(MainForm), "_applicationSettings");
-        var settings = (ApplicationSettings)settingsField.GetValue(form)!;
-        settingsField.SetValue(form, settings with { ToolbarPosition = ToolbarPosition.Left });
         form.WindowState = FormWindowState.Normal;
-        form.ClientSize = new Size(1280, 1000);
+        form.Size = new Size(1280, 1000);
         form.Show();
         Application.DoEvents();
         var strip = (TimelineStrip)RequireField(typeof(MainForm), "_timeline").GetValue(form)!;
         var tools = (FlowLayoutPanel)RequireField(typeof(MainForm), "_toolPalette").GetValue(form)!;
+        var stage = (StageControl)RequireField(typeof(MainForm), "_stage").GetValue(form)!;
+        var vault = (SvgIconButton)RequireField(typeof(MainForm), "_vaultButton").GetValue(form)!;
+        var drawer = (Control)RequireField(typeof(MainForm), "_vaultDrawer").GetValue(form)!;
+        var initialOrder = tools.Controls.Cast<Control>().Where(control => control.Visible).ToArray();
         var layout = RequireMethod(typeof(MainForm), "LayoutToolPalette");
         var group = RequireField(typeof(MainForm), "_selectionToolGroup").GetValue(form)!;
         var flyout = (FlowLayoutPanel)group.GetType().GetProperty("Flyout")!.GetValue(group)!;
@@ -1063,8 +1064,6 @@ internal static partial class Benchmark
             layout.Invoke(form, null);
             AssertToolPaletteOrder();
             AssertToolFlyoutOutsidePalette();
-            if (timelineHeight >= 550)
-                AssertTimeline(tools.VerticalScroll.Visible, "The short Stage did not expose the tool palette scrollbar.");
             hideFlyouts.Invoke(form, null);
         }
         AssertVacatedToolPaletteRepaint();
@@ -1084,22 +1083,38 @@ internal static partial class Benchmark
         showFlyout.Invoke(form, [group]);
         AssertToolFlyoutOutsidePalette();
         hideFlyouts.Invoke(form, null);
-        settingsField.SetValue(form, settings with { ToolbarPosition = ToolbarPosition.Top });
-        layout.Invoke(form, null);
+        form.Size = form.MinimumSize;
+        Application.DoEvents();
+        AssertToolPaletteOrder();
+        var beforeVault = tools.Bounds;
+        vault.PerformClick();
+        RequireMethod(typeof(MainForm), "CompleteVaultDrawerAnimation").Invoke(form, null);
+        var drawerBounds = drawer.RectangleToScreen(drawer.ClientRectangle);
+        AssertTimeline(drawer.Visible && drawerBounds.Left == stage.PointToScreen(Point.Empty).X
+            && !drawerBounds.IntersectsWith(tools.RectangleToScreen(tools.ClientRectangle)) && tools.Bounds == beforeVault,
+            "Opening Vault covered or moved the bottom palette, or lost the Stage's left edge.");
+        var vaultScroll = drawer.Controls.OfType<ThemedScrollPanel>().Single();
+        var assets = (LibraryVaultPanel)RequireField(typeof(MainForm), "_libraryVaultPanel").GetValue(form)!;
+        var tree = (TreeView)RequireField(typeof(LibraryVaultPanel), "_projectObjects").GetValue(assets)!;
+        vaultScroll.RestoreScrollPosition(int.MaxValue);
+        var treeBounds = tree.RectangleToScreen(tree.ClientRectangle);
+        AssertTimeline(tree.Height >= tree.ItemHeight && drawerBounds.Contains(treeBounds.Location),
+            "The short Vault drawer could not scroll to the project asset tree.");
         showFlyout.Invoke(form, [group]);
         AssertToolFlyoutOutsidePalette();
+        RequireMethod(typeof(MainForm), "ToggleTimelinePanel").Invoke(form, null);
+        RequireMethod(typeof(MainForm), "CompleteWorkspacePanelAnimation").Invoke(form, null);
+        AssertTimeline(!strip.Visible, "The timeline was not collapsed.");
+        AssertToolPaletteOrder();
         Console.WriteLine("timeline_height_resize_tool_palette_redundant_invalidations=0");
-        Console.WriteLine("timeline_height_resize_tool_flyout_scrolling_and_stacking=true");
-        Console.WriteLine("timeline_height_resize_tool_palette_single_column=true");
+        Console.WriteLine("timeline_height_resize_tool_flyout_above_vault=true");
+        Console.WriteLine("timeline_height_resize_tool_palette_bottom_row=true");
         Console.WriteLine("timeline_height_resize_tool_palette_vacated_pixels_repainted=true");
 
         void AssertVacatedToolPaletteRepaint()
         {
-            var stage = (StageControl)RequireField(typeof(MainForm), "_stage").GetValue(form)!;
-            tools.AutoSize = false;
-            tools.WrapContents = true;
-            tools.Size = new Size(tools.Padding.Horizontal + 5 * Theme.IconButtonSize,
-                tools.Padding.Vertical + 3 * (Theme.IconButtonSize + 4));
+            tools.Top -= tools.Height;
+            tools.Width /= 2;
             tools.Refresh();
             stage.Update();
             var stagePaints = 0;
@@ -1110,15 +1125,14 @@ internal static partial class Benchmark
             tools.Paint += palettePaint;
             try
             {
-                var heightLayout = RequireMethod(typeof(MainForm), "LayoutToolPaletteHeight");
-                heightLayout.Invoke(form, [tools.Parent]);
+                layout.Invoke(form, null);
                 AssertTimeline(stagePaints > 0 && palettePaints > 0,
                     "Tool palette reflow left its vacated Stage pixels or relocated tool icons waiting for a later paint.");
                 AssertToolPaletteOrder();
                 var paintsAfterReflow = stagePaints + palettePaints;
-                heightLayout.Invoke(form, [tools.Parent]);
+                layout.Invoke(form, null);
                 AssertTimeline(stagePaints + palettePaints == paintsAfterReflow,
-                    "An unchanged tool-palette height layout forced another synchronous repaint.");
+                    "An unchanged tool-palette layout forced another synchronous repaint.");
             }
             finally
             {
@@ -1130,16 +1144,18 @@ internal static partial class Benchmark
         void AssertToolPaletteOrder()
         {
             var visibleButtons = tools.Controls.Cast<Control>().Where(control => control.Visible).ToArray();
-            if (tools.FlowDirection == FlowDirection.TopDown)
-            {
-                AssertTimeline(!tools.WrapContents && visibleButtons.All(control => control.Left == tools.Padding.Left),
-                    "A Stage height change moved tools into multiple columns.");
-                AssertTimeline(visibleButtons.Select(control => control.Top)
-                    .SequenceEqual(visibleButtons.Select(control => control.Top).Order()),
-                    "A Stage height change reordered the left tool palette.");
-            }
-            AssertTimeline(tools.Parent!.ClientRectangle.Contains(tools.Bounds),
-                "The tool palette extended outside its Stage host.");
+            AssertTimeline(tools.Visible && vault.Visible && tools.FlowDirection == FlowDirection.LeftToRight
+                && !tools.WrapContents && !tools.VerticalScroll.Visible && !tools.HorizontalScroll.Visible
+                && visibleButtons.SequenceEqual(initialOrder)
+                && visibleButtons.All(button => tools.ClientRectangle.Contains(button.Bounds) && button.Top == tools.Padding.Top)
+                && visibleButtons.Zip(visibleButtons.Skip(1), (first, second) => first.Right <= second.Left).All(fits => fits),
+                "Resizing hid, reordered, clipped or wrapped a bottom tool button.");
+            var palette = tools.RectangleToScreen(tools.ClientRectangle);
+            var surface = stage.RectangleToScreen(stage.ClientRectangle);
+            AssertTimeline(surface.Contains(palette) && form.RectangleToScreen(form.ClientRectangle).Contains(palette)
+                && Math.Abs(palette.Left - surface.Left - (surface.Right - palette.Right)) <= 1
+                && palette.Bottom == surface.Bottom && (!strip.Visible || palette.Bottom == strip.PointToScreen(Point.Empty).Y),
+                $"The tool palette lost its bottom center anchor: palette={palette}, Stage={surface}.");
         }
 
         void AssertToolFlyoutOutsidePalette()
@@ -1147,17 +1163,13 @@ internal static partial class Benchmark
             AssertTimeline(flyout.Visible, "The tool flyout was not visible during layout verification.");
             var paletteBounds = tools.RectangleToScreen(tools.ClientRectangle);
             var flyoutBounds = flyout.RectangleToScreen(flyout.ClientRectangle);
-            AssertTimeline(!paletteBounds.IntersectsWith(flyoutBounds),
-                "A tool flyout overlapped the tool palette.");
+            AssertTimeline(flyoutBounds.Bottom <= paletteBounds.Top
+                && flyout.Controls.Cast<Control>().Where(item => item.Visible).All(item => flyout.ClientRectangle.Contains(item.Bounds)),
+                "A tool flyout overlapped the bottom palette or clipped its items.");
             var host = flyout.Parent!;
             AssertTimeline(host.ClientRectangle.Contains(flyout.Bounds),
                 "A tool flyout extended outside its workspace host.");
-            var paletteLayer = (Control)tools;
-            while (paletteLayer.Parent is not null && !ReferenceEquals(paletteLayer.Parent, host))
-                paletteLayer = paletteLayer.Parent;
-            AssertTimeline(ReferenceEquals(paletteLayer.Parent, host)
-                ? host.Controls.GetChildIndex(flyout) < host.Controls.GetChildIndex(paletteLayer)
-                : host.Controls.GetChildIndex(flyout) == 0,
+            AssertTimeline(ReferenceEquals(host, drawer.Parent) && host.Controls.GetChildIndex(flyout) == 0,
                 "A tool palette layout placed the visible flyout behind the workspace.");
         }
     }
@@ -1227,6 +1239,15 @@ internal static partial class Benchmark
             hierarchyQueryAllocatedBytes <= 4096,
             $"Dense timeline layer hierarchy queries allocated {hierarchyQueryAllocatedBytes} bytes during playback-state lookup.");
         Console.WriteLine($"timeline_dense_layer_query_allocated_bytes={hierarchyQueryAllocatedBytes}");
+
+        _ = scene.GetLayerDisplayOrder();
+        var beforeOrder = GC.GetAllocatedBytesForCurrentThread();
+        var flatOrder = scene.GetLayerDisplayOrder();
+        var orderBytes = GC.GetAllocatedBytesForCurrentThread() - beforeOrder;
+        AssertTimeline(flatOrder.SequenceEqual(Enumerable.Range(0, layerCount))
+            && orderBytes <= layerCount * sizeof(int) + 512,
+            $"Flat layer order changed or allocated a hierarchy index ({orderBytes} bytes).");
+        Console.WriteLine($"timeline_flat_layer_order_allocated_bytes={orderBytes}");
 
         using var timelineStrip = new TimelineStrip(scene)
         {
@@ -1560,6 +1581,35 @@ internal static partial class Benchmark
             strip.SelectSingleFrame(scene.Timeline.Tracks[0].Id, 3);
             AssertTimeline(events.Contains("frame") && events.Contains("selection"),
                 "A completed marquee left ordinary selection notifications deferred.");
+            var trackId = scene.Timeline.Tracks[0].Id;
+            strip.SelectFrameCells([new(trackId, 1), new(trackId, 5)]);
+            RequireMethod(typeof(TimelineStrip), "SetFirstVisibleFrame").Invoke(strip, [0, true]);
+            Mouse("OnMouseDown", Cell(3, 0));
+            Mouse("OnMouseUp", Cell(3, 0));
+            AssertTimeline(strip.SelectedFrameCells.SequenceEqual(new[] { new TimelineFrameCell(trackId, 3) }),
+                "Clicking a gap in a disjoint selection grabbed unrelated frames.");
+
+            var transforms = new List<TimelineFrameTransformRequestedEventArgs>();
+            strip.FrameTransformRequested += (_, request) => transforms.Add(request);
+            Mouse("OnMouseDown", Cell(3, 0));
+            Mouse("OnMouseMove", Cell(4, 0));
+            invalidations = 0;
+            Mouse("OnMouseMove", Cell(4, 0) + new Size(1, 0));
+            AssertTimeline(invalidations == 0, "Moving within a transform target repainted the preview.");
+            Mouse("OnMouseUp", Cell(5, 0));
+            AssertTimeline(transforms.Count == 1 && transforms[0].Cells.Count == 1
+                && transforms[0].Cells[0].Destination == new TimelineFrameCell(trackId, 5),
+                "The transform lost its final mouse-up position or committed more than once.");
+
+            strip.MotionParentingAvailable = strip.MotionParentingVisible = true;
+            var parentLayout = RequireMethod(typeof(TimelineStrip), "CreateLayout", Type.EmptyTypes).Invoke(strip, null)!;
+            var parentBounds = (Rectangle)RequireMethod(typeof(TimelineStrip), "MotionParentColumnBounds")
+                .Invoke(strip, [parentLayout])!;
+            var point = new Point(parentBounds.Left + 8, Cell(1, 0).Y);
+            Mouse("OnMouseMove", point);
+            invalidations = 0;
+            Mouse("OnMouseMove", point + new Size(1, 1));
+            AssertTimeline(invalidations == 0, "Hovering the same parent row repainted the timeline.");
             Console.WriteLine($"timeline_drag_feedback_{width}=ok");
         }
     }

@@ -1,4 +1,6 @@
-﻿using System.Text.Json;
+﻿using System.Diagnostics;
+using System.Reflection;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 
 namespace VectorAnimationEngine;
@@ -8,6 +10,7 @@ internal static partial class Benchmark
     private static void RunPanelUsabilityRegression()
     {
         RunPanelNumericDraftRegression();
+        RunPanelButtonMotionRegression();
         var directory = CreateTemporaryDirectory("panel-usability");
         try
         {
@@ -236,6 +239,59 @@ internal static partial class Benchmark
         throw new InvalidOperationException($"{operation} changed the captured project at offset {offset}. "
             + $"Expected: {expected.Substring(start, Math.Min(300, expected.Length - start))}; "
             + $"Actual: {actual.Substring(Math.Min(start, actual.Length), Math.Min(300, Math.Max(0, actual.Length - start)))}");
+    }
+
+    private static void RunPanelButtonMotionRegression()
+    {
+        using var host = new Form { ShowInTaskbar = false, Opacity = 0 };
+        using var icon = new SvgIconButton(SvgIconKind.Select);
+        using var toggle = new SvgToggleButton(SvgIconKind.OnionSkin, "Onion skin") { Left = 48 };
+        using var text = new Button { Left = 96 };
+        Theme.StyleToolbarButton(icon);
+        var normal = Color.FromArgb(40, 41, 42);
+        var hover = Color.FromArgb(41, 42, 43);
+        UiMotion.ConfigureButton(text, normal, hover, Theme.Panel, false);
+        host.Controls.AddRange([icon, toggle, text]);
+        host.Show();
+
+        const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+        var tick = RequireMethod(typeof(UiMotion), "Tick", flags);
+        var timer = (System.Windows.Forms.Timer)RequireField(typeof(UiMotion), "Timer", flags).GetValue(null)!;
+        void Advance(int milliseconds) => tick.Invoke(null,
+            [Stopwatch.GetTimestamp() + Stopwatch.Frequency * milliseconds / 1000]);
+        var enter = RequireMethod(typeof(Control), "OnMouseEnter");
+        var down = RequireMethod(typeof(Control), "OnMouseDown");
+        var up = RequireMethod(typeof(Control), "OnMouseUp");
+        var pointer = new MouseEventArgs(MouseButtons.Left, 1, 5, 5, 0);
+        enter.Invoke(text, [EventArgs.Empty]);
+        Advance(16);
+        Advance(300);
+        AssertTimeline(text.BackColor == hover && !timer.Enabled,
+            "Button colors one level apart did not converge or left the motion timer running.");
+
+        foreach (ButtonBase button in new ButtonBase[] { icon, toggle })
+        {
+            var bounds = button.Bounds;
+            enter.Invoke(button, [EventArgs.Empty]);
+            Advance(300);
+            var hovered = UiMotion.IconScale(button);
+            down.Invoke(button, [pointer]);
+            var pressed = UiMotion.IconScale(button);
+            up.Invoke(button, [pointer]);
+            Advance(110);
+            var released = UiMotion.IconScale(button);
+            Advance(300);
+            AssertTimeline(button.Bounds == bounds && UiMotion.IconScale(button) == hovered && !timer.Enabled
+                && (UiMotion.AnimationsEnabled
+                    ? pressed < 1f && hovered > 1f && released > hovered && released < 1.12f
+                    : pressed == 1f && hovered == 1f && released == 1f),
+                "Button feedback moved the hit area, skipped the rebound, or failed to settle.");
+            down.Invoke(button, [pointer]);
+            button.Enabled = false;
+            AssertTimeline(!timer.Enabled && UiMotion.IconScale(button) == 1f && UiMotion.HoverProgress(button) == 0f,
+                "Disabling a button left a press or hover animation running.");
+        }
+        Console.WriteLine("panel_button_motion_settles=ok");
     }
 
     private static void RunPanelNumericDraftRegression()

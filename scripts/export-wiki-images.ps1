@@ -121,7 +121,8 @@ try {
     Settle
     $form.MinimumSize = [Drawing.Size]::Empty
     $form.AutoScaleMode = [Windows.Forms.AutoScaleMode]::None
-    $form.ClientSize = [Drawing.Size]::new(1850, 1150)
+    # MainForm draws its own non-client area. Size keeps the native and managed bounds aligned.
+    $form.Size = [Drawing.Size]::new(1850, 1150)
     $form.PerformLayout()
     Settle
     (Field $form '_timer').Stop()
@@ -217,6 +218,20 @@ try {
         Call $stage 'DrawGdiFrame' @($stageGraphics) | Out-Null
         $graphics = [Drawing.Graphics]::FromImage($full)
         try {
+            # In wide layouts the full-width tabs paint over sibling controls in DrawToBitmap.
+            # Restore the front controls in their actual z-order.
+            if ($tabs.Parent -eq $metrics) {
+                for ($i = $metrics.Controls.Count - 1; $i -ge 0; $i--) {
+                    $control = $metrics.Controls[$i]
+                    if ($control -eq $tabs -or -not $control.Visible -or $control.Width -lt 1 -or $control.Height -lt 1) { continue }
+                    $partImage = [Drawing.Bitmap]::new($control.Width, $control.Height)
+                    try {
+                        $control.DrawToBitmap($partImage, $control.ClientRectangle)
+                        $graphics.DrawImageUnscaled($partImage, $form.PointToClient($control.PointToScreen([Drawing.Point]::Empty)))
+                    }
+                    finally { $partImage.Dispose() }
+                }
+            }
             $position = $form.PointToClient($stage.PointToScreen([Drawing.Point]::Empty))
             $graphics.DrawImageUnscaled($stageBitmap, $position)
             $toolbar = Field $form '_toolPalette'
@@ -227,9 +242,9 @@ try {
                 $graphics.DrawImageUnscaled($toolbarImage, $toolbarPosition)
             }
             finally { $toolbarImage.Dispose() }
-            $left = [Math]::Max($position.X + 2, $toolbarPosition.X + $toolbar.Width + 4)
+            $drawingHeight = $toolbarPosition.Y - $position.Y
             $pen = [Drawing.Pen]::new([Drawing.Color]::FromArgb(230, 70, 45), 4)
-            try { $graphics.DrawRectangle($pen, $left, $position.Y + 2, $position.X + $stage.Width - $left - 2, $stage.Height - 4) }
+            try { $graphics.DrawRectangle($pen, $position.X + 2, $position.Y + 2, $stage.Width - 4, $drawingHeight - 4) }
             finally { $pen.Dispose() }
         }
         finally { $graphics.Dispose() }

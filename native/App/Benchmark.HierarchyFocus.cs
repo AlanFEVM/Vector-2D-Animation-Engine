@@ -122,6 +122,12 @@ internal static partial class Benchmark
             throw new InvalidOperationException("Hierarchy layer/root double-click focus routing was not selective.");
         }
 
+        var enter = new KeyEventArgs(Keys.Enter);
+        RequireMethod(typeof(TreeView), "OnKeyDown", [typeof(KeyEventArgs)]).Invoke(tree, [enter]);
+        if (!enter.SuppressKeyPress || requests.Count != 4 || requests[^1].Index != layerIndex
+            || requests[^1].Kind != HierarchyNodeKind.Layer)
+            throw new InvalidOperationException("Enter did not focus the selected hierarchy layer exactly once.");
+
         using var placeholder = new HierarchyPanel();
         var placeholderTree = placeholder.Controls.OfType<TreeView>().Single();
         var placeholderRequests = 0;
@@ -135,6 +141,24 @@ internal static partial class Benchmark
         {
             throw new InvalidOperationException("Hierarchy placeholder double-click emitted a focus request.");
         }
+
+        var large = new VectorScene();
+        large.CreateEmpty(300);
+        placeholder.Visible = false;
+        placeholder.BindScene(large);
+        var search = placeholder.Controls.OfType<ModernTextInput>().Single();
+        search.Text = "Needle";
+        large.RenameLayer(289, "Needle A");
+        placeholder.RefreshScene();
+        if (placeholderTree.Nodes[0].Nodes.Count != 0)
+            throw new InvalidOperationException("Hidden hierarchy rebuilt its tree.");
+        placeholder.Visible = true;
+        var layers = placeholderTree.Nodes[0].Nodes[0];
+        var match = layers.Nodes[0];
+        large.RenameLayer(289, "Needle B");
+        placeholder.RefreshScene();
+        if (layers.Nodes.Count != 1 || layers.Nodes[0] != match || match.Text != "Needle B")
+            throw new InvalidOperationException("A layer beyond the first page left a stale or rebuilt search result.");
     }
 
     private static void RunHierarchyFocusCameraRegression(

@@ -162,8 +162,8 @@ internal sealed partial class MainForm
                 available = Rectangle.FromLTRB(available.Left, Math.Max(available.Top, _stageMetrics.Bottom + margin), available.Right, available.Bottom);
             if (_toolPalette.Visible && ReferenceEquals(_toolPalette.Parent, stagePanel))
             {
-                var left = Math.Max(available.Left, _toolPalette.Right + margin);
-                available = Rectangle.FromLTRB(left, available.Top, available.Right, available.Bottom);
+                var bottom = Math.Min(available.Bottom, _toolPalette.Top - margin);
+                available = Rectangle.FromLTRB(available.Left, available.Top, available.Right, bottom);
             }
             if (_vaultDrawer is { Visible: true } drawer && ReferenceEquals(drawer.Parent, stagePanel.Parent))
             {

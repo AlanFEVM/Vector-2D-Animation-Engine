@@ -15,7 +15,9 @@ pwsh -NoProfile -STA -File scripts/export-wiki-images.ps1 -Theme White -Workspac
 pwsh -NoProfile -STA -File scripts/export-wiki-images.ps1 -Theme Charcoal -WorkspaceColor '#585454' -CornerStyle SubtleRounded -GridOpacity 100 -UpdateWiki
 ```
 
-`-Theme` 支持 `Dark`、`White`、`Charcoal`。`-WorkspaceColor` 使用六位十六进制颜色。`-Image` 支持 `All`、`tool-palette`、`stage-area`、`stage-context-menu`、`stage-context-menu-selection`、`scene-canvas-dialog`、`stage-view-controls`、`grid-cartesian`、`grid-polar`、`grid-golden-spiral`。
+`-Theme` 支持 `Dark`、`White`、`Charcoal`。`-WorkspaceColor` 使用六位十六进制颜色。`-Image` 支持 `All`、`tool-palette`、`stage-area`、`stage-context-menu`、`stage-context-menu-selection`、`scene-canvas-dialog`、`stage-view-controls`、`grid-cartesian`、`grid-polar`、`grid-golden-spiral`、`properties-panel`、`properties-object`。
+
+`tool-palette` 按常显横栏的实际宽高导出。`stage-area` 的红框从舞台左缘延伸到右缘，底边紧贴工具栏上方。
 
 右键菜单分别导出无选区和选中示例图形两种状态，通过实际菜单打开流程更新命令。画布设置图直接导出真实设置窗口；顶部控制区按控件实时边界裁切，将网格、吸附、视图按钮三排紧凑排列，不使用固定屏幕坐标。
 

@@ -309,45 +309,72 @@ internal sealed partial class VectorScene
         return last;
     }
 
-    public IReadOnlyList<int> GetLayerDisplayOrder()
+    public IReadOnlyList<int> GetLayerDisplayOrder() => BuildLayerHierarchy().DisplayOrder;
+
+    internal readonly record struct LayerHierarchy(IReadOnlyList<int> DisplayOrder, int[]? FolderParents = null, int[]? Masks = null)
     {
-        if (LayerCount == 0) return [];
+        public int FolderParentOf(int layer) => FolderParents?[layer] ?? -1;
+        public int MaskOf(int layer) => Masks?[layer] ?? -1;
+    }
+
+    // Resolve IDs once per traversal. The timeline can use the same links for filtering and
+    // collapse without keeping a second hierarchy alive across edits or snapshot restores.
+    internal LayerHierarchy BuildLayerHierarchy()
+    {
+        // Only folders and masks can own other rows. Flat drawings need just the output order.
+        Dictionary<string, int>? indices = null;
+        for (var layer = 0; layer < LayerCount; layer++)
+        {
+            if (GetLayerKind(layer) is not (DrawingLayerKind.Folder or DrawingLayerKind.Mask)) continue;
+            (indices ??= new(StringComparer.Ordinal)).TryAdd(LayerIds[layer], layer);
+        }
+        if (indices is null) return new LayerHierarchy(Enumerable.Range(0, LayerCount).ToArray());
+
+        int ResolveLink(string[] ids, int layer, DrawingLayerKind requiredKind)
+        {
+            return layer < ids.Length && !string.IsNullOrWhiteSpace(ids[layer])
+                && indices.TryGetValue(ids[layer], out var target) && GetLayerKind(target) == requiredKind
+                ? target : -1;
+        }
+
+        var parents = new int[LayerCount];
+        var masks = new int[LayerCount];
+        var children = new List<int>?[LayerCount];
+        for (var layer = 0; layer < LayerCount; layer++)
+        {
+            parents[layer] = ResolveLink(LayerParentIds, layer, DrawingLayerKind.Folder);
+            masks[layer] = GetLayerKind(layer) == DrawingLayerKind.Drawing
+                ? ResolveLink(LayerMaskIds, layer, DrawingLayerKind.Mask) : -1;
+            var owner = masks[layer] >= 0 ? masks[layer] : parents[layer];
+            if (owner >= 0) (children[owner] ??= []).Add(layer);
+        }
 
         var result = new List<int>(LayerCount);
         var appended = new bool[LayerCount];
-
-        void AppendLayer(int layer)
+        var pending = new Stack<int>();
+        void AppendSubtree(int root)
         {
-            if ((uint)layer >= LayerCount || appended[layer]) return;
-            appended[layer] = true;
-            result.Add(layer);
-
-            if (GetLayerKind(layer) == DrawingLayerKind.Folder)
+            if (appended[root]) return;
+            pending.Push(root);
+            while (pending.TryPop(out var layer))
             {
-                for (var candidate = 0; candidate < LayerCount; candidate++)
-                {
-                    if (GetLayerParentIndex(candidate) != layer) continue;
-                    if (TryGetMaskLayerIndex(candidate, out _)) continue;
-                    AppendLayer(candidate);
-                }
-
-                return;
+                if (appended[layer]) continue;
+                appended[layer] = true;
+                result.Add(layer);
+                if (children[layer] is not { } entries) continue;
+                // Reverse push preserves sibling order, including all the targets of a shared mask.
+                for (var i = entries.Count - 1; i >= 0; i--) pending.Push(entries[i]);
             }
-
-            if (GetLayerKind(layer) != DrawingLayerKind.Mask) return;
-            for (var contentLayer = 0; contentLayer < LayerCount; contentLayer++)
-                if (string.Equals(LayerMaskIds[contentLayer], LayerIds[layer], StringComparison.Ordinal))
-                    AppendLayer(contentLayer);
         }
 
         for (var layer = 0; layer < LayerCount; layer++)
         {
-            if (GetLayerParentIndex(layer) >= 0 || TryGetMaskLayerIndex(layer, out _)) continue;
-            AppendLayer(layer);
+            if (parents[layer] < 0 && masks[layer] < 0) AppendSubtree(layer);
         }
 
-        for (var layer = 0; layer < LayerCount; layer++) AppendLayer(layer);
-        return result;
+        // Keep the previous deterministic fallback for unreachable or cyclic entries.
+        for (var layer = 0; layer < LayerCount; layer++) AppendSubtree(layer);
+        return new LayerHierarchy(result, parents, masks);
     }
 
     public void SynchronizeTimelineTracks()

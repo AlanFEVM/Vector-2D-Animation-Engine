@@ -2,8 +2,46 @@ namespace VectorAnimationEngine;
 
 internal static partial class Benchmark
 {
+    private static void RunAssetSearchExpansionRegression()
+    {
+        var project = VectorProject.CreateEmpty();
+        var walk = project.AddDrawingObject("Walk Cycle");
+        if (!project.TryAddAssetFolder("Actors", "", out var folder) || folder is null
+            || !project.TryAddAssetFolder("Actions", folder.Id, out var nested) || nested is null
+            || !project.TryMoveDrawingObjectToAssetFolder(walk.Id, nested.Id))
+            throw new InvalidOperationException("Could not prepare nested asset folders.");
+
+        using var host = new Form
+        {
+            ShowInTaskbar = false,
+            StartPosition = FormStartPosition.Manual,
+            Location = new Point(-32000, -32000),
+            ClientSize = new Size(420, 420)
+        };
+        using var panel = new LibraryVaultPanel { Dock = DockStyle.Fill };
+        host.Controls.Add(panel);
+        host.Show();
+        Application.DoEvents();
+        panel.BindProject(project);
+        var tree = (TreeView)RequireField(typeof(LibraryVaultPanel), "_projectObjects").GetValue(panel)!;
+        var search = (ModernTextInput)RequireField(typeof(LibraryVaultPanel), "_assetSearchBox").GetValue(panel)!;
+        var timer = (System.Windows.Forms.Timer)RequireField(typeof(LibraryVaultPanel), "_assetSearchTimer").GetValue(panel)!;
+        var tick = RequireMethod(typeof(System.Windows.Forms.Timer), "OnTick", [typeof(EventArgs)]);
+        tree.Nodes[0].Collapse();
+        search.Text = "Walk";
+        tick.Invoke(timer, [EventArgs.Empty]);
+        AssertTimeline(tree.Nodes.Count == 1 && tree.Nodes[0].IsExpanded
+            && tree.Nodes[0].Nodes[0].IsExpanded && tree.Nodes[0].Nodes[0].Nodes[0].Text == walk.Name,
+            "The asset filter left a matching symbol inside a collapsed folder.");
+        search.Text = "";
+        tick.Invoke(timer, [EventArgs.Empty]);
+        AssertTimeline(!tree.Nodes[0].IsExpanded && tree.Nodes.Count == 2,
+            "Clearing the asset filter did not restore the previous folder view.");
+    }
+
     private static void RunAssetTagRegression()
     {
+        RunAssetSearchExpansionRegression();
         const string characterTagId = "asset-tag-character";
         const string effectsTagId = "asset-tag-effects";
         var characterColor = Color.FromArgb(120, 214, 72, 88);

@@ -274,7 +274,6 @@ internal sealed partial class MainForm
                 vaultDrawer.Width = metrics.VaultWidth;
                 _vaultDrawerVisibleWidth = _vaultDrawerOpen ? metrics.VaultWidth : 0;
                 ApplyVaultDrawerClip();
-                PositionVaultToolStrip();
             }
 
             RefreshShotDirectorWidth();

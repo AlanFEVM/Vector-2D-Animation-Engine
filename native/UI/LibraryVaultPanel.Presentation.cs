@@ -6,6 +6,8 @@ internal sealed partial class LibraryVaultPanel
 {
     private const int ProjectAssetRowHeight = 26;
     private readonly Label _assetFooter = new();
+    private readonly Font _assetNameFont = Theme.UiFont(9f);
+    private readonly Font _assetDetailFont = Theme.UiFont(8f);
     private readonly Dictionary<VaultRow, (int Size, int Frame, int Background, Bitmap? Image, long Used)> _assetThumbnails = new(ReferenceEqualityComparer.Instance);
     private long _assetThumbnailUse;
     private int _assetThumbnailRevision;
@@ -15,23 +17,8 @@ internal sealed partial class LibraryVaultPanel
         if (clearImages) ClearImageThumbnails();
         foreach (var entry in _assetThumbnails.Values) entry.Image?.Dispose();
         _assetThumbnails.Clear();
-        if (!_projectObjects.IsDisposed) _projectObjects.Invalidate();
-    }
-
-    private void RefreshAssetThumbnailRevision()
-    {
-        var hash = new HashCode();
-        if (_project is not null)
-            foreach (var symbol in _project.DrawingObjects)
-            {
-                hash.Add(symbol.Scene.GeometryRevision);
-                hash.Add(symbol.Scene.SummaryRevision);
-                hash.Add(symbol.Scene.ActiveContentRevision);
-            }
-        var revision = hash.ToHashCode();
-        if (revision == _assetThumbnailRevision) return;
-        _assetThumbnailRevision = revision;
-        ClearAssetThumbnails(clearImages: false);
+        // Clearing the image cache already requests a redraw.
+        if (!clearImages && !_projectObjects.IsDisposed) _projectObjects.Invalidate();
     }
 
     private Bitmap? AssetThumbnail(VaultRow row, int size)
@@ -171,6 +158,7 @@ internal sealed partial class LibraryVaultPanel
         var scale = _projectObjects.DeviceDpi / 96f;
         int S(int value) => Math.Max(1, (int)Math.Round(value * scale));
         var rowBounds = new Rectangle(0, e.Bounds.Top, _projectObjects.ClientSize.Width, e.Bounds.Height);
+        if (!_projectObjects.ClientRectangle.IntersectsWith(rowBounds) || !g.IsVisible(rowBounds)) return;
         using (var background = new SolidBrush(Theme.Panel)) g.FillRectangle(background, rowBounds);
         var flags = TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix
             | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter;
@@ -220,11 +208,9 @@ internal sealed partial class LibraryVaultPanel
         var textLeft = tile.Right + S(6);
         var markerCount = Math.Min(row.TrailingColors.Count, 4);
         var textRight = card.Right - S(12) - markerCount * S(9);
-        using var nameFont = Theme.UiFont(9f);
-        using var detailFont = Theme.UiFont(8f);
         var textWidth = Math.Max(0, textRight - textLeft);
         var detailWidth = Math.Min(S(120), textWidth / 2);
-        TextRenderer.DrawText(g, row.Item.Name, nameFont,
+        TextRenderer.DrawText(g, row.Item.Name, _assetNameFont,
             new Rectangle(textLeft, card.Top, Math.Max(0, textWidth - detailWidth - S(8)), card.Height), foreground, flags);
         var detail = row.Folder is not null
             ? string.Format(UiLocalization.T("Folder · Items: {0}"), node.Nodes.Count)
@@ -233,7 +219,7 @@ internal sealed partial class LibraryVaultPanel
             : row.ExternalSvgAsset is not null ? UiLocalization.T("SVG Assets")
             : row.DrawingObject is { } symbol
                 ? string.Format(UiLocalization.T("Symbol · Frames: {0}"), symbol.FrameCount) : row.Item.Kind;
-        TextRenderer.DrawText(g, detail, detailFont,
+        TextRenderer.DrawText(g, detail, _assetDetailFont,
             new Rectangle(textRight - detailWidth, card.Top, detailWidth, card.Height),
             missing ? Theme.Warning : muted, flags | TextFormatFlags.Right);
         for (var index = 0; index < markerCount; index++)

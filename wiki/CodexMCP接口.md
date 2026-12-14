@@ -55,4 +55,4 @@ Invoke-RestMethod -Uri 'http://127.0.0.1:43521/mcp/' -Method Post `
   -Body '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"editor_get_state","arguments":{}}}'
 ```
 
-`animation_import_bundle` 的版本 1 文件含 `version`/`name`/`fps`/`frameCount`/`width`/`height`/`symbols`/`scene`；SVG 帧须位于 JSON 目录内，不允许目录逃逸/重解析点/脚本/外部引用；导入完成仍需 `project_save` 存为原生 `.v2dProject`。
+`animation_import_bundle` 的版本 1 文件含 `version`/`name`/`fps`/`frameCount`/`width`/`height`/`symbols`/`scene`；SVG 帧须位于 JSON 目录内，不允许目录逃逸/重解析点/脚本/外部引用；导入后用 `project_save` 保存，首次保存提供绝对路径，`.v2d` 对应单文件，`.v2dProject` 对应文件夹工程。

@@ -5,13 +5,15 @@ namespace VectorAnimationEngine;
 
 internal static class UiMotion
 {
-    private static readonly ConditionalWeakTable<Button, ButtonMotionState> ButtonStates = new();
+    internal const float HoverScale = 1.05f;
+    private static readonly ConditionalWeakTable<ButtonBase, ButtonMotionState> ButtonStates = new();
     private static readonly List<ButtonMotionState> RunningStates = [];
     private static readonly System.Windows.Forms.Timer Timer = new() { Interval = 16 };
+    private static bool _ticking;
 
     static UiMotion()
     {
-        Timer.Tick += (_, _) => Tick();
+        Timer.Tick += (_, _) => Tick(Stopwatch.GetTimestamp());
     }
 
     public static bool AnimationsEnabled =>
@@ -40,193 +42,218 @@ internal static class UiMotion
         return ButtonStates.TryGetValue(button, out var state) && state.Active;
     }
 
-    public static float HoverProgress(Button button)
-    {
-        return ButtonStates.TryGetValue(button, out var state) ? state.HoverProgress : 0f;
-    }
+    public static void ConfigureToggle(SvgToggleButton button) =>
+        ButtonStates.GetValue(button, static control => new ButtonMotionState(control));
 
-    private static void Schedule(ButtonMotionState state)
-    {
-        if (state.Scheduled) return;
-        state.Scheduled = true;
-        state.BeginScheduledMotion();
-        RunningStates.Add(state);
-        if (!Timer.Enabled) Timer.Start();
-    }
+    public static float HoverProgress(ButtonBase button) =>
+        ButtonStates.TryGetValue(button, out var state) ? state.Current.Hover : 0f;
 
-    private static void Tick()
+    public static float IconScale(ButtonBase button) =>
+        ButtonStates.TryGetValue(button, out var state) ? state.Current.Scale : 1f;
+
+    private static void Tick(long now)
     {
-        for (var i = RunningStates.Count - 1; i >= 0; i--)
+        // BackColorChanged can synchronously hide, dispose or retarget other buttons.
+        if (_ticking) return;
+        _ticking = true;
+        try
         {
-            var state = RunningStates[i];
-            if (state.Step()) continue;
-            state.Scheduled = false;
-            RunningStates.RemoveAt(i);
+            var enabled = AnimationsEnabled;
+            for (var i = RunningStates.Count - 1; i >= 0; i--)
+                RunningStates[i].Step(now, enabled);
         }
-
-        if (RunningStates.Count == 0) Timer.Stop();
+        finally
+        {
+            _ticking = false;
+            RunningStates.RemoveAll(static state => !state.Running);
+            if (RunningStates.Count == 0) Timer.Stop();
+        }
     }
+
+    private readonly record struct ButtonFrame(Color Surface, float Hover, float Scale);
 
     private sealed class ButtonMotionState
     {
-        private readonly Button _button;
+        private const float PressedScale = 0.88f;
+        private readonly ButtonBase _button;
+        private readonly bool _hasIcon;
         private Color _normal;
         private Color _hover;
         private Color _pressed;
-        private Color _current;
-        private Color _target;
-        private bool _initialized;
         private bool _hovered;
-        private bool _pressedDown;
-        private float _hoverProgress;
-        private float _hoverTarget;
-        private long _lastStepTimestamp;
+        private bool _mouseDown;
+        private bool _spaceDown;
+        private ButtonFrame _start;
+        private ButtonFrame _target;
+        private long _startedAt;
+        private int _durationMs;
+        private bool _rebound;
 
-        public ButtonMotionState(Button button)
+        public ButtonMotionState(ButtonBase button)
         {
             _button = button;
-            _button.MouseEnter += (_, _) =>
+            _hasIcon = button is SvgIconButton or SvgToggleButton;
+            _target = Current;
+            button.MouseEnter += (_, _) =>
             {
                 _hovered = true;
-                _hoverTarget = 1f;
                 Retarget();
             };
-            _button.MouseLeave += (_, _) =>
+            button.MouseLeave += (_, _) =>
             {
-                _hovered = false;
-                _pressedDown = false;
-                _hoverTarget = 0f;
+                _hovered = _mouseDown = false;
                 Retarget();
             };
-            _button.MouseDown += (_, e) =>
+            button.MouseDown += (_, e) =>
             {
-                if (e.Button != MouseButtons.Left) return;
-                _pressedDown = true;
-                Retarget(immediateColor: true);
-            };
-            _button.MouseUp += (_, _) =>
-            {
-                _pressedDown = false;
+                if (e.Button != MouseButtons.Left || !button.Enabled) return;
+                _mouseDown = true;
                 Retarget();
             };
-            _button.EnabledChanged += (_, _) => Retarget(immediateColor: true);
-            _button.Disposed += (_, _) =>
+            button.MouseUp += (_, e) =>
             {
-                Scheduled = false;
-                RunningStates.Remove(this);
+                if (e.Button != MouseButtons.Left || !_mouseDown) return;
+                _mouseDown = false;
+                _hovered = button.ClientRectangle.Contains(e.Location);
+                Retarget(rebound: _hovered);
             };
+            button.MouseCaptureChanged += (_, _) =>
+            {
+                if (button.Capture || !_mouseDown) return;
+                _mouseDown = false;
+                Retarget();
+            };
+            button.KeyDown += (_, e) =>
+            {
+                if (e.KeyData != Keys.Space || _spaceDown || !button.Enabled) return;
+                _spaceDown = true;
+                Retarget();
+            };
+            button.KeyUp += (_, e) =>
+            {
+                if (e.KeyCode != Keys.Space || !_spaceDown) return;
+                _spaceDown = false;
+                Retarget(rebound: true);
+            };
+            button.LostFocus += (_, _) =>
+            {
+                if (!_spaceDown) return;
+                _spaceDown = false;
+                Retarget();
+            };
+            button.EnabledChanged += (_, _) => Reset();
+            button.VisibleChanged += (_, _) => { if (!button.Visible) Reset(); };
+            button.HandleDestroyed += (_, _) => Reset();
+            button.Disposed += (_, _) => Stop();
         }
 
         public bool Active { get; private set; }
-        public float HoverProgress => _hoverProgress;
-        public bool Scheduled { get; set; }
-
-        public void BeginScheduledMotion()
-        {
-            _lastStepTimestamp = Stopwatch.GetTimestamp();
-        }
+        public ButtonFrame Current { get; private set; } = new(Color.Empty, 0f, 1f);
+        public bool Running => _startedAt != 0;
 
         public void Configure(Color normal, Color hover, Color pressed, bool active)
         {
-            var configurationChanged = _normal != normal
-                || _hover != hover
-                || _pressed != pressed
-                || Active != active;
+            if (_normal == normal && _hover == hover && _pressed == pressed && Active == active) return;
+            var initial = _normal.IsEmpty;
             _normal = normal;
             _hover = hover;
             _pressed = pressed;
             Active = active;
-            if (!_initialized)
+            Retarget(immediate: initial);
+        }
+
+        private void Reset()
+        {
+            _hovered = _mouseDown = _spaceDown = false;
+            Retarget(immediate: true);
+        }
+
+        private void Retarget(bool rebound = false, bool immediate = false)
+        {
+            if (_button.IsDisposed || _button.Disposing)
             {
-                _initialized = true;
-                _current = ResolveTarget();
-                _target = _current;
-                _button.BackColor = _current;
-                _button.Invalidate();
+                Stop();
                 return;
             }
 
-            if (configurationChanged) Retarget(immediateColor: !AnimationsEnabled);
-        }
-
-        public bool Step()
-        {
-            if (_button.IsDisposed) return false;
-            if (!AnimationsEnabled)
+            var down = _mouseDown || _spaceDown;
+            var surface = _button is not Button ? Color.Empty
+                : !_button.Enabled ? Theme.DisabledSurface
+                : down ? _pressed : _hovered ? _hover : _normal;
+            var animate = !immediate && _button.IsHandleCreated && _button.Visible && _button.Enabled && AnimationsEnabled;
+            var scale = !animate || !_hasIcon ? 1f : down ? PressedScale : _hovered ? HoverScale : 1f;
+            var target = new ButtonFrame(surface, _hasIcon && _hovered ? 1f : 0f, scale);
+            if (animate && target == _target) return;
+            _target = target;
+            if (!animate || Current == target)
             {
-                SnapToTargets();
-                return false;
-            }
-
-            var timeScale = UiMotion.GetTimeScale(ref _lastStepTimestamp, Timer.Interval);
-            var blend = 1f - MathF.Pow(0.70f, timeScale);
-            var previousColor = _current;
-            var previousHover = _hoverProgress;
-            _current = Mix(_current, _target, blend);
-            _hoverProgress += (_hoverTarget - _hoverProgress) * blend;
-            var settledColor = ColorDistance(_current, _target) < 1.2f;
-            var settledHover = Math.Abs(_hoverProgress - _hoverTarget) < 0.015f;
-            if (settledColor) _current = _target;
-            if (settledHover) _hoverProgress = _hoverTarget;
-
-            var backColorChanged = previousColor != _current;
-            if (_button.BackColor != _current) _button.BackColor = _current;
-            if (!backColorChanged && Math.Abs(previousHover - _hoverProgress) > 0.001f) _button.Invalidate();
-            return !settledColor || !settledHover;
-        }
-
-        private void Retarget(bool immediateColor = false)
-        {
-            if (!_initialized || _button.IsDisposed) return;
-            var nextTarget = ResolveTarget();
-            var alreadySettled = _target == nextTarget
-                && ColorDistance(_current, nextTarget) < 1.2f
-                && Math.Abs(_hoverProgress - _hoverTarget) < 0.015f;
-            _target = nextTarget;
-            if (alreadySettled) return;
-            if (!AnimationsEnabled)
-            {
-                SnapToTargets();
+                Stop();
+                Apply(target);
                 return;
             }
-            if (immediateColor)
+
+            _rebound = rebound && !down;
+            _durationMs = down ? 65 : _rebound ? 240 : 135;
+            // Show pressure on the first paint even for a click shorter than a timer tick.
+            _start = down ? new ButtonFrame(surface, target.Hover, _hasIcon ? 0.93f : 1f) : Current;
+            if (_start == target)
             {
-                _current = _target;
-                if (_button.BackColor != _current) _button.BackColor = _current;
-                _button.Invalidate();
-                if (Math.Abs(_hoverProgress - _hoverTarget) < 0.015f) return;
+                Stop();
             }
-            Schedule(this);
+            else
+            {
+                _startedAt = Stopwatch.GetTimestamp();
+                if (!RunningStates.Contains(this)) RunningStates.Add(this);
+                if (!Timer.Enabled) Timer.Start();
+            }
+            Apply(_start);
         }
 
-        private void SnapToTargets()
+        public void Step(long now, bool enabled)
         {
-            _current = _target;
-            _hoverProgress = _hoverTarget;
-            if (_button.BackColor != _current) _button.BackColor = _current;
-            _button.Invalidate();
+            if (!Running) return;
+            var t = Math.Clamp((float)Stopwatch.GetElapsedTime(_startedAt, now).TotalMilliseconds / _durationMs, 0f, 1f);
+            if (!enabled || t >= 1f)
+            {
+                Stop();
+                if (!enabled) _target = _target with { Scale = 1f };
+                Apply(_target);
+                return;
+            }
+
+            // Ease out from the original frame. A single overshoot on release cannot
+            // accumulate across clicks. Never feed rounded RGB channels back into the curve.
+            var remaining = 1f - t;
+            var ease = 1f - remaining * remaining * remaining;
+            var spring = _rebound ? ease + 2.6f * t * remaining * remaining : ease;
+            var surface = _target.Surface;
+            if (!surface.IsEmpty)
+            {
+                surface = spring <= 1f ? Theme.Mix(_start.Surface, surface, spring)
+                    : Theme.Mix(surface, Theme.Text, (spring - 1f) * 0.22f);
+            }
+            Apply(new ButtonFrame(surface,
+                _start.Hover + (_target.Hover - _start.Hover) * ease,
+                _start.Scale + (_target.Scale - _start.Scale) * spring));
         }
 
-        private Color ResolveTarget()
+        private void Apply(ButtonFrame frame)
         {
-            if (!_button.Enabled) return Theme.DisabledSurface;
-            if (_pressedDown) return _pressed;
-            return _hovered ? _hover : _normal;
+            if (Current == frame) return;
+            Current = frame;
+            if (!frame.Surface.IsEmpty && _button.BackColor != frame.Surface)
+                _button.BackColor = frame.Surface;
+            else if (_hasIcon && _button.IsHandleCreated && _button.Visible)
+                _button.Invalidate();
         }
 
-        private static Color Mix(Color from, Color to, float amount)
+        private void Stop()
         {
-            amount = Math.Clamp(amount, 0f, 1f);
-            return Color.FromArgb(
-                (int)Math.Round(from.A + (to.A - from.A) * amount),
-                (int)Math.Round(from.R + (to.R - from.R) * amount),
-                (int)Math.Round(from.G + (to.G - from.G) * amount),
-                (int)Math.Round(from.B + (to.B - from.B) * amount));
-        }
-
-        private static float ColorDistance(Color a, Color b)
-        {
-            return Math.Abs(a.R - b.R) + Math.Abs(a.G - b.G) + Math.Abs(a.B - b.B);
+            if (!Running) return;
+            _startedAt = 0;
+            if (_ticking) return;
+            RunningStates.Remove(this);
+            if (RunningStates.Count == 0) Timer.Stop();
         }
     }
 }

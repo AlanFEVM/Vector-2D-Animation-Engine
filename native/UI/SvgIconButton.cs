@@ -32,6 +32,7 @@ internal class SvgIconButton : Button
 {
     private const int WmLeftButtonDoubleClick = 0x0203;
     private readonly SvgIconBitmapCache _iconCache = new();
+    private SvgIconBitmapCache? _outlineCache;
     private Font? _belowIconLabelFont;
 
     public SvgIconButton(SvgIconKind icon)
@@ -48,6 +49,7 @@ internal class SvgIconButton : Button
 
     public bool ShowsToolGroupIndicator { get; set; }
     public bool ShowsLabelBelowIcon { get; set; }
+    public string? CompactLabel { get; init; }
     public bool IsInspectorSubpage { get; set; }
 
     // Keep the button interactive so it can explain the workspace requirement.
@@ -89,6 +91,7 @@ internal class SvgIconButton : Button
 
     protected override void OnPaint(PaintEventArgs e)
     {
+        var iconScale = UiMotion.IconScale(this);
         if (IsOverlayIcon && Parent is { } parent)
         {
             var state = e.Graphics.Save();
@@ -104,8 +107,9 @@ internal class SvgIconButton : Button
             var color = !Enabled ? Theme.DisabledText : hovered ? Theme.AccentLabel : Color.FromArgb(235, 35, 35, 35);
             var outline = ClientRectangle;
             outline.Offset(ScaleLogical(1), ScaleLogical(1));
-            _iconCache.Draw(e.Graphics, Icon, outline, Color.FromArgb(220, Color.White));
-            _iconCache.Draw(e.Graphics, Icon, ClientRectangle, color);
+            _outlineCache ??= new SvgIconBitmapCache();
+            _outlineCache.Draw(e.Graphics, Icon, outline, Color.FromArgb(220, Color.White), iconScale);
+            _iconCache.Draw(e.Graphics, Icon, ClientRectangle, color, iconScale);
             if (Focused && ShowFocusCues)
                 Theme.DrawKeyboardFocus(e.Graphics, Rectangle.Inflate(ClientRectangle, -ScaleLogical(2), -ScaleLogical(2)));
             return;
@@ -168,6 +172,12 @@ internal class SvgIconButton : Button
             : hasLabel
             ? new Rectangle(ScaleLogical(2), 0, iconSlot, Height)
             : ClientRectangle;
+        if (!hasLabel && Parent?.AccessibleRole == AccessibleRole.ToolBar)
+        {
+            // Keep toolbar glyphs square when the horizontal hit area grows.
+            var side = Math.Min(Width, Height);
+            iconBounds = new Rectangle((Width - side) / 2, (Height - side) / 2, side, side);
+        }
         if (ShowsLabelBelowIcon)
         {
             var iconSize = Math.Min(Math.Max(1, Width), Math.Min(ScaleLogical(30), Math.Max(1, Height - ScaleLogical(22))));
@@ -182,7 +192,7 @@ internal class SvgIconButton : Button
             ? Math.Min(ScaleLogical(3), Math.Max(0, (iconBounds.Width - 1) / 2)) : 0;
         var iconColor = section && available && Icon == SvgIconKind.ChevronDown && !SystemInformation.HighContrast
             ? Theme.ReadableUiColor(actualBackground, Theme.AccentLabel) : foreground;
-        _iconCache.Draw(e.Graphics, Icon, Rectangle.Inflate(iconBounds, -iconPadding, -iconPadding), iconColor);
+        _iconCache.Draw(e.Graphics, Icon, Rectangle.Inflate(iconBounds, -iconPadding, -iconPadding), iconColor, iconScale);
         if (hasLabel)
         {
             var labelFont = ShowsLabelBelowIcon ? _belowIconLabelFont ??= Theme.UiFont(8f) : Font;
@@ -195,9 +205,14 @@ internal class SvgIconButton : Button
                 textBounds = new Rectangle(
                     ScaleLogical(2), iconBounds.Bottom + ScaleLogical(1), Math.Max(0, Width - ScaleLogical(4)),
                     Math.Max(0, Math.Min(labelFont.Height + ScaleLogical(2), Height - iconBounds.Bottom - ScaleLogical(3))));
+            var label = Text;
+            if (ShowsLabelBelowIcon && CompactLabel is { } compact
+                && TextRenderer.MeasureText(e.Graphics, label, labelFont, Size.Empty,
+                    TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width > textBounds.Width)
+                label = UiLocalization.T(compact);
             TextRenderer.DrawText(
                 e.Graphics,
-                Text,
+                label,
                 labelFont,
                 textBounds,
                 foreground,
@@ -236,6 +251,7 @@ internal class SvgIconButton : Button
         if (disposing)
         {
             _iconCache.Dispose();
+            _outlineCache?.Dispose();
             _belowIconLabelFont?.Dispose();
         }
         base.Dispose(disposing);
@@ -247,13 +263,14 @@ internal class SvgIconButton : Button
 internal sealed class SvgIconBitmapCache : IDisposable
 {
     private Bitmap? _bitmap;
+    private Bitmap? _hoverBitmap;
     private SvgIconKind _icon;
     private Size _size;
     private int _colorArgb;
     private float _dpiX;
     private float _dpiY;
 
-    public void Draw(Graphics graphics, SvgIconKind icon, Rectangle bounds, Color color)
+    public void Draw(Graphics graphics, SvgIconKind icon, Rectangle bounds, Color color, float scale = 1f)
     {
         if (bounds.Width <= 0 || bounds.Height <= 0) return;
 
@@ -261,22 +278,13 @@ internal sealed class SvgIconBitmapCache : IDisposable
         var colorArgb = color.ToArgb();
         var dpiX = NormalizeDpi(graphics.DpiX);
         var dpiY = NormalizeDpi(graphics.DpiY);
-        if (_bitmap is null
-            || _icon != icon
+        if (_icon != icon
             || _size != size
             || _colorArgb != colorArgb
             || Math.Abs(_dpiX - dpiX) > 0.01f
             || Math.Abs(_dpiY - dpiY) > 0.01f)
         {
-            _bitmap?.Dispose();
-            _bitmap = new Bitmap(
-                size.Width,
-                size.Height,
-                System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
-            _bitmap.SetResolution(dpiX, dpiY);
-            using var iconGraphics = Graphics.FromImage(_bitmap);
-            iconGraphics.Clear(Color.Transparent);
-            SvgIcons.Draw(iconGraphics, icon, new Rectangle(Point.Empty, size), color);
+            Clear();
             _icon = icon;
             _size = size;
             _colorArgb = colorArgb;
@@ -284,13 +292,62 @@ internal sealed class SvgIconBitmapCache : IDisposable
             _dpiY = dpiY;
         }
 
-        graphics.DrawImageUnscaled(_bitmap, bounds.Location);
+        // Only the two resting sizes need a sharp vector raster. Never cache tween sizes.
+        if (scale == UiMotion.HoverScale)
+        {
+            _hoverBitmap ??= Rasterize(color, scale);
+            graphics.DrawImageUnscaled(_hoverBitmap, bounds.Location);
+            return;
+        }
+
+        _bitmap ??= Rasterize(color, 1f);
+        if (scale == 1f)
+        {
+            graphics.DrawImageUnscaled(_bitmap, bounds.Location);
+            return;
+        }
+
+        var destination = RectangleF.Inflate(bounds, bounds.Width * (scale - 1f) / 2f, bounds.Height * (scale - 1f) / 2f);
+        var offset = graphics.PixelOffsetMode;
+        try
+        {
+            graphics.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half;
+            graphics.DrawImage(_bitmap, destination, new RectangleF(Point.Empty, size), GraphicsUnit.Pixel);
+        }
+        finally { graphics.PixelOffsetMode = offset; }
     }
 
-    public void Dispose()
+    private Bitmap Rasterize(Color color, float scale)
+    {
+        var bitmap = new Bitmap(_size.Width, _size.Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+        try
+        {
+            bitmap.SetResolution(_dpiX, _dpiY);
+            using var graphics = Graphics.FromImage(bitmap);
+            graphics.Clear(Color.Transparent);
+            if (scale != 1f)
+            {
+                graphics.TranslateTransform(_size.Width * (1f - scale) / 2f, _size.Height * (1f - scale) / 2f);
+                graphics.ScaleTransform(scale, scale);
+            }
+            SvgIcons.Draw(graphics, _icon, new Rectangle(Point.Empty, _size), color);
+            return bitmap;
+        }
+        catch
+        {
+            bitmap.Dispose();
+            throw;
+        }
+    }
+
+    public void Dispose() => Clear();
+
+    private void Clear()
     {
         _bitmap?.Dispose();
         _bitmap = null;
+        _hoverBitmap?.Dispose();
+        _hoverBitmap = null;
     }
 
     private static float NormalizeDpi(float dpi) =>
@@ -362,11 +419,7 @@ internal static class SegmentedButtonNavigation
 
 internal sealed class SvgToggleButton : CheckBox
 {
-    private readonly System.Windows.Forms.Timer _motionTimer = new() { Interval = 16 };
     private readonly SvgIconBitmapCache _iconCache = new();
-    private float _hoverProgress;
-    private float _hoverTarget;
-    private long _lastMotionTimestamp;
 
     public SvgToggleButton(SvgIconKind icon, string name)
     {
@@ -384,7 +437,7 @@ internal sealed class SvgToggleButton : CheckBox
         AccessibleRole = AccessibleRole.CheckButton;
         Margin = new Padding(0, 0, 6, 0);
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
-        _motionTimer.Tick += (_, _) => TickMotion();
+        UiMotion.ConfigureToggle(this);
     }
 
     public SvgIconKind Icon { get; set; }
@@ -399,15 +452,17 @@ internal sealed class SvgToggleButton : CheckBox
 
     protected override void OnPaint(PaintEventArgs e)
     {
+        var hover = UiMotion.HoverProgress(this);
+        var iconScale = UiMotion.IconScale(this);
         var parentBack = OnInspectorSection ? InspectorModuleStyle.SectionSurface : Parent?.BackColor ?? Theme.Panel;
         if (IconOnly)
         {
             if (Parent is TimelineStrip) parentBack = Theme.Panel;
             e.Graphics.Clear(parentBack);
             var iconBackground = parentBack;
-            if (ShowCheckedBackground && (Checked || Capture || _hoverProgress > 0.01f || Focused))
+            if (ShowCheckedBackground && (Checked || Capture || hover > 0.01f || Focused))
             {
-                var emphasis = Checked ? Theme.IsLight ? 0.16f : 0.22f : _hoverProgress * 0.08f;
+                var emphasis = Checked ? Theme.IsLight ? 0.16f : 0.22f : hover * 0.08f;
                 if (Capture && Enabled) emphasis += 0.04f;
                 iconBackground = SystemInformation.HighContrast
                     ? Checked ? SystemColors.Highlight : SystemColors.Control
@@ -437,12 +492,12 @@ internal sealed class SvgToggleButton : CheckBox
                     ? ShowCheckedBackground ? SystemColors.HighlightText : SystemColors.Highlight
                     : SystemColors.ControlText
                 : Theme.ReadableText(iconBackground, !Enabled ? Theme.DisabledText
-                    : Checked || Capture || _hoverProgress > 0.05f
+                    : Checked || Capture || hover > 0.05f
                         ? ShowCheckedBackground ? Theme.Text : Theme.AccentLabel
                         : Theme.Muted);
             var size = Math.Min(Math.Min(Width, Height), Math.Max(1, (int)Math.Round(IconSize * DeviceDpi / 96f)));
             var bounds = new Rectangle((Width - size) / 2, (Height - size) / 2, size, size);
-            _iconCache.Draw(e.Graphics, Icon, bounds, color);
+            _iconCache.Draw(e.Graphics, Icon, bounds, color, iconScale);
             if (Focused && ShowFocusCues)
                 Theme.DrawKeyboardFocus(e.Graphics, Rectangle.Inflate(ClientRectangle, -3, -3), color, parentBack);
             return;
@@ -450,14 +505,14 @@ internal sealed class SvgToggleButton : CheckBox
         var baseBack = Checked ? Theme.AccentSurface : parentBack;
         var hoverBack = Checked ? Theme.AccentHoverSurface : Theme.PanelStrong;
         var back = Enabled
-            ? Theme.Mix(baseBack, hoverBack, _hoverProgress)
+            ? Theme.Mix(baseBack, hoverBack, hover)
             : Theme.DisabledSurface;
         if (Capture && Enabled) back = Checked ? Theme.AccentPressedSurface : Theme.Panel;
         if (SystemInformation.HighContrast)
         {
             back = Enabled && Checked ? SystemColors.Highlight : SystemColors.Control;
         }
-        var fillsButton = Checked || _hoverProgress > 0.01f || Capture;
+        var fillsButton = Checked || hover > 0.01f || Capture;
         var actualBackground = fillsButton ? back : parentBack;
         var fore = SystemInformation.HighContrast
             ? Enabled ? Checked ? SystemColors.HighlightText : SystemColors.ControlText : SystemColors.GrayText
@@ -470,13 +525,13 @@ internal sealed class SvgToggleButton : CheckBox
         using var border = new Pen(borderColor);
         e.Graphics.Clear(parentBack);
         using var surface = new SolidBrush(actualBackground);
-        Theme.PaintUiSurface(e.Graphics, surface, Checked || _hoverProgress > 0.05f || Focused ? border : null, ClientRectangle);
+        Theme.PaintUiSurface(e.Graphics, surface, Checked || hover > 0.05f || Focused ? border : null, ClientRectangle);
         if (Checked)
         {
             using var activeBar = new SolidBrush(SystemInformation.HighContrast ? SystemColors.HighlightText : Theme.Accent);
             e.Graphics.FillRectangle(activeBar, 2, Math.Max(0, Height - 3), Math.Max(0, Width - 4), 2);
         }
-        _iconCache.Draw(e.Graphics, Icon, ClientRectangle, fore);
+        _iconCache.Draw(e.Graphics, Icon, ClientRectangle, fore, iconScale);
         if (Focused && ShowFocusCues)
         {
             Theme.DrawKeyboardFocus(
@@ -489,18 +544,6 @@ internal sealed class SvgToggleButton : CheckBox
         }
     }
 
-    protected override void OnMouseEnter(EventArgs e)
-    {
-        base.OnMouseEnter(e);
-        SetHoverTarget(1f);
-    }
-
-    protected override void OnMouseLeave(EventArgs e)
-    {
-        base.OnMouseLeave(e);
-        SetHoverTarget(0f);
-    }
-
     protected override void OnCheckedChanged(EventArgs e)
     {
         base.OnCheckedChanged(e);
@@ -509,52 +552,7 @@ internal sealed class SvgToggleButton : CheckBox
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing)
-        {
-            _motionTimer.Dispose();
-            _iconCache.Dispose();
-        }
+        if (disposing) _iconCache.Dispose();
         base.Dispose(disposing);
-    }
-
-    private void TickMotion()
-    {
-        if (!UiMotion.AnimationsEnabled)
-        {
-            _hoverProgress = _hoverTarget;
-            _motionTimer.Stop();
-            Invalidate();
-            return;
-        }
-
-        var now = System.Diagnostics.Stopwatch.GetTimestamp();
-        var elapsedMilliseconds = _lastMotionTimestamp == 0
-            ? _motionTimer.Interval
-            : Math.Clamp(System.Diagnostics.Stopwatch.GetElapsedTime(_lastMotionTimestamp, now).TotalMilliseconds, 1d, 64d);
-        _lastMotionTimestamp = now;
-        var blend = 1f - MathF.Pow(0.70f, (float)(elapsedMilliseconds / _motionTimer.Interval));
-        _hoverProgress += (_hoverTarget - _hoverProgress) * blend;
-        if (Math.Abs(_hoverTarget - _hoverProgress) < 0.015f)
-        {
-            _hoverProgress = _hoverTarget;
-            _motionTimer.Stop();
-        }
-
-        Invalidate();
-    }
-
-    private void SetHoverTarget(float target)
-    {
-        _hoverTarget = target;
-        if (!UiMotion.AnimationsEnabled)
-        {
-            _hoverProgress = target;
-            _motionTimer.Stop();
-            Invalidate();
-            return;
-        }
-
-        _lastMotionTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
-        if (!_motionTimer.Enabled) _motionTimer.Start();
     }
 }

@@ -461,6 +461,15 @@ internal static partial class Benchmark
 
     private static void RunSnapPointSceneRegression()
     {
+        // Dispose the alignment form before opening the dense fixture. Otherwise
+        // both live stages keep posting idle paints to the same UI message loop.
+        RunSnapPointSceneAlignmentRegression();
+        RunSnapPointScenePerformanceRegression();
+        Console.WriteLine("snap_point_scene_regression=ok");
+    }
+
+    private static void RunSnapPointSceneAlignmentRegression()
+    {
         var projectField = RequireField(typeof(MainForm), "_project");
         var workspaceTabsField = RequireField(typeof(MainForm), "_workspaceTabs");
         var stageField = RequireField(typeof(MainForm), "_stage");
@@ -581,8 +590,6 @@ internal static partial class Benchmark
         }
 
         cancelSpatialEdit.Invoke(form, null);
-        RunSnapPointScenePerformanceRegression();
-        Console.WriteLine("snap_point_scene_regression=ok");
     }
 
     private static void RunSnapPointScenePerformanceRegression()

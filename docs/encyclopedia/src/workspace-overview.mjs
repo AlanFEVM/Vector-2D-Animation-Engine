@@ -54,26 +54,8 @@ export default function workspaceOverview({ fileURL }) {
         ])]));
         if (captionNode) context.removeNode(captionNode);
       }
-      const toolbarImagePath = '/images/tool-palette.png';
-      const toolbarParagraph = tree.children.find((node) => node.tagName === 'p'
-        && node.children?.some((child) => child.tagName === 'img' && child.properties.src === toolbarImagePath));
-      if (toolbarParagraph) {
-        const toolbarIndex = tree.children.indexOf(toolbarParagraph);
-        const toolbarCaption = tree.children[toolbarIndex + 2]?.tagName === 'p'
-          ? tree.children[toolbarIndex + 2]
-          : undefined;
-        context.replaceNode(toolbarParagraph, element('aside', {
-          className: ['wiki-section-images', 'wiki-tool-images', 'not-content'],
-          ariaLabel: '工具栏示例',
-        }, [element('figure', {}, [
-          element('a', { href: toolbarImagePath, target: '_blank', rel: ['noopener'], ariaLabel: '查看原图：左侧工具栏' }, [
-            element('img', { src: toolbarImagePath, alt: '左侧工具栏', decoding: 'async' }, []),
-          ]),
-          element('figcaption', {}, toolbarCaption ? [...toolbarCaption.children] : [text('左侧工具栏')]),
-        ])]));
-        if (toolbarCaption) context.removeNode(toolbarCaption);
-      }
       const sectionFigures = [
+        { src: '/images/tool-palette.png', caption: '底部工具栏', className: 'wiki-tool-images' },
         { src: '/images/stage-area.png', caption: '全景图中的舞台区域', className: 'wiki-stage-images' },
         { src: '/images/scene-canvas-dialog.png', caption: '画布与背景设置窗口', className: 'wiki-canvas-images' },
         { src: '/images/stage-context-menu.png', caption: '舞台右键菜单', className: 'wiki-menu-images' },

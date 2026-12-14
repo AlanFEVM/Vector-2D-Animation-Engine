@@ -37,6 +37,8 @@
 
 ## 时效性
 
-- 每个词条信息框右下角标有「文档基准」版本号（与引擎 `Directory.Build.props` 的 `<Version>` 对齐），表示该词条撰写时对应的引擎版本。
+这里是独立维护的 Markdown 词条。当前操作请同时参考仓库 `docs/USER_GUIDE.md`，开发入口与目录见根目录 `README.md`。`docs/encyclopedia/` 是单独的 Starlight 站点。
+
+- 信息框中的「文档基准」来自 `wiki-data.js`，记录早期词条的共同基准。部分词条已随源码更新。当前软件版本见 `Directory.Build.props`。
 - 机制随开发演进，**以当前源码、回归测试与 `Release Notes` 为最终准**。若词条与软件实际行为不符，以软件为准，并欢迎修订本百科。
 - 改引擎行为后请同步更新对应词条；新增 / 改名词条只需编辑 `wiki-data.js`（单一数据源），无需改动 `index.html`。

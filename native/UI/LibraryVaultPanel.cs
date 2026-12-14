@@ -120,6 +120,8 @@ internal sealed partial class LibraryVaultPanel : UserControl
     private TreeNode? _dragOriginNode;
     private bool _applyingTreeSelection;
     private bool _projectRowsDirty = true;
+    private bool _resetProjectTreeState;
+    private (HashSet<string> ExpandedIds, string TopKey)? _beforeFiltering;
     private int _projectObjectUpdateDepth;
     private ProjectRowsFingerprint _projectRowsFingerprint;
     private string _activeDrawingObjectId = "";
@@ -277,6 +279,8 @@ internal sealed partial class LibraryVaultPanel : UserControl
             if (_project is not null) _project.Changed -= ProjectChanged;
             HidePreview(clearContent: true);
             _project = project;
+            _resetProjectTreeState = true;
+            _beforeFiltering = null;
             _project.Changed += ProjectChanged;
             _activeDrawingObjectId = "";
             _selectedProjectDrawingObjectId = "";
@@ -347,18 +351,19 @@ internal sealed partial class LibraryVaultPanel : UserControl
             return;
         }
 
-        RefreshAssetThumbnailRevision();
-        var fingerprint = CreateProjectRowsFingerprint();
+        var fingerprint = CreateProjectRowsFingerprint(out var thumbnailRevision);
         if (_projectRowsDirty || fingerprint != _projectRowsFingerprint)
         {
             HidePreview(clearContent: true);
             RebuildProjectObjectRows(fingerprint);
+            UpdateVaultSummary();
         }
-        else
+        else if (_assetThumbnailRevision != thumbnailRevision)
         {
-            SynchronizeProjectObjectSelection();
+            // Geometry can change without affecting row labels or selection.
+            ClearAssetThumbnails(clearImages: false);
         }
-        UpdateVaultSummary();
+        _assetThumbnailRevision = thumbnailRevision;
         UpdateActionButtons();
     }
 
@@ -369,6 +374,8 @@ internal sealed partial class LibraryVaultPanel : UserControl
             if (_project is not null) _project.Changed -= ProjectChanged;
             _hoverTimer.Dispose();
             _assetSearchTimer.Dispose();
+            _assetNameFont.Dispose();
+            _assetDetailFont.Dispose();
             _projectObjectMenu.Dispose();
             _toolTip.Dispose();
             _preview?.Dispose();
@@ -681,8 +688,9 @@ internal sealed partial class LibraryVaultPanel : UserControl
         Theme.StyleTreeView(
             _projectObjects,
             useCustomExpandButtons: true,
-            animateRows: true,
-            useSolidFocusCue: true);
+            animateRows: false,
+            useSolidFocusCue: true,
+            ownerDrawRows: true);
         _projectObjects.ItemHeight = Math.Max(1, (int)Math.Round(ProjectAssetRowHeight * DeviceDpi / 96f));
         DpiChangedAfterParent += (_, _) =>
             _projectObjects.ItemHeight = Math.Max(1, (int)Math.Round(ProjectAssetRowHeight * DeviceDpi / 96f));
@@ -1331,20 +1339,40 @@ internal sealed partial class LibraryVaultPanel : UserControl
 
         if (_vault.Items.Count == 0) AddEmptyRow(_vault, "Vault is empty", "No stored items");
         _vault.EndUpdate();
-        UpdateVaultSummary();
         UpdateActionButtons();
     }
 
     private void RebuildProjectObjectRows(ProjectRowsFingerprint fingerprint)
     {
         ClearAssetThumbnails(clearImages: false);
-        var selectedKeys = _multiSelectedNodes.Select(NodeIdentity).ToHashSet(StringComparer.Ordinal);
-        var topKey = _projectObjects.TopNode is { } top ? NodeIdentity(top) : "";
-        var expandedFolderIds = EnumerateProjectNodes()
-            .Where(node => node.IsExpanded && node.Tag is VaultRow { Folder: not null }
-                or VaultRow { BlockScene: not null, BlockChunk: null })
-            .Select(NodeIdentity)
-            .ToHashSet(StringComparer.Ordinal);
+        _assetSearchTimer.Stop();
+        RefreshAssetTagFilterItems();
+        var filtering = AssetFilterActive;
+        var selectedKeys = _resetProjectTreeState ? null
+            : _multiSelectedNodes.Select(NodeIdentity).ToHashSet(StringComparer.Ordinal);
+        var anchorKey = !_resetProjectTreeState && _treeSelectionAnchor is { } anchor ? NodeIdentity(anchor) : "";
+        var topKey = !_resetProjectTreeState && _projectObjects.TopNode is { } top ? NodeIdentity(top) : "";
+        // Filtering reveals matching paths temporarily. Do not save automatically
+        // expanded folders as the user's normal browsing state.
+        var expandedFolderIds = _beforeFiltering?.ExpandedIds ?? (_resetProjectTreeState
+            ? new HashSet<string>(StringComparer.Ordinal)
+            : EnumerateProjectNodes().Where(node => node.Tag is VaultRow { Folder: not null }
+                    or VaultRow { BlockScene: not null, BlockChunk: null })
+                .Where(node => node.IsExpanded).Select(NodeIdentity).ToHashSet(StringComparer.Ordinal));
+        if (filtering)
+        {
+            if (_beforeFiltering is null)
+            {
+                _beforeFiltering = (expandedFolderIds, topKey);
+                topKey = "";
+            }
+        }
+        else if (_beforeFiltering is { } previous)
+        {
+            topKey = previous.TopKey;
+            _beforeFiltering = null;
+        }
+
         SuspendLayout();
         _projectObjects.BeginUpdate();
         try
@@ -1354,39 +1382,37 @@ internal sealed partial class LibraryVaultPanel : UserControl
             _treeSelectionAnchor = null;
             _treeMouseSelectionActive = false;
             _projectObjects.Nodes.Clear();
-            RefreshAssetTagFilterItems();
-            PrepareAssetFilterCache();
             if (_project is not null)
             {
-                if (_activeAssetCategory == AssetCategory.ExternalSvg)
-                {
-                    AddHostedAssetTree("", _projectObjects.Nodes, expandedFolderIds);
-                }
-                else if (_activeAssetCategory == AssetCategory.Images)
-                {
-                    AddHostedAssetTree("", _projectObjects.Nodes, expandedFolderIds);
-                }
-                else
-                {
-                    AddProjectFolderBranches("", _projectObjects.Nodes, expandedFolderIds);
-                    AddProjectDrawingObjectNodes("", _projectObjects.Nodes, includeAll: false);
-                    if (_activeAssetCategory == AssetCategory.BasicSymbols)
-                        AddBlockChunkNodes(expandedFolderIds);
-                }
+                AddProjectAssetTree(_project, expandedFolderIds);
+                if (_activeAssetCategory == AssetCategory.BasicSymbols)
+                    AddBlockChunkNodes(expandedFolderIds);
             }
 
             if (_projectObjects.Nodes.Count == 0)
             {
-                var emptyText = AssetSearchText.Length > 0 || AssetFilterActive
+                var emptyText = filtering
                     ? "No matching assets"
                     : ActiveAssetCategoryEmptyText();
                 _projectObjects.Nodes.Add(new TreeNode(emptyText) { ForeColor = Theme.Muted });
             }
             SynchronizeProjectObjectSelection();
-            var restored = EnumerateProjectNodes().Where(node => selectedKeys.Contains(NodeIdentity(node))).ToArray();
-            if (restored.Length > 0) SetMultiSelection(restored);
-            var topNode = EnumerateProjectNodes().FirstOrDefault(node => NodeIdentity(node) == topKey);
+            var restored = new List<TreeNode>();
+            TreeNode? topNode = null;
+            if (selectedKeys is { Count: > 0 } || topKey.Length != 0 || anchorKey.Length != 0)
+            {
+                foreach (var node in EnumerateProjectNodes())
+                {
+                    var key = NodeIdentity(node);
+                    if (key.Length == 0) continue;
+                    if (selectedKeys?.Contains(key) == true) restored.Add(node);
+                    if (key == topKey) topNode = node;
+                    if (key == anchorKey) _treeSelectionAnchor = node;
+                }
+            }
+            if (restored.Count > 0) SetMultiSelection(restored);
             if (topNode is not null) _projectObjects.TopNode = topNode;
+            _resetProjectTreeState = false;
             _projectRowsFingerprint = fingerprint;
             _projectRowsDirty = false;
         }
@@ -1399,51 +1425,59 @@ internal sealed partial class LibraryVaultPanel : UserControl
         }
     }
 
-    private void AddProjectFolderBranches(
-        string parentFolderId,
-        TreeNodeCollection nodes,
-        ISet<string> expandedFolderIds,
-        bool includeAll = false)
+    private void AddProjectAssetTree(VectorProject project, ISet<string> expandedIds)
     {
-        if (_project is null) return;
-        foreach (var folder in _project.AssetFolders.Where(candidate =>
-                     string.Equals(candidate.ParentFolderId, parentFolderId, StringComparison.Ordinal)))
-        {
-            var includeFolderContents = includeAll || AssetFolderNameMatches(folder);
-            if (!includeFolderContents && !AssetFolderHasMatchingContent(folder.Id)) continue;
-            var row = new VaultRow(
-                new VaultItem { Kind = "Folder", Name = folder.Name, Detail = "Project asset folder" },
-                DrawingObject: null,
-                IsProjectObject: false,
-                Folder: folder);
-            var node = new TreeNode($"{folder.Name}/")
-            {
-                Tag = row,
-                ForeColor = Theme.Text
-            };
-            nodes.Add(node);
-            AddProjectFolderBranches(folder.Id, node.Nodes, expandedFolderIds, includeFolderContents);
-            AddProjectDrawingObjectNodes(folder.Id, node.Nodes, includeFolderContents);
-            if (expandedFolderIds.Contains(folder.Id)) node.Expand();
-        }
-    }
+        // Group once per rebuild. Lookup preserves project order within each
+        // folder and the index never outlives a move, rename or project change.
+        var folders = project.AssetFolders.ToLookup(folder => folder.ParentFolderId, StringComparer.Ordinal);
+        var filter = new AssetFilter(project.AssetTags, AssetSearchText, SelectedAssetTagFilterId);
+        var images = _activeAssetCategory == AssetCategory.Images
+            ? project.ImageAssets.ToLookup(asset => asset.AssetFolderId, StringComparer.Ordinal) : null;
+        var svgs = _activeAssetCategory == AssetCategory.ExternalSvg
+            ? project.ExternalSvgAssets.ToLookup(asset => asset.AssetFolderId, StringComparer.Ordinal) : null;
+        var symbols = images is null && svgs is null
+            ? project.DrawingObjects.Where(DrawingObjectMatchesActiveCategory)
+                .ToLookup(asset => asset.AssetFolderId, StringComparer.Ordinal) : null;
+        var tagOrder = project.AssetTags.Select((tag, index) => (tag.Id, index))
+            .ToDictionary(entry => entry.Id, entry => entry.index, StringComparer.Ordinal);
 
-    private void AddProjectDrawingObjectNodes(string folderId, TreeNodeCollection nodes, bool includeAll)
-    {
-        if (_project is null) return;
-        foreach (var drawingObject in _project.DrawingObjects.Where(candidate =>
-                     string.Equals(candidate.AssetFolderId, folderId, StringComparison.Ordinal)
-                     && DrawingObjectMatchesActiveCategory(candidate)))
+        AddChildren("", _projectObjects.Nodes, includeAllSymbols: !filter.Active);
+
+        void AddChildren(string parentId, TreeNodeCollection nodes, bool includeAllSymbols)
         {
-            if (!includeAll && !AssetMatchesFilter(drawingObject)) continue;
-            var item = drawingObject.ToVaultItem();
-            item.Detail = DrawingObjectDetail(drawingObject);
-            var node = new TreeNode(drawingObject.Name)
+            foreach (var folder in folders[parentId])
             {
-                Tag = new VaultRow(item, drawingObject, IsProjectObject: true)
-            };
-            ApplyAssetTagNodeStyle(node, drawingObject);
-            nodes.Add(node);
+                var nameMatches = filter.MatchesFolder(folder.Name);
+                var includeContents = includeAllSymbols || (symbols is not null && nameMatches);
+                var node = new TreeNode(folder.Name + "/")
+                {
+                    Tag = new VaultRow(new VaultItem { Kind = "Folder", Name = folder.Name,
+                        Detail = "Project asset folder" }, null, false, Folder: folder)
+                };
+                AddChildren(folder.Id, node.Nodes, includeContents);
+                if (!includeContents && !nameMatches && node.Nodes.Count == 0) continue;
+                nodes.Add(node);
+                if (filter.Active || expandedIds.Contains(folder.Id)) node.Expand();
+            }
+
+            if (images is not null) AddImageAssetNodes(nodes, images[parentId], filter);
+            else if (svgs is not null) AddExternalSvgAssetNodes(nodes, svgs[parentId], filter);
+            else if (symbols is not null)
+            {
+                foreach (var symbol in symbols[parentId])
+                {
+                    if (!includeAllSymbols && !filter.Matches(symbol.AssetTagIds,
+                        symbol.Name, symbol.Kind, symbol.Detail)) continue;
+                    var item = symbol.ToVaultItem();
+                    item.Detail = DrawingObjectDetail(symbol);
+                    var node = new TreeNode(symbol.Name)
+                    {
+                        Tag = new VaultRow(item, symbol, IsProjectObject: true)
+                    };
+                    ApplyAssetTagNodeStyle(node, symbol, tagOrder, project.AssetTags);
+                    nodes.Add(node);
+                }
+            }
         }
     }
 
@@ -1461,10 +1495,12 @@ internal sealed partial class LibraryVaultPanel : UserControl
         return false;
     }
 
-    private ProjectRowsFingerprint CreateProjectRowsFingerprint()
+    private ProjectRowsFingerprint CreateProjectRowsFingerprint(out int thumbnailRevision)
     {
+        thumbnailRevision = 0;
         if (_project is null) return default;
         var hash = new HashCode();
+        var thumbnailHash = new HashCode();
         hash.Add(UiLocalization.CurrentLanguage);
         foreach (var scene in _project.Scenes)
         {
@@ -1477,6 +1513,9 @@ internal sealed partial class LibraryVaultPanel : UserControl
         }
         foreach (var drawingObject in _project.DrawingObjects)
         {
+            thumbnailHash.Add(drawingObject.Scene.GeometryRevision);
+            thumbnailHash.Add(drawingObject.Scene.SummaryRevision);
+            thumbnailHash.Add(drawingObject.Scene.ActiveContentRevision);
             hash.Add(drawingObject.Id, StringComparer.Ordinal);
             hash.Add(drawingObject.Name, StringComparer.Ordinal);
             hash.Add(drawingObject.Kind, StringComparer.Ordinal);
@@ -1529,6 +1568,7 @@ internal sealed partial class LibraryVaultPanel : UserControl
             hash.Add(imageAsset.CreatedAt);
         }
 
+        thumbnailRevision = thumbnailHash.ToHashCode();
         return new ProjectRowsFingerprint(
             _project.DrawingObjects.Count,
             _project.AssetFolders.Count,
@@ -1576,9 +1616,11 @@ internal sealed partial class LibraryVaultPanel : UserControl
                     && string.Equals(drawingObject.Id, preferredDrawingObjectId, StringComparison.Ordinal))
                 {
                     selectedNode = node;
+                    break;
                 }
             }
-            _projectObjects.SelectedNode = selectedNode;
+            if (!ReferenceEquals(_projectObjects.SelectedNode, selectedNode))
+                _projectObjects.SelectedNode = selectedNode;
         }
         finally
         {
@@ -1691,6 +1733,14 @@ internal sealed partial class LibraryVaultPanel : UserControl
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
+        if (keyData == Keys.Escape && _assetSearchBox.ContainsFocus && _assetSearchBox.Text.Length > 0)
+        {
+            _assetSearchBox.Text = "";
+            _assetSearchTimer.Stop();
+            _projectRowsDirty = true;
+            RefreshProjectObjects();
+            return true;
+        }
         if (_projectObjects.Focused)
         {
             if (keyData == Keys.F2) { RaiseSelectedProjectRenameRequest(); return true; }
@@ -1708,7 +1758,8 @@ internal sealed partial class LibraryVaultPanel : UserControl
             }
             if (keyData == Keys.Enter)
             {
-                if (_projectObjects.SelectedNode is { Tag: VaultRow { Folder: not null } } folder)
+                if (_projectObjects.SelectedNode is { Tag: VaultRow { Folder: not null }
+                    or VaultRow { BlockScene: not null, BlockChunk: null } } folder)
                     folder.Toggle();
                 else OpenSelectedVaultItem();
                 HidePreview();

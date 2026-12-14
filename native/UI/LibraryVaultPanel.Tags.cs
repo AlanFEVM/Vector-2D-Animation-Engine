@@ -19,8 +19,7 @@ internal sealed partial class LibraryVaultPanel
         AccessibleName = "Manage tags for selected asset"
     };
     private readonly System.Windows.Forms.Timer _assetSearchTimer = new() { Interval = 140 };
-    private HashSet<string>? _assetFilterMatchingDrawingObjectIds;
-    private HashSet<string>? _assetFilterMatchingFolderIds;
+    private UiLanguage _assetTagFilterLanguage;
     private bool _updatingAssetTagFilter;
 
     internal static bool TryEditAssetTags(
@@ -137,6 +136,14 @@ internal sealed partial class LibraryVaultPanel
 
     private void RefreshAssetTagFilterItems()
     {
+        // Filtering does not change the choices. Keep the native combo and its
+        // current selection intact unless a definition, order or language changed.
+        if (_project is not null && _assetTagFilterLanguage == UiLocalization.CurrentLanguage
+            && _assetTagFilter.Items.Count == _project.AssetTags.Count + 1
+            && _project.AssetTags.Select((tag, index) => _assetTagFilter.Items[index + 1] is AssetTagFilterItem item
+                && item.Id == tag.Id && item.Name == tag.Name).All(matches => matches))
+            return;
+
         var selectedId = SelectedAssetTagFilterId;
         _updatingAssetTagFilter = true;
         _assetTagFilter.BeginUpdate();
@@ -164,6 +171,7 @@ internal sealed partial class LibraryVaultPanel
                 break;
             }
             _assetTagFilter.SelectedIndex = selectedIndex;
+            _assetTagFilterLanguage = UiLocalization.CurrentLanguage;
         }
         finally
         {
@@ -180,107 +188,42 @@ internal sealed partial class LibraryVaultPanel
     private bool AssetFilterActive => AssetSearchText.Length > 0
         || SelectedAssetTagFilterId.Length > 0;
 
-    private bool AssetMatchesFilter(DrawingObjectDefinition drawingObject)
+    // A snapshot for one tree build. Avoid reading control text or scanning the
+    // project's complete tag list once per asset, including for hidden branches.
+    private sealed class AssetFilter(IReadOnlyList<ProjectAssetTag> tags, string search, string tagId)
     {
-        return DrawingObjectMatchesActiveCategory(drawingObject)
-            && (!AssetFilterActive
-                || _assetFilterMatchingDrawingObjectIds?.Contains(drawingObject.Id) == true);
+        private readonly HashSet<string> _matchingTagIds = search.Length == 0 ? []
+            : tags.Where(tag => ContainsSearch(tag.Name, search)).Select(tag => tag.Id).ToHashSet(StringComparer.Ordinal);
+
+        public bool Active => search.Length != 0 || tagId.Length != 0;
+
+        public bool MatchesFolder(string name) => tagId.Length == 0 && ContainsSearch(name, search);
+
+        public bool Matches(IReadOnlyList<string> ids, string name, string detail, string extra)
+        {
+            if (tagId.Length > 0 && !ids.Contains(tagId, StringComparer.Ordinal)) return false;
+            return search.Length == 0 || ContainsSearch(name, search)
+                || ContainsSearch(detail, search) || ContainsSearch(extra, search)
+                || (_matchingTagIds.Count > 0 && _matchingTagIds.Overlaps(ids));
+        }
     }
 
-    private bool AssetMatchesFilterCore(DrawingObjectDefinition drawingObject)
+    private static void ApplyAssetTagNodeStyle(TreeNode node, DrawingObjectDefinition drawingObject,
+        IReadOnlyDictionary<string, int> tagOrder, IReadOnlyList<ProjectAssetTag> tags)
     {
-        if (_project is null || !DrawingObjectMatchesActiveCategory(drawingObject)) return false;
-        var selectedTagId = SelectedAssetTagFilterId;
-        if (selectedTagId.Length > 0
-            && !drawingObject.AssetTagIds.Contains(selectedTagId, StringComparer.Ordinal))
-        {
-            return false;
-        }
-
-        var search = AssetSearchText;
-        if (search.Length == 0) return true;
-        if (ContainsSearch(drawingObject.Name, search)
-            || ContainsSearch(drawingObject.Kind, search)
-            || ContainsSearch(drawingObject.Detail, search))
-        {
-            return true;
-        }
-
-        var assignedIds = drawingObject.AssetTagIds.ToHashSet(StringComparer.Ordinal);
-        return _project.AssetTags.Any(tag => assignedIds.Contains(tag.Id) && ContainsSearch(tag.Name, search));
-    }
-
-    private bool AssetFolderNameMatches(ProjectAssetFolder folder)
-    {
-        if (!AssetFilterActive) return true;
-        return SelectedAssetTagFilterId.Length == 0
-            && AssetSearchText.Length > 0
-            && ContainsSearch(folder.Name, AssetSearchText);
-    }
-
-    private bool AssetFolderHasMatchingContent(string folderId)
-    {
-        return !AssetFilterActive || _assetFilterMatchingFolderIds?.Contains(folderId) == true;
-    }
-
-    private void PrepareAssetFilterCache()
-    {
-        if (_project is null || !AssetFilterActive)
-        {
-            _assetFilterMatchingDrawingObjectIds = null;
-            _assetFilterMatchingFolderIds = null;
-            return;
-        }
-
-        var matchingDrawingObjectIds = new HashSet<string>(StringComparer.Ordinal);
-        var matchingFolderIds = new HashSet<string>(StringComparer.Ordinal);
-        var foldersById = _project.AssetFolders.ToDictionary(folder => folder.Id, StringComparer.Ordinal);
-
-        void IncludeFolderAndAncestors(string folderId)
-        {
-            var currentId = folderId;
-            while (currentId.Length > 0 && matchingFolderIds.Add(currentId))
-            {
-                if (!foldersById.TryGetValue(currentId, out var folder)) break;
-                currentId = folder.ParentFolderId;
-            }
-        }
-
-        foreach (var drawingObject in _project.DrawingObjects)
-        {
-            if (!AssetMatchesFilterCore(drawingObject)) continue;
-            matchingDrawingObjectIds.Add(drawingObject.Id);
-            IncludeFolderAndAncestors(drawingObject.AssetFolderId);
-        }
-
-        foreach (var folder in _project.AssetFolders)
-        {
-            if (AssetFolderNameMatches(folder)) IncludeFolderAndAncestors(folder.Id);
-        }
-
-        _assetFilterMatchingDrawingObjectIds = matchingDrawingObjectIds;
-        _assetFilterMatchingFolderIds = matchingFolderIds;
-    }
-
-    private void ApplyAssetTagNodeStyle(TreeNode node, DrawingObjectDefinition drawingObject)
-    {
-        if (_project is null) return;
-        var assignedIds = drawingObject.AssetTagIds.ToHashSet(StringComparer.Ordinal);
-        var tags = _project.AssetTags.Where(tag => assignedIds.Contains(tag.Id)).ToArray();
-        if (node.Tag is VaultRow row)
-        {
-            row.TrailingColors = tags.Select(tag => Color.FromArgb(tag.ColorArgb)).ToArray();
-        }
-        node.BackColor = Color.Empty;
-        if (tags.Length == 0)
+        if (drawingObject.AssetTagIds.Count == 0)
         {
             node.ToolTipText = drawingObject.Detail;
             return;
         }
 
+        var assigned = drawingObject.AssetTagIds.Where(tagOrder.ContainsKey)
+            .Select(id => tagOrder[id]).Order().Select(index => tags[index]).ToArray();
+        if (node.Tag is VaultRow row)
+            row.TrailingColors = assigned.Select(tag => Color.FromArgb(tag.ColorArgb)).ToArray();
         node.ToolTipText = string.Format(
             UiLocalization.T("Tags: {0}"),
-            string.Join(", ", tags.Select(tag => tag.Name)));
+            string.Join(", ", assigned.Select(tag => tag.Name)));
     }
 
     private void PopulateAssetTagAssignmentMenu(

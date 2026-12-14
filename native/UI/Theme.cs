@@ -1051,7 +1051,8 @@ internal static partial class Theme
         TreeView tree,
         bool useCustomExpandButtons = false,
         bool animateRows = false,
-        bool useSolidFocusCue = false)
+        bool useSolidFocusCue = false,
+        bool ownerDrawRows = false)
     {
         tree.BackColor = Panel;
         tree.ForeColor = Text;
@@ -1075,7 +1076,8 @@ internal static partial class Theme
         EnableTreeViewDoubleBuffering(tree);
         var state = new TreeViewInteractionState(tree, useCustomExpandButtons, animateRows, useSolidFocusCue);
         StyledTreeViews.Add(tree, state);
-        tree.DrawNode += DrawTreeNode;
+        // Custom cards paint the whole row but still need the shared hit testing and focus tracking.
+        if (!ownerDrawRows) tree.DrawNode += DrawTreeNode;
     }
 
     public static void StyleListView(ListView list, bool animateRows = false)

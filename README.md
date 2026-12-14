@@ -1,6 +1,6 @@
 # Vector 2D Animation Engine
 
-Release preparation: [0.2.7 notes](docs/RELEASE_NOTES_0.2.7.md). Save-recovery and distribution fixes are covered by the native Timeline suite, the bootstrap self-test, and `scripts/test-release-output-transaction.ps1`; these checks do not constitute a universal zero-defect guarantee.
+The source version is set in [Directory.Build.props](Directory.Build.props). See the [0.3.0 release notes](docs/RELEASE_NOTES_0.3.0.md) for that package and the [documentation index](docs/README.md) for ongoing changes.
 
 Native Windows desktop prototype for a large-scale 2D vector animation engine. The workbench combines Adobe Animate-style drawing and timeline workflows with a dense WinForms desktop UI and Direct2D rendering.
 
@@ -22,7 +22,7 @@ scripts\publish-development-launcher.ps1
 .\VectorAnimationEngine.exe
 ```
 
-The repository-root `VectorAnimationEngine.exe` is exclusively the ignored development launcher. It starts non-interactive `dotnet watch` with module hot reload, restores the first build when needed, and preserves the open project, selection, frame, and view across supported workbench reloads. Use the in-app restart button for unsupported structural edits.
+The repository-root `VectorAnimationEngine.exe` is exclusively the ignored development launcher. It starts non-interactive `dotnet watch` with module hot reload, restores the first build when needed, and preserves the open project, selection, frame, and view across supported workbench reloads. Restart the development app after structural edits that hot reload cannot apply.
 
 Equivalent source commands:
 
@@ -37,7 +37,7 @@ Install the pinned SDK when it is missing:
 winget install --id Microsoft.DotNet.SDK.8 --exact --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
 ```
 
-The app starts with an empty project, one Symbol, and one visible layer. Stress content is generated only through `Run Stress Scene`.
+The app starts with an empty project, one Symbol, and one visible layer. Use the `Stress` validation suite (`--bench`) for the generated stress fixture.
 
 Codex and other MCP clients can connect to the running editor after enabling **Settings → Codex / MCP**. The default Streamable HTTP address is `http://127.0.0.1:43521/mcp/`; state, tools, settings, playback and project commands are discoverable through MCP. Write access is a separate setting. See the [connection instructions and tool catalogue](docs/USER_GUIDE.md#codex--mcp-接口).
 
@@ -69,8 +69,9 @@ Codex and other MCP clients can connect to the running editor after enabling **S
 
 - Symbols can recursively instance other Symbols with project-level self-reference and cycle rejection. Scene and underlay composition retain root provenance for selection and editor navigation.
 - Vault provides search, tag filtering, real-geometry hover previews, contextual tag assignment, and drag placement. Assigned tags appear as colored trailing dots; hovering shows all assigned tag names.
-- `Import SVG...` or Stage file drop imports one SVG as a single whole object. `Break Apart` converts supported SVG content, text, or nested instances into local vector geometry when conversion is valid.
-- Projects are managed directories containing one `.v2dProject` manifest plus `.Vault` and `.TimeLine` data. Save/Open validate ownership, paths, IDs, references, limits, and SHA-256 checksums before replacing the live project; journal recovery handles interrupted saves.
+- `Import SVG...` or Stage file drop imports one SVG as a single whole object. `Break Apart` converts supported SVG content, text, or nested instances into local vector geometry when conversion is valid. On a placed bitmap it creates an editable fill that keeps the image as its texture.
+- The default `.v2d` package contains the same manifest and data as a folder project. For a folder project, keep the `.v2dProject` manifest, `.Vault` assets and `.TimeLine` files together. The store checks paths, IDs, references, limits and hashes. Images and SVG assets have managed copies.
+- Use **File → Export Animation** to render a scene or the current Symbol. A packaged project preserves editable data. See the [user guide](docs/USER_GUIDE.md) for output formats and encoder requirements.
 
 ### Rendering And Scale
 
@@ -81,16 +82,27 @@ Codex and other MCP clients can connect to the running editor after enabling **S
 ## Architecture
 
 ```text
-native/App/              Application host, settings, diagnostics, hot reload, and regression harness.
-native/Engine/           Project model, timeline, vector geometry, composition, and persistence.
+native/App/              Windows entry point, settings, diagnostics, MCP, I/O, export and benchmarks.
+  ProjectPackageStore.cs Single-file .v2d container and managed workspace.
+  ProjectVaultStore.cs   Folder manifest, .Vault, .TimeLine, checksums and recovery.
+native/Engine/           Project model, timeline, packed geometry, snapshots and composition.
 native/Rendering/        Stage control plus Direct2D/GDI rendering.
 native/UI/               WinForms workbench and reusable controls.
+native/Extensions/       Optional modules including MinecraftScene and its textures.
+assets/branding/         Application artwork and icon.
 launcher/                Source development and hot-reload coordinator.
 distribution-launcher/   Stable single-EXE bootstrap.
 release-manager/         Themed source release and release-note management tool.
-scripts/                 Development launcher and release packaging entry points.
+release/                 Bilingual release-notes.json used by the release tooling.
+scripts/                 Launcher, publishing, import checks and documentation captures.
+docs/                    Current guides, manual, Starlight encyclopedia, design records and releases.
+wiki/                    Separate Markdown reference with its own navigation and search.
+DemoProject/, demo2/     Sample project data.
+TestCase/, svgTest/      Local test material and SVG examples.
 .agents/                 Repository-specific Agent and validation workflows.
 ```
+
+`VectorScene.BuildLayerHierarchy` keeps flat drawings in their original order. For grouped drawings, it indexes only folder and mask IDs during traversal. `TimelineStrip` reuses visible selection blocks across paints, `HierarchyPanel` delays hidden-tree work, and `LibraryVaultPanel` groups assets by folder when rebuilding a category. See the [UI contracts](docs/UI_COMPOSITION.md#大工程中的面板刷新) for invalidation and interaction rules.
 
 The model stores scene data in packed arrays, uses spatial indices and deterministic parallel batches for large workloads, and retains complex vector topology on the CPU. Direct2D caches and rasterizes stable content while interaction overlays remain independently updatable. If Direct2D initialization fails, the Stage continues through GDI.
 
@@ -115,7 +127,7 @@ Use the repository validation entry point so builds and benchmarks share the cro
 
 The repository has no separate test project or CI pipeline. `native/App/Benchmark*.cs` supplies the focused CLI regression harness.
 
-`All` now includes hardware-required GPU optics checks; focused selection performance is already reached by `Render`. Each run emits a final JSON summary, including failed and unexecuted steps. Use `-ContinueOnFailure` to collect subsequent suite results serially (native build failure still stops execution), and `-EnforcePerformanceBudget` for strict performance acceptance. Without strict enforcement, failed budget markers are reported as `PassedWithWarnings`. `-Plan` only lists planned work and does not establish a pass. Follow the repository's regression-approval rules before executing product suites.
+`All` includes hardware-required GPU optics checks and `Minecraft`. `Render` also covers selection performance. Run `RealisticInteraction` separately to measure pan, zoom, selection drag and playback. Each run emits a final JSON summary, including failed and unexecuted steps. Use `-ContinueOnFailure` to collect subsequent suite results serially (native build failure still stops execution), and `-EnforcePerformanceBudget` for strict performance acceptance. Without strict enforcement, failed budget markers are reported as `PassedWithWarnings`. `-Plan` only lists planned work and does not establish a pass. Follow the repository's regression-approval rules before executing product suites.
 
 Runner control-flow checks can be run independently with `.agents\skills\vector2d-validate-change\scripts\test-validation-runner.ps1`; these use a mocked dotnet command in a temporary workspace and never build or run the product.
 

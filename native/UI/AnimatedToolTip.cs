@@ -71,7 +71,11 @@ internal sealed class AnimatedToolTip : Control
         Size = new Size(Math.Max(92, textSize.Width + 28), 34);
         var screen = anchor.PointToScreen(new Point(anchor.Width + 12, (anchor.Height - Height) / 2));
         var location = form.PointToClient(screen);
-        if (location.X + Width > form.ClientSize.Width - 8)
+        if (anchor.Parent is FlowLayoutPanel { AccessibleRole: AccessibleRole.ToolBar })
+        {
+            location = form.PointToClient(anchor.PointToScreen(new Point((anchor.Width - Width) / 2, -Height - 8)));
+        }
+        else if (location.X + Width > form.ClientSize.Width - 8)
         {
             screen = anchor.PointToScreen(new Point(-Width - 12, (anchor.Height - Height) / 2));
             location = form.PointToClient(screen);

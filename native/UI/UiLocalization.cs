@@ -1032,8 +1032,8 @@ internal static class UiLocalization
             ["Click or drag across block cells to remove blocks. The active timeline depth decides which layer is cleared."] =
                 "单击或拖过方块格可擦除方块，擦除作用于时间轴当前选中的深度图层。",
             ["Choose a block in the material list first."] = "请先在材质列表中选择一个方块。",
-            ["Double-click a chunk on the Stage to open it. The block paint and erase tools then appear in the left toolbar."] =
-                "双击舞台上的区块进入编辑，左侧工具栏就会显示方块放置和擦除工具。",
+            ["Double-click a chunk on the Stage to open it. The block paint and erase tools then appear on the bottom toolbar."] =
+                "双击舞台上的区块进入编辑，底部工具栏就会显示方块放置和擦除工具。",
             ["Placed {0} block(s) at depth {1}."] = "已在深度 {1} 放置 {0} 个方块。",
             ["Erased {0} block(s) at depth {1}."] = "已擦除深度 {1} 的 {0} 个方块。",
             ["Eyedropper Tool"] = "吸管工具",
@@ -1058,6 +1058,7 @@ internal static class UiLocalization
             ["Frame"] = "帧",
             ["From"] = "起",
             ["Free Transform Tool"] = "任意变形工具",
+            ["3D Transform Tool"] = "3D 变换工具",
             ["Distort Tool"] = "扭曲工具",
             ["Freehand Lasso Tool"] = "自由套索工具",
             ["Free Transform"] = "任意变形",

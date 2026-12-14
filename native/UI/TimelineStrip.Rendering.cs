@@ -73,14 +73,7 @@ internal sealed partial class TimelineStrip : Control
         _editingHighlightTimestamp = now;
         _editingHighlightPhase = (_editingHighlightPhase + (float)(elapsed / 2200d)) % 1f;
         var layout = CreateLayout();
-        if (!_editingSelectionVisualBounds.IsEmpty)
-        {
-            var selectionBounds = Rectangle.Intersect(
-                _editingSelectionVisualBounds,
-                Rectangle.FromLTRB(Math.Max(0, layout.TrackLeft - ScaleTimelineMetric(8)), layout.RowTop,
-                    layout.TrackRight, layout.RowBottom));
-            if (!selectionBounds.IsEmpty) Invalidate(selectionBounds);
-        }
+        InvalidateSelectionArea(layout, GetFrameSelectionTransformBounds(layout, PresentedFrameCells));
         var column = CurrentFrame - _firstVisibleFrame;
         if (column < 0 || column >= VisibleFrameDrawCount(layout)) return;
         var margin = ScaleTimelineMetric(8);
@@ -386,6 +379,7 @@ internal sealed partial class TimelineStrip : Control
         graphics.SetClip(Rectangle.FromLTRB(layout.TrackLeft, HeaderHeight, layout.TrackRight, layout.RowTop), CombineMode.Intersect);
         var frameRulerTop = FrameRulerTop;
         DrawSecondsRuler(graphics, layout, clipBounds, minorPen, rulerFont);
+        var maximumSelectableFrame = MaximumSelectableFrame(layout);
         var (firstColumn, lastColumnExclusive) = VisibleFramePaintRange(layout, clipBounds, includeLeadingColumn: true);
         for (var column = firstColumn; column < lastColumnExclusive; column++)
         {
@@ -399,7 +393,7 @@ internal sealed partial class TimelineStrip : Control
                 continue;
             }
             var inTimelineRange = frame <= EndFrame;
-            var inSelectableRange = frame <= MaximumSelectableFrame(layout);
+            var inSelectableRange = frame <= maximumSelectableFrame;
             var major = frame == StartFrame || frame % 5 == 0;
             var textBackground = Theme.Top;
             if (inTimelineRange && major) graphics.FillRectangle(majorBrush, bounds);
@@ -783,7 +777,8 @@ internal sealed partial class TimelineStrip : Control
         var visibleRows = VisibleTrackCapacity(layout);
         var activeTrack = GetActiveTrackIndex();
         var rowCount = Math.Min(visibleRows, Math.Max(0, visibleTracks.Count - _firstVisibleTrack));
-        var paintLayerGutter = clipBounds.Left < layout.TrackLeft;
+        var paintLayerGutter = graphics.IsVisible(layout.GutterBounds) && clipBounds.Left < layout.TrackLeft;
+        var paintGrid = clipBounds.IntersectsWith(layout.GridBounds) && graphics.IsVisible(layout.GridBounds);
         var controlsLeft = LayerControlsLeft(layout.TrackLeft);
         var labelsRight = _shotFilterActive ? layout.TrackLeft - ScaleTimelineMetric(3) : controlsLeft;
         using var layerNameFont = paintLayerGutter && rowCount > 0
@@ -887,10 +882,11 @@ internal sealed partial class TimelineStrip : Control
                     layerNameFont ?? Font,
                     new Rectangle(labelLeft + ScaleTimelineMetric(18), y, Math.Max(1, labelsRight - labelLeft - ScaleTimelineMetric(20)), _rowHeight),
                     Theme.ReadableText(textBackground, preferredTextColor),
-                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding | TextFormatFlags.PreserveGraphicsClipping | TextFormatFlags.PreserveGraphicsTranslateTransform);
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.PreserveGraphicsClipping | TextFormatFlags.PreserveGraphicsTranslateTransform);
                 graphics.Restore(labelState);
             }
 
+            if (!paintGrid) continue;
             DrawTrackCells(
                 graphics,
                 layout,
@@ -906,8 +902,14 @@ internal sealed partial class TimelineStrip : Control
                 clipBounds);
         }
 
-        DrawSelectedTweenOverlay(graphics, layout, visibleTracks, rowCount);
-        DrawFrameSelectionOverlay(graphics, layout, visibleTracks, rowCount, selectionBrush, selectionPen, clipBounds);
+        if (paintGrid)
+        {
+            var gridState = graphics.Save();
+            graphics.SetClip(layout.GridBounds, CombineMode.Intersect);
+            DrawSelectedTweenOverlay(graphics, layout, visibleTracks, rowCount);
+            DrawFrameSelectionOverlay(graphics, layout, visibleTracks, rowCount, selectionBrush, selectionPen);
+            graphics.Restore(gridState);
+        }
         DrawLayerDragDropIndicator(graphics, layout, layerDropFill, layerDropPen);
 
         graphics.Restore(graphicsState);
@@ -1159,91 +1161,72 @@ internal sealed partial class TimelineStrip : Control
         graphics.Restore(state);
     }
 
+    private sealed record SelectionBlocks(Rectangle Viewport, int MaximumFrame,
+        IReadOnlyList<Rectangle> Highlight, IReadOnlyList<Rectangle> Ghost);
+
+    private SelectionBlocks? _selectionBlocks;
+
+    private SelectionBlocks GetSelectionBlocks(TimelineLayout layout, IReadOnlyList<int> tracks, int rows)
+    {
+        var columns = VisibleFrameDrawCount(layout);
+        var viewport = new Rectangle(_firstVisibleFrame, _firstVisibleTrack, columns, rows);
+        var maxFrame = MaximumSelectableFrame(layout);
+        if (_selectionBlocks is { } cached && cached.Viewport == viewport && cached.MaximumFrame == maxFrame)
+            return cached;
+
+        // Merge in viewport coordinates before clipping. A partial repaint through a selected
+        // block must not introduce a new outline at the dirty rectangle's edge.
+        var preview = PresentedFrameCells;
+        IReadOnlyList<Rectangle> Collect(HashSet<TimelineFrameCell> cells, bool ghost)
+        {
+            var points = new List<Point>(Math.Min(cells.Count, rows * columns));
+            if (cells.Count <= rows * columns)
+            {
+                foreach (var cell in cells)
+                {
+                    var position = VisibleTrackPosition(TrackIndexForId(cell.TrackId));
+                    if (cell.Frame <= maxFrame && viewport.Contains(cell.Frame, position)
+                        && (!ghost || !preview.Contains(cell)))
+                        points.Add(new Point(cell.Frame - viewport.X, position - viewport.Y));
+                }
+            }
+            else
+            {
+                for (var row = 0; row < rows; row++)
+                {
+                    var trackId = _timeline.Tracks[tracks[viewport.Y + row]].Id;
+                    for (var column = 0; column < columns && viewport.X + column <= maxFrame; column++)
+                    {
+                        var cell = new TimelineFrameCell(trackId, viewport.X + column);
+                        if (cells.Contains(cell) && (!ghost || !preview.Contains(cell)))
+                            points.Add(new Point(column, row));
+                    }
+                }
+            }
+            return CoalesceFrameSelectionCells(points);
+        }
+
+        return _selectionBlocks = new SelectionBlocks(viewport, maxFrame, Collect(preview, false),
+            ReferenceEquals(preview, _selectedFrameCells) ? [] : Collect(_selectedFrameCells, true));
+    }
+
     private void DrawFrameSelectionOverlay(
         Graphics graphics,
         TimelineLayout layout,
         IReadOnlyList<int> visibleTracks,
         int rowCount,
         Brush selectionBrush,
-        Pen selectionPen,
-        Rectangle clipBounds)
+        Pen selectionPen)
     {
-        if (_selectedFrameCells.Count == 0 || rowCount == 0) return;
-
-        var hasTransformPreview = _draggingFrameTransform && _frameTransformPreviewCells.Length > 0;
-        IEnumerable<TimelineFrameCell> previewCells = hasTransformPreview
-            ? _frameTransformPreviewCells
-            : _selectedFrameCells;
-        if (!TryResolveVisibleFrameSelectionBounds(previewCells, out var selection)) return;
+        if (rowCount == 0 || !TryResolveVisibleFrameSelectionBounds(PresentedFrameCells, out var selection)) return;
 
         var transformBounds = GetFrameSelectionTransformBounds(layout, selection);
         var visualBounds = Rectangle.Inflate(transformBounds, ScaleTimelineMetric(6), ScaleTimelineMetric(6));
-        _editingSelectionVisualBounds = visualBounds;
         if (!graphics.IsVisible(visualBounds) && !_draggingFrameTransform) return;
 
-        IReadOnlySet<TimelineFrameCell> previewCellSet = hasTransformPreview
-            ? _frameTransformPreviewCells.ToHashSet()
-            : _selectedFrameCells;
-
-        void DrawCells(IReadOnlySet<TimelineFrameCell> selected, Brush fill, Pen pen)
+        void DrawCells(IReadOnlyList<Rectangle> blocks, Brush fill, Pen pen)
         {
-            var columns = VisibleFrameDrawCount(layout);
-            var maximumSelectableFrame = MaximumSelectableFrame(layout);
-            var visibleCellCapacity = Math.Min(selected.Count, rowCount * columns);
-            var visibleCellPoints = new List<Point>(visibleCellCapacity);
-            if (selected.Count <= rowCount * columns)
-            {
-                foreach (var cell in selected)
-                {
-                    var trackPosition = VisibleTrackPosition(TrackIndexForId(cell.TrackId));
-                    var visibleRow = trackPosition - _firstVisibleTrack;
-                    var column = cell.Frame - _firstVisibleFrame;
-                    if (visibleRow < 0
-                        || visibleRow >= rowCount
-                        || column < 0
-                        || column >= columns
-                        || cell.Frame > maximumSelectableFrame)
-                    {
-                        continue;
-                    }
-
-                    var cellBounds = new Rectangle(
-                        layout.TrackLeft + column * _frameCellWidth,
-                        layout.RowTop + visibleRow * _rowHeight,
-                        _frameCellWidth,
-                        _rowHeight);
-                    if (!graphics.IsVisible(cellBounds)) continue;
-                    visibleCellPoints.Add(new Point(column, visibleRow));
-                }
-            }
-            else
-            {
-                var (firstColumn, lastColumnExclusive) = VisibleFramePaintRange(layout, clipBounds);
-                for (var visibleRow = 0; visibleRow < rowCount; visibleRow++)
-                {
-                    var trackIndex = visibleTracks[_firstVisibleTrack + visibleRow];
-                    var trackId = _timeline.Tracks[trackIndex].Id;
-                    for (var column = firstColumn; column < lastColumnExclusive; column++)
-                    {
-                        var frame = _firstVisibleFrame + column;
-                        var cellBounds = new Rectangle(
-                            layout.TrackLeft + column * _frameCellWidth,
-                            layout.RowTop + visibleRow * _rowHeight,
-                            _frameCellWidth,
-                            _rowHeight);
-                        if (frame > maximumSelectableFrame
-                            || !graphics.IsVisible(cellBounds)
-                            || !selected.Contains(new TimelineFrameCell(trackId, frame)))
-                        {
-                            continue;
-                        }
-
-                        visibleCellPoints.Add(new Point(column, visibleRow));
-                    }
-                }
-            }
-
-            foreach (var block in CoalesceFrameSelectionCells(visibleCellPoints))
+            foreach (var block in blocks)
             {
                 var bounds = new Rectangle(
                     layout.TrackLeft + block.X * _frameCellWidth + 1,
@@ -1255,15 +1238,15 @@ internal sealed partial class TimelineStrip : Control
             }
         }
 
-        if (_draggingFrameTransform)
+        var blocks = GetSelectionBlocks(layout, visibleTracks, rowCount);
+        if (blocks.Ghost.Count > 0)
         {
             using var sourceGhostBrush = new SolidBrush(Color.FromArgb(191,
                 SystemInformation.HighContrast ? SystemColors.Window : Theme.Panel));
             using var sourceGhostPen = new Pen(Color.FromArgb(150, Theme.Muted), 1f) { DashStyle = DashStyle.Dash };
-            var originCells = _selectedFrameCells.Except(previewCellSet).ToHashSet();
-            DrawCells(originCells, sourceGhostBrush, sourceGhostPen);
+            DrawCells(blocks.Ghost, sourceGhostBrush, sourceGhostPen);
         }
-        DrawCells(previewCellSet, selectionBrush, selectionPen);
+        DrawCells(blocks.Highlight, selectionBrush, selectionPen);
 
         using (var transformPen = new Pen(EditingHighlightEdgeColor, Math.Max(1.5f, DeviceDpi / 72f))
         {
@@ -1344,16 +1327,10 @@ internal sealed partial class TimelineStrip : Control
     {
         var remaining = new HashSet<Point>(cells);
         var blocks = new List<Rectangle>();
-        while (remaining.Count > 0)
+        // Visit each candidate once even for a checkerboard of disjoint selections.
+        foreach (var topLeft in remaining.OrderBy(cell => cell.Y).ThenBy(cell => cell.X).ToArray())
         {
-            var topLeft = default(Point);
-            var hasTopLeft = false;
-            foreach (var cell in remaining)
-            {
-                if (hasTopLeft && (cell.Y > topLeft.Y || cell.Y == topLeft.Y && cell.X >= topLeft.X)) continue;
-                topLeft = cell;
-                hasTopLeft = true;
-            }
+            if (!remaining.Contains(topLeft)) continue;
 
             var width = 1;
             while (remaining.Contains(new Point(topLeft.X + width, topLeft.Y))) width++;
@@ -1956,6 +1933,8 @@ internal sealed partial class TimelineStrip : Control
     private void DrawPlayhead(Graphics graphics, TimelineLayout layout)
     {
         if (CurrentFrame < _firstVisibleFrame) return;
+        if (!graphics.IsVisible(Rectangle.Inflate(Rectangle.Union(layout.RulerBounds, layout.GridBounds),
+                ScaleTimelineMetric(6), 1))) return;
         var column = CurrentFrame - _firstVisibleFrame;
         if (column >= VisibleFrameDrawCount(layout)) return;
 

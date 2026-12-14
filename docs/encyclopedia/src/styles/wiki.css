@@ -84,7 +84,7 @@ a:hover { text-decoration: underline; }
 .wiki-canvas-images, .wiki-menu-images { clear: right; }
 .wiki-section-images img { display: block; width: 100%; height: auto; }
 .wiki-section-images figcaption { padding: 4px 2px 1px; font-size: 14px; line-height: 1.5; }
-.wiki-tool-images { width: 52px; }
+.wiki-tool-images { float: none; clear: both; width: min(100%, 58rem); margin-inline: auto; }
 .wiki-controls-images { width: min(48%, 36rem); }
 .wiki-grid-images { float: none; width: min(100%, 380px); margin-left: 0; }
 .wiki-stage-images { width: min(62%, 58rem); }
@@ -99,7 +99,7 @@ a:hover { text-decoration: underline; }
   .wiki-workspace-overview { grid-template-columns: minmax(0, 1fr); }
   .wiki-article-images { width: min(100%, 24rem); }
   .wiki-section-images { float: none; width: min(100%, 24rem); margin: 14px 0 16px; }
-  .wiki-tool-images { width: 52px; }
+  .wiki-tool-images { width: 100%; }
   .wiki-stage-images { width: 100%; }
   .wiki-controls-images { width: min(100%, 36rem); }
   .wiki-section-images:has(img[src='/images/main-menu-and-project-name.png']) { width: min(100%, 32rem); }

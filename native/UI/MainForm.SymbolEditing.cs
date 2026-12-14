@@ -262,8 +262,7 @@ internal sealed partial class MainForm
     {
         var inContext = IsSymbolEditing || ActiveBlockChunkBreadcrumb is not null;
         var showSymbols = _workspaceTabs.SelectedView == WorkspaceView.BasicDrawing || inContext;
-        var topToolbar = _applicationSettings.ToolbarPosition == ToolbarPosition.Top;
-        var separateRow = inContext || topToolbar;
+        var separateRow = inContext;
         var mergeNavigation = !separateRow && CanMergeWorkspaceNavigation();
         if (_workspaceNavigationMerged != mergeNavigation)
         {
@@ -312,7 +311,6 @@ internal sealed partial class MainForm
     private void RefreshWorkspaceNavigationLayout()
     {
         if (WindowState != FormWindowState.Minimized
-            && _applicationSettings.ToolbarPosition == ToolbarPosition.Left
             && !IsSymbolEditing && ActiveBlockChunkBreadcrumb is null
             && _workspaceNavigationMerged != CanMergeWorkspaceNavigation())
             UpdateWorkspaceHeaderHeight();

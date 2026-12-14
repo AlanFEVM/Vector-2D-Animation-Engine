@@ -100,8 +100,9 @@ internal sealed partial class TimelineStrip
     private void DrawMotionParenting(Graphics graphics, TimelineLayout layout)
     {
         if (MotionParentingColumnWidth == 0) return;
-        using var panel = new SolidBrush(Theme.Panel);
         var bounds = MotionParentColumnBounds(layout);
+        if (!graphics.IsVisible(bounds)) return;
+        using var panel = new SolidBrush(Theme.Panel);
         var state = graphics.Save();
         graphics.SetClip(bounds, CombineMode.Intersect);
         using var body = new SolidBrush(Theme.PanelStrong);
@@ -119,57 +120,63 @@ internal sealed partial class TimelineStrip
                 | TextFormatFlags.SingleLine | TextFormatFlags.PreserveGraphicsClipping | TextFormatFlags.NoPadding);
         graphics.SetClip(new Rectangle(bounds.Left, layout.RowTop, bounds.Width,
             Math.Max(0, layout.RowBottom - layout.RowTop)), CombineMode.Intersect);
+        if (!graphics.IsVisible(bounds))
+        {
+            graphics.Restore(state);
+            return;
+        }
+        var tracks = VisibleTrackIndices();
+        var lastRow = Math.Min(tracks.Count, _firstVisibleTrack + VisibleTrackCapacity(layout));
         var child = _motionParentDragTrackId is null ? -1 : TrackIndexForId(_motionParentDragTrackId);
-        var active = _motionParentHoverTrackId is null ? GetActiveTrackIndex() : TrackIndexForId(_motionParentHoverTrackId);
+        var selectedTrack = GetActiveTrackIndex();
+        var active = _motionParentHoverTrackId is null ? selectedTrack : TrackIndexForId(_motionParentHoverTrackId);
         var related = new HashSet<int>();
         var ancestor = active;
         while (ancestor >= 0 && related.Add(ancestor)) ancestor = MotionParentTrackIndex(MotionParentTarget(ancestor));
         var links = new List<(int Child, int Parent, PointF Start, PointF End)>();
-        foreach (var index in VisibleTrackIndices())
+        for (var row = _firstVisibleTrack; row < lastRow; row++)
         {
-            var node = MotionParentNode(index, layout);
-            if (node.Y < layout.RowTop || node.Y >= layout.RowBottom) continue;
-            var rowTop = node.Y - _rowHeight / 2f;
-            if (index == GetActiveTrackIndex() || index == active)
+            var index = tracks[row];
+            var rowTop = layout.RowTop + (row - _firstVisibleTrack) * _rowHeight;
+            if (rowTop + _rowHeight / 2f >= layout.RowBottom) continue;
+            if (index == selectedTrack || index == active)
             {
                 using var selected = new SolidBrush(Color.FromArgb(40, Theme.Accent));
                 graphics.FillRectangle(selected, bounds.Left + 1, rowTop, Math.Max(0, bounds.Width - 2), _rowHeight);
             }
             graphics.DrawLine(border, bounds.Left, rowTop + _rowHeight - 1, bounds.Right, rowTop + _rowHeight - 1);
-        }
-        foreach (var index in VisibleTrackIndices())
-        {
-            var node = MotionParentNode(index, layout);
-            var targetId = MotionParentTarget(index);
-            var parent = MotionParentTrackIndex(targetId);
-            var highlight = related.Contains(index);
-            var legal = child >= 0 && MotionParentTargetAllowed(child, index);
-            if (legal && node.Y >= layout.RowTop && node.Y < layout.RowBottom)
+            if (child >= 0 && MotionParentTargetAllowed(child, index))
             {
                 using var targetBrush = new SolidBrush(Color.FromArgb(35, Theme.Accent));
-                graphics.FillRectangle(targetBrush, bounds.Left, node.Y - _rowHeight / 2f, bounds.Width, _rowHeight);
+                graphics.FillRectangle(targetBrush, bounds.Left, rowTop, bounds.Width, _rowHeight);
             }
-            var color = Theme.ReadableUiColor(Theme.PanelStrong, Enabled && (highlight || legal) ? Theme.Accent : Theme.Muted);
-            using var line = new Pen(color, highlight ? 2f : 1f) { LineJoin = LineJoin.Round };
-            if (!string.IsNullOrEmpty(targetId))
+        }
+        // A connection can cross the viewport even when both endpoints are outside it.
+        for (var row = 0; row < tracks.Count; row++)
+        {
+            var index = tracks[row];
+            var targetId = MotionParentTarget(index);
+            if (string.IsNullOrEmpty(targetId)) continue;
+            var parent = MotionParentTrackIndex(targetId);
+            var parentRow = VisibleTrackPosition(parent);
+            if (parentRow >= 0)
             {
-                if (parent >= 0 && VisibleTrackPosition(parent) >= 0)
-                {
-                    var parentNode = MotionParentNode(parent, layout);
-                    if (Math.Max(node.Y, parentNode.Y) + _rowHeight / 2f >= layout.RowTop
-                        && Math.Min(node.Y, parentNode.Y) - _rowHeight / 2f < layout.RowBottom)
-                        links.Add((index, parent, node, parentNode));
-                }
-                else if (node.Y >= layout.RowTop && node.Y < layout.RowBottom)
-                {
-                    line.DashStyle = DashStyle.Dash;
-                    graphics.DrawLine(line, node.X + 5, node.Y, node.X + ScaleTimelineMetric(16), node.Y);
-                    TextRenderer.DrawText(graphics, ParentingText("Hidden parent", "隐藏父级"), headerFont,
-                        new Rectangle((int)node.X + ScaleTimelineMetric(20), (int)(node.Y - _rowHeight / 2f),
-                            Math.Max(0, bounds.Right - (int)node.X - ScaleTimelineMetric(24)), _rowHeight), color,
-                        TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.PreserveGraphicsClipping);
-                }
+                if (Math.Max(row, parentRow) >= _firstVisibleTrack - 1 && Math.Min(row, parentRow) < lastRow)
+                    links.Add((index, parent, MotionParentNode(index, layout), MotionParentNode(parent, layout)));
+                continue;
             }
+            if (row < _firstVisibleTrack || row >= lastRow) continue;
+            var node = MotionParentNode(index, layout);
+            if (node.Y >= layout.RowBottom) continue;
+            var highlight = related.Contains(index);
+            var legal = child >= 0 && MotionParentTargetAllowed(child, index);
+            var color = Theme.ReadableUiColor(Theme.PanelStrong, Enabled && (highlight || legal) ? Theme.Accent : Theme.Muted);
+            using var line = new Pen(color, highlight ? 2f : 1f) { DashStyle = DashStyle.Dash };
+            graphics.DrawLine(line, node.X + 5, node.Y, node.X + ScaleTimelineMetric(16), node.Y);
+            TextRenderer.DrawText(graphics, ParentingText("Hidden parent", "隐藏父级"), headerFont,
+                new Rectangle((int)node.X + ScaleTimelineMetric(20), (int)(node.Y - _rowHeight / 2f),
+                    Math.Max(0, bounds.Right - (int)node.X - ScaleTimelineMetric(24)), _rowHeight), color,
+                TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.PreserveGraphicsClipping);
         }
         var orderedLinks = links.OrderBy(link => Math.Abs(link.Start.Y - link.End.Y))
             .ThenBy(link => link.Child).ToArray();
@@ -189,8 +196,9 @@ internal sealed partial class TimelineStrip
             }
         }
         // 最后绘制节点，避免其他图层的连线覆盖拖拽目标。
-        foreach (var index in VisibleTrackIndices())
+        for (var row = _firstVisibleTrack; row < lastRow; row++)
         {
+            var index = tracks[row];
             var node = MotionParentNode(index, layout);
             if (node.Y < layout.RowTop || node.Y >= layout.RowBottom) continue;
             var emphasized = related.Contains(index) || child >= 0 && MotionParentTargetAllowed(child, index);
@@ -276,15 +284,22 @@ internal sealed partial class TimelineStrip
             _motionParentPointer = args.Location;
             Capture = true;
         }
-        Invalidate();
+        InvalidateMotionParentRows(layout);
         return true;
+    }
+
+    private void InvalidateMotionParentRows(TimelineLayout layout)
+    {
+        var bounds = MotionParentColumnBounds(layout);
+        if (bounds.Width > 0 && layout.RowBottom > layout.RowTop)
+            Invalidate(Rectangle.FromLTRB(bounds.Left, layout.RowTop, bounds.Right, layout.RowBottom));
     }
 
     private void ClearMotionParentHover()
     {
         if (_motionParentHoverTrackId is null) return;
         _motionParentHoverTrackId = null;
-        Invalidate();
+        InvalidateMotionParentRows(CreateLayout());
     }
 
     private bool HandleMotionParentingMouseMove(Point point)
@@ -301,23 +316,22 @@ internal sealed partial class TimelineStrip
             _motionParentPointer = point;
             var target = MotionParentColumnBounds(layout).Contains(point) && TryGetTrackIndex(point, layout, out var index) ? index : -1;
             Cursor = MotionParentTargetAllowed(TrackIndexForId(_motionParentDragTrackId), target) ? Cursors.Hand : Cursors.No;
-            Invalidate();
+            InvalidateMotionParentRows(layout);
             return true;
         }
+        if (Capture) return false;
         if (MotionParentingColumnWidth > 0 && MotionParentColumnBounds(layout).Contains(point))
         {
-            Cursor = Enabled ? Cursors.Hand : BlackArrowCursor;
-            _motionParentHoverTrackId = TryGetTrackIndex(point, layout, out var track)
+            ClearTimelineHover();
+            var hovered = TryGetTrackIndex(point, layout, out var track)
                 ? _timeline.Tracks[track].Id : null;
-            SetLayerControlToolTip("");
-            Invalidate();
+            Cursor = Enabled && hovered is not null ? Cursors.Hand : BlackArrowCursor;
+            if (_motionParentHoverTrackId == hovered) return true;
+            _motionParentHoverTrackId = hovered;
+            InvalidateMotionParentRows(layout);
             return true;
         }
-        if (_motionParentHoverTrackId is not null)
-        {
-            _motionParentHoverTrackId = null;
-            Invalidate();
-        }
+        ClearMotionParentHover();
         return false;
     }
 
@@ -340,7 +354,7 @@ internal sealed partial class TimelineStrip
         _motionParentDragTrackId = null;
         if (Capture) Capture = false;
         Cursor = BlackArrowCursor;
-        Invalidate();
+        InvalidateMotionParentRows(CreateLayout());
     }
 
     private bool HandleMotionParentingKeyDown(KeyEventArgs args)
@@ -390,12 +404,7 @@ internal sealed partial class TimelineStrip
         return menu;
     }
 
-    private int MotionParentTrackIndex(string targetId)
-    {
-        if (string.IsNullOrEmpty(targetId)) return -1;
-        for (var index = 0; index < TrackCount; index++) if (_timeline.Tracks[index].TargetId == targetId) return index;
-        return -1;
-    }
+    private int MotionParentTrackIndex(string targetId) => TrackIndexForTarget(targetId);
     private string MotionParentTarget(int index) => index >= 0 && index < TrackCount ? MotionParentTargetResolver?.Invoke(_timeline.Tracks[index].TargetId) ?? "" : "";
     private PointF MotionParentNode(int index, TimelineLayout layout)
     {

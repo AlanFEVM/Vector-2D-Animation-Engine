@@ -93,7 +93,7 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
         _paletteCaption.Text = "Block material";
         _blockHint.Font = Theme.UiFont();
         // Set the text before subscribing: TextChanged relayouts, and the sections do not exist yet.
-        _blockHint.Text = "Double-click a chunk on the Stage to open it. The block paint and erase tools then appear in the left toolbar.";
+        _blockHint.Text = "Double-click a chunk on the Stage to open it. The block paint and erase tools then appear on the bottom toolbar.";
         _blockHint.TextChanged += (_, _) => LayoutInspector();
         InspectorModuleStyle.StyleField(_lightQuality);
         _lightQuality.Items.AddRange(["Low", "Medium", "High"]);

@@ -93,7 +93,6 @@ internal sealed partial class LibraryVaultPanel
     {
         _imageAssetPreviewProvider = previewProvider;
         ClearAssetThumbnails();
-        _projectObjects.Invalidate();
     }
 
     public void SetExternalSvgAssetAvailabilityProvider(
@@ -147,6 +146,13 @@ internal sealed partial class LibraryVaultPanel
         })
         {
             ShowsLabelBelowIcon = true,
+            CompactLabel = category switch
+            {
+                AssetCategory.BasicSymbols => "Basic",
+                AssetCategory.ThreeDimensionalSymbols => "3D",
+                AssetCategory.ExternalSvg => "SVG",
+                _ => null
+            },
             Dock = DockStyle.Fill,
             Text = text,
             TextAlign = ContentAlignment.MiddleCenter,
@@ -169,10 +175,9 @@ internal sealed partial class LibraryVaultPanel
         if (!_experimental3DEnabled && category == AssetCategory.ThreeDimensionalSymbols) return;
         if (_activeAssetCategory == category)
         {
-            RefreshAssetCategoryPresentation();
             if (refresh)
             {
-                _projectRowsDirty = true;
+                if (!_projectRowsDirty && ProjectAssetAvailabilityChanged()) _projectRowsDirty = true;
                 RefreshProjectObjects();
             }
             return;
@@ -256,37 +261,12 @@ internal sealed partial class LibraryVaultPanel
             ? AssetCategory.ThreeDimensionalSymbols
             : AssetCategory.BasicSymbols;
 
-    private void AddHostedAssetTree(string folderId, TreeNodeCollection nodes, ISet<string> expandedIds)
+    private void AddExternalSvgAssetNodes(TreeNodeCollection nodes,
+        IEnumerable<ExternalSvgAssetDefinition> assets, AssetFilter filter)
     {
-        if (_project is null) return;
-        foreach (var folder in _project.AssetFolders.Where(folder => folder.ParentFolderId == folderId))
+        foreach (var asset in assets)
         {
-            var node = new TreeNode(folder.Name + "/")
-            {
-                Tag = new VaultRow(new VaultItem { Kind = "Folder", Name = folder.Name }, null, false, Folder: folder)
-            };
-            AddHostedAssetTree(folder.Id, node.Nodes, expandedIds);
-            if (!AssetFilterActive || node.Nodes.Count > 0 || AssetSearchText.Length > 0
-                && SelectedAssetTagFilterId.Length == 0 && ContainsSearch(folder.Name, AssetSearchText)) nodes.Add(node);
-            if (expandedIds.Contains(folder.Id) || AssetFilterActive) node.Expand();
-        }
-        if (_activeAssetCategory == AssetCategory.Images) AddImageAssetNodes(nodes, folderId);
-        else AddExternalSvgAssetNodes(nodes, folderId);
-    }
-
-    private bool HostedAssetMatchesTags(IReadOnlyList<string> ids, string search)
-    {
-        if (SelectedAssetTagFilterId.Length > 0 && !ids.Contains(SelectedAssetTagFilterId)) return false;
-        return search.Length == 0 || _project?.AssetTags.Any(tag => ids.Contains(tag.Id) && ContainsSearch(tag.Name, search)) == true;
-    }
-
-    private void AddExternalSvgAssetNodes(TreeNodeCollection nodes, string folderId)
-    {
-        if (_project is null) return;
-        foreach (var asset in _project.ExternalSvgAssets)
-        {
-            if (asset.AssetFolderId != folderId) continue;
-            if (!ExternalSvgAssetMatchesSearch(asset)) continue;
+            if (!filter.Matches(asset.AssetTagIds, asset.Name, asset.SourcePath, asset.ProjectRelativePath)) continue;
             var missing = ExternalSvgAssetIsMissing(asset);
             var displayPath = ExternalSvgAssetDisplayPath(asset);
             var item = new VaultItem
@@ -317,15 +297,6 @@ internal sealed partial class LibraryVaultPanel
         }
     }
 
-    private bool ExternalSvgAssetMatchesSearch(ExternalSvgAssetDefinition asset)
-    {
-        var search = AssetSearchText;
-        return HostedAssetMatchesTags(asset.AssetTagIds, "") && (search.Length == 0
-            || ContainsSearch(asset.Name, search)
-            || ContainsSearch(asset.SourcePath, search)
-            || ContainsSearch(asset.ProjectRelativePath, search) || HostedAssetMatchesTags(asset.AssetTagIds, search));
-    }
-
     private static string ExternalSvgAssetDisplayPath(ExternalSvgAssetDefinition asset)
     {
         if (!string.IsNullOrWhiteSpace(asset.ProjectRelativePath)) return asset.ProjectRelativePath;
@@ -350,13 +321,12 @@ internal sealed partial class LibraryVaultPanel
     private static bool ExternalSvgRowCanBeUsed(VaultRow? row) =>
         row is { ExternalSvgAsset: not null, ExternalSvgMissing: false };
 
-    private void AddImageAssetNodes(TreeNodeCollection nodes, string folderId)
+    private void AddImageAssetNodes(TreeNodeCollection nodes,
+        IEnumerable<ImageAssetDefinition> assets, AssetFilter filter)
     {
-        if (_project is null) return;
-        foreach (var asset in _project.ImageAssets)
+        foreach (var asset in assets)
         {
-            if (asset.AssetFolderId != folderId) continue;
-            if (!ImageAssetMatchesSearch(asset)) continue;
+            if (!filter.Matches(asset.AssetTagIds, asset.Name, asset.SourcePath, asset.ProjectRelativePath)) continue;
             var missing = ImageAssetIsMissing(asset);
             var detail = missing
                 ? UiLocalization.T("Missing image")
@@ -388,15 +358,6 @@ internal sealed partial class LibraryVaultPanel
             };
             nodes.Add(node);
         }
-    }
-
-    private bool ImageAssetMatchesSearch(ImageAssetDefinition asset)
-    {
-        var search = AssetSearchText;
-        return HostedAssetMatchesTags(asset.AssetTagIds, "") && (search.Length == 0
-            || ContainsSearch(asset.Name, search)
-            || ContainsSearch(asset.SourcePath, search)
-            || ContainsSearch(asset.ProjectRelativePath, search) || HostedAssetMatchesTags(asset.AssetTagIds, search));
     }
 
     private bool ImageAssetIsMissing(ImageAssetDefinition asset)
@@ -529,10 +490,8 @@ internal sealed partial class LibraryVaultPanel
         if (_project is null) return 0;
         return _activeAssetCategory switch
         {
-            AssetCategory.BasicSymbols => _project.DrawingObjects.Count(drawingObject =>
-                !DrawingObjectAssetKinds.IsThreeDimensional(drawingObject.Kind)),
-            AssetCategory.ThreeDimensionalSymbols => _project.DrawingObjects.Count(drawingObject =>
-                DrawingObjectAssetKinds.IsThreeDimensional(drawingObject.Kind)),
+            AssetCategory.BasicSymbols or AssetCategory.ThreeDimensionalSymbols =>
+                _project.DrawingObjects.Count(DrawingObjectMatchesActiveCategory),
             AssetCategory.Images => _project.ImageAssets.Count,
             _ => _project.ExternalSvgAssets.Count
         };
