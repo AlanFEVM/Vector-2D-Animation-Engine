@@ -2,6 +2,331 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "0.3.1",
+      "releaseDate": "2026-12-14",
+      "showInApplication": true,
+      "locales": {
+        "en": {
+          "title": "Version 0.3.1",
+          "summary": "Copy artwork between project tabs, draw with a pressure-sensitive brush and export a scene or symbol as an animation.",
+          "sections": [
+            {
+              "heading": "Project tabs",
+              "items": [
+                "Open several projects in one window. Click + to start a project or click the active tab’s name to rename it.",
+                "Copy a selection on the Stage and paste it into another project. The symbols, images and SVG assets it uses come with it.",
+                "Right-click a scene in the scene list to rename or delete it. You can undo a deletion."
+              ]
+            },
+            {
+              "heading": "Drawing and selection",
+              "items": [
+                "Switch between Free Canvas and Symbol Canvas in Basic Drawing. Start with a blank symbol or create one from a selection with F8.",
+                "Turn on Object Drawing to keep each new shape or brush stroke in its own group, even where it overlaps other artwork.",
+                "Select consecutive shapes at the top of a drawing layer and press Ctrl+G to group them. Double-click to edit the group and press Page Up to return.",
+                "When you drag a selection, a faint copy stays at the starting point so you can compare positions."
+              ]
+            },
+            {
+              "heading": "Brushes and pen input",
+              "items": [
+                "Adjust how pen pressure and drawing speed affect stroke width. You can also taper the start and end of a stroke.",
+                "Pressure Brush now has separate controls for stabilisation, curve smoothing, tip roundness and angle.",
+                "Save named presets for Brush, Pressure Brush and Mixing Brush, then apply them from the Brush Tip panel."
+              ]
+            },
+            {
+              "heading": "Layer groups and parent links",
+              "items": [
+                "New layers appear above the current layer in the same group. Adding a layer above masked artwork keeps the mask and its contents together.",
+                "Drag group tabs to change the stacking order on the Stage. In the All tab, collapse a group to show just its current layer.",
+                "Arrows in the Parent links column point from child to parent. Select a layer to highlight the links to all its parents."
+              ]
+            },
+            {
+              "heading": "Timeline and playback",
+              "items": [
+                "Select frames across several tracks to convert them to keyframes or blank keyframes. Clear Frames removes the contents without shifting later frames.",
+                "Select a cell beyond the last exposure and press F5 to extend it to that frame. The playhead stays in place.",
+                "The timeline shows seconds above frame numbers. Turn on looping and drag either end of the highlighted bar to set the playback range."
+              ]
+            },
+            {
+              "heading": "Images and text",
+              "items": [
+                "Break apart an image with Ctrl+B, then use the marquee or lasso to move or delete part of it. The pieces keep their texture and transparency.",
+                "Use Transform → Fit Bitmap to Canvas to scale down an oversized image while keeping its proportions.",
+                "Drag a text box handle to reflow the text at the same font size. Change the colour of selected characters or set alignment by paragraph."
+              ]
+            },
+            {
+              "heading": "Symbols and masks",
+              "items": [
+                "Adjust brightness, tint and alpha for a symbol instance, or use Advanced to fine-tune individual colour channels.",
+                "Reorder filters on a symbol and drag gradient stops to adjust their positions. Each stop has its own colour and opacity.",
+                "Nested masks now work together inside symbols."
+              ]
+            },
+            {
+              "heading": "Camera and parallax",
+              "items": [
+                "Set a frame rate for each camera. A camera can play tweens and handheld motion at 60 fps in a 30 fps scene.",
+                "Each 2D parallax section takes its framing from the keyframe where you enable it. Turn on Keep Size to preserve that composition as you adjust layer depths.",
+                "Drag a depth line to preview the result on the Stage and in the camera monitor. Hold Shift for finer adjustments."
+              ]
+            },
+            {
+              "heading": "Animation export",
+              "items": [
+                "Choose File → Export Animation to save the current scene or symbol as MP4, WebM, animated WebP or a PNG sequence.",
+                "Use the canvas or a scene camera for framing, choose a frame range and resolution, and decide whether to include the background.",
+                "PNG sequences and animated WebP support transparency. Choose lossless WebP to preserve the colours of pixel art.",
+                "PNG sequences export directly. For video and animated WebP, you can select FFmpeg in the export dialog."
+              ]
+            },
+            {
+              "heading": "Vault and imports",
+              "items": [
+                "Use Ctrl or Shift to select several assets in the Vault. Drag them onto the Stage together or assign tags to the whole selection.",
+                "Select several symbols to export them as separate SVG or .V2DSymbol files in one folder.",
+                "Symbol files now include images used by nested symbols, along with their import settings.",
+                "Editable Flash imports keep supported shapes, text and bitmaps on their layers, with fewer extra symbols in the Vault."
+              ]
+            },
+            {
+              "heading": "Stage and workspace",
+              "items": [
+                "Use the wheel to zoom smoothly around the pointer. The Stage redraws less of the scene when you pan or move several images at once.",
+                "The drawing toolbar sits below the Stage and moves to the left when you maximise the window. The Vault button is at the end of the toolbar.",
+                "You can collapse Inspector sections independently.",
+                "Click the gear in the upper right to open Settings. Under Appearance, preview the workspace colour and adjust the overlay opacity for in-place symbol editing."
+              ]
+            },
+            {
+              "heading": "Bug fixes",
+              "items": [
+                "Switching scenes now preserves the playhead position and the order of edits for Undo and Redo.",
+                "You can now undo adding an instance from the Scene panel. New instances appear near the centre of the view, offset from one another and selected.",
+                "Clicking an instance in the list now selects the same instance on the Stage and in the Inspector.",
+                "Undoing the deletion of the active symbol now restores the symbol, its instances and its timeline, along with the earlier undo history.",
+                "Duplicating a symbol that contains drawing groups now lets you edit the copied artwork independently.",
+                "Clicking a gap between separate frame selections no longer starts dragging unrelated frames.",
+                "Inserting a frame farther along the timeline now preserves the custom playback range and the selected target frame.",
+                "Pasting camera frames or redoing a camera frame move now preserves the framing settings.",
+                "Fast timeline scrolling no longer leaves stale frame cells, and the frame readout stays in place as you scrub.",
+                "Changing the frame rate of several instances now preserves each playback mode and hold frame. Hold frame numbers now match the timeline.",
+                "Restore original size now resets a symbol instance’s scale to 100% while preserving rotation and skew.",
+                "Each drag of a symbol anchor now counts as one edit. Undo restores the position before that drag.",
+                "The Inspector now shows mixed stroke widths and opacities when the selected objects have different values.",
+                "Dragging the edge of selected artwork with the black arrow now moves the selection without bending the edge.",
+                "Dragging a line endpoint now targets the nearby anchor even when a virtual intersection is close by.",
+                "Splitting curves with a marquee or switching canvases now clears old handles so they cannot affect other segments.",
+                "After you delete part of a stroke in a scene, drawing another marquee no longer brings the deleted part back.",
+                "Changing the selection or zoom now updates the fill highlight and the width of highlighted strokes.",
+                "When strokes of different widths split at an intersection, each piece keeps its original width, colour and style.",
+                "Transform bounds now follow the vertices of rotated triangles, polygons and stars.",
+                "Skewed, mirrored and warped bitmaps can now be selected where they appear on the Stage.",
+                "Moving part of a broken-apart image now leaves the rest in place and avoids doubling up translucent pixels along the cut.",
+                "When you reshape a large image repeatedly or switch scenes, an older preview can no longer replace the latest result.",
+                "SVG symbols now display in full when zooming or using perspective. Repeated panning no longer leaves trails.",
+                "You can now select visible objects through mask holes and hidden areas. Locked symbols and layers in front no longer intercept clicks.",
+                "Exporting an SVG on a blank mask frame now keeps the masked artwork hidden.",
+                "Layers sharing a mask now retain their mask links after reopening a project. Onion skin masks stay within their own frames.",
+                "When the same symbol appears several times in an SVG export, each instance now uses its own mask without clipping the others.",
+                "Switching to experimental 3D no longer leaves the Stage blank. Returning to 2D restores the front view.",
+                "Brush and Pressure Brush now show the start and end of a pen stroke promptly and avoid a duplicate stroke on pen lift.",
+                "Earlier parts of a long stroke now stay steady as you draw. The last segment refreshes when the pen stops.",
+                "The preview of a translucent solid-colour Pressure Brush stroke no longer darkens where it overlaps itself.",
+                "The eraser now clears a continuous path around curves without leaving small patches behind.",
+                "Text boxes now keep their position, size, line spacing and wrapping when you start or finish editing on the Stage.",
+                "While editing text on the Stage, Ctrl+Z now undoes typing or deletion in the text box first.",
+                "Short text in imported Flash projects now stays visible when a substitute font has a different line height.",
+                "Repeated references to a Flash library symbol now share one definition. An older source image no longer replaces the embedded bitmap.",
+                "Imported Flash layers now respect the visibility, locking and outline settings of their parent folders.",
+                "Reset Camera Transform now resets only position and rotation, preserving lens settings, aspect ratio and parallax.",
+                "When camera motion or parallax reveals the area outside the canvas, a solid background now fills the camera view, monitor and exports that include the background.",
+                "Overlapping layer depth lines can now be selected and adjusted individually.",
+                "If a video with the same name is in use, the encoded video is saved with a numbered filename and the final path is shown.",
+                "Right-clicking a selected asset or refreshing the Vault now keeps the selection and scroll position. Batch commands apply to the whole selection.",
+                "Cancelling a batch image import no longer places the images already read onto the Stage automatically.",
+                "Dragging several assets from the Vault now places them at the drop point in list order.",
+                "Expanding advanced image settings now keeps the panel in place. Entering crop dimensions preserves the locked aspect ratio and preview zoom.",
+                "The window stays responsive while a large background image loads. If you change images, only the latest choice appears.",
+                "Pressing Esc in the colour picker now restores the original colour, including filter colour previews.",
+                "Cancelling Settings now restores the original theme. If saving fails, the window keeps your edits so you can retry.",
+                "Applying an invalid shortcut no longer assigns the previous valid key combination.",
+                "Scrolling the Inspector no longer changes numeric values under the pointer. Esc restores the original value, and invalid or out-of-range entries show an error.",
+                "Tab now scrolls the focused field into view. Clicking the active Object tab again keeps your scroll position.",
+                "Small wheel movements now scroll panels reliably. An interrupted scrollbar drag no longer leaves the thumb following the pointer.",
+                "Settings and long error messages now fit on smaller screens. Window buttons and frame numbers stay visible at higher display scales.",
+                "Opening the Vault or resizing the window no longer covers the bottom toolbar or cuts off its flyout menus.",
+                "Long hierarchy lists now let you reach the remaining objects and expand to reveal an object selected beyond the current page."
+              ]
+            }
+          ]
+        },
+        "zh-CN": {
+          "title": "版本 0.3.1",
+          "summary": "现在可以在多个工程之间复制图形，用压感笔刷绘制粗细变化的线条，并将场景或元件导出为动画。",
+          "sections": [
+            {
+              "heading": "工程标签页",
+              "items": [
+                "同一窗口可打开多个工程。点击「+」新建工程，单击当前工程名即可重命名。",
+                "复制舞台选区后，可切换到另一工程粘贴，所用的元件、图片和 SVG 素材会一并导入。",
+                "在场景列表中右键可重命名或删除场景，删除后可撤销。"
+              ]
+            },
+            {
+              "heading": "绘制与选择",
+              "items": [
+                "在「基础绘制」中切换自由画布和元件画布，可新建空白元件，也可按 F8 从选区创建元件。",
+                "开启「对象绘制」后，每个形状、每一笔都独立成组，重叠时也能单独移动。",
+                "从绘图层最上方连续选中多个图形，按 Ctrl+G 成组。双击进入组内编辑，按 Page Up 返回上一级。",
+                "拖动选区时，原位会留下半透明的图像，方便对照移动前后的位置。"
+              ]
+            },
+            {
+              "heading": "笔刷与数位笔",
+              "items": [
+                "压感笔刷可分别调节笔压和运笔速度对粗细的影响，用「锥度」控制起笔和收笔处渐细的长度。",
+                "防抖和曲线平滑可单独调整，还能设置笔尖的圆度和角度。",
+                "普通笔刷、压感笔刷和混色笔刷可分别保存预设，在「笔尖 → 笔刷预设」中切换。"
+              ]
+            },
+            {
+              "heading": "图层组与父子关系",
+              "items": [
+                "新图层插在当前图层上方，保留所属分组。选中被遮罩的图层时，新图层会插在整个遮罩组上方。",
+                "左右拖动图层组标签可调整舞台上的叠放顺序。在「全部」中折叠图层组，可只显示组内的当前图层。",
+                "「父子关系」栏的箭头由子层指向父层。选中图层后，通往各级父层的连线会高亮显示。"
+              ]
+            },
+            {
+              "heading": "时间轴与播放",
+              "items": [
+                "跨图层框选帧格，可批量转换成关键帧或空白关键帧。「清除帧」只清空所选内容，保留后续帧号。",
+                "在最后一段曝光之后选中目标帧，按 F5 即可将曝光延长到该帧，播放头留在原位。",
+                "时间轴上方同时显示秒数和帧号。开启循环后，拖动高亮条两端的箭头即可调整播放范围。"
+              ]
+            },
+            {
+              "heading": "图片与文本",
+              "items": [
+                "按 Ctrl+B 打散图片后，可用框选或套索切出局部，单独移动或删除。切出的部分保留原图纹理和透明度。",
+                "图片超出画布时，右键选择「变换 → 位图适应画布」，即可按原比例缩小。",
+                "拖动文本框手柄可调整换行，字号保持不变。选中部分文字可单独换色，也可按段落设置对齐方式。"
+              ]
+            },
+            {
+              "heading": "元件与遮罩",
+              "items": [
+                "在「色彩效果」中调整元件实例的明度、色调和透明度，选择「高级」可分别调整各颜色通道。",
+                "可上下调整元件滤镜的顺序，拖动渐变色标改变位置，并为每个色标设置颜色和透明度。",
+                "嵌套元件中的多层遮罩可叠加生效。"
+              ]
+            },
+            {
+              "heading": "镜头与视差",
+              "items": [
+                "每台相机可单独设置帧率。例如场景为 30 帧／秒时，镜头补间和微动可以按 60 帧／秒播放。",
+                "每段「2D 视差」以开启视差的关键帧为准。勾选「保持大小」后，调整图层深度可保留该帧的构图。",
+                "拖动深度图中的图层线，可在舞台和观察窗预览变化，按住 Shift 微调。"
+              ]
+            },
+            {
+              "heading": "导出动画",
+              "items": [
+                "在「文件 → 导出动画」中，可将当前场景或元件导出为 MP4、WebM、动态 WebP 或 PNG 序列。",
+                "可按画布或场景镜头取景，指定帧范围和分辨率，并选择是否包含画布背景。",
+                "PNG 序列和动态 WebP 支持透明背景。导出像素画时，可选择无损 WebP 保留原色。",
+                "PNG 序列可直接导出。导出视频或动态 WebP 时，可在导出窗口中选择 FFmpeg。"
+              ]
+            },
+            {
+              "heading": "素材库与导入",
+              "items": [
+                "在素材库中按住 Ctrl 或 Shift 多选素材，可一起拖到舞台上，也可批量设置标签。",
+                "多选元件后，可一次导出到同一目录，每个元件单独保存为 SVG 或 .V2DSymbol 文件。",
+                "元件文件会一并打包嵌套元件用到的图片和导入设置，换台电脑也能继续编辑。",
+                "以可编辑方式导入 Flash 工程时，支持的形状、文字和位图直接放在对应图层上，减少了额外生成的元件。"
+              ]
+            },
+            {
+              "heading": "舞台与工作区",
+              "items": [
+                "用滚轮缩放时，舞台围绕光标平滑放大或缩小。平移画面或批量拖动图片时，减少了重复绘制。",
+                "绘图工具栏在舞台底部横排，窗口最大化后移到左侧竖排。点击末尾的按钮可打开素材库。",
+                "检查器各分区可单独折叠。",
+                "点击右上角齿轮打开设置，在「外观」中可预览工作区颜色，调整原位编辑元件时的遮罩不透明度。"
+              ]
+            },
+            {
+              "heading": "问题修复",
+              "items": [
+                "切换场景再回来时，播放头会停在原来的帧，之前的编辑也能按顺序撤销和重做。",
+                "从场景面板添加实例后，可以撤销这次添加。新实例会在视图中央错开放置并自动选中。",
+                "单击实例列表中的一项，舞台和检查器会同步选中对应实例。",
+                "删除当前元件后再撤销，可以找回原元件、实例和时间轴，并继续撤销删除前的编辑。",
+                "复制带有绘图组的元件后，可以单独编辑副本中的图形。",
+                "在时间轴上选中几段不相连的帧后，点击中间的空隙不会再误拖其他帧。",
+                "在时间轴远处插入普通帧时，会保留自定义播放范围和选中的目标帧。",
+                "粘贴相机帧或重做相机帧的移动后，原来的取景设置会保留。",
+                "快速滚动时间轴时，帧格不再残留旧画面。连续拖动播放头时，帧数显示也不再左右跳动。",
+                "多选元件实例后只改帧率，原来的播放方式和停留帧会分别保留。停留帧的编号也与时间轴一致了。",
+                "对元件实例使用「恢复原始大小」时，只将缩放恢复到 100%，保留原来的旋转和倾斜。",
+                "连续拖动元件锚点时，每次松手记为一步，撤销可以准确回到上一次的位置。",
+                "多选对象的描边宽度或透明度不同时，检查器会标出差异，避免把主选对象的数值当作共同值。",
+                "用黑箭头拖动已选图形的边缘时，可以直接移动选区，避免误把边缘拉弯。",
+                "拖动线段端点时，附近的虚拟交点不再抢先被选中。",
+                "框选切开曲线或切换画布后，旧的控制柄会消失，避免误改其他线段。",
+                "在场景中框选并删除部分笔迹后，再次框选时已删除的部分不会重新出现。",
+                "切换选区或缩放舞台后，填色和描边的选中高亮会按当前范围和线宽刷新。",
+                "线宽不同的描边在交点处分开后，各段会保留原来的粗细、颜色和样式。",
+                "旋转三角形、多边形或星形后，变形框会贴合实际顶点。",
+                "位图经过倾斜、镜像或自由变形后，可以在画面显示的位置准确点选。",
+                "移动打散后的部分图片时，其余部分会留在原位，切口处的半透明像素也不会重复叠加。",
+                "连续变形大图或切换场景时，较早生成的图片预览不会再覆盖新结果。",
+                "缩放场景或切到透视视图时，SVG 元件能完整显示。连续平移画面后也不再留下残影。",
+                "点击遮罩孔洞或被遮住的区域时，可以选中下方可见的对象。前方锁定的元件和图层也不会挡住点选。",
+                "遮罩处于空白帧时，导出的 SVG 不再露出被遮住的内容。",
+                "重新打开工程后，共用同一遮罩的图层仍能正确显示。开启洋葱皮时，各帧的遮罩也不会互相干扰。",
+                "同一元件多次出现在画面中时，导出 SVG 后各实例会使用自己的遮罩，避免互相裁切。",
+                "切到实验性 3D 时，舞台不再偶尔变空。切回 2D 后会恢复场景正视图。",
+                "使用数位笔时，普通笔刷和压感笔刷能及时显示起笔和收笔，抬笔后也不会多画一笔。",
+                "画长线时，已画出的线条不再随笔尖来回摆动，停笔时最后一段也能及时刷新。",
+                "用压感笔刷绘制半透明纯色笔迹时，同一笔内的重叠部分不再意外变深。",
+                "沿曲线连续擦除时，橡皮擦经过的地方不再留下断续的小块。",
+                "进入或退出文字编辑时，文本框的位置、尺寸、行距和换行位置会与舞台显示一致。",
+                "编辑舞台文字时，按 Ctrl+Z 会先撤销刚输入或删除的文字。",
+                "导入 Flash 工程时，替代字体的行高不同也能显示原本会消失的短文本。",
+                "导入 Flash 工程时，重复引用同一库元件不会再生成多份副本，已嵌入的位图也不会被旧的同名原图替换。",
+                "导入带文件夹的 Flash 图层时，子图层会继承原有的隐藏、锁定和轮廓设置。",
+                "重置相机变换时只重置位置和旋转，保留镜头参数、画幅比例和视差设置。",
+                "镜头移动或视差露出画布外区域时，纯色背景会铺满取景框、观察窗和带背景的导出画面。",
+                "多条图层深度线重叠时，可以分别选中并调整。",
+                "导出时遇到同名视频被占用，已编码的视频会另存为带编号的副本，完成后可查看实际保存位置。",
+                "在素材库中右键点击已选素材或刷新列表时，会保留多选和滚动位置，批量操作会处理整个选区。",
+                "取消批量导入图片时，已经读取的图片不会自动放到舞台上。",
+                "从素材库一次拖出多个素材时，会按列表顺序放在鼠标松开的位置。",
+                "展开图片高级设置时，面板会停在当前滚动位置。输入裁剪尺寸时，锁定的宽高比和预览缩放也会保留。",
+                "选择大图作为场景背景时，窗口仍可操作。连续换图时只显示最后选中的背景。",
+                "在取色窗口按 Esc 会恢复原来的颜色，滤镜的预览颜色也能正确取消。",
+                "取消设置时会还原预览前的主题。保存失败时窗口会保留已填的内容，方便修改后重试。",
+                "录入无效的快捷键后，点击「应用」不会再误用上一次输入的组合键。",
+                "滚动检查器时，鼠标经过数值框不会误改数值。按 Esc 可恢复原值，输入无效或超出范围的数字时会显示提示。",
+                "按 Tab 切换输入框时，面板会滚动到当前输入框。再次点击「对象」也能保留浏览位置。",
+                "修复了轻拨滚轮时面板偶尔不滚动，以及拖动滚动条中断后滑块仍跟着鼠标移动的问题。",
+                "小屏幕上可完整查看设置窗口和较长的错误信息。提高显示缩放比例后，窗口按钮和帧数也能完整显示。",
+                "打开素材库或调整窗口大小时，底部工具栏和弹出的工具菜单不再被遮住或截断。",
+                "层级列表较长时，可以继续查看后面的对象。定位到列表范围外的对象时，列表会自动展开到对应位置。"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
       "version": "0.3.0",
       "releaseDate": "2026-10-30",
       "showInApplication": true,
@@ -48,8 +373,6 @@
               "heading": "Lines and fills",
               "items": [
                 "Endpoint hits take priority when editing lines, and holding C while dragging an endpoint connects it to another endpoint.",
-                "Fill boundaries follow endpoint and curve edits. Self-intersecting closed regions keep their fill, and strokes are split at the crossing.",
-                "After a local fill or stroke is detached, the selection outline follows the correct area instead of pointing at the wrong place.",
                 "Lines and endpoints now snap more readily to common angles such as 15°, 30°, 45°, 60° and 90°."
               ]
             },
@@ -76,6 +399,22 @@
               "items": [
                 "Floating operation tips no longer appear while dragging cameras or framing boxes, and hover help is still available.",
                 "Added an offline illustrated Chinese manual covering drawing, animation, scenes, assets, saving and shortcuts."
+              ]
+            },
+            {
+              "heading": "Bug fixes",
+              "items": [
+                "Dragging an endpoint on a closed shape now adjusts the fill and adjoining edges together without accidentally bending or detaching a stroke.",
+                "Closed shapes now keep their fill when they cross themselves, and strokes split at the crossing.",
+                "After a fill or stroke is split, the selection outline follows the new region. The dotted fill highlight stays in place without forming bands during a drag.",
+                "The dotted selection highlight now leaves holes, covering fills and unselected strokes clear.",
+                "Successive image transforms now preserve existing skew, mirroring and distortion.",
+                "Replacing an image with another of the same size now refreshes the artwork on the Stage.",
+                "With camera micro motion enabled, Enter now uses the selected playback framing and pausing stops the motion.",
+                "If a playhead drag is interrupted, the timeline now stays on the current frame instead of following the pointer.",
+                "Changing the start or end of a motion track now updates both the fields and the range on the timeline.",
+                "Pressing F6 on a scene layer containing both drawings and symbols no longer duplicates instances.",
+                "Pressing F6 on a blank keyframe no longer brings back artwork or instances from earlier frames."
               ]
             }
           ]
@@ -122,8 +461,6 @@
               "heading": "画线与填色",
               "items": [
                 "调整线段时优先选中端点，按住 C 拖动即可连接另一端点。",
-                "填色边界随端点和曲线更新。封闭区域自交时保留填色，描边在交点处分开。",
-                "拆分填色或描边后，选中轮廓会跟随新区域。",
                 "画直线或拖动端点时，更容易对准 15°、30°、45°、60° 和 90°。"
               ]
             },
@@ -151,6 +488,22 @@
                 "拖动镜头和取景框时不再弹出浮动操作提示，悬停说明仍然保留。",
                 "新增可离线阅读的中文图文手册，覆盖绘制、动画、场景、素材、保存和快捷键。"
               ]
+            },
+            {
+              "heading": "问题修复",
+              "items": [
+                "拖动封闭图形的端点时，填色和相连的边界会一起调整，避免误拉弧线或拆开描边。",
+                "封闭区域自交时，填色不再消失，描边会在交点处分开。",
+                "拆分填色或描边后，选中轮廓会跟随新区域。拖动时，填色上的选中点纹不再跳位或变成条带。",
+                "填色的选中点纹不会再盖住孔洞、上方的填色或未选中的描边。",
+                "连续变换图片时，已调整的倾斜、镜像和扭曲效果会保留。",
+                "用同样尺寸的图片替换原图后，舞台会立即显示新图。",
+                "开启镜头微动后，按 Enter 播放会遵循选定的取景方式，暂停后画面也会静止。",
+                "拖动播放头时即使操作被中断，时间轴也会停在当前帧，不再跟着鼠标继续移动。",
+                "修改运动轨的起止帧后，输入框和时间轴上的范围会同步刷新。",
+                "同一场景图层里既有图形又有元件时，按 F6 插入关键帧不会再重复创建实例。",
+                "在空白关键帧上按 F6 时，前面的图形和实例不会重新出现。"
+              ]
             }
           ]
         }
@@ -165,6 +518,13 @@
           "title": "Version 0.2.7",
           "summary": "Save projects as a single file, import Flash projects, link parent and child layers and add depth with camera parallax.",
           "sections": [
+            {
+              "heading": "3D temporarily removed from the default workspace",
+              "items": [
+                "This version opens in 2D by default. To use 3D, go to Settings → General → Experimental features, select Enable experimental 3D features and save.",
+                "Existing projects keep their 3D symbols, camera keyframes, lights and materials. You can edit them again once 3D is enabled."
+              ]
+            },
             {
               "heading": "Projects and imports",
               "items": [
@@ -184,23 +544,27 @@
               ]
             },
             {
-              "heading": "Safer saving",
+              "heading": "Bug fixes",
               "items": [
                 "If saving a single-file project fails, the image and SVG sources are restored so you can save again once the file lock or disk problem is resolved.",
-                "If Save As to a folder project fails, later saves no longer switch to an internal workspace; the original save target and unsaved state are kept."
-              ]
-            },
-            {
-              "heading": "Editing fixes",
-              "items": [
+                "If Save As to a folder project fails, later saves no longer switch to an internal workspace; the original save target and unsaved state are kept.",
                 "Selecting a layer tween or light tween shows its curve in Properties, while camera tween curves stay in Camera.",
                 "Convert to Symbol keeps the original stacking order, so the new symbol does not jump in front of existing nested instances.",
-                "Selection outlines refresh immediately when covering paint switches between opaque and transparent."
-              ]
-            },
-            {
-              "heading": "Install and update",
-              "items": [
+                "Selection outlines refresh immediately when covering paint switches between opaque and transparent.",
+                "Pasting several scene or nested instances now places all of them on the layer selected at the time of pasting.",
+                "After you reorder layers, nested symbols and local drawings follow the layer order. Clicks and double-clicks target the topmost visible symbol.",
+                "Clicking a layer name now clears the previous frame selection and moves the current frame highlight to that layer.",
+                "A locked translucent layer no longer blocks selection of editable artwork beneath it.",
+                "The transform box now keeps its size during rotation and the handle stays under the pointer.",
+                "The fill boundary now follows a stroke as you bend it or drag a corner. Dragging back restores the original shape.",
+                "The two control points no longer collapse onto each other when you bend a fill boundary.",
+                "Breaking apart an SVG now places repeated shapes at their individual positions and preserves thin stroke widths, caps and joins.",
+                "Selecting a partially covered fill now exposes its entire closed boundary for editing, including handles beneath the outline.",
+                "Flash imports now keep blur, glow and drop shadow filters with different settings separate.",
+                "Timeline buttons now stay in place when you change the motion track range or select another instance.",
+                "Resizing the timeline no longer leaves text trails. The 2D parallax panel now redraws correctly on high-DPI displays.",
+                "The shortcut profile list and drawing scope buttons now switch reliably.",
+                "Dropdown text in the light theme no longer has a dark double image. Harmony swatches and filter colour buttons now fit in their panels.",
                 "A failed backup cleanup after publishing no longer rolls back the verified new build, and an incomplete rollback keeps the old backup for recovery.",
                 "The formal launcher now checks that runtime files exist and are not empty, so a damaged installation enters the existing repair flow."
               ]
@@ -211,6 +575,13 @@
           "title": "版本 0.2.7",
           "summary": "新增单文件工程和 Flash 工程导入。现在可以为图层设置父子关系，并用相机视差表现景深层次。",
           "sections": [
+            {
+              "heading": "3D 功能暂时下架",
+              "items": [
+                "本版默认只开放 2D 工作区。需要使用 3D 时，可在「设置 → 常规 → 实验功能」中勾选「启用实验性 3D 功能」并保存。",
+                "已有工程中的 3D 元件、相机关键帧、灯光和材质都会保留，重新开启后可继续编辑。"
+              ]
+            },
             {
               "heading": "工程与导入",
               "items": [
@@ -230,23 +601,27 @@
               ]
             },
             {
-              "heading": "保存更可靠",
+              "heading": "问题修复",
               "items": [
                 "单文件工程保存失败时会恢复图片和 SVG 的资源位置，处理好文件占用或磁盘问题后可以直接重试保存。",
-                "另存为文件夹工程失败时，后续保存不会再改到内部工作区，原来的保存目标和未保存状态都会保留。"
-              ]
-            },
-            {
-              "heading": "编辑修复",
-              "items": [
+                "另存为文件夹工程失败时，后续保存不会再改到内部工作区，原来的保存目标和未保存状态都会保留。",
                 "选中图层补间或灯光补间时，曲线会显示在「属性」里；相机补间曲线仍在「相机」里查看。",
                 "转换为元件时会保留原来的叠放顺序，新元件不会跑到已有嵌套实例前面。",
-                "遮挡填色在不透明和透明之间切换后，选中轮廓会立即刷新。"
-              ]
-            },
-            {
-              "heading": "安装与更新",
-              "items": [
+                "遮挡填色在不透明和透明之间切换后，选中轮廓会立即刷新。",
+                "粘贴多个场景实例或嵌套实例时，所有实例都会放到粘贴时选中的图层。",
+                "调整图层顺序后，嵌套元件和本层图形会按实际层级显示，单击和双击也会选中最上方可见的元件。",
+                "点击图层名称后，原先的帧选区会清除，当前帧的高亮会跟随新图层。",
+                "跨图层选择时，锁定的半透明图层不再挡住下方可编辑的图形。",
+                "旋转图形时，选框不再忽大忽小，拖动的手柄会跟随光标。",
+                "拉弯描边或拖动折角时，填色边界会同步更新，拖回原位也能恢复原来的形状。",
+                "调整填色边界的弧度时，两个控制点不再意外重合。",
+                "拆散 SVG 时，重复引用的图形会出现在各自的位置，细描边的宽度、端帽和转角也能保留。",
+                "选中部分被遮住的填色后，可以编辑完整的闭合边界，边缘的描边不会挡住控制点。",
+                "导入 Flash 工程时，参数不同的模糊、发光和投影滤镜会分别保留。",
+                "切换运动轨的范围或选中其他实例时，时间轴工具栏上的按钮不再左右跳动。",
+                "拖动时间轴调整高度时，文字不再留下残影。高分屏上的 2D 视差面板也能正常刷新。",
+                "修复了快捷键方案下拉框和绘制范围按钮偶尔无法正常切换的问题。",
+                "浅色主题下的下拉框文字不再出现黑色重影，和谐色色块和滤镜底部的颜色按钮也能完整显示。",
                 "发布成功后的备份清理失败，不会再把已经验证通过的新版本回滚；万一回滚没完成，也会保留旧备份方便恢复。",
                 "正式版启动器会检查运行环境文件是否缺失或为空，安装损坏时会进入原有的修复流程。"
               ]
@@ -278,8 +653,7 @@
               "items": [
                 "Symbols can now use blur, glow, shadow and bevel filters, and the effects play back and render together with the artwork.",
                 "Symbol filters now support GPU-accelerated rendering.",
-                "Gradient Glow and Gradient Bevel let you choose the start and end colors separately.",
-                "Editing a filter across several symbols now preserves the other settings on each symbol."
+                "Gradient Glow and Gradient Bevel let you choose the start and end colors separately."
               ]
             },
             {
@@ -302,6 +676,21 @@
                 "2D and 3D playback, lighting and SVG display have been refined for more consistent results.",
                 "Zooming, colour controls and on-screen feedback feel more responsive."
               ]
+            },
+            {
+              "heading": "Bug fixes",
+              "items": [
+                "Scrubbing after playback ends now updates the Stage preview as the playhead moves.",
+                "Switching between 2D and 3D during playback now stops playback first so the two views do not overlap.",
+                "Zooming in 3D now leaves the 2D zoom level intact when you switch back.",
+                "Leaving Shots & Directing now restores the scene tracks. Selecting a different camera track updates the framing box on the Stage.",
+                "Intermediate frames generated by a camera tween no longer appear as keyframes.",
+                "Editing a filter across several symbols now preserves the other settings on each symbol.",
+                "Turning a drop shadow off and back on now preserves its settings.",
+                "Blurred translucent edges no longer darken. Shadows cast into view remain visible when the object moves offscreen.",
+                "Importing the same symbol package again now reuses existing Vault folders and tags.",
+                "Moving close to a large SVG background in perspective view now processes only the visible area to reduce stalls."
+              ]
             }
           ]
         },
@@ -323,8 +712,7 @@
               "items": [
                 "元件现在可以加模糊、发光、投影和斜角效果，播放和渲染时都会和图形一起显示。",
                 "改进了元件滤镜的显示，支持使用显卡加速渲染。",
-                "新增渐变发光和渐变斜角滤镜，可分别设置渐变的起始和结束颜色。",
-                "同时为多个元件调整滤镜时，各元件的其他参数会保留原值。"
+                "新增渐变发光和渐变斜角滤镜，可分别设置渐变的起始和结束颜色。"
               ]
             },
             {
@@ -346,6 +734,21 @@
               "items": [
                 "优化了 2D/3D 播放、光照和 SVG 显示，画面表现更统一。",
                 "缩放、颜色控件和界面反馈更跟手。"
+              ]
+            },
+            {
+              "heading": "问题修复",
+              "items": [
+                "播放结束后再拖动时间轴，舞台预览会跟随播放头刷新。",
+                "播放时切换 2D 和 3D 会先停止播放，避免两种视图叠在一起。",
+                "缩放 3D 视图后，切回 2D 时会保留原来的缩放比例。",
+                "离开「镜头与导演」后，时间轴会重新显示场景图层。切换相机轨道时，舞台取景框也会随之更新。",
+                "相机补间自动生成的中间帧不再被标成关键帧。",
+                "同时为多个元件调整滤镜时，各元件的其他参数会保留原值。",
+                "关闭投影滤镜再重新开启时，之前设置的参数会保留。",
+                "模糊后的半透明边缘不再发黑。物体移出画面时，落在画面内的投影仍能显示。",
+                "重复导入同一个元件包时，素材库会复用已有的目录和标签。",
+                "在透视视图中靠近大幅 SVG 背景时，只处理画面内的部分，减少了镜头推近时的卡顿。"
               ]
             }
           ]
@@ -409,6 +812,23 @@
                 "Dense scenes prepare work in the background, and selection, dragging and shape editing reuse existing results to reduce stalls.",
                 "Projects are now saved with lossless compression, so files are smaller without losing shape precision, and older projects still open."
               ]
+            },
+            {
+              "heading": "Bug fixes",
+              "items": [
+                "Cancelling a partial marquee or lasso selection now restores the original boundary. Undoing a move also restores the shape before the cut.",
+                "A concave lasso now excludes lines that fall inside the indentation but outside the selection.",
+                "Removing a tween now clears its generated intermediate frames and keeps the original keyframes at both ends.",
+                "Editing either end of a scene tween now refreshes the frames in between.",
+                "When a symbol passes through Z = 0 in the front view, drawing and selection now follow its depth.",
+                "Pressing or releasing Shift during a 3D transform now changes precision without making the symbol jump.",
+                "Moving forward in 3D now follows the line of sight through the centre of the view.",
+                "The 3D view now updates when you change layer visibility or opacity. You can also select objects through a transparent fill.",
+                "With custom terrain, fragments no longer bounce off the default floor before reaching the terrain.",
+                "Directional shadows no longer dim ambient light or light from other sources.",
+                "Point and area lights now fade smoothly without visible bands, and light no longer leaks through intersecting surfaces.",
+                "Gradient shapes in perspective view no longer have an extra dark outline."
+              ]
             }
           ]
         },
@@ -464,6 +884,23 @@
                 "密集场景会在后台提前准备，选中、拖动和修改图形时复用已有结果，编辑时更少卡顿。",
                 "工程保存改用无损压缩，文件更小但图形精度不变，旧版本工程仍然可以打开。"
               ]
+            },
+            {
+              "heading": "问题修复",
+              "items": [
+                "框选或用套索选中局部图形后，取消选区可以恢复原来的边界。移动后再撤销，也能恢复切分前的图形。",
+                "用套索圈出凹形选区时，凹口外的线条不会被误选。",
+                "删除补间时会一并清除自动生成的中间帧，保留原来的起止关键帧。",
+                "修改场景补间的起点或终点后，中间帧会随之更新。",
+                "正视图中的元件沿 Z 轴经过零点时，前后遮挡和点选顺序会按实际深度计算。",
+                "拖动 3D 手柄时，中途按下或松开 Shift 不再让元件突然跳位。",
+                "在 3D 视图中向前移动时，行进方向会对准画面中心。",
+                "切换图层可见性或修改透明度后，3D 视图会及时刷新。点击透明填色时也能选中后方的对象。",
+                "使用自定义地形时，碎片不会再提前撞上默认地面。",
+                "直线光产生的阴影不再压暗环境光和其他光源照亮的部分。",
+                "修复了点光源和区域光照射时出现色带，以及光线穿过相交表面的问题。",
+                "透视视图中，渐变图形的边缘不再多出一圈深色线。"
+              ]
             }
           ]
         }
@@ -511,9 +948,12 @@
               ]
             },
             {
-              "heading": "Interface scaling",
+              "heading": "Bug fixes",
               "items": [
-                "The interface now scales with screen resolution, so the layout stays usable on different displays."
+                "After duplicating a symbol, moving a snap point on the original no longer changes the copy.",
+                "Cancelling a snap point placement or drag now restores both the points and the project’s previous unsaved status.",
+                "The main window now fits the available screen area when you switch displays with different resolutions or scaling.",
+                "On smaller screens the workspace buttons and toolbar now fit the window, and the Inspector and timeline leave space for the Stage."
               ]
             }
           ]
@@ -555,9 +995,12 @@
               ]
             },
             {
-              "heading": "界面适配",
+              "heading": "问题修复",
               "items": [
-                "界面会根据不同屏幕分辨率调整尺寸，各种显示环境下都更易读易用。"
+                "复制元件后，调整原元件的吸附顶点不会再改变副本。",
+                "取消放置或拖动吸附顶点时，顶点和工程的未保存标记都会恢复到操作前的状态。",
+                "切换到不同分辨率或缩放比例的屏幕时，主窗口会调整到屏幕可见范围内。",
+                "窗口较窄时，工作区按钮和工具栏会调整布局，检查器和时间轴也会为舞台留出空间。"
               ]
             }
           ]
@@ -608,6 +1051,17 @@
               "items": [
                 "Improved responsiveness while drawing and editing."
               ]
+            },
+            {
+              "heading": "Bug fixes",
+              "items": [
+                "Breaking apart an SVG now preserves fine stroke widths and the original stacking order of fills and strokes.",
+                "Holes in compound paths and text inside nested elements now survive breaking apart an SVG.",
+                "Very small or zero-area parts of an SVG no longer prevent the rest of the artwork from being broken apart.",
+                "After distortion, selection highlights and handles now line up with the reshaped curves.",
+                "Empty scene layers in older projects no longer display filled keyframe markers.",
+                "The main window now returns to the visible screen area after a hot restart."
+              ]
             }
           ]
         },
@@ -650,6 +1104,17 @@
               "items": [
                 "改进了绘制和编辑时的响应速度。"
               ]
+            },
+            {
+              "heading": "问题修复",
+              "items": [
+                "拆散 SVG 后，细描边不再意外变粗，填色和描边会按原来的顺序叠放。",
+                "拆散带有复合路径或嵌套文字的 SVG 时，图形中的孔洞和文字都能保留。",
+                "SVG 中个别图形过小或没有面积时，其余有效图形仍可正常拆散。",
+                "图形扭曲后，局部选中的高亮轮廓和控制柄会对准变形后的线条。",
+                "打开旧工程时，空的场景图层不再误显示实心关键帧。",
+                "热重启后，主窗口会回到当前屏幕的可见区域。"
+              ]
             }
           ]
         }
@@ -675,7 +1140,6 @@
               "heading": "Tween curves and Auto Key",
               "items": [
                 "Selecting a tween shows a speed curve in the right Inspector, where dragging anchors changes the timing and one Undo returns to the previous curve.",
-                "With Auto Key on, edits are recorded at the playhead as a keyframe; with Auto Key off, edits only change the current exposure and no hidden keyframe is created.",
                 "Double-click the tween curve to add an anchor. Press Delete or Backspace to remove a selected interior anchor.",
                 "Arrow keys move an anchor by 1% at a time. Hold Shift to move it by 5%.",
                 "Press Esc while dragging a tween curve anchor to cancel the change."
@@ -686,14 +1150,24 @@
               "items": [
                 "Pencil now has a 0 to 100 smoothing control: higher values give cleaner curves while keeping the start and end of the stroke in place.",
                 "A drawn Pencil stroke keeps editable anchors and handles, takes part in intersections, and can be partially selected with a marquee.",
-                "The Fill tool now treats existing same-layer fill edges as boundaries, and line previews use the current stroke colour and width."
+                "The Fill tool now treats the edges of existing fills on the same layer as boundaries."
               ]
             },
             {
-              "heading": "Performance and release",
+              "heading": "Release and compatibility",
               "items": [
-                "Long Mixing Brush strokes no longer slow down as you keep painting, and the final colours are unchanged.",
                 "The formal release is still one replaceable EXE. Replacing it updates the application while keeping your projects and settings."
+              ]
+            },
+            {
+              "heading": "Bug fixes",
+              "items": [
+                "With Auto Key off, editing an instance now updates the keyframe that starts the exposure without adding hidden instance changes at the playhead.",
+                "With Auto Key on, editing an instance now creates a keyframe at the playhead first.",
+                "Tween curve anchors now stay in order so the animation does not run backwards partway through a tween.",
+                "The line preview now uses the current stroke colour and width. Drawing previews no longer disappear mid-drag.",
+                "Long Mixing Brush strokes no longer slow down as you draw, and the final colours are preserved.",
+                "Editing a pencil stroke or splitting it with a marquee or at an intersection no longer adds a line between its endpoints."
               ]
             }
           ]
@@ -713,7 +1187,6 @@
               "heading": "补间曲线与 Auto Key",
               "items": [
                 "选中补间后，右侧检查器会显示速度曲线，拖动锚点可以调整节奏，撤销一步就能回到原来的曲线。",
-                "开启 Auto Key 时修改会记录到播放头位置的关键帧；关闭时只修改当前曝光，不会悄悄多出一个关键帧。",
                 "双击补间曲线可添加锚点，按 Delete 或退格键可删除选中的中间锚点。",
                 "用方向键微调锚点时，每次移动 1%。按住 Shift 可将步长提高到 5%。",
                 "拖动补间曲线上的锚点时，按 Esc 即可取消本次调整。"
@@ -724,14 +1197,24 @@
               "items": [
                 "铅笔新增 0 到 100 的平滑度，数值越高线条越顺，同时保留起笔和收笔的位置。",
                 "画好的铅笔线还能继续调整锚点和控制柄，也能参与交点处理，并能用选框只选中其中一段。",
-                "填色工具会把同图层已有的填色边缘也算作边界，线段预览则使用当前描边颜色和线宽。"
+                "填色工具会把同图层已有的填色边缘也算作边界。"
               ]
             },
             {
-              "heading": "性能与发布",
+              "heading": "发布与兼容",
               "items": [
-                "混色笔刷长笔画不再越画越慢，最终颜色和原来保持一致。",
                 "正式版仍然是一个可替换的 EXE，替换后自动更新程序主体，工程和设置都保留。"
+              ]
+            },
+            {
+              "heading": "问题修复",
+              "items": [
+                "关闭 Auto Key 时，修改元件实例只会更新当前曝光的起始关键帧，播放头处不再多出隐藏的实例状态。",
+                "开启 Auto Key 时，修改元件实例会先在播放头所在帧创建关键帧。",
+                "调整补间曲线时，锚点不会越过相邻的点，避免动画中途倒放。",
+                "画直线时，预览会使用当前描边的颜色和线宽。绘制途中偶尔看不到预览的问题也已修复。",
+                "用混色笔刷连续画长线时，预览不再越画越慢，松手后的颜色与原来一致。",
+                "编辑铅笔线、框选局部或在交点处切开时，起点和终点不会再被多余的直线连起来。"
               ]
             }
           ]
@@ -776,6 +1259,15 @@
               "items": [
                 "The formal release is still a single replaceable EXE, and projects without tag data open normally with compatible defaults."
               ]
+            },
+            {
+              "heading": "Bug fixes",
+              "items": [
+                "Pigment mode now reproduces pure reds and avoids colour shifts when brushing across different colours.",
+                "Soft edges now blend smoothly in both Optical and Pigment modes without hard outlines or visible bands.",
+                "Hover previews no longer interfere with the asset context menu, and Set Tags is available when applicable.",
+                "Assigning asset tags now keeps the current symbol open, and refreshing the asset list no longer causes flicker."
+              ]
             }
           ]
         },
@@ -812,6 +1304,15 @@
               "items": [
                 "正式版仍是单个可替换的 EXE，缺少标签数据的旧工程会使用兼容默认值正常打开。"
               ]
+            },
+            {
+              "heading": "问题修复",
+              "items": [
+                "颜料模式下的红色更纯，笔刷跨过不同颜色时也不再出现异常偏色。",
+                "光学和颜料模式下的柔边过渡更平滑，边缘不再出现硬边或分层色带。",
+                "悬停预览不再干扰素材的右键菜单，「设置标签」也能正常点击。",
+                "给素材设置标签时，正在编辑的元件不会被切换，素材列表刷新时也不再闪烁。"
+              ]
             }
           ]
         }
@@ -837,7 +1338,6 @@
             {
               "heading": "Correct rendering",
               "items": [
-                "With a non-Normal mode, lower layers now stay visible as the blending backdrop instead of disappearing.",
                 "Dissolve looks stable for the same layer and position, while masks, onion skin, underlays and drag previews keep their usual order."
               ]
             },
@@ -853,10 +1353,18 @@
               ]
             },
             {
-              "heading": "Fixes and release",
+              "heading": "Release and compatibility",
               "items": [
-                "The Inspector no longer hides the Fill and Stroke colour controls, and fill intersection anchors can be dragged normally.",
                 "The project format stays backward compatible, and the formal release is still a single replaceable EXE."
+              ]
+            },
+            {
+              "heading": "Bug fixes",
+              "items": [
+                "Lower layers now remain visible when a layer above uses a blend mode other than Normal.",
+                "The layer blending panel no longer covers the Fill and Stroke colour controls in the Inspector.",
+                "You can now drag the intersection anchor of a self-crossing fill. Editing one branch keeps the other joined at the crossing.",
+                "Where the original curve can be recovered, fill boundaries made of short segments in older projects can now be edited with Bézier handles."
               ]
             }
           ]
@@ -876,7 +1384,6 @@
             {
               "heading": "画面表现",
               "items": [
-                "使用非 Normal 模式时，下层内容会正确作为混合背景保留，不会再整片消失。",
                 "Dissolve 效果在同一图层同一位置保持稳定，遮罩、洋葱皮、底图和拖拽预览的层级也不变。"
               ]
             },
@@ -892,10 +1399,18 @@
               ]
             },
             {
-              "heading": "修复与发布",
+              "heading": "发布与兼容",
               "items": [
-                "修复检查器布局挡住填色和描边颜色控件的问题，自相交填色的交点锚点也能正常拖动。",
                 "工程格式保持向后兼容，缺少混合数据的旧工程按 Normal 打开；正式版仍是一个可替换的 EXE。"
+              ]
+            },
+            {
+              "heading": "问题修复",
+              "items": [
+                "图层使用 Normal 以外的混合模式时，下层图形不再整片消失。",
+                "图层混合面板不再遮住检查器里的填色和描边颜色控件。",
+                "填色边界自相交时，可以直接拖动交点锚点。调整其中一条分支时，另一条仍与它相连。",
+                "旧工程中由密集短线组成的填色边界，在能还原原曲线时可直接用贝塞尔控制柄调整。"
               ]
             }
           ]
@@ -912,19 +1427,20 @@
           "summary": "Fixes fill editing where several stroke intersections meet, and makes formal updates a simple EXE replacement.",
           "sections": [
             {
-              "heading": "Fill editing",
-              "items": [
-                "Dragging an anchor on a fill boundary now moves the connected boundary on both sides, so the anchors stay attached to the same stroke.",
-                "When one stroke crosses a fill boundary twice, dragging the anchor between the two crossings adjusts only the inner section and leaves the outer boundary unchanged.",
-                "Fixed an issue where splitting a line at an intersection could leave an extra short segment."
-              ]
-            },
-            {
               "heading": "Updating",
               "items": [
                 "The formal release is still one replaceable EXE smaller than 5 MiB; launching a replaced EXE updates the application body automatically.",
                 "A compatible local .NET runtime is reused as is, and a missing one is downloaded and installed automatically.",
                 "If an update fails, the launcher attempts to restore the previous application files. See logs\\bootstrap.log for details."
+              ]
+            },
+            {
+              "heading": "Bug fixes",
+              "items": [
+                "Dragging a shared fill anchor now moves both adjoining edges and keeps their intersections on the stroke.",
+                "When a stroke crosses a fill boundary twice, dragging the anchor between the crossings now adjusts only the two inner edges.",
+                "Splitting a straight line at an intersection no longer leaves a tiny extra segment that makes the anchor hard to drag.",
+                "After you replace the release EXE, the launcher now extracts the updated application files even when reusing the installed runtime."
               ]
             }
           ]
@@ -934,19 +1450,20 @@
           "summary": "修复多个描边交点处的填色编辑，并让正式版更新变成简单的替换 EXE。",
           "sections": [
             {
-              "heading": "填色编辑",
-              "items": [
-                "拖动填色边界上的锚点时，与它相连的边界会一起移动，锚点两侧都不会脱节。",
-                "一条描边两次穿过填色边界时，拖动两个交点之间的锚点只会调整里面那段，外侧边界保持不变。",
-                "修复了直线在交点处分割后偶尔出现多余短线的问题。"
-              ]
-            },
-            {
               "heading": "更新方式",
               "items": [
                 "正式版仍是单个小于 5 MiB 的可替换 EXE，替换后启动就会自动更新程序主体。",
                 "本地兼容的 .NET 运行环境会直接复用；缺失时会自动下载安装。",
                 "更新失败时，启动器会尝试恢复原来的程序文件。您可以在 logs\\bootstrap.log 中查看失败原因。"
+              ]
+            },
+            {
+              "heading": "问题修复",
+              "items": [
+                "拖动填色边界上的共享锚点时，两侧相连的边界会一起移动，交点仍贴在描边上。",
+                "同一条描边两次穿过填色边界时，拖动两个交点之间的锚点只会调整内侧的两段边界。",
+                "直线在交点处分割后不再留下多余的短线，交点附近的锚点也能正常拖动。",
+                "替换正式版 EXE 后，即使沿用本机的运行环境，启动器也会重新解压新版程序文件。"
               ]
             }
           ]
@@ -965,7 +1482,6 @@
             {
               "heading": "Fill boundaries",
               "items": [
-                "A selected fill area stays where it belongs through dragging, Undo and adding or removing anchors.",
                 "Ctrl-click a curve to add an anchor and keep dragging, or Ctrl-right-click to remove one. Straight edges keep their handles collinear while dragging.",
                 "When a stroke covers part of a fill boundary, only the uncovered part shows anchors and handles."
               ]
@@ -974,14 +1490,12 @@
               "heading": "Shared junctions and branches",
               "items": [
                 "Ctrl-drag from a line endpoint to create a connected branch, or Ctrl+Alt-drag from the middle of a line to create a branch anchor.",
-                "Dragging a shared junction from either the fill side or the stroke side moves both endpoints to the same position.",
                 "Hold Shift while dragging a new branch to snap to an angle."
               ]
             },
             {
-              "heading": "Stability and speed",
+              "heading": "Performance",
               "items": [
-                "Repeated editing no longer leaves duplicate lines or floating anchors, and overlapping fills do not turn into accidental holes.",
                 "Dragging does less repeated work, so edges and overlays refresh more smoothly."
               ]
             },
@@ -989,6 +1503,15 @@
               "heading": "Release and compatibility",
               "items": [
                 "The formal release is still one replaceable EXE, the project format is unchanged, and updating keeps projects and settings."
+              ]
+            },
+            {
+              "heading": "Bug fixes",
+              "items": [
+                "The selected fill no longer jumps when you drag it, undo an edit, or add or remove anchors.",
+                "Dragging a shared junction from either the fill or stroke now moves the matching endpoint with it.",
+                "Repeated edits at a junction no longer split the same endpoint again, leaving duplicate lines, stray anchors or unusable handles.",
+                "Overlapping solid fills no longer leave unintended holes where they meet."
               ]
             }
           ]
@@ -1000,7 +1523,6 @@
             {
               "heading": "填色边界",
               "items": [
-                "选中的填色区域在拖动、撤销以及增删锚点之后仍会留在原来的位置，不会突然跳走。",
                 "按住 Ctrl 点击曲线可以加锚点并直接继续拖动，Ctrl 右键可以删除锚点；拖动直边时控制点会保持共线。",
                 "填色边界与描边部分重合时，只显示未重合部分的锚点和控制柄。"
               ]
@@ -1009,14 +1531,12 @@
               "heading": "交点与分支",
               "items": [
                 "从线段端点按住 Ctrl 拖动可以拉出连接分支，从线段中部 Ctrl+Alt 拖动可以建立一个分支锚点。",
-                "从填色侧或描边侧拖动同一个交点，两边端点都会同步到同一位置。",
                 "拖出连接分支时，按住 Shift 可以临时启用角度吸附。"
               ]
             },
             {
-              "heading": "稳定性与速度",
+              "heading": "性能",
               "items": [
-                "连续编辑不再产生重复线段和多余的浮动锚点，重叠的填色也不会意外变成镂空。",
                 "拖动时减少了重复计算，边界和覆盖层刷新更顺滑。"
               ]
             },
@@ -1024,6 +1544,15 @@
               "heading": "发布与兼容",
               "items": [
                 "正式版仍是单个可替换的 EXE，工程格式没有变化，更新时工程和设置都会保留。"
+              ]
+            },
+            {
+              "heading": "问题修复",
+              "items": [
+                "拖动填色、撤销或增删锚点后，选中的填色区域不再突然跳位。",
+                "从填色或描边一侧拖动共享交点时，另一侧的端点会同步移动。",
+                "反复编辑同一个交点时，不再重复切分端点，避免留下重复线段、悬空锚点和失效的控制柄。",
+                "实心填色重叠时，重叠的部分不会再意外变成孔洞。"
               ]
             }
           ]
@@ -1051,8 +1580,7 @@
               "heading": "Instances and projects",
               "items": [
                 "Drawing-object instances can set their own playback frame rate, play once, looping, hold frames, transparency and tint, and nested instances combine these settings.",
-                "Project saving is fully verified, and an interrupted write can recover the previous complete project.",
-                "Moving a symbol’s shared anchor now adjusts existing instances to keep them in place."
+                "Project saving is fully verified, and an interrupted write can recover the previous complete project."
               ]
             },
             {
@@ -1075,6 +1603,16 @@
                 "The formal release is one replaceable EXE smaller than 5 MiB, and first launch or a replaced EXE updates the application body automatically.",
                 "A missing .NET runtime is downloaded from Microsoft automatically; breaking apart complex SVG effects can show slight edge differences at very high zoom."
               ]
+            },
+            {
+              "heading": "Bug fixes",
+              "items": [
+                "Moving a symbol’s shared anchor now keeps its existing instances in place.",
+                "The fill preview now follows the pointer as you drag a boundary instead of showing the old outline.",
+                "Transforming a symbol instance now moves its fill anchors and handles together so the curves stay aligned.",
+                "Reordering nested instances now refreshes their stacking order, and Undo restores the previous order.",
+                "Adding and then removing an anchor on a straight fill edge now keeps the edge straight."
+              ]
             }
           ]
         },
@@ -1094,8 +1632,7 @@
               "heading": "实例与工程",
               "items": [
                 "绘制对象实例可以单独设置播放帧率、单次播放、循环、停留帧、透明度和色调，嵌套实例会逐层叠加这些设置。",
-                "工程保存有完整校验，写入中断时可以恢复到上一份完整工程。",
-                "调整元件的共享锚点时，已有实例会自动补偿位置，减少画面跳动。"
+                "工程保存有完整校验，写入中断时可以恢复到上一份完整工程。"
               ]
             },
             {
@@ -1117,6 +1654,16 @@
               "items": [
                 "正式版是一个小于 5 MiB 的可替换 EXE，首次启动或替换新版时会自动更新程序主体。",
                 "缺少 .NET 运行环境时会自动从微软官方下载安装；复杂 SVG 拆散在高倍缩放下可能有轻微边缘差异。"
+              ]
+            },
+            {
+              "heading": "问题修复",
+              "items": [
+                "调整元件的共享锚点后，已有实例会留在原来的位置。",
+                "拖动填色边界时，舞台预览会跟随光标更新，不再停留在旧轮廓上。",
+                "变换场景中的元件实例时，填色边界的锚点和控制柄会一起变换，曲线不再错位。",
+                "调整嵌套实例的前后顺序后，画面会按新的叠放顺序刷新，撤销也会恢复原来的层级。",
+                "在直线填色边界上添加再删除锚点后，原来的直边不会变弯。"
               ]
             }
           ]
