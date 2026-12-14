@@ -112,7 +112,8 @@ internal readonly record struct Reference3DBaseFrameRenderState(
     Reference3DBaseFrameSceneState Underlay,
     Reference3DBaseFrameSceneState OnionSkin,
     long RenderPlanEpoch,
-    ulong OpticsState);
+    ulong OpticsState,
+    double EnvironmentSeconds);
 
 internal readonly record struct Reference3DOpticalResponse(
     int ShadeArgb,
@@ -2607,7 +2608,8 @@ internal sealed partial class StageControl
             CreateSceneState(UnderlayScene),
             CreateSceneState(OnionSkinScene),
             _reference3DRenderPlanEpoch,
-            GetReference3DOpticsContentHash());
+            GetReference3DOpticsContentHash(),
+            EnvironmentSeconds);
 
         Reference3DBaseFrameSceneState CreateSceneState(VectorScene? scene)
         {

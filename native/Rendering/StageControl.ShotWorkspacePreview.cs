@@ -172,7 +172,13 @@ internal sealed partial class StageControl
                     clip.AddPolygon(destination);
                     graphics.SetClip(clip, CombineMode.Intersect);
                 }
-                if (SolidShotBackgroundArgb is { } solidBackground)
+                if (CanvasEnvironment is not null)
+                {
+                    var bounds = clipToCamera ? RectangleF.FromLTRB(destination[0].X, destination[0].Y,
+                        destination[2].X, destination[2].Y) : new RectangleF(PointF.Empty, outputSize);
+                    DrawEnvironmentGdi(graphics, bounds, settings);
+                }
+                else if (SolidShotBackgroundArgb is { } solidBackground)
                     graphics.FillRectangle(BrushFor(solidBackground), 0, 0, outputSize.Width, outputSize.Height);
                 else if (!_renderingCanvasOutput || CanvasPresentation is null)
                     graphics.FillRectangle(BrushFor(BackColor.ToArgb()), 0, 0, outputSize.Width, outputSize.Height);
@@ -197,7 +203,7 @@ internal sealed partial class StageControl
                         sceneGraphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
                         BeginScenePassOrder();
                         if (drawGrid) DrawGrid(sceneGraphics);
-                        if (SolidShotBackgroundArgb is null) DrawCanvasBackgroundGdi(sceneGraphics);
+                        if (SolidShotBackgroundArgb is null && CanvasEnvironment is null) DrawCanvasBackgroundGdi(sceneGraphics);
                         stats = RendersReferenceProjection ? DrawReference3DScene(sceneGraphics)
                             : DrawGdiBase2D(sceneGraphics, backgroundAlreadyDrawn: true);
                     }

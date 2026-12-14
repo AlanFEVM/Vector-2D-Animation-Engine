@@ -27,6 +27,7 @@ Keep object-graph ownership, stable identity, layer assignment, snapshots, and f
 
 ## Invariants
 
+- Preserve paged snapshots and ordered, editable placements under the [bitmap composition contract](../vector2d-stage-workflow/references/bitmap-composition.md).
 - A project retains at least one scene and one drawing object; the last drawing object cannot be removed.
 - Stable IDs, not list indices, connect definitions, instances, layers, masks, tracks, UI selection, and provenance.
 - Nested drawing objects reject self-reference and cycles.

@@ -27,6 +27,11 @@
 - 当前源码包含本地 Codex / MCP 编辑器接口与动画包导入。入口为 `native/App/CodexBridge*`、`AnimationBundleImporter.cs`、`native/UI/MainForm.Codex*` 和 `CodexIntegrationPanel.cs`。区分服务启用与编辑写权限，保护 UI 线程、忙碌状态、参数校验、撤销与原有文档操作边界；具体工具按当前协议发现，勿在此复制工具清单。
 - 产品行为与限制见 [用户指南](docs/USER_GUIDE.md)，架构入口见 [README](README.md)，正式包历史见 [文档索引](docs/README.md)。文档与代码不一致时核对实现和测试，明确差异，不把规模目标或基准夹具当成已达成的性能。
 
+## 大规模位图编辑与相机
+
+- 新增功能（含 AI/MCP、扩展）涉及位图、Cel、组合、相机或缓存时，先读[大规模位图契约](.agents/skills/vector2d-stage-workflow/references/bitmap-composition.md)。使用现有模型命令与引擎的 `ClassifyBlockTileChange`。纯导航复用地形，普通图稿独立更新，地形内容、结构或资源变化必须验证失效。逐对象编辑、画质、遮挡、撤销和保存重开都属于验收范围。
+- 改动上述性能路径时按下方回归准则选择 `Minecraft` 以及受影响套件。保留首样本、实际绘制数量、像素检查与原预算。禁止通过删减用例、缩小场景或视口、改用静态烘焙、降低采样质量、调整阈值或绕开验证脚本使结果通过。新增组合接入现有入口。变更保护机制须说明原因，并运行 `test-agent-workflow.ps1` 与 `test-validation-runner.ps1`。
+
 ## Skill Routing
 
 | 请求行为 | Owning skill |

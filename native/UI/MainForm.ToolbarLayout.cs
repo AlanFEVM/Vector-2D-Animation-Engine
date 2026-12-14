@@ -2,12 +2,15 @@ namespace VectorAnimationEngine;
 
 internal sealed partial class MainForm
 {
+    private bool ToolPaletteOnLeft => _toolPalette.FlowDirection == FlowDirection.TopDown;
+
     private void LayoutToolPalette()
     {
         var tools = _toolPalette;
         if (tools.Parent is not Control host || !tools.Visible || host.ClientSize.Width <= 0) return;
         var bottom = host.ClientSize.Height - host.Padding.Bottom;
-        if (TimelineHeightResizeActive)
+        var vertical = WindowState == FormWindowState.Maximized;
+        if (TimelineHeightResizeActive && !vertical)
         {
             // Follow the moving divider without laying out or refreshing every button.
             tools.Top = Math.Max(0, bottom - tools.Height);
@@ -18,30 +21,36 @@ internal sealed partial class MainForm
         var buttons = tools.Controls.Cast<Control>().Where(control => control.Visible).ToArray();
         if (buttons.Length == 0) return;
         var separators = buttons.Count(EndsToolCategory);
-        var available = Math.Max(1, host.ClientSize.Width - host.Padding.Horizontal);
-        var padding = new Padding(Scale(8), Scale(4), Scale(8), Scale(4));
-        var innerWidth = Math.Max(1, available - padding.Horizontal);
-        var height = Scale(Theme.IconButtonSize);
-        // Reduce spacing before narrowing hit areas. Even the extension controls stay on one row.
-        var extra = Math.Max(0, innerWidth - buttons.Length * height);
+        var available = Math.Max(1, vertical ? bottom - _stage.Top : host.ClientSize.Width - host.Padding.Horizontal);
+        var padding = vertical ? new Padding(Scale(4), Scale(8), Scale(4), Scale(8))
+            : new Padding(Scale(8), Scale(4), Scale(8), Scale(4));
+        var innerLength = Math.Max(1, available - (vertical ? padding.Vertical : padding.Horizontal));
+        var thickness = Scale(Theme.IconButtonSize);
+        // Reduce spacing before shrinking buttons along the row or column.
+        var extra = Math.Max(0, innerLength - buttons.Length * thickness);
         var categoryGap = separators == 0 ? 0 : Math.Min(Scale(10), extra / separators);
         var gap = Math.Min(Scale(8), (extra - categoryGap * separators) / Math.Max(1, buttons.Length - 1));
         var spacing = categoryGap * separators + gap * (buttons.Length - 1);
-        var buttonWidth = Math.Clamp((innerWidth - spacing) / buttons.Length, 1, Scale(60));
-        var width = padding.Horizontal + buttonWidth * buttons.Length + spacing;
-        var bounds = new Rectangle(host.Padding.Left + (available - width) / 2,
-            Math.Max(0, bottom - height - padding.Vertical), width, height + padding.Vertical);
+        var buttonLength = Math.Clamp((innerLength - spacing) / buttons.Length, 1, vertical ? thickness : Scale(60));
+        var length = buttonLength * buttons.Length + spacing;
+        var size = vertical ? new Size(thickness, buttonLength) : new Size(buttonLength, thickness);
+        var width = padding.Horizontal + (vertical ? thickness : length);
+        var height = padding.Vertical + (vertical ? length : thickness);
+        var bounds = vertical
+            ? new Rectangle(host.Padding.Left, _stage.Top + (available - height) / 4, width, height)
+            : new Rectangle(host.Padding.Left + (available - width) / 2, Math.Max(0, bottom - height), width, height);
         var previous = tools.Bounds;
         tools.SuspendLayout();
         try
         {
+            tools.FlowDirection = vertical ? FlowDirection.TopDown : FlowDirection.LeftToRight;
             tools.Padding = padding;
             foreach (var button in buttons)
             {
                 var after = button == buttons[^1] ? 0 : gap;
                 if (EndsToolCategory(button)) after += categoryGap;
-                button.Margin = new Padding(0, 0, after, 0);
-                button.Size = new Size(buttonWidth, height);
+                button.Margin = vertical ? new Padding(0, 0, 0, after) : new Padding(0, 0, after, 0);
+                button.Size = size;
             }
             tools.Bounds = bounds;
         }
@@ -70,7 +79,15 @@ internal sealed partial class MainForm
         var inset = ScaleResponsive(10, tools.DeviceDpi / 96d);
         foreach (Control button in tools.Controls)
         {
-            if (!button.Visible || !EndsToolCategory(button) || button.Margin.Right < 4) continue;
+            if (!button.Visible || !EndsToolCategory(button)) continue;
+            if (ToolPaletteOnLeft)
+            {
+                if (button.Margin.Bottom < 4) continue;
+                var y = button.Bottom + button.Margin.Bottom / 2;
+                e.Graphics.DrawLine(pen, inset, y, tools.Width - inset, y);
+                continue;
+            }
+            if (button.Margin.Right < 4) continue;
             var x = button.Right + button.Margin.Right / 2;
             e.Graphics.DrawLine(pen, x, inset, x, tools.Height - inset);
         }
@@ -91,7 +108,7 @@ internal sealed partial class MainForm
 
     private void LayoutToolFlyout(FlowLayoutPanel flyout, Control button)
     {
-        if (flyout.Parent is not Control host || _toolPalette.Parent is not Control stagePanel) return;
+        if (flyout.Parent is not Control host || _toolPalette.Parent is null) return;
         var count = flyout.Controls.Cast<Control>()
             .Count(control => control.Tag is ToolMode tool && IsToolVisibleForCurrentContext(tool));
         if (count == 0) return;
@@ -99,23 +116,27 @@ internal sealed partial class MainForm
         int Scale(int pixels) => ScaleResponsive(pixels, flyout.DeviceDpi / 96d);
         var gap = Scale(Theme.GapXs);
         var padding = new Padding(gap);
-        var bottom = host.PointToClient(_toolPalette.PointToScreen(Point.Empty)).Y - 1;
-        var left = host.PointToClient(stagePanel.PointToScreen(Point.Empty)).X;
-        var center = host.PointToClient(button.PointToScreen(new Point(button.Width / 2, 0))).X;
+        var vertical = ToolPaletteOnLeft;
+        var stage = host.RectangleToClient(_stage.RectangleToScreen(_stage.ClientRectangle));
+        var palette = host.RectangleToClient(_toolPalette.RectangleToScreen(_toolPalette.ClientRectangle));
+        var center = host.PointToClient(button.PointToScreen(new Point(button.Width / 2, button.Height / 2)));
+        var bottom = vertical ? stage.Bottom : palette.Top - 1;
+        var left = vertical ? palette.Right + 1 : stage.Left;
+        var availableWidth = stage.Right - left;
         var cellHeight = Scale(Theme.IconButtonSize);
-        // Keep the view controls clear unless the Stage is too short for readable columns.
-        var stageTop = host.PointToClient(_stage.PointToScreen(Point.Empty)).Y;
-        var columnsThatFit = Math.Max(1, (stagePanel.ClientSize.Width - padding.Horizontal + gap)
+        var columnsThatFit = Math.Max(1, (availableWidth - padding.Horizontal + gap)
             / (Scale(Theme.ToolFlyoutButtonWidth) + gap));
         var minRows = (count + columnsThatFit - 1) / columnsThatFit;
         int RowsIn(int space) => Math.Clamp((space - padding.Vertical + gap) / (cellHeight + gap), 1, count);
-        var rows = Math.Min(RowsIn(bottom), Math.Max(minRows, RowsIn(bottom - stageTop)));
+        var rows = Math.Min(RowsIn(bottom), Math.Max(minRows, RowsIn(bottom - stage.Top)));
         var columns = (count + rows - 1) / rows;
-        var cellWidth = Math.Clamp((stagePanel.ClientSize.Width - padding.Horizontal + gap) / columns - gap,
+        var cellWidth = Math.Clamp((availableWidth - padding.Horizontal + gap) / columns - gap,
             1, Scale(Theme.ToolFlyoutButtonWidth));
         var width = padding.Horizontal + columns * (cellWidth + gap) - gap;
         var height = padding.Vertical + rows * (cellHeight + gap) - gap;
-        var x = Math.Clamp(center - width / 2, left, left + Math.Max(0, stagePanel.ClientSize.Width - width));
+        var x = vertical ? left : Math.Clamp(center.X - width / 2, left, Math.Max(left, stage.Right - width));
+        var y = vertical ? Math.Clamp(center.Y - height / 2, Math.Max(0, Math.Min(stage.Top, bottom - height)),
+            Math.Max(0, bottom - height)) : Math.Max(0, bottom - height);
         flyout.SuspendLayout();
         try
         {
@@ -133,7 +154,7 @@ internal sealed partial class MainForm
                     index % rows == rows - 1 ? 0 : gap);
                 index++;
             }
-            flyout.SetBounds(x, Math.Max(0, bottom - height), width, height);
+            flyout.SetBounds(x, y, width, height);
         }
         finally { flyout.ResumeLayout(true); }
     }

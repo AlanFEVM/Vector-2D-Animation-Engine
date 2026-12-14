@@ -6,6 +6,9 @@ internal sealed partial class MainForm
     partial void AddNativeExtensionCommands(ToolStripMenuItem extensions);
     partial void CreateNativeExtensionInspector(ref Control? panel);
     partial void RefreshNativeExtensionInspector();
+    partial void CreateNativeEnvironmentInspector(ref Control? panel);
+    partial void RefreshNativeEnvironmentInspector();
+    partial void ResolveNativeMoonTexture(int phase, ref BitmapImageRaster? texture);
     partial void RefreshNativeExtensionChunkOutline();
     partial void HandleNativeExtensionStageClick(MouseEventArgs e, ref bool handled);
     partial void HandleNativeExtensionStageDoubleClick(MouseEventArgs e, ref bool handled);
@@ -15,6 +18,8 @@ internal sealed partial class MainForm
     partial void HandleNativeExtensionStagePointerUp(MouseEventArgs e, ref bool handled);
     partial void HandleNativeExtensionStagePointerLeave();
     partial void CommitNativeExtensionPointerSession();
+    partial void HandleNativeExtensionKey(Keys key, ref bool handled);
+    partial void ClearNativeExtensionSelection();
     partial void ConfigureNativeExtensionToolPanel(ToolContextPanel panel);
     partial void AddNativeExtensionToolbarOptions(FlowLayoutPanel tools);
     partial void RefreshNativeExtensionToolbarOptions();

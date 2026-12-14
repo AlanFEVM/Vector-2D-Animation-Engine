@@ -84,6 +84,8 @@ internal sealed partial class Direct2DStageRenderer
         }
     }
 
+    internal RenderStats LastPlanarShotStats { get; private set; }
+
     internal bool TryCapturePlanarShotPreview(StageControl stage, SceneShotSettings settings, Size size,
         SceneShotSettings? parallaxAnchor, out Bitmap? bitmap)
     {
@@ -132,7 +134,7 @@ internal sealed partial class Direct2DStageRenderer
             var transform = Matrix3x2.Identity;
             if (settings is { } planarCamera)
             {
-                stage.RenderShotPreviewScene(planarCamera, size, parallaxAnchor, (projection, layerTransforms) =>
+                LastPlanarShotStats = stage.RenderShotPreviewScene(planarCamera, size, parallaxAnchor, (projection, layerTransforms) =>
                 {
                     var elements = projection.Elements;
                     transform = new Matrix3x2(elements[0], elements[1], elements[2], elements[3], elements[4], elements[5]);
@@ -163,6 +165,7 @@ internal sealed partial class Direct2DStageRenderer
             {
                 var clear = ToD2D(background);
                 context.Clear(in clear);
+                if (settings is not null) DrawEnvironment(stage, new RectangleF(PointF.Empty, size), settings);
                 context.Transform = transform;
                 context.DrawImage(commands);
             }
@@ -177,6 +180,7 @@ internal sealed partial class Direct2DStageRenderer
                 try
                 {
                     if (background.A != 0) context.FillRectangle(bounds, BrushFor(background.ToArgb()));
+                    if (settings is not null) DrawEnvironment(stage, new RectangleF(x, y, size.Width, size.Height), settings);
                     context.Transform = transform * Matrix3x2.CreateTranslation(x, y);
                     context.DrawImage(commands);
                 }
@@ -266,7 +270,7 @@ internal sealed partial class Direct2DStageRenderer
         stage.LastShotPreviewScenePath = "draw";
         stage.BeginScenePassOrder();
         if (drawGrid) DrawGrid(stage);
-        if (stage.SolidShotBackgroundArgb is null) DrawCanvasBackground(stage);
+        if (stage.SolidShotBackgroundArgb is null && stage.CanvasEnvironment is null) DrawCanvasBackground(stage);
         if (stage.Scene.RequiresIsolatedLayerCompositing && CanDrawTerrainReferenceBlends(stage))
             return DrawTerrainReferenceBlends(stage, layerTransforms, shotPreview: true);
         // Shot projection is scoped to this pass. Keep its terrain cache separate from the

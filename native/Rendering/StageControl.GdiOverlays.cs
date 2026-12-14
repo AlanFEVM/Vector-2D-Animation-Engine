@@ -1129,6 +1129,15 @@ internal sealed partial class StageControl : Control
     {
         FillRuns(GetBlockLayerHighlightRuns(), BlockLayerHighlightColor);
         FillRuns(GetBlockLayerOccludedRuns(), BlockLayerOccludedColor);
+        var selection = new PointF[4];
+        if (TryProjectBlockSelection(selection))
+        {
+            var width = Math.Max(1f, DeviceDpi / 96f);
+            using var border = new Pen(Color.Black, width * 3);
+            using var inner = new Pen(Color.White, width);
+            g.DrawPolygon(border, selection);
+            g.DrawPolygon(inner, selection);
+        }
 
         void FillRuns(IReadOnlyList<RectangleF> runs, Color tint)
         {

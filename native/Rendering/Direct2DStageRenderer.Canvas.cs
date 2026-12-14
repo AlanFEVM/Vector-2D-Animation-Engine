@@ -14,6 +14,11 @@ internal sealed partial class Direct2DStageRenderer
         var rotated = stage.PlanarCanvasRotation != 0;
         var visible = rotated ? bounds : System.Drawing.RectangleF.Intersect(bounds, stage.ClientRectangle);
         if (visible.Width <= 0 || visible.Height <= 0) return;
+        if (stage.CanvasEnvironment is not null)
+        {
+            DrawEnvironment(stage, bounds);
+            return;
+        }
         var old = _target.Transform;
         using var mask = _factory!.CreateRectangleGeometry(CanvasRect(bounds));
         using var layer = _target.CreateLayer();
@@ -124,6 +129,18 @@ internal sealed partial class Direct2DStageRenderer
         if (_target is null) return;
         FillRuns(stage.GetBlockLayerHighlightRuns(), stage.BlockLayerHighlightColor.ToArgb());
         FillRuns(stage.GetBlockLayerOccludedRuns(), stage.BlockLayerOccludedColor.ToArgb());
+        Span<PointF> selection = stackalloc PointF[4];
+        if (stage.TryProjectBlockSelection(selection))
+        {
+            var width = Math.Max(1f, stage.DeviceDpi / 96f);
+            for (var i = 0; i < 4; i++)
+            {
+                var start = new Vector2(selection[i].X, selection[i].Y);
+                var end = selection[(i + 1) % 4];
+                _target.DrawLine(start, new Vector2(end.X, end.Y), BrushFor(GdiColor.Black.ToArgb()), width * 3);
+                _target.DrawLine(start, new Vector2(end.X, end.Y), BrushFor(GdiColor.White.ToArgb()), width);
+            }
+        }
 
         void FillRuns(IReadOnlyList<RectangleF> runs, int argb)
         {

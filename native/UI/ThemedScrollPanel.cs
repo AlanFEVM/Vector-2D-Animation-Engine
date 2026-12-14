@@ -375,7 +375,19 @@ internal sealed class ThemedScrollPanel : UserControl
         }
     }
 
-    private int MaximumScroll => Math.Max(0, _content.Height - _viewport.ClientSize.Height);
+    // Owner-drawn lists can exceed the Win32 child window height limit. Keep their
+    // surface viewport-sized and let the owner paint the rows at ScrollPosition.
+    private int? _virtualHeight;
+    internal event Action? VirtualScrollChanged;
+    internal void SetVirtualHeight(int height)
+    {
+        if (_virtualHeight == height) return;
+        _virtualHeight = height;
+        SetScrollPosition(_scrollOffset);
+        Invalidate();
+    }
+
+    private int MaximumScroll => Math.Max(0, (_virtualHeight ?? _content.Height) - _viewport.ClientSize.Height);
 
     private void ContentControlAdded(object? sender, ControlEventArgs e)
     {
@@ -668,7 +680,7 @@ internal sealed class ThemedScrollPanel : UserControl
     private Rectangle ScrollThumbBounds(Rectangle track)
     {
         if (track.Height <= 0) return Rectangle.Empty;
-        var contentHeight = Math.Max(1, _content.Height);
+        var contentHeight = Math.Max(1, _virtualHeight ?? _content.Height);
         var viewportHeight = Math.Max(1, _viewport.ClientSize.Height);
         var height = Math.Clamp(
             (int)Math.Round(track.Height * (viewportHeight / (double)contentHeight)),
@@ -691,7 +703,11 @@ internal sealed class ThemedScrollPanel : UserControl
     {
         var changed = _scrollOffset != position;
         _scrollOffset = position;
-        if (_content.Top != -position) _content.Top = -position;
+        if (_virtualHeight.HasValue)
+        {
+            if (changed) VirtualScrollChanged?.Invoke();
+        }
+        else if (_content.Top != -position) _content.Top = -position;
         if (changed && invalidate && ShowScrollBar) Invalidate(ScrollTrackBounds());
     }
 

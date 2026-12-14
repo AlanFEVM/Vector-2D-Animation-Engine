@@ -413,11 +413,7 @@ internal sealed class ModernNumericUpDown : UserControl
     protected override void OnPaint(PaintEventArgs e)
     {
         using var fill = new SolidBrush(ResolveVisualColor());
-        using var border = new Pen(
-            SystemInformation.HighContrast
-                ? ContainsFocus ? SystemColors.Highlight : SystemColors.WindowText
-                : _inputError.Length > 0 ? Theme.Danger : Theme.ControlOutline,
-            Math.Max(1f, DeviceDpi / 96f));
+        using var border = Theme.CreateFieldBorder(this, ContainsFocus || IsScrubbing || _stepperInteracting, _inputError.Length > 0);
         e.Graphics.Clear(Theme.GetCornerBackground(this));
         if (!SystemInformation.HighContrast && (IsLightweightIdle
             || GroupedAppearance && !ContainsFocus && _inputError.Length == 0))
@@ -1019,8 +1015,8 @@ internal sealed class ModernNumericUpDown : UserControl
             return Parent is null ? Theme.Panel : Theme.GetCornerBackground(this);
         if (!Enabled) return Theme.DisabledSurface;
         if (IsScrubbing || _stepperInteracting) return Theme.Mix(Theme.Field, Theme.AccentSurface, 0.72f);
-        if (ContainsFocus) return Theme.Mix(Theme.Field, Theme.AccentSurface, 0.42f);
-        if (_hovered) return Theme.Mix(Theme.Field, Theme.PanelHover, 0.28f);
+        if (ContainsFocus) return Theme.FieldFocus;
+        if (_hovered) return Theme.FieldHover;
         return Theme.Field;
     }
 

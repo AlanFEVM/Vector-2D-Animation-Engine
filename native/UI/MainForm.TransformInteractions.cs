@@ -2854,6 +2854,7 @@ internal sealed partial class MainForm : Form
     private void StageMouseCaptureChanged(object? sender, EventArgs e)
     {
         if (_stage.Capture) return;
+        CommitNativeExtensionPointerSession();
         // WinForms releases capture after MouseUp, between polygon vertices.
         if (_lassoPointerActive
             && _tool == ToolMode.PolygonLasso

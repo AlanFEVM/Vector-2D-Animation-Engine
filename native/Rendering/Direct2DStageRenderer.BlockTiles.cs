@@ -153,49 +153,10 @@ internal sealed partial class Direct2DStageRenderer
             ? new BlockView(stage.ReferenceTargetX, stage.ReferenceTargetY, stage.ReferenceZoomScale)
             : new BlockView(stage.CameraX, stage.CameraY, stage.Zoom);
         if (rejectedKey == key) return null;
-        // A different pose, tint or Cel on an artwork layer can replace the flattened
-        // composition. Only its layer boundaries matter to the unchanged terrain passes.
-        var rebind = currentCache is { ShotLayers: { } priorLayers } candidate && candidate.Key != key
-            && candidate.Key.Stage == stage && candidate.Key.Grid == grid && candidate.Key.PlacementRevision == key.PlacementRevision
-            && candidate.Key.Layered == layered && candidate.Key.IsolateShotOverlays == isolateShotOverlays
-            && DescribeShotLayers(key, candidate.OverlayLayerEnd, candidate.TerrainLayerEnd, candidate.ShotTerrainRuns)
-                is { } nextLayers && priorLayers.AsSpan().SequenceEqual(nextLayers);
-        // An animation frame can replace the underlay and its flattened indices.
-        // The terrain passes only depend on which host layers contain that underlay.
-        if (currentCache is { } retained && (retained.Key == key || rebind
-            || key.UnderlayLayerRanges is { } ranges && retained.Key.UnderlayLayerRanges is { } retainedRanges
-                && retained.Key == (key with { UnderlayLayerRanges = retainedRanges })
-                && ranges.Count == retainedRanges.Count && ranges.Keys.All(retainedRanges.ContainsKey)))
+        if (currentCache is { } retained && CanReuseBlockTiles(retained, key, view, now))
         {
             if (retained.FrontmostTileLayer <= backmostMovingLayer) return null;
-            var cameraMoved = retained.LastView != view;
-            retained.LastView = view;
-            // A content or presentation change misses the key immediately.
-            // While the pointer is captured or the view moves, bound filesystem probes and still check
-            // on a stationary paint so external texture edits stay visible.
-            if (!rebind && (cameraMoved || stage.PlaybackActive || stage.BlockChunkDragActive || stage.Capture)
-                && now - retained.LastSourceProbe < BlockSourceProbeInterval)
-                return retained;
-            var probeStarted = Stopwatch.GetTimestamp();
-            var sourcesMatch = true;
-            foreach (var (asset, source) in retained.Sources)
-            {
-                if (stage.BitmapImageSampling(asset) == BitmapSampling.Point
-                    && TryResolveBlockSourceKey(stage, asset, out var current) && source == current) continue;
-                sourcesMatch = false;
-                break;
-            }
-            BlockTileSourceProbeMilliseconds = Stopwatch.GetElapsedTime(probeStarted).TotalMilliseconds;
-            if (sourcesMatch)
-            {
-                if (rebind)
-                {
-                    retained.Key = key;
-                    BlockTileCompositionReuses++;
-                }
-                retained.LastSourceProbe = now;
-                return retained;
-            }
+            return retained;
         }
         var previous = currentCache;
         // Derived camera frames can have different object indices. Only transfer

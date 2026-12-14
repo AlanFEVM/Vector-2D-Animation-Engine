@@ -138,15 +138,11 @@ internal static partial class Theme
                 : _box.Focused ? FieldFocus : _hovered ? FieldHover : _box.BackColor;
             var foreground = highContrast ? _box.Enabled ? SystemColors.WindowText : SystemColors.GrayText
                 : ReadableText(background, _box.Enabled ? quiet && _box.SelectedIndex <= 0 ? Muted : Text : DisabledText);
-            var outline = highContrast ? active ? SystemColors.Highlight : SystemColors.WindowText
-                : ControlOutline;
             var scale = _box.DeviceDpi / 96f;
             graphics.Clear(GetCornerBackground(_box));
             using var fill = new SolidBrush(background);
-            using var border = new Pen(outline, Math.Max(1f, scale));
-            // Reserve a pixel outside the stroke so its antialiasing cannot be
-            // cut at the bottom/right edge, including partial native repaints.
-            PaintUiSurface(graphics, fill, quiet ? null : border, Rectangle.Inflate(_box.ClientRectangle, -1, -1));
+            using var border = CreateFieldBorder(_box, active);
+            PaintUiSurface(graphics, fill, border, Rectangle.Inflate(_box.ClientRectangle, -1, -1));
             var arrowWidth = (int)Math.Round(24 * scale);
             var padding = (int)Math.Round(8 * scale);
             var rtl = _box.RightToLeft == RightToLeft.Yes;

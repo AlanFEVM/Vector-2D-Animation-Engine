@@ -126,9 +126,9 @@ internal static partial class Theme
         Color.FromArgb(30, 34, 37),
         Color.FromArgb(42, 48, 53),
         Color.FromArgb(55, 63, 68),
-        Color.FromArgb(15, 17, 19),
-        Color.FromArgb(22, 25, 28),
-        Color.FromArgb(24, 31, 32),
+        Color.FromArgb(37, 41, 43),
+        Color.FromArgb(55, 61, 64),
+        Color.FromArgb(38, 68, 65),
         Color.FromArgb(13, 15, 17),
         Color.FromArgb(82, 93, 100),
         Color.FromArgb(112, 126, 133),
@@ -152,8 +152,8 @@ internal static partial class Theme
         PanelStrong: Color.FromArgb(232, 234, 237),
         PanelHover: Color.FromArgb(224, 227, 231),
         Field: Color.FromArgb(248, 249, 250),
-        FieldHover: Color.FromArgb(241, 243, 244),
-        FieldFocus: Color.FromArgb(232, 240, 254),
+        FieldHover: Color.FromArgb(228, 233, 238),
+        FieldFocus: Color.FromArgb(216, 232, 253),
         Stage: Color.FromArgb(184, 188, 194),
         Border: Color.FromArgb(189, 193, 198),
         BorderHover: Color.FromArgb(128, 134, 139),
@@ -176,9 +176,9 @@ internal static partial class Theme
         Panel: Color.FromArgb(45, 48, 52),
         PanelStrong: Color.FromArgb(35, 38, 41),
         PanelHover: Color.FromArgb(55, 59, 64),
-        Field: Color.FromArgb(35, 38, 41),
-        FieldHover: Color.FromArgb(41, 45, 49),
-        FieldFocus: Color.FromArgb(39, 49, 52),
+        Field: Color.FromArgb(41, 44, 48),
+        FieldHover: Color.FromArgb(51, 55, 60),
+        FieldFocus: Color.FromArgb(39, 69, 75),
         Stage: Color.FromArgb(24, 24, 24),
         Border: Color.FromArgb(68, 74, 82),
         BorderHover: Color.FromArgb(100, 113, 122),
@@ -731,6 +731,15 @@ internal static partial class Theme
 
     internal static Color ControlOutline => SystemInformation.HighContrast
         ? SystemColors.WindowText : Mix(Panel, Border, 0.55f);
+
+    internal static Pen? CreateFieldBorder(Control field, bool active, bool invalid = false)
+    {
+        if (!SystemInformation.HighContrast && !invalid) return null;
+        var color = SystemInformation.HighContrast
+            ? active ? SystemColors.Highlight : SystemColors.WindowText
+            : Danger;
+        return new Pen(color, Math.Max(1f, field.DeviceDpi / 96f));
+    }
 
     internal static Color InspectorSectionSurface(ThemePalette palette) => SystemInformation.HighContrast
         ? SystemColors.Control : Mix(palette.Panel, palette.Text, IsLightPalette(palette) ? 0.055f : 0.078f);

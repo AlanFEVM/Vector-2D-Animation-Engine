@@ -125,41 +125,62 @@ internal static class MinecraftLightMaterials
     internal static string VanillaBlockName(string id) => id.StartsWith("minecraft:", StringComparison.Ordinal) ? id[10..] : id;
 
     // Source strength is a property of the block state, not the light measured at its face.
-    internal static (int Emission, int Filter) Read(string id, JsonElement block)
+    internal static (int Emission, int Filter, string Suffix) Read(string id, JsonElement block)
     {
-        if (!id.StartsWith("minecraft:", StringComparison.Ordinal)) return default;
+        if (!id.StartsWith("minecraft:", StringComparison.Ordinal)) return (0, 0, "");
         var name = id[10..];
-        var lit = HasState("lit", "true");
+        if (name.StartsWith("waxed_", StringComparison.Ordinal) && name.Contains("copper", StringComparison.Ordinal))
+            name = name[6..];
         var wet = HasState("waterlogged", "true");
+        var lit = HasState("lit", "true") && !wet;
+        var suffix = name switch
+        {
+            "redstone_lamp" when lit => "_on",
+            "redstone_torch" or "redstone_wall_torch" when HasState("lit", "false") => "_off",
+            "furnace" or "blast_furnace" or "smoker" => lit ? "_front_on" : "_front",
+            "campfire" or "soul_campfire" => lit ? "_log_lit" : "_log",
+            "cave_vines" or "cave_vines_plant" when HasState("berries", "true") => "_lit",
+            "copper_bulb" or "exposed_copper_bulb" or "weathered_copper_bulb" or "oxidized_copper_bulb" =>
+                (lit ? "_lit" : "") + (HasState("powered", "true") ? "_powered" : ""),
+            "respawn_anchor" => "_side" + Count("charges", 0, 4, 0),
+            "vault" => (State("vault_state") switch
+            {
+                "active" or "unlocking" => "_front_on",
+                "ejecting" => "_front_ejecting",
+                _ => "_front_off"
+            }) + (HasState("ominous", "true") ? "_ominous" : ""),
+            "trial_spawner" => (State("trial_spawner_state") is "active" or "waiting_for_reward_ejection" or "ejecting_reward"
+                ? "_side_active" : "_side_inactive") + (HasState("ominous", "true") ? "_ominous" : ""),
+            "fire" or "soul_fire" => "_0",
+            _ when lit && (name == "candle" || name.EndsWith("_candle", StringComparison.Ordinal)) => "_lit",
+            _ => ""
+        };
+        // A catalog entry already names the state texture. JSON supplies the state separately.
         var emission = name switch
         {
-            "torch" or "wall_torch" => TorchEmission,
-            "soul_torch" or "soul_wall_torch" or "soul_lantern" or "soul_fire" => 10,
-            "redstone_torch" or "redstone_wall_torch" => HasState("lit", "false") ? 0 : 7,
-            "redstone_lamp" or "furnace" or "blast_furnace" or "smoker" or "campfire" or "soul_campfire" =>
-                !lit || wet ? 0 : name switch
-                {
-                    "redstone_lamp" or "campfire" => 15,
-                    "soul_campfire" => 10,
-                    _ => 13
-                },
-            "glowstone" or "sea_lantern" or "lantern" or "shroomlight" or "jack_o_lantern" or "lava"
-                or "fire" or "beacon" or "end_portal" or "ochre_froglight" or "verdant_froglight" or "pearlescent_froglight" => 15,
-            "end_rod" => 14,
-            "magma_block" or "brewing_stand" or "brown_mushroom" => 1,
-            "light" => int.TryParse(State("level"), out var power) ? Math.Clamp(power, 0, 15) : 15,
-            "candle" or "white_candle" or "orange_candle" or "magenta_candle" or "light_blue_candle" or "yellow_candle"
-                or "lime_candle" or "pink_candle" or "gray_candle" or "light_gray_candle" or "cyan_candle" or "purple_candle"
-                or "blue_candle" or "brown_candle" or "green_candle" or "red_candle" or "black_candle" =>
-                HasState("lit", "true") && !wet ? 3 * (int.TryParse(State("candles"), out var count) ? Math.Clamp(count, 1, 4) : 1) : 0,
-            _ => 0
+            "light" => Count("level", 0, 15, 15),
+            "redstone_ore" or "deepslate_redstone_ore" => lit ? 9 : 0,
+            "trial_spawner" => State("trial_spawner_state") switch
+            {
+                "waiting_for_players" => 4,
+                "active" or "waiting_for_reward_ejection" or "ejecting_reward" => 8,
+                _ => 0
+            },
+            "sea_pickle" => HasState("waterlogged", "false") ? 0 : 3 * Count("pickles", 1, 4) + 3,
+            "sculk_sensor" or "calibrated_sculk_sensor" => HasState("sculk_sensor_phase", "active") ? 1 : 0,
+            _ when name == "candle_cake" || name.EndsWith("_candle_cake", StringComparison.Ordinal) => lit ? 3 : 0,
+            _ when name == "candle" || name.EndsWith("_candle", StringComparison.Ordinal) => lit ? 3 * Count("candles", 1, 4) : 0,
+            _ => TextureEmission(name + suffix)
         };
-        return (emission, wet || name is "water" or "ice" || name.EndsWith("_leaves", StringComparison.Ordinal) ? 1 : 0);
+        return (emission, wet || name is "water" or "ice" || name.EndsWith("_leaves", StringComparison.Ordinal) ? 1 : 0, suffix);
 
+        int Count(string key, int min, int max, int fallback = 1) =>
+            int.TryParse(State(key), out var value) ? Math.Clamp(value, min, max) : Math.Max(min, fallback);
         bool HasState(string key, string expected) => State(key) == expected;
         string? State(string key)
         {
-            if (!block.TryGetProperty("props", out var props) || props.ValueKind != JsonValueKind.Object
+            if (block.ValueKind != JsonValueKind.Object || !block.TryGetProperty("props", out var props)
+                || props.ValueKind != JsonValueKind.Object
                 || !props.TryGetProperty(key, out var value)) return null;
             return value.ValueKind switch
             {
@@ -171,4 +192,73 @@ internal static class MinecraftLightMaterials
             };
         }
     }
+
+    private static int TextureEmission(string name) => name switch
+    {
+        "torch" or "wall_torch" or "copper_torch" or "copper_wall_torch" or "火把" or "铜火把" => TorchEmission,
+        "redstone_torch" or "redstone_wall_torch" or "红石火把" or "红石_torch" => 7,
+        "redstone_lamp_on" or "红石灯_点亮" or "红石灯_on" or "红石_lamp_on" => 15,
+        "furnace_front_on" or "blast_furnace_front_on" or "smoker_front_on" or "熔炉_front_on" or "高炉_front_on"
+            or "烟熏炉_front_on" or "熔炉_正面_点亮" or "烟熏炉_正面_点亮" or "高炉_正面开启" => 13,
+        "campfire_log_lit" or "campfire_fire" or "营火_原木点燃" or "营火_火焰" or "营火_fire" or "营火_log_lit" => 15,
+        "soul_torch" or "soul_wall_torch" or "soul_lantern" or "soul_fire_0" or "soul_fire_1" or "soul_campfire_log_lit"
+            or "soul_campfire_fire" or "灵魂火把" or "灵魂灯笼" or "灵魂火_0" or "灵魂火_1" or "灵魂营火_原木_点亮"
+            or "灵魂营火_火焰" or "灵魂营火_fire" or "灵魂营火_log_lit" => 10,
+        "glowstone" or "sea_lantern" or "lantern" or "shroomlight" or "jack_o_lantern" or "lava" or "lava_still" or "lava_flow"
+            or "fire_0" or "fire_1" or "beacon" or "end_portal" or "end_gateway" or "conduit" or "荧石" or "海晶灯"
+            or "灯笼" or "菌光体" or "南瓜灯" or "熔岩_still" or "熔岩_flow" or "岩浆_静止" or "岩浆_流动"
+            or "火_0" or "火_1" or "信标" or "潮涌核心" => 15,
+        "ochre_froglight" or "verdant_froglight" or "pearlescent_froglight" or "ochre_froglight_side" or "ochre_froglight_top"
+            or "verdant_froglight_side" or "verdant_froglight_top" or "pearlescent_froglight_side" or "pearlescent_froglight_top" => 15,
+        "copper_lantern" or "exposed_copper_lantern" or "weathered_copper_lantern" or "oxidized_copper_lantern"
+            or "铜灯笼" or "斑驳的铜灯笼" or "风化的铜灯笼" or "锈蚀的铜灯笼" or "氧化的铜灯笼" => 15,
+        "赭黄蛙明灯_侧面" or "赭黄蛙明灯_顶部" or "赭黄蛙明灯_side" or "赭黄蛙明灯_top"
+            or "青翠蛙明灯_侧面" or "青翠蛙明灯_顶部" or "青翠蛙明灯_side" or "青翠蛙明灯_top"
+            or "珠光蛙明灯_侧面" or "珠光蛙明灯_顶部" or "珠光蛙明灯_side" or "珠光蛙明灯_top" => 15,
+        "copper_bulb_lit" or "copper_bulb_lit_powered" or "铜灯_点亮" or "铜灯_点亮充能"
+            or "铜灯_lit" or "铜灯_lit_powered" or "铜灯泡_lit" or "铜灯泡_lit_powered" => 15,
+        "exposed_copper_bulb_lit" or "exposed_copper_bulb_lit_powered" or "斑驳的铜灯_点亮" or "斑驳的铜灯_点亮充能"
+            or "斑驳的铜灯_lit" or "斑驳的铜灯_lit_powered" => 12,
+        "weathered_copper_bulb_lit" or "weathered_copper_bulb_lit_powered" or "风化的铜灯_点亮" or "风化的铜灯_点亮充能"
+            or "锈蚀的铜灯_lit" or "锈蚀的铜灯_lit_powered" => 8,
+        "oxidized_copper_bulb_lit" or "oxidized_copper_bulb_lit_powered" or "氧化的铜灯_点亮" or "氧化的铜灯_点亮充能"
+            or "氧化的铜灯_lit" or "氧化的铜灯_lit_powered" => 4,
+        "end_rod" or "末地烛" or "cave_vines_lit" or "cave_vines_plant_lit" or "洞穴藤蔓_发光" or "洞穴藤蔓植株_发光"
+            or "洞穴藤蔓_lit" or "洞穴藤蔓_plant_lit" or "洞穴藤蔓植株_lit" => 14,
+        "nether_portal" or "下界传送门" => 11,
+        "crying_obsidian" or "哭泣的黑曜石" => 10,
+        "glow_lichen" or "发光地衣" => 7,
+        "sea_pickle" or "海泡菜" => 6,
+        "firefly_bush" or "firefly_bush_emissive" or "萤火虫灌木" or "萤火虫灌木丛" or "萤火虫灌木_发光" or "萤火虫灌木_emissive" => 2,
+        "sculk_catalyst" or "sculk_catalyst_side" or "sculk_catalyst_top" or "sculk_catalyst_bottom"
+            or "sculk_catalyst_side_bloom" or "sculk_catalyst_top_bloom" => 6,
+        _ when name.StartsWith("幽匿催发体_", StringComparison.Ordinal) => 6,
+        _ when name.StartsWith("末地传送门框架_", StringComparison.Ordinal) => 1,
+        _ when name.StartsWith("宝库_", StringComparison.Ordinal) && (name.Contains("_off") || name.Contains("_关闭")) => 6,
+        _ when name.StartsWith("宝库_", StringComparison.Ordinal) && (name.Contains("_on") || name.Contains("_开启")
+            || name.Contains("_ejecting") || name.Contains("_喷出")) => 12,
+        _ when name.StartsWith("试炼刷怪笼_", StringComparison.Ordinal) && (name.Contains("_active") || name.Contains("_激活")
+            || name.Contains("_ejecting_reward") || name.Contains("_喷出奖励")) => 8,
+        "end_portal_frame" or "end_portal_frame_side" or "end_portal_frame_top" or "end_portal_frame_eye"
+            or "sculk_sensor_tendril_active" => 1,
+        "vault_front_off" or "vault_front_off_ominous" or "vault_side_off" or "vault_side_off_ominous" => 6,
+        "vault_front_on" or "vault_front_on_ominous" or "vault_side_on" or "vault_side_on_ominous"
+            or "vault_front_ejecting" or "vault_front_ejecting_ominous" or "vault_top_ejecting" or "vault_top_ejecting_ominous" => 12,
+        "trial_spawner_side_active" or "trial_spawner_side_active_ominous" or "trial_spawner_top_active"
+            or "trial_spawner_top_active_ominous" or "trial_spawner_top_ejecting_reward" or "trial_spawner_top_ejecting_reward_ominous" => 8,
+        "amethyst_cluster" or "紫水晶簇" => 5,
+        "large_amethyst_bud" or "大型紫水晶芽" => 4,
+        "medium_amethyst_bud" or "中型紫水晶芽" => 2,
+        "small_amethyst_bud" or "小型紫水晶芽" or "brewing_stand" or "brewing_stand_base" or "brown_mushroom"
+            or "dragon_egg" or "酿造台" or "酿造台_底座" or "酿造台_base" or "棕色蘑菇" or "龙蛋" => 1,
+        "magma" or "magma_block" or "岩浆块" => 3,
+        "respawn_anchor_side1" or "重生锚_侧面1" or "重生锚_side1" => 3,
+        "respawn_anchor_side2" or "重生锚_侧面2" or "重生锚_side2" => 7,
+        "respawn_anchor_side3" or "重生锚_侧面3" or "重生锚_side3" => 11,
+        "respawn_anchor_side4" or "respawn_anchor_top" or "重生锚_侧面4" or "重生锚_side4" or "重生锚_顶部" or "重生锚_top" => 15,
+        "candle_lit" or "蜡烛_点亮" or "蜡烛_lit" => 3,
+        _ when name.EndsWith("_candle_lit", StringComparison.Ordinal) || name.EndsWith("蜡烛_点亮", StringComparison.Ordinal)
+            || name.EndsWith("蜡烛_lit", StringComparison.Ordinal) => 3,
+        _ => 0
+    };
 }

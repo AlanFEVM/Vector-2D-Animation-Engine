@@ -20,9 +20,7 @@ internal sealed partial class StageControl
     private const int BlockOccludedPauseMilliseconds = 3000;
     private const int BlockOccludedBaseAlpha = 88;
     /// <summary>
-    /// The layer overlay stands down during a brush stroke so the drag stays cheap. It stays down for a
-    /// moment after the release too, then breathes back in, so the finished stroke reads first and the
-    /// overlay does not flash in on top of it.
+    /// Hide the layer tint briefly after release so the edited blocks are easy to inspect.
     /// </summary>
     private const int BlockLayerResumeDelayMilliseconds = 1500;
     private const int BlockLayerFadeInMilliseconds = 900;
@@ -35,12 +33,8 @@ internal sealed partial class StageControl
     internal Color BlockLayerOccludedColor =>
         Color.FromArgb(BlockLayerScaledAlpha(BlockOccludedAlpha()), _blockLayerBaseColor);
 
-    /// <summary>
-    /// True while the overlay is held back: the stroke itself, or the quiet moment after the release.
-    /// </summary>
-    private bool BlockLayerHighlightSuspended =>
-        _blockBrushStrokeActive
-        || (_blockBrushHoldUntil != 0 && Stopwatch.GetTimestamp() < _blockBrushHoldUntil);
+    // The timer starts the fade and clears the hold together, avoiding a full-tint frame in between.
+    private bool BlockLayerHighlightSuspended => _blockBrushHoldUntil != 0;
 
     /// <summary>Fade-in factor of the overlay, 1 once the pause is over.</summary>
     private double BlockLayerFadeIn()
@@ -153,7 +147,27 @@ internal sealed partial class StageControl
         return true;
     }
 
-    private readonly record struct BlockBrushCursor(SceneBlockGrid Grid, int X, int Y, int Depth, bool Erase);
+    private readonly record struct BlockBrushCursor(SceneBlockGrid Grid, RectangleF Bounds, bool Erase);
+
+    private (SceneBlockGrid Grid, RectangleF Bounds, int Frame)? _blockSelection;
+
+    internal void SetBlockSelection(SceneBlockGrid? grid, Rectangle cells, int depth)
+    {
+        _blockSelection = grid is null ? null : (grid, BlockCellBounds(grid, cells, depth), Frame);
+        InvalidateOverlay();
+    }
+
+    internal bool TryProjectBlockSelection(Span<PointF> corners) =>
+        BlockChunkEditing && !RenderingCanvasOutput && !PlaybackActive && _blockSelection is { } selection
+        && Frame == selection.Frame && ReferenceEquals(BlockChunkGrid, selection.Grid)
+        && TryProjectBlockBounds(selection.Bounds, corners);
+
+    private static RectangleF BlockCellBounds(SceneBlockGrid grid, Rectangle cells, int depth)
+    {
+        var center = grid.ArtworkCenter(new(cells.X, cells.Y, depth));
+        var size = grid.CellSize;
+        return new(center.X - size / 2, center.Y - size / 2, cells.Width * size, cells.Height * size);
+    }
 
     private BlockBrushCursor? _blockBrushCursor;
 
@@ -161,11 +175,11 @@ internal sealed partial class StageControl
     /// The cell the block brush would hit right now. The overlay draws its square with a cross, so the
     /// exact grid cell a press would paint or erase is visible before the stroke starts.
     /// </summary>
-    internal void SetBlockBrushCursor(SceneBlockGrid? grid, SceneBlockGrid.Cell? cell, bool erase)
+    internal void SetBlockBrushCursor(SceneBlockGrid? grid, SceneBlockGrid.Cell? cell, bool erase, Rectangle? footprint = null)
     {
         var next = grid is null || cell is not { } target
             ? (BlockBrushCursor?)null
-            : new BlockBrushCursor(grid, target.X, target.Y, target.Depth, erase);
+            : new BlockBrushCursor(grid, BlockCellBounds(grid, footprint ?? new Rectangle(target.X, target.Y, 1, 1), target.Depth), erase);
         if (Nullable.Equals(_blockBrushCursor, next)) return;
         _blockBrushCursor = next;
         InvalidateOverlay();
@@ -178,9 +192,7 @@ internal sealed partial class StageControl
         if (_blockBrushCursor is not { } cursor || RenderingCanvasOutput || PlaybackActive
             || !ReferenceEquals(BlockChunkGrid, cursor.Grid)) return false;
         erase = cursor.Erase;
-        var center = cursor.Grid.ArtworkCenter(new(cursor.X, cursor.Y, cursor.Depth));
-        var size = cursor.Grid.CellSize;
-        bounds = new(center.X - size * .5f, center.Y - size * .5f, size, size);
+        bounds = cursor.Bounds;
         return true;
     }
 
@@ -329,28 +341,31 @@ internal sealed partial class StageControl
     }
 
     /// <summary>
-    /// True while a brush stroke runs. The layer highlight and its breathing overlay walk the whole
-    /// grid to build their runs; that walk is a per-frame cost the stroke does not need, because the
-    /// blocks themselves show the result, so both overlays stand down until the stroke ends.
+    /// A new stroke restores the layer tint immediately, even during the previous stroke's fade-in.
     /// </summary>
     internal void SetBlockBrushStrokeActive(bool active)
     {
         if (_blockBrushStrokeActive == active) return;
         _blockBrushStrokeActive = active;
-        if (active)
-        {
-            _blockBrushHoldUntil = 0;
-            _blockLayerFadeStartedAt = 0;
-        }
-        else
-        {
-            // The release is the moment the finished stroke should read, so the overlay waits before it
-            // fades back in instead of popping up on top of the new blocks.
-            _blockBrushHoldUntil = Stopwatch.GetTimestamp()
-                + Stopwatch.Frequency * BlockLayerResumeDelayMilliseconds / 1000;
-            _blockLayerFadeStartedAt = 0;
-            EnsureBlockOccludedPulse();
-        }
+        if (active) ShowBlockLayerHighlightImmediately();
+        else HideBlockLayerHighlightTemporarily();
+    }
+
+    internal bool BlockLayerHighlightRecovering => BlockLayerHighlightSuspended || _blockLayerFadeStartedAt != 0;
+
+    internal void ShowBlockLayerHighlightImmediately()
+    {
+        _blockBrushHoldUntil = 0;
+        _blockLayerFadeStartedAt = 0;
+        InvalidateOverlay();
+    }
+
+    internal void HideBlockLayerHighlightTemporarily()
+    {
+        _blockBrushHoldUntil = Stopwatch.GetTimestamp()
+            + Stopwatch.Frequency * BlockLayerResumeDelayMilliseconds / 1000;
+        _blockLayerFadeStartedAt = 0;
+        EnsureBlockOccludedPulse();
         InvalidateOverlay();
     }
 
@@ -445,7 +460,7 @@ internal sealed partial class StageControl
             StopBlockOccludedPulse("no highlight");
             return;
         }
-        // The stroke owns the picture, so the overlay neither draws nor asks for frames until it ends.
+        // Pointer updates repaint the tint during a stroke. Pause timer-driven redraws until release.
         if (_blockBrushStrokeActive) return;
         if (_blockBrushHoldUntil != 0)
         {

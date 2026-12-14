@@ -97,7 +97,8 @@ internal sealed partial class MainForm
             throw new IOException(UiLocalization.T("The selected background image is no longer available."));
         stage.SetCanvasPresentation(new SceneCanvasPresentation(background,
             useImage ? canvasPresentation!.Image : null, useImage ? canvasPresentation!.ImagePixelSize : SizeF.Empty,
-            useImage && canvasPresentation!.PointSampling));
+            useImage && canvasPresentation!.PointSampling, projectFps,
+            background.BackgroundKind == SceneBackgroundKind.MinecraftEnvironment ? canvasPresentation?.MoonTexture : null));
         // A terrain exposure can be held while the director animates its camera. Reuse the artwork
         // only for scenes whose visible drawing can change exclusively at Cel boundaries.
         var reuseHeldArtwork = scene is { BlockGrid: not null, Instances.Count: 0, Lights.Count: 0 }
@@ -124,6 +125,7 @@ internal sealed partial class MainForm
                 previousExposure = exposure;
             }
             stage.Frame = frame;
+            stage.EnvironmentSubframeSeconds = secondsIntoFrame;
             if (heldCanvas is not null) return (Bitmap)heldCanvas.Clone();
 
             Bitmap rendered;
@@ -147,7 +149,7 @@ internal sealed partial class MainForm
             }
 
             var output = PrepareExportBitmap(rendered, settings);
-            if (camera is not null || !reuseHeldArtwork) return output;
+            if (camera is not null || !reuseHeldArtwork || stage.CanvasEnvironment is { IsAnimated: true }) return output;
             heldCanvas = output;
             return (Bitmap)output.Clone();
         }

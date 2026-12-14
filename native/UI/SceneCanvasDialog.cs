@@ -63,16 +63,23 @@ internal sealed class SceneCanvasDialog : ModernDialogForm
     private CancellationTokenSource? _imageLoadCancellation;
     private int _imageLoadVersion;
     private double _aspectRatio;
+    private readonly int _previewFrame;
+    private readonly double _previewSeconds;
+    private readonly BitmapImageRaster? _moonTexture;
 
     public SceneCanvasDialog(
         SceneCanvasSettings? settings,
         IReadOnlyList<ImageAssetDefinition> images,
-        Func<ImageAssetDefinition, string?> resolveImagePath)
+        Func<ImageAssetDefinition, string?> resolveImagePath,
+        bool environmentAvailable = false, int frame = 0, decimal fps = 24, BitmapImageRaster? moonTexture = null)
         : base("Canvas Background", SettingsDialogSize)
     {
         ArgumentNullException.ThrowIfNull(images);
         ArgumentNullException.ThrowIfNull(resolveImagePath);
         _resolveImagePath = resolveImagePath;
+        _previewFrame = frame;
+        _previewSeconds = frame / (double)fps;
+        _moonTexture = moonTexture;
         Settings = settings ?? new SceneCanvasSettings { BackgroundKind = SceneBackgroundKind.Solid };
         _draft = Settings;
         _color = Color.FromArgb(Settings.ColorArgb);
@@ -86,6 +93,8 @@ internal sealed class SceneCanvasDialog : ModernDialogForm
             new Choice<SceneBackgroundKind>(SceneBackgroundKind.Solid, "Solid color"),
             new Choice<SceneBackgroundKind>(SceneBackgroundKind.Image, "Image")
         });
+        if (environmentAvailable || Settings.BackgroundKind == SceneBackgroundKind.MinecraftEnvironment)
+            _background.Items.Add(new Choice<SceneBackgroundKind>(SceneBackgroundKind.MinecraftEnvironment, "MC Environment"));
         _imageFit.Items.AddRange(new object[]
         {
             new Choice<CanvasImageFit>(CanvasImageFit.Contain, "Contain"),
@@ -904,7 +913,7 @@ internal sealed class SceneCanvasDialog : ModernDialogForm
         var offsetX = _draft.ImageOffsetX;
         var offsetY = _draft.ImageOffsetY;
         var opacity = _draft.ImageOpacity;
-        if (background.Value != SceneBackgroundKind.None)
+        if (background.Value is SceneBackgroundKind.Solid or SceneBackgroundKind.Image)
         {
             error = UiLocalization.T("Color opacity must be between 0 and 100 percent.");
             if (!TryNumber(_colorOpacity, 0, 100, out var percent)) return false;
@@ -926,9 +935,11 @@ internal sealed class SceneCanvasDialog : ModernDialogForm
             error = _imageError ?? UiLocalization.T("The selected background image is no longer available.");
             if (_thumbnail is null || _imageError is not null || !File.Exists(_loadedImagePath)) return false;
         }
-        candidate = new SceneCanvasSettings
+        candidate = _draft with
         {
             Width = width, Height = height, BackgroundKind = background.Value,
+            Environment = background.Value == SceneBackgroundKind.MinecraftEnvironment
+                ? _draft.Environment ?? new SceneEnvironmentSettings() : _draft.Environment,
             ColorArgb = Color.FromArgb(alpha, _color).ToArgb(),
             ImageAssetId = _pendingExternalPath is not null ? string.Empty
                 : (_projectImage.SelectedItem as ImageChoice)?.Asset?.Id
@@ -984,7 +995,10 @@ internal sealed class SceneCanvasDialog : ModernDialogForm
                 for (var column = 0; column * cell < canvas.Width; column++)
                     if ((row + column) % 2 == 0)
                         graphics.FillRectangle(checkerDark, canvas.Left + column * cell, canvas.Top + row * cell, cell, cell);
-            if (_draft.BackgroundKind != SceneBackgroundKind.None)
+            if (_draft is { BackgroundKind: SceneBackgroundKind.MinecraftEnvironment, Environment: { } environment })
+                SceneEnvironmentPainter.Draw(graphics, canvas, environment,
+                    environment.SampleMinutes(_previewFrame, _previewSeconds), _previewSeconds, PointF.Empty, _moonTexture);
+            else if (_draft.BackgroundKind != SceneBackgroundKind.None)
             {
                 using var fill = new SolidBrush(Color.FromArgb(_draft.ColorArgb));
                 graphics.FillRectangle(fill, canvas);

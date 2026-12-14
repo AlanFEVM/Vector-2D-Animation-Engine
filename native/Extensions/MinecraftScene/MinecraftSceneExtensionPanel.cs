@@ -5,8 +5,6 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
     private readonly Label _title = new() { Text = "Minecraft Scene", UseMnemonic = false };
     private readonly ThemedScrollPanel _scroll = new() { IsInspectorPage = true, ScrollOverClosedSelectors = true };
     private readonly ModernTextInput _source = new() { ReadOnly = true, AccessibleName = "Section JSON" };
-    private readonly ModernTextInput _textures = new() { ReadOnly = true, AccessibleName = "Texture folder" };
-    private readonly ModernTextInput _mapping = new() { ReadOnly = true, AccessibleName = "Texture map (optional)" };
     private readonly ModernNumericUpDown _size = new()
     {
         Minimum = 1, Maximum = 512, Value = MinecraftSectionImport.DefaultCellSize, Suffix = "px", ShowSuffix = true,
@@ -64,6 +62,7 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
     private bool Editing => _grid is not null && _activeChunk.HasValue;
     internal BlockTool Tool => (BlockTool)Math.Max(0, _blockTool.SelectedIndex);
     internal int Material => _palette.SelectedIndex;
+    internal MinecraftBlockPalette BlockPalette => _palette;
     internal Func<string, BitmapImageRaster?>? RasterResolver { get; set; }
     internal event Action? ToolChanged;
     internal event Action<int>? MaterialChanged;
@@ -107,7 +106,6 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
             if (!_syncingTool) ToolChanged?.Invoke();
         };
         _palette.BlockChosen += index => MaterialChanged?.Invoke(index);
-        _textures.Text = MinecraftSectionImport.DefaultTextureDirectory(AppContext.BaseDirectory);
         _status.Text = "";
         _generate = CreateAction("Generate Scene", primary: true);
         _backFromChunk = CreateAction("Back to MC scene");
@@ -118,12 +116,7 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
                 Field("Block tool", _blockTool)],
                 [_blockHint, _editStatus, _paletteCaption, _palette, _backFromChunk],
                 expanded: false),
-            CreateSection("Scene source",
-            [
-                Field("Section JSON", PathPicker(_source, () => PickFile(_source, "Section JSON"))),
-                Field("Texture folder", PathPicker(_textures, PickDirectory)),
-                Field("Texture map", PathPicker(_mapping, () => PickFile(_mapping, "Texture map (optional)"), optional: true))
-            ]),
+            CreateSection("Scene source", [Field("Section JSON", SectionPicker())]),
             CreateSection("Scene layout", [Field("Block size", _size), Field("Grid layers", _editable),
                 Field("Block lighting", _lighting), Field("Night vision", _nightVision), Field("Lighting quality", _lightQuality)]),
             CreateSection("Scene generation", [], [_status, _generate, _horizon])
@@ -135,15 +128,11 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
         _editStatus.TextChanged += (_, _) => LayoutInspector();
 
         _generate.Click += async (_, _) => await GenerateAsync();
-        foreach (var path in new[] { _source, _textures, _mapping })
+        _source.TextChanged += (_, _) =>
         {
-            _tooltips.SetToolTip(path, path.Text);
-            path.TextChanged += (_, _) =>
-            {
-                _tooltips.SetToolTip(path, path.Text);
-                ResetPlan();
-            };
-        }
+            _tooltips.SetToolTip(_source, _source.Text);
+            ResetPlan();
+        };
         _size.ValueChanged += (_, _) => ResetPlan();
         _lighting.CheckedChanged += (_, _) =>
         {
@@ -222,6 +211,7 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
         if (_activeChunk == chunk) return;
         if (_activeChunk is null) _blockSectionExpanded = _sections[0].Group.Heading.Expanded;
         _activeChunk = chunk;
+        _palette.Bind(_grid, RasterResolver, chunk);
         UpdateBlockControls();
         _sections[0].Group.Heading.SetExpanded(true);
         UiLocalization.SetDataText(_sections[0].Group.Heading, () => _grid is { SectionDepth: > 0 }
@@ -338,7 +328,7 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
                 {
                     if (editor is TableLayoutPanel picker)
                     {
-                        // File paths need the whole row, especially when Clear is available.
+                        // Give the section file path the whole row.
                         caption.SetBounds(0, y, width, caption.Font.Height + ScaleMetric(4));
                         y = caption.Bottom + ScaleMetric(4);
                         foreach (ColumnStyle column in picker.ColumnStyles)
@@ -402,47 +392,32 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
 
     private int ScaleMetric(int logical) => (int)Math.Round(logical * DeviceDpi / 96d);
 
-    private TableLayoutPanel PathPicker(ModernTextInput input, Action choose, bool optional = false)
+    private TableLayoutPanel SectionPicker()
     {
-        InspectorModuleStyle.StyleField(input);
+        InspectorModuleStyle.StyleField(_source);
         var picker = new TableLayoutPanel
         {
-            ColumnCount = optional ? 3 : 2, RowCount = 1, Padding = Padding.Empty, AccessibleName = input.AccessibleName
+            ColumnCount = 2, RowCount = 1, Padding = Padding.Empty, AccessibleName = _source.AccessibleName
         };
         picker.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         picker.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, Theme.ControlHeight));
-        if (optional) picker.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, Theme.ControlHeight));
-        input.Dock = DockStyle.Fill;
-        input.Margin = Padding.Empty;
-        picker.Controls.Add(input, 0, 0);
-        AddButton(SvgIconKind.MinecraftImportFile, "Browse...", choose, 1);
-        if (optional) AddButton(SvgIconKind.Close, "Clear", () => input.Text = string.Empty, 2);
-        return picker;
-
-        void AddButton(SvgIconKind icon, string name, Action click, int column)
+        _source.Dock = DockStyle.Fill;
+        _source.Margin = Padding.Empty;
+        picker.Controls.Add(_source, 0, 0);
+        var browse = new SvgIconButton(SvgIconKind.MinecraftImportFile)
         {
-            var button = new SvgIconButton(icon) { AccessibleName = name, Dock = DockStyle.Fill, Margin = new Padding(ScaleMetric(4), 0, 0, 0) };
-            Theme.StyleStandardButton(button);
-            button.Click += (_, _) => click();
-            SetLocalizedToolTip(button, name);
-            picker.Controls.Add(button, column, 0);
-        }
-    }
-
-    private void PickFile(ModernTextInput target, string title)
-    {
-        using var dialog = new OpenFileDialog { Title = UiLocalization.T(title), Filter = "JSON (*.json)|*.json", CheckFileExists = true };
-        if (dialog.ShowDialog(this) == DialogResult.OK) target.Text = dialog.FileName;
-    }
-
-    private void PickDirectory()
-    {
-        using var dialog = new FolderBrowserDialog
-        {
-            Description = UiLocalization.T("Texture folder"), UseDescriptionForTitle = true, ShowNewFolderButton = false,
-            SelectedPath = _textures.Text
+            AccessibleName = "Section JSON", Dock = DockStyle.Fill, Margin = new Padding(ScaleMetric(4), 0, 0, 0)
         };
-        if (dialog.ShowDialog(this) == DialogResult.OK) _textures.Text = dialog.SelectedPath;
+        Theme.StyleStandardButton(browse);
+        SetLocalizedToolTip(browse, "Section JSON");
+        browse.Click += (_, _) =>
+        {
+            using var dialog = new OpenFileDialog
+                { Title = UiLocalization.T("Section JSON"), Filter = "JSON (*.json)|*.json", CheckFileExists = true };
+            if (dialog.ShowDialog(this) == DialogResult.OK) _source.Text = dialog.FileName;
+        };
+        picker.Controls.Add(browse, 1, 0);
+        return picker;
     }
 
     private void ResetPlan()
@@ -454,7 +429,7 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
 
     private void UpdateButtons()
     {
-        _generate.Enabled = !_busy && _source.Text.Length > 0 && _textures.Text.Length > 0;
+        _generate.Enabled = !_busy && _source.Text.Length > 0;
         SetLocalizedToolTip(_generate, "Generate Scene");
     }
 
@@ -472,19 +447,25 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
     private async Task GenerateAsync()
     {
         if (_busy || !_size.TryCommitInput()) return;
-        var (source, textures, map, size, lighting, editable, quality, nightVision) = (_source.Text, _textures.Text, _mapping.Text,
+        var (source, size, lighting, editable, quality, nightVision) = (_source.Text,
             (int)_size.Value, _lighting.Checked, _editable.Checked, LightQuality, _nightVision.Checked);
-        if (source.Length == 0 || textures.Length == 0) return;
+        if (source.Length == 0) return;
         var token = _lifetime.Token;
         _busy = true;
         SetStatus("Generating scene...");
         UpdateButtons();
         try
         {
-            var plan = await Task.Run(() => MinecraftSectionImport.Prepare(source, textures, map, size, lighting, token, editable, quality, nightVision), token);
+            var plan = await Task.Run(() =>
+            {
+                var textures = MinecraftSectionImport.DefaultTextureDirectory(AppContext.BaseDirectory);
+                if (textures.Length == 0)
+                    throw new InvalidDataException("Minecraft textures are missing. Reinstall the Minecraft Scene extension.");
+                return MinecraftSectionImport.Prepare(source, textures, string.Empty, size, lighting, token, editable, quality, nightVision);
+            }, token);
             if (!MinecraftBlockNames.IsLoaded) await LoadEditorBlockNamesAsync(token);
             if (IsDisposed || token.IsCancellationRequested) return;
-            if (source != _source.Text || textures != _textures.Text || map != _mapping.Text
+            if (source != _source.Text
                 || size != (int)_size.Value || lighting != _lighting.Checked || editable != _editable.Checked
                 || quality != LightQuality || nightVision != _nightVision.Checked) return;
             // Missing textures are tolerated: Prepare falls back to the placeholder texture, so the

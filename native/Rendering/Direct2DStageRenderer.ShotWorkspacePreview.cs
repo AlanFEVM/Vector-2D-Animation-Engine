@@ -7,7 +7,7 @@ namespace VectorAnimationEngine;
 internal sealed partial class Direct2DStageRenderer
 {
     private const int MaximumRetainedShotWorkspaceFrames = 8;
-    private readonly List<(SceneShotSettings Settings, ID2D1Bitmap Bitmap, RenderStats Stats)> _shotWorkspaceFrames = [];
+    private readonly List<(SceneShotSettings Settings, double EnvironmentSeconds, ID2D1Bitmap Bitmap, RenderStats Stats)> _shotWorkspaceFrames = [];
     private (ShotPreviewSourceState Source, ShotWorkspacePreviewMode Mode, PointF TopLeft, PointF BottomRight)? _shotWorkspaceFrameSource;
     private Dictionary<string, (BitmapImageRasterKey Key, BitmapSampling Sampling)>? _shotWorkspaceBitmapSources;
 
@@ -35,7 +35,11 @@ internal sealed partial class Direct2DStageRenderer
             : 0;
         if (cacheFrameCount > 0)
         {
-            var source = (stage.CreateShotPreviewSourceState(usesPlanarCamera: true), stage.ShotPreviewMode, corners[0], corners[2]);
+            // Keep the source inventory across a held exposure. Time belongs to each
+            // finished frame, alongside the sampled camera, not to the bitmap sources.
+            var snapshot = stage.CreateShotPreviewSourceState(usesPlanarCamera: true);
+            snapshot = snapshot with { Content = snapshot.Content with { EnvironmentSeconds = 0 } };
+            var source = (snapshot, stage.ShotPreviewMode, corners[0], corners[2]);
             if (_shotWorkspaceFrameSource != source || _shotWorkspaceBitmapSources is { } sources
                 && sources.Any(pair => !stage.TryGetBitmapImageKey(pair.Key, out var key)
                     || pair.Value != (key, stage.BitmapImageSampling(pair.Key))))
@@ -45,7 +49,8 @@ internal sealed partial class Direct2DStageRenderer
                 _shotWorkspaceBitmapSources = GetShotWorkspaceBitmapSources(stage);
             }
             if (_shotWorkspaceBitmapSources is null) cacheFrameCount = 0;
-            var index = _shotWorkspaceFrames.FindIndex(frame => frame.Settings == settings);
+            var index = _shotWorkspaceFrames.FindIndex(frame => frame.Settings == settings
+                && frame.EnvironmentSeconds == stage.EnvironmentSeconds);
             if (index >= 0)
             {
                 var frame = _shotWorkspaceFrames[index];
@@ -98,7 +103,13 @@ internal sealed partial class Direct2DStageRenderer
                     corners[2].X - corners[0].X, corners[2].Y - corners[0].Y), AntialiasMode.Aliased);
             try
             {
-                if (stage.SolidShotBackgroundArgb is { } solidBackground)
+                if (stage.CanvasEnvironment is not null)
+                {
+                    var bounds = fitted ? RectangleF.FromLTRB(corners[0].X, corners[0].Y,
+                        corners[2].X, corners[2].Y) : stage.ClientRectangle;
+                    DrawEnvironment(stage, bounds, settings);
+                }
+                else if (stage.SolidShotBackgroundArgb is { } solidBackground)
                     context.FillRectangle(Rect(0, 0, stage.Width, stage.Height), BrushFor(solidBackground));
                 else if (!fitted || stage.CanvasPresentation is null)
                     context.FillRectangle(Rect(0, 0, stage.Width, stage.Height), BrushFor(stage.BackColor.ToArgb()));
@@ -128,7 +139,7 @@ internal sealed partial class Direct2DStageRenderer
                 }
                 var frame = context.CreateBitmap(_targetSize, IntPtr.Zero, 0, new BitmapProperties(context.PixelFormat, 96, 96));
                 var copied = frame.CopyFromRenderTarget(context);
-                if (copied.Success) _shotWorkspaceFrames.Add((settings, frame, stats));
+                if (copied.Success) _shotWorkspaceFrames.Add((settings, stage.EnvironmentSeconds, frame, stats));
                 else frame.Dispose();
             }
             _gpuDevice?.Present();

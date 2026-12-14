@@ -293,6 +293,8 @@ internal sealed partial class MainForm
             return;
         }
         _minecraftChunkChanged = false;
+        ClearNativeExtensionSelection();
+        _minecraftClipboard = null;
         _stage.SetBlockChunkFocus(null);
         _stage.SetBlockChunkOutline(null);
         if (_minecraftChunkEditor is not { } editor) return;

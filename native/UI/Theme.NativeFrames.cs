@@ -116,11 +116,14 @@ internal static partial class Theme
                 using var outside = new SolidBrush(_owner.Parent?.BackColor ?? Panel);
                 graphics.FillRectangle(outside, 0, 0, width, height);
                 using var fill = new SolidBrush(_owner.BackColor);
-                using var pen = new Pen(ControlOutline, Math.Max(1f, _owner.DeviceDpi / 96f));
                 if (_owner is TextBox)
-                    PaintUiSurface(graphics, fill, pen, new Rectangle(0, 0, width, height));
+                {
+                    using var border = CreateFieldBorder(_owner, _owner.Focused);
+                    PaintUiSurface(graphics, fill, border, new Rectangle(0, 0, width, height));
+                }
                 else
                 {
+                    using var pen = new Pen(ControlOutline, Math.Max(1f, _owner.DeviceDpi / 96f));
                     graphics.FillRectangle(fill, 0, 0, width, height);
                     graphics.DrawRectangle(pen, 0, 0, width - 1, height - 1);
                 }

@@ -30,6 +30,14 @@ internal sealed class ToolContextPanel : UserControl
     private ToolMode[] _extensionToolModes = [];
     private ToolMode _extensionActive;
     private bool _extensionVisible;
+    private int _viewportHeight;
+
+    internal void SetViewportHeight(int height)
+    {
+        if (_viewportHeight == height) return;
+        _viewportHeight = height;
+        if (_extensionVisible) PerformLayout();
+    }
     private readonly ToolTip _toolTip = new();
     private ToolMode _tool;
     private SvgIconKind _icon;
@@ -373,7 +381,9 @@ internal sealed class ToolContextPanel : UserControl
             y = step;
             if (_extensionContent is not null)
             {
-                var desired = _extensionContent.GetPreferredSize(new Size(width, 0));
+                var available = _tool is ToolMode.BlockPaint or ToolMode.BlockErase
+                    ? Math.Max(0, _viewportHeight - top - ScaleMetric(36) - gap - y - gap) : 0;
+                var desired = _extensionContent.GetPreferredSize(new Size(width, available));
                 _extensionContent.SetBounds(0, y, width, desired.Height);
                 y = _extensionContent.Bottom + gap;
             }

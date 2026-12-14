@@ -11,6 +11,7 @@ $global:Vector2DValidationRunnerMock = [pscustomobject]@{
     Calls = [Collections.Generic.List[string]]::new()
     FailCommand = ""
     BudgetFailure = $false
+    MinecraftLines = @()
     LastHostLine = ""
     StreamedDuringInvocation = $false
 }
@@ -29,6 +30,8 @@ function dotnet {
         "mock_process_failure"
     } elseif ($global:Vector2DValidationRunnerMock.BudgetFailure) {
         "mock_budget_met=false  "
+    } elseif ($args -contains '--bench-minecraft') {
+        $global:Vector2DValidationRunnerMock.MinecraftLines
     } else {
         "mock_process_passed"
         $global:Vector2DValidationRunnerMock.StreamedDuringInvocation =
@@ -65,6 +68,7 @@ try {
     New-Item -ItemType Directory -Path $runnerDirectory -Force | Out-Null
     New-Item -ItemType Directory -Path (Split-Path -Parent $fixtureDll) -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "invoke-validation.ps1") -Destination $runner
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "assert-bitmap-regression.ps1") -Destination $runnerDirectory
     [IO.File]::WriteAllText($fixtureDll, "Mock fixture; never execute as an assembly.")
     $env:VECTOR_BENCH_SCENE_PERFORMANCE = $null
 
@@ -112,12 +116,59 @@ try {
     Assert-Runner (-not $scenario.Failed -and $scenario.Summary.Status -eq "PassedWithWarnings") "Non-enforced budget failures must not look like a clean pass."
     $checks++
 
-    $scenario = Invoke-RunnerScenario @{ Suite = @("Minecraft"); NoBuild = $true }
-    Assert-Runner ($scenario.Failed -and $scenario.Summary.Results[0].FailedBudgets.Count -eq 1) "Minecraft budgets must always fail on a regression."
+    $global:Vector2DValidationRunnerMock.BudgetFailure = $false
+    $evidence = @(
+        foreach ($case in 'large_camera_wheel', 'large_camera_pan', 'large_edit') {
+            "minecraft_perf case=$case samples=24 first_ms=5 avg_ms=3 p95_ms=6/33.333 max_ms=7/100"
+            "minecraft_${case}_budget_met=true"
+            if ($case -ne 'large_edit') {
+                "minecraft_navigation case=$case viewport=1070x502 objects=30721 reference=True min_drawn=30721 gpu=True tile_draws=24 tile_builds=0 tile_uploads=0"
+            }
+        }
+        'minecraft_composition case=large_edit viewport=960x540 objects=30724 min_drawn=30724 gpu=True tile_draws=48 tile_builds=0 tile_uploads=0 reuses=24'
+        'minecraft_editability faces=30720 keys=24 texture=true undo=true reorder=true reopen=true'
+        'minecraft_stage_seams samples=449952 terrain_pixels=449952 white_pixels=0 gpu=True'
+        'minecraft_export case=base format=PngSequence size=645x430 frames=8 seam_scan=True'
+        'minecraft_export_seams fixture=base white_pixels=0 uncovered_pixels=0 first_uncovered='
+    )
+    $global:Vector2DValidationRunnerMock.MinecraftLines = $evidence
+    $scenario = Invoke-RunnerScenario @{ Suite = @('Minecraft'); NoBuild = $true }
+    Assert-Runner (-not $scenario.Failed -and $scenario.Summary.Status -eq 'Passed') "Valid bitmap results rejected: $($scenario.Summary.Results[0].Failure)"
     Assert-Runner ($global:Vector2DValidationRunnerMock.Calls[0].EndsWith("--bench-minecraft")) "Minecraft suite invoked the wrong command."
     $checks++
+    $global:Vector2DValidationRunnerMock.MinecraftLines = $evidence + 'mock_budget_met=false  '
+    $scenario = Invoke-RunnerScenario @{ Suite = @('Minecraft'); NoBuild = $true }
+    Assert-Runner ($scenario.Failed -and $scenario.Summary.Results[0].FailedBudgets.Count -eq 1) "Minecraft budgets must always fail on a regression."
+    $checks++
+    $global:Vector2DValidationRunnerMock.MinecraftLines = $evidence + $evidence[0]
+    $scenario = Invoke-RunnerScenario @{ Suite = @('Minecraft'); NoBuild = $true }
+    Assert-Runner $scenario.Failed 'Duplicate measurements must fail validation.'
+    $checks++
+    $mutations = @{
+        'large_camera_pan' = 'skipped_pan'
+        'samples=24' = 'samples=7'
+        'first_ms=5' = ''
+        '6/33.333' = '6/50'
+        '7/100' = '7/150'
+        'max_ms=7' = 'max_ms=120'
+        '1070x502' = '320x180'
+        'objects=30721' = 'objects=3000'
+        'min_drawn=30724' = 'min_drawn=3000'
+        'gpu=True' = 'gpu=False'
+        'tile_builds=0' = 'tile_builds=1'
+        'tile_uploads=0' = 'tile_uploads=1'
+        'reuses=24' = 'reuses=1'
+        'undo=true' = 'undo=false'
+        'white_pixels=0' = 'white_pixels=5'
+        'uncovered_pixels=0' = 'uncovered_pixels=1'
+    }
+    foreach ($mutation in $mutations.GetEnumerator()) {
+        $global:Vector2DValidationRunnerMock.MinecraftLines = $evidence -replace ([regex]::Escape($mutation.Key)), $mutation.Value
+        $scenario = Invoke-RunnerScenario @{ Suite = @('Minecraft'); NoBuild = $true }
+        Assert-Runner ($scenario.Failed -and $scenario.Summary.Results[0].ExitCode -eq 0) "Validation accepted changed evidence: $($mutation.Key)"
+        $checks++
+    }
 
-    $global:Vector2DValidationRunnerMock.BudgetFailure = $false
     $scenario = Invoke-RunnerScenario @{ Suite = @("GpuOptics", "SelectionPerf"); NoBuild = $true }
     Assert-Runner (-not $scenario.Failed -and $scenario.Summary.Status -eq "Passed") "Focused suite routing failed."
     Assert-Runner ($global:Vector2DValidationRunnerMock.Calls[0].EndsWith("--bench-gpu-optics") -and $global:Vector2DValidationRunnerMock.Calls[1].EndsWith("--bench-selection-perf")) "Focused suites invoked the wrong commands."

@@ -119,7 +119,9 @@ internal enum SvgIconKind
     MinecraftImportFile,
     RatioLocked,
     RatioUnlocked,
-    Ruler
+    Ruler,
+    BlockSection,
+    MinecraftEnvironment
 }
 
 internal static partial class SvgIcons
@@ -196,8 +198,26 @@ internal static partial class SvgIcons
                 g.DrawLine(thinPen, P(referenceBounds, 13, 3.15f), P(referenceBounds, 16, 6.65f));
                 break;
             }
-            case SvgIconKind.MinecraftScene:
             case SvgIconKind.MinecraftImportFile:
+            {
+                PointF FilePoint(float x, float y) => P(referenceBounds, x, y);
+                g.DrawLines(pen, [FilePoint(5, 8), FilePoint(5, 2), FilePoint(14, 2), FilePoint(20, 8),
+                    FilePoint(20, 22), FilePoint(5, 22), FilePoint(5, 18)]);
+                g.DrawLines(pen, [FilePoint(14, 2), FilePoint(14, 8), FilePoint(20, 8)]);
+                g.DrawLine(pen, FilePoint(2, 13), FilePoint(14, 13));
+                g.DrawLines(pen, [FilePoint(10, 9), FilePoint(14, 13), FilePoint(10, 17)]);
+                break;
+            }
+            case SvgIconKind.MinecraftEnvironment:
+            {
+                const string moon = "M825.578667 606.464a231.146667 231.146667 0 0 0 109.802666-93.610667c-160.768-21.44-283.178667-158.293333-283.178666-321.045333 0-3.52 0.064-7.061333 0.170666-10.602667A229.077333 229.077333 0 0 0 512 341.098667a273.109333 273.109333 0 0 0-61.973333 1.173333c22.954667-123.946667 126.208-222.293333 258.133333-235.541333L709.312 106.666667h17.685333l-4.501333 16.213333a260.821333 260.821333 0 0 0-9.514667 68.906667 262.613333 262.613333 0 0 0 87.445334 195.413333 268.032 268.032 0 0 0 204.928 67.093333L1024 452.48l-4.906667 17.941333c-23.36 85.418667-84.010667 153.322667-161.856 188.16a175.509333 175.509333 0 0 0-31.658666-52.117333z";
+                const string cloud = "M771.392 555.882667c69.248 23.616 119.04 89.109333 119.04 166.208v10.325333c0 97.002667-78.805333 175.616-176 175.616H176C78.805333 908.032 0 829.44 0 732.416v-10.325333a175.722667 175.722667 0 0 1 104.469333-160.512 134.506667 134.506667 0 0 1 133.674667-118.4 134.592 134.592 0 0 1 49.834667 9.514666 269.312 269.312 0 0 1 219.370666-112.810666 269.141333 269.141333 0 0 1 264.042667 216z m0 0a176.149333 176.149333 0 0 0-56.96-9.386667v61.973333z m-509.589333-46.805334a71.893333 71.893333 0 0 1 5.418666 2.133334l24.96-56.746667a134.122667 134.122667 0 0 0-4.202666-1.770667z";
+                const string outline = "M286.613333 450.24a267.52 267.52 0 0 1 218.304-112.96c130.026667 0 238.4 92.970667 262.784 216.32a175.872 175.872 0 0 1 118.485334 166.421333v10.346667c0 97.130667-78.421333 175.850667-175.168 175.850667H175.146667C78.421333 906.24 0 827.52 0 730.368v-10.346667a176 176 0 0 1 103.978667-160.725333c7.829333-66.773333 64.405333-118.570667 133.034666-118.570667a133.226667 133.226667 0 0 1 49.6 9.514667z m-26.069333 56.490667a72.277333 72.277333 0 0 0-95.68 68.373333l2.218667 31.424a113.749333 113.749333 0 0 0-3.584 0.298667c-57.493333 5.888-101.674667 54.72-101.674667 113.194666v10.346667c0 62.848 50.752 113.792 113.344 113.792H711.04c62.592 0 113.344-50.944 113.344-113.792v-10.346667c0-62.848-50.752-113.792-113.344-113.792 0-114.261333-92.266667-206.890667-206.08-206.890666a206.101333 206.101333 0 0 0-189.397333 125.141333c-0.554667 1.28-1.301333 2.794667-1.92 4.032l-0.085334 0.128-52.992-21.909333z";
+                DrawSettingsSvg(g, referenceBounds, Color.FromArgb((int)(color.A * .15f), 64, 158, 255), cloud);
+                DrawSettingsSvg(g, referenceBounds, color, moon + outline);
+                break;
+            }
+            case SvgIconKind.MinecraftScene:
             {
                 const float cellHeight = 10f / 3;
                 var cellWidth = cellHeight * MathF.Sqrt(3f) / 2f;
@@ -221,28 +241,28 @@ internal static partial class SvgIcons
                 break;
             }
             case SvgIconKind.BlockPaint:
-            {
-                // Two grid cells with the upper-right one filled, plus an add badge: paint one more
-                // block into the existing grid.
-                const float blockCell = 5.2f;
-                for (var row = 0; row < 2; row++)
-                    for (var column = 0; column < 2; column++)
-                        DrawRectangle(g, row == 0 && column == 1 ? pen : thinPen,
-                            Rect(referenceBounds, 3 + column * blockCell, 3 + row * blockCell, blockCell, blockCell));
-                g.FillRectangle(fill, Rect(referenceBounds, 3 + blockCell, 3, blockCell, blockCell));
-                g.DrawLine(pen, P(referenceBounds, 19, 14.5f), P(referenceBounds, 19, 22));
-                g.DrawLine(pen, P(referenceBounds, 15.25f, 18.25f), P(referenceBounds, 22.75f, 18.25f));
-                break;
-            }
             case SvgIconKind.BlockErase:
             {
-                // The same grid with a removal slash: erase the block under the pointer.
-                const float blockCell = 5.2f;
-                for (var row = 0; row < 2; row++)
-                    for (var column = 0; column < 2; column++)
-                        DrawRectangle(g, thinPen,
-                            Rect(referenceBounds, 3 + column * blockCell, 3 + row * blockCell, blockCell, blockCell));
-                g.DrawLine(pen, P(referenceBounds, 4.5f, 20), P(referenceBounds, 19.5f, 4.5f));
+                PointF Block(float x, float y) => P(referenceBounds, x, y);
+                g.FillPolygon(fill, [Block(2, 6), Block(10, 2), Block(18, 6), Block(10, 10)]);
+                g.DrawLines(pen, [Block(18, 11.5f), Block(18, 6), Block(10, 2), Block(2, 6),
+                    Block(2, 14), Block(10, 18), Block(13, 16.5f)]);
+                g.DrawLines(pen, [Block(2, 6), Block(10, 10), Block(18, 6)]);
+                g.DrawLine(pen, Block(10, 10), Block(10, 18));
+                g.DrawLine(pen, Block(14.5f, 18.5f), Block(22.5f, 18.5f));
+                if (kind == SvgIconKind.BlockPaint) g.DrawLine(pen, Block(18.5f, 14.5f), Block(18.5f, 22.5f));
+                break;
+            }
+            case SvgIconKind.BlockSection:
+            {
+                PointF Cut(float x, float y) => P(referenceBounds, x, y);
+                g.DrawPolygon(pen, [Cut(3, 7), Cut(9, 3), Cut(21, 3), Cut(21, 16), Cut(15, 21), Cut(3, 21)]);
+                g.DrawLines(pen, [Cut(3, 7), Cut(15, 7), Cut(21, 3)]);
+                g.DrawLine(pen, Cut(15, 7), Cut(15, 21));
+                g.FillRectangle(fill, Rect(referenceBounds, 3, 7, 12, 14));
+                g.DrawLine(thinPen, Cut(3, 13), Cut(9, 7));
+                g.DrawLine(thinPen, Cut(3, 19), Cut(15, 7));
+                g.DrawLine(thinPen, Cut(7, 21), Cut(15, 13));
                 break;
             }
             case SvgIconKind.Copy:

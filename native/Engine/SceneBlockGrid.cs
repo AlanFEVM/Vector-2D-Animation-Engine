@@ -2,12 +2,54 @@ namespace VectorAnimationEngine;
 
 internal sealed record BlockGridMaterial(string Name, string? AssetId, bool Occludes)
 {
+    // Name selects the 2D texture. Different block states may share that texture.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? BlockId { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? BlockProperties { get; init; }
     public int LightEmission { get; init; }
     public int LightFilter { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public int? BiomeTintArgb { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool BiomeTintGrassSide { get; init; }
+
+    internal static bool IsValidBlockId(string id) => id.Length is > 0 and <= 160
+        && id.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-' or ':' or '.');
+
+    internal const int MaxProperties = 32;
+    internal const int MaxPropertyText = 2048;
+
+    internal static bool IsPropertyToken(ReadOnlySpan<char> token)
+    {
+        if (token.Length is < 1 or > 160) return false;
+        foreach (var c in token)
+            if (!char.IsAsciiLetterOrDigit(c) && c is not ('_' or '-' or ':' or '.' or '+')) return false;
+        return true;
+    }
+
+    internal bool HasValidBlockState()
+    {
+        if (BlockId is null) return BlockProperties is null;
+        if (!IsValidBlockId(BlockId)) return false;
+        if (BlockProperties is null) return true;
+        if (BlockProperties.Length is < 1 or > MaxPropertyText) return false;
+        var properties = BlockProperties.AsSpan();
+        Span<Range> parts = stackalloc Range[MaxProperties + 1];
+        var count = properties.Split(parts, ',');
+        if (count > MaxProperties) return false;
+        ReadOnlySpan<char> previous = default;
+        foreach (var part in parts[..count])
+        {
+            var pair = properties[part];
+            var separator = pair.IndexOf('=');
+            if (separator <= 0 || !IsPropertyToken(pair[..separator]) || !IsPropertyToken(pair[(separator + 1)..])
+                || pair[..separator].SequenceCompareTo(previous) <= 0) return false;
+            previous = pair[..separator];
+        }
+        return true;
+    }
+
     internal static bool IsTreeTrunk(string name) => name.StartsWith("minecraft:", StringComparison.Ordinal)
         && (name.EndsWith("_log", StringComparison.Ordinal) || name.EndsWith("_wood", StringComparison.Ordinal)
             || name.EndsWith("_stem", StringComparison.Ordinal) || name.EndsWith("_hyphae", StringComparison.Ordinal)
@@ -44,6 +86,7 @@ internal sealed class SceneBlockGridSnapshot
     public int CellPixels { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public int SectionDepth { get; init; }
+    public string SectionFront { get; init; } = "maxZ";
     public Dictionary<int, string> Layers { get; init; } = [];
     public BlockGridMaterial[] Palette { get; init; } = [];
     public string[] Shadows { get; init; } = [];
@@ -77,6 +120,8 @@ internal sealed class SceneBlockGrid
 {
     internal const int CurrentHorizonVersion = 1;
     private readonly Dictionary<int, SortedList<int, int>> _columns = [];
+    private int[] _materialCounts;
+    internal const int MaxMaterials = 32768;
     private readonly Dictionary<long, int> _lights;
     private readonly HashSet<long> _hiddenDepths;
     private readonly HashSet<long> _lockedDepths;
@@ -96,11 +141,13 @@ internal sealed class SceneBlockGrid
         if (snapshot.CellPixels is < 1 or > 512 || snapshot.Columns < 1 || snapshot.Rows < 1
             || (long)snapshot.Columns * snapshot.CellPixels > 32768 || (long)snapshot.Rows * snapshot.CellPixels > 32768
             || snapshot.SectionDepth is < 0 or > SceneBlockChunk.MaxSectionDepth
+            || snapshot.SectionFront is not ("minX" or "maxX" or "minZ" or "maxZ")
             || snapshot.Layers is not { Count: > 0 and <= SceneBlockChunk.MaxSectionDepth }
             || snapshot.Layers.Any(pair => pair.Key is < 0 or > 64_000_000 || !ValidId(pair.Value))
             || !ValidLayers(snapshot)
-            || snapshot.Palette is not { Length: > 0 and <= 32768 }
+            || snapshot.Palette is not { Length: > 0 and <= MaxMaterials }
             || snapshot.Palette.Any(item => item is null || string.IsNullOrWhiteSpace(item.Name) || item.Name.Length > 256
+                || !item.HasValidBlockState()
                 || item.LightEmission is < 0 or > 15 || item.LightFilter is < 0 or > 7
                 || (item.BiomeTintArgb is { } tint ? (uint)tint >> 24 != 0xff : item.BiomeTintGrassSide)
                 || item.AssetId is not null && !ValidId(item.AssetId))
@@ -128,6 +175,7 @@ internal sealed class SceneBlockGrid
         Rows = snapshot.Rows;
         CellPixels = snapshot.CellPixels;
         SectionDepth = snapshot.SectionDepth;
+        SectionFront = snapshot.SectionFront;
         Layers = new Dictionary<int, string>(snapshot.Layers);
         if (snapshot.LayerOffsets is { } offsets)
         {
@@ -139,6 +187,7 @@ internal sealed class SceneBlockGrid
                 if (!offset.IsEmpty) _layerOffsets.Add(layerId, offset);
         }
         Palette = Array.AsReadOnly((BlockGridMaterial[])snapshot.Palette.Clone());
+        _materialCounts = new int[Palette.Count];
         Shadows = Array.AsReadOnly((string[])snapshot.Shadows.Clone());
         ProceduralLighting = snapshot.ProceduralLighting;
         LightDepth = snapshot.LightDepth;
@@ -252,10 +301,29 @@ internal sealed class SceneBlockGrid
     internal int Rows { get; }
     internal int CellPixels { get; }
     internal int SectionDepth { get; }
+    internal string SectionFront { get; }
     internal int Count { get; private set; }
     internal float CellSize => VectorUnits.FromPixels(CellPixels);
     internal IReadOnlyDictionary<int, string> Layers { get; }
-    internal IReadOnlyList<BlockGridMaterial> Palette { get; }
+    internal IReadOnlyList<BlockGridMaterial> Palette { get; private set; }
+
+    // Existing indices are persisted in cells and keyframes. Only extend or undo the tail.
+    internal void AppendMaterial(BlockGridMaterial material)
+    {
+        if (Palette.Count >= MaxMaterials) throw new InvalidOperationException("Block palette is full.");
+        Palette = Array.AsReadOnly(Palette.Append(material).ToArray());
+        Array.Resize(ref _materialCounts, Palette.Count);
+    }
+
+    internal void UndoAppendMaterial(BlockGridMaterial material)
+    {
+        if (Palette[^1] != material || UsesMaterial(Palette.Count - 1))
+            throw new InvalidOperationException("Block material is still in use.");
+        Palette = Array.AsReadOnly(Palette.Take(Palette.Count - 1).ToArray());
+        Array.Resize(ref _materialCounts, Palette.Count);
+    }
+
+    internal bool UsesMaterial(int index) => _materialCounts[index] > 0;
     internal IReadOnlyList<string> Shadows { get; }
     internal bool ProceduralLighting { get; }
     internal int LightDepth { get; }
@@ -643,6 +711,8 @@ internal sealed class SceneBlockGrid
             if (material < 0) return;
             _columns.Add(key, list = []);
         }
+        if (list.TryGetValue(cell.Depth, out var previous)) _materialCounts[previous]--;
+        else if (material >= 0) Count++;
         if (material < 0)
         {
             if (list.Remove(cell.Depth)) Count--;
@@ -651,7 +721,7 @@ internal sealed class SceneBlockGrid
         }
         else
         {
-            if (!list.ContainsKey(cell.Depth)) Count++;
+            _materialCounts[material]++;
             list[cell.Depth] = material;
         }
         RefreshLight(cell);
@@ -687,7 +757,8 @@ internal sealed class SceneBlockGrid
         Array.Sort(positions, materials);
         return new()
         {
-            Columns = Columns, Rows = Rows, CellPixels = CellPixels, SectionDepth = SectionDepth, Layers = new(Layers),
+            Columns = Columns, Rows = Rows, CellPixels = CellPixels, SectionDepth = SectionDepth, SectionFront = SectionFront,
+            Layers = new(Layers),
             Palette = Palette.ToArray(), Shadows = Shadows.ToArray(), ProceduralLighting = ProceduralLighting,
             LightDepth = LightDepth, LightQuality = LightQuality, NightVision = NightVision, LightPoints = new(_lights),
             Positions = positions, Materials = materials,

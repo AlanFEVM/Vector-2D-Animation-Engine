@@ -211,7 +211,7 @@ internal static class MinecraftBlockEditing
     }
 
     internal static int ApplyCells(VectorProject project, SceneDefinition scene,
-        IReadOnlyList<CellEdit> changes, bool restoring = false, bool ignoreDepthLock = false)
+        IReadOnlyList<CellEdit> changes, bool restoring = false, bool ignoreDepthLock = false, bool exactCutFaces = false)
     {
         if (scene.BlockGrid is not { } grid || changes.Count == 0) return 0;
         var accepted = new List<(CellEdit Before, CellEdit After)>(changes.Count);
@@ -226,11 +226,12 @@ internal static class MinecraftBlockEditing
             var original = grid.Get(cell);
             var originalCutFace = grid.CutFaceOverride(cell);
             var cutFace = material < 0 || !grid.SupportsSectionDrawing(cell.Depth) ? null
-                : restoring ? requestedCutFace : requestedCutFace ?? originalCutFace;
+                : restoring || exactCutFaces ? requestedCutFace : requestedCutFace ?? originalCutFace;
             if (original == material && originalCutFace == cutFace) continue;
             if (!restoring && material >= 0 && project.FindImageAsset(grid.Palette[material].AssetId) is null)
                 throw MissingTexture();
             if (original < 0) added++;
+            else if (material < 0) added--;
             var from = original < 0 ? null : grid.Palette[original];
             var to = material < 0 ? null : grid.Palette[material];
             var opacityChanged = (from?.Occludes ?? false) != (to?.Occludes ?? false);

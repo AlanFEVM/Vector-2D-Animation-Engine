@@ -66,6 +66,7 @@ internal sealed partial class MainForm
             scene?.Canvas?.BackgroundKind switch
             {
                 SceneBackgroundKind.Solid => UiLocalization.T("Solid color"),
+                SceneBackgroundKind.MinecraftEnvironment => UiLocalization.T("MC Environment"),
                 SceneBackgroundKind.Image => IsSceneWorkspaceSelected && _canvasBackgroundError.Length > 0
                     ? UiLocalization.T("Image unavailable")
                     : _project.FindImageAsset(scene.Canvas.ImageAssetId)?.Name ?? UiLocalization.T("Missing project image"),

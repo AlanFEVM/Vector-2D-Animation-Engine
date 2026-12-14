@@ -646,6 +646,8 @@ internal sealed partial class StageControl
         // Camera-only edits change the crop, not the composition. Keep one full-resolution source
         // until the content/view/lighting state changes, and reuse its storage across animation frames.
         var sourceState = CreateShotPreviewSourceState();
+        // This source contains transparent artwork. The sky is sampled after the crop.
+        sourceState = sourceState with { Content = sourceState.Content with { EnvironmentSeconds = 0 } };
         if (_shotPreviewSourceBitmap is null || _shotPreviewSourceBitmap.Size != ClientSize)
         {
             ReleaseShotPreviewResources();
@@ -704,7 +706,7 @@ internal sealed partial class StageControl
                 try
                 {
                     _renderingCanvasOutput = true;
-                    DrawCanvasBackgroundGdi(graphics, new RectangleF(0, 0, width, height));
+                    DrawCanvasBackgroundGdi(graphics, new RectangleF(0, 0, width, height), settings);
                 }
                 finally
                 {

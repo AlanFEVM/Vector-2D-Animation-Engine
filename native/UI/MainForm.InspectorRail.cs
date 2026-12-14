@@ -18,7 +18,8 @@ internal sealed partial class MainForm
         Scene,
         Tools,
         Document,
-        Extension
+        Extension,
+        Environment
     }
 
     private readonly Panel _inspectorRail = new();
@@ -26,6 +27,10 @@ internal sealed partial class MainForm
         [InspectorCategory.None, InspectorCategory.Color,
             InspectorCategory.Camera, InspectorCategory.Scene];
     private Control? _extensionInspectorPage;
+    private Control? _environmentInspectorPage;
+    private readonly Panel _inspectorExtensionNavigation = new();
+    private static readonly InspectorCategory[] InspectorExtensionOrder =
+        [InspectorCategory.Extension, InspectorCategory.Environment];
     private static readonly InspectorCategory[] InspectorPropertyOrder =
         [InspectorCategory.None, InspectorCategory.Tools, InspectorCategory.Document];
     private readonly Panel _inspectorPropertyNavigation = new();
@@ -61,6 +66,14 @@ internal sealed partial class MainForm
             extension.Dock = DockStyle.Fill;
             extension.Visible = false;
             inspector.Controls.Add(extension);
+            CreateNativeEnvironmentInspector(ref _environmentInspectorPage);
+            if (_environmentInspectorPage is { } environment)
+            {
+                environment.Dock = DockStyle.Fill;
+                environment.Visible = false;
+                inspector.Controls.Add(environment);
+                BuildInspectorSubpages(_inspectorExtensionNavigation, InspectorExtensionOrder);
+            }
         }
         _inspectorRailBasePadding = inspector.Padding;
         _inspectorRail.AutoScroll = true;
@@ -86,11 +99,25 @@ internal sealed partial class MainForm
             _inspectorCategoryButtons[category] = button;
             _inspectorRail.Controls.Add(button);
         }
-        _inspectorPropertyNavigation.AccessibleRole = AccessibleRole.PageTabList;
-        _inspectorPropertyNavigation.AccessibleName = "Properties pages";
-        _inspectorPropertyNavigation.Paint += PaintInspectorPropertyNavigation;
-        _inspectorRail.Controls.Add(_inspectorPropertyNavigation);
-        foreach (var category in InspectorPropertyOrder)
+        BuildInspectorSubpages(_inspectorPropertyNavigation, InspectorPropertyOrder);
+        _colorInspectorPage.Dock = DockStyle.Fill;
+        _colorInspectorPage.BackColor = Theme.Panel;
+        _colorInspectorPage.ShowScrollBar = true;
+        _colorInspectorPage.ContentPadding = new Padding(0, 0, 2, 0);
+        _colorInspectorPage.Visible = false;
+        inspector.Controls.Add(_colorInspectorPage);
+        BuildInspectorContextPages(inspector);
+        inspector.Layout += (_, _) => LayoutInspectorCategoryRail();
+        inspector.VisibleChanged += (_, _) => LayoutInspectorCategoryRail();
+        LayoutInspectorCategoryRail();
+    }
+
+    private void BuildInspectorSubpages(Panel group, InspectorCategory[] order)
+    {
+        group.AccessibleRole = AccessibleRole.PageTabList;
+        group.Paint += PaintInspectorPropertyNavigation;
+        _inspectorRail.Controls.Add(group);
+        foreach (var category in order)
         {
             var button = new SvgIconButton(InspectorPropertyIcon(category))
             {
@@ -105,18 +132,8 @@ internal sealed partial class MainForm
             button.Click += (_, _) => RevealInspectorCategory(category, "properties page");
             BindInspectorWorkspaceHint(button, category, InspectorPropertyLabel(category));
             _inspectorPropertyButtons[category] = button;
-            _inspectorPropertyNavigation.Controls.Add(button);
+            group.Controls.Add(button);
         }
-        _colorInspectorPage.Dock = DockStyle.Fill;
-        _colorInspectorPage.BackColor = Theme.Panel;
-        _colorInspectorPage.ShowScrollBar = true;
-        _colorInspectorPage.ContentPadding = new Padding(0, 0, 2, 0);
-        _colorInspectorPage.Visible = false;
-        inspector.Controls.Add(_colorInspectorPage);
-        BuildInspectorContextPages(inspector);
-        inspector.Layout += (_, _) => LayoutInspectorCategoryRail();
-        inspector.VisibleChanged += (_, _) => LayoutInspectorCategoryRail();
-        LayoutInspectorCategoryRail();
     }
 
     private void BindInspectorWorkspaceHint(SvgIconButton button, InspectorCategory category, string label)
@@ -147,6 +164,8 @@ internal sealed partial class MainForm
         }
         UiComposition.MountVertical(_colorInspectorPage.Content,
             [new(_appearanceInspectorSummary), new(_materialEditor)]);
+        _toolInspectorPage.SizeChanged += (_, _) =>
+            _toolContextPanel.SetViewportHeight(_toolInspectorPage.ClientSize.Height - _toolInspectorPage.ContentPadding.Vertical);
         UiComposition.MountVertical(_toolInspectorPage.Content,
         [
             new(_toolContextPanel),
@@ -292,19 +311,8 @@ internal sealed partial class MainForm
                 _inspectorRail.SetBounds(card.Right - cardInset - width, card.Top + cardInset, width,
                     Math.Max(0, card.Height - cardInset * 2));
             }
-            var propertyParent = compact ? host : _inspectorRail;
-            if (!ReferenceEquals(_inspectorPropertyNavigation.Parent, propertyParent))
-                propertyParent.Controls.Add(_inspectorPropertyNavigation);
-            _inspectorPropertyNavigation.BackColor = SystemInformation.HighContrast
-                ? SystemColors.Control : Theme.Mix(Theme.PanelStrong, Theme.Accent, 0.06f);
-            _inspectorPropertyNavigation.Visible = _inspectorPanelOpen;
-            _inspectorPropertyNavigation.AccessibleName = UiLocalization.T("Properties");
-            if (compact)
-            {
-                _inspectorPropertyNavigation.SetBounds(_inspectorRailBasePadding.Left + hostInset,
-                    _inspectorRailBasePadding.Top + hostInset + railHeight + gap, contentWidth, propertyHeight);
-            }
             var top = inset;
+            var propertyWidth = _environmentInspectorPage is null ? contentWidth : (contentWidth - gap) * 3 / 5;
             for (var index = 0; index < _inspectorCategoryOrder.Length; index++)
             {
                 var category = _inspectorCategoryOrder[index];
@@ -320,25 +328,45 @@ internal sealed partial class MainForm
                 {
                     button.SetBounds(inset, top, width - inset * 2, categoryHeight);
                     top += categoryHeight + gap;
-                    if (category == InspectorCategory.None)
-                    {
-                        var groupHeight = propertyHeight * InspectorPropertyOrder.Length
-                            + gap * (InspectorPropertyOrder.Length - 1) + inset * 2;
-                        _inspectorPropertyNavigation.SetBounds(0, top, width, groupHeight);
-                        top += groupHeight + ScaleResponsive(8, scale);
-                    }
                 }
+                if (category == InspectorCategory.None)
+                    LayoutGroup(_inspectorPropertyNavigation, InspectorPropertyOrder, "Properties", 0, propertyWidth);
+                if (category == InspectorCategory.Extension && _environmentInspectorPage is not null)
+                    LayoutGroup(_inspectorExtensionNavigation, InspectorExtensionOrder, "Extensions",
+                        propertyWidth + gap, contentWidth - propertyWidth - gap);
                 var label = InspectorCategoryLabel(category);
-                var active = category == InspectorCategory.None ? properties : category == _inspectorCategory;
+                var active = category == InspectorCategory.None ? properties : category == _inspectorCategory
+                    || category == InspectorCategory.Extension && _inspectorCategory == InspectorCategory.Environment;
                 var hint = InspectorWorkspaceHint(category);
                 button.AccessibleName = UiLocalization.T(label);
                 button.AccessibleDescription = UiLocalization.T(hint ?? (active ? "Visible" : "Hidden"));
                 button.IsContextUnavailable = hint is not null;
                 Theme.StyleStandardButton(button, active && hint is null);
             }
-            for (var index = 0; index < InspectorPropertyOrder.Length; index++)
+            void LayoutGroup(Panel group, InspectorCategory[] order, string title, int offset, int compactWidth)
             {
-                var category = InspectorPropertyOrder[index];
+                var parent = compact ? host : _inspectorRail;
+                if (!ReferenceEquals(group.Parent, parent)) parent.Controls.Add(group);
+                group.BackColor = SystemInformation.HighContrast
+                    ? SystemColors.Control : Theme.Mix(Theme.PanelStrong, Theme.Accent, 0.06f);
+                group.Visible = _inspectorPanelOpen;
+                group.AccessibleName = UiLocalization.T(title);
+                if (compact)
+                    group.SetBounds(_inspectorRailBasePadding.Left + hostInset + offset,
+                        _inspectorRailBasePadding.Top + hostInset + railHeight + gap, compactWidth, propertyHeight);
+                else
+                {
+                    var groupHeight = propertyHeight * order.Length + gap * (order.Length - 1) + inset * 2;
+                    group.SetBounds(0, top, width, groupHeight);
+                    top += groupHeight + ScaleResponsive(8, scale);
+                }
+                for (var index = 0; index < order.Length; index++) LayoutButton(group, order, index);
+                group.Invalidate();
+            }
+
+            void LayoutButton(Panel group, InspectorCategory[] order, int index)
+            {
+                var category = order[index];
                 var button = _inspectorPropertyButtons[category];
                 var label = InspectorPropertyLabel(category);
                 var hint = InspectorWorkspaceHint(category);
@@ -349,8 +377,8 @@ internal sealed partial class MainForm
                 var buttonWidth = ScaleResponsive(InspectorRailWidth - InspectorRailButtonInset * 2 - 4, scale);
                 if (compact)
                 {
-                    var left = _inspectorPropertyNavigation.Width * index / InspectorPropertyOrder.Length;
-                    var right = _inspectorPropertyNavigation.Width * (index + 1) / InspectorPropertyOrder.Length;
+                    var left = group.Width * index / order.Length;
+                    var right = group.Width * (index + 1) / order.Length;
                     button.SetBounds(left + (right - left - buttonWidth) / 2, 0, buttonWidth, propertyHeight);
                 }
                 else
@@ -362,7 +390,6 @@ internal sealed partial class MainForm
                     ? "Select an object on the stage to inspect its properties."
                     : category == _inspectorCategory ? "Visible" : "Hidden"));
             }
-            _inspectorPropertyNavigation.Invalidate();
             RestoreInspectorPresentationOrder(ApplyInspectorPageVisibility());
         }
         finally
@@ -374,7 +401,7 @@ internal sealed partial class MainForm
 
     private void PaintInspectorPropertyNavigation(object? sender, PaintEventArgs args)
     {
-        var group = _inspectorPropertyNavigation;
+        if (sender is not Panel group) return;
         var inset = ScaleResponsive(3, group.DeviceDpi / 96d);
         using var guide = new Pen(SystemInformation.HighContrast ? SystemColors.ControlText
             : Theme.Mix(group.BackColor, Theme.Accent, 0.38f), Math.Max(1, group.DeviceDpi / 96f));
@@ -415,8 +442,14 @@ internal sealed partial class MainForm
         _sceneEditPage.Visible = scene && !unavailable;
         _animationPage.Visible = false;
         _shotDirectorPanel.Visible = camera && !unavailable;
-        var extension = _inspectorCategory == InspectorCategory.Extension ? _extensionInspectorPage : null;
-        if (_extensionInspectorPage is { } extensionPage) extensionPage.Visible = extension is not null;
+        var extension = _inspectorCategory switch
+        {
+            InspectorCategory.Extension => _extensionInspectorPage,
+            InspectorCategory.Environment when !unavailable => _environmentInspectorPage,
+            _ => null
+        };
+        if (_extensionInspectorPage is { } extensionPage) extensionPage.Visible = extension == extensionPage;
+        if (_environmentInspectorPage is { } environmentPage) environmentPage.Visible = extension == environmentPage;
         var showObjectSummary = properties && !document
             && !(drawingContext && (IsTextEditActive() || TryGetSelectedTextObject(out _, out _)
                 || (_objectAppearancePanel.Visible && _objectAppearancePanel.ShapeAppearance)
@@ -456,7 +489,7 @@ internal sealed partial class MainForm
     private WorkspaceView? RequiredInspectorWorkspace(InspectorCategory category) => category switch
     {
         InspectorCategory.Tools when !IsDrawingInspectorContext() && !IsSceneWorkspaceSelected => WorkspaceView.BasicDrawing,
-        InspectorCategory.Camera or InspectorCategory.Scene when !IsSceneWorkspaceSelected => WorkspaceView.SceneEditor,
+        InspectorCategory.Camera or InspectorCategory.Scene or InspectorCategory.Environment when !IsSceneWorkspaceSelected => WorkspaceView.SceneEditor,
         _ => null
     };
 
@@ -509,6 +542,7 @@ internal sealed partial class MainForm
         InspectorCategory.Camera => true,
         InspectorCategory.Scene => true,
         InspectorCategory.Extension => _extensionInspectorPage is not null,
+        InspectorCategory.Environment => _environmentInspectorPage is not null,
         _ => false
     };
 
@@ -583,11 +617,14 @@ internal sealed partial class MainForm
         // Set final indices front-to-back. Bringing every child to the front in
         // succession forces native z-order changes even on a value-only refresh.
         var index = 0;
-        if (_inspectorPropertyNavigation.Visible)
+        void RaiseNavigation(Panel group)
         {
-            _inspectorPropertyNavigation.BringToFront();
-            if (ReferenceEquals(_inspectorPropertyNavigation.Parent, _inspectorHost)) index++;
+            if (!group.Visible) return;
+            group.BringToFront();
+            if (ReferenceEquals(group.Parent, _inspectorHost)) index++;
         }
+        RaiseNavigation(_inspectorPropertyNavigation);
+        if (_environmentInspectorPage is not null) RaiseNavigation(_inspectorExtensionNavigation);
         if (_inspectorRail.Visible && ReferenceEquals(_inspectorRail.Parent, _inspectorHost))
             _inspectorHost.Controls.SetChildIndex(_inspectorRail, index++);
         if (_inspectorTransition is { Visible: true } transition
@@ -644,7 +681,7 @@ internal sealed partial class MainForm
 
     private InspectorCategory ResolvePendingObjectInspectorCategory()
     {
-        if (_inspectorCategory == InspectorCategory.Extension) return _inspectorCategory;
+        if (_inspectorCategory is InspectorCategory.Extension or InspectorCategory.Environment) return _inspectorCategory;
         var hasTarget = HasInspectorObjectTarget();
         if (_objectInspectorSelectionPending && _inspectorPanelOpen && !_playing && !_syncingFrame && hasTarget)
             return InspectorCategory.None;
@@ -673,10 +710,16 @@ internal sealed partial class MainForm
 
     private bool HandleInspectorCategoryKey(Keys keyData)
     {
-        if (!_inspectorRail.ContainsFocus && !_inspectorPropertyNavigation.ContainsFocus) return false;
-        var buttons = _inspectorCategoryOrder.SelectMany(category => category == InspectorCategory.None
-            ? new[] { _inspectorCategoryButtons[category] }.Concat(_inspectorPropertyButtons.Values)
-            : new[] { _inspectorCategoryButtons[category] }).Where(button => button.Visible && button.Enabled).ToArray();
+        if (!_inspectorRail.ContainsFocus && !_inspectorPropertyNavigation.ContainsFocus
+            && !_inspectorExtensionNavigation.ContainsFocus) return false;
+        IEnumerable<SvgIconButton> Navigation(InspectorCategory category)
+        {
+            yield return _inspectorCategoryButtons[category];
+            var pages = category == InspectorCategory.None ? InspectorPropertyOrder
+                : category == InspectorCategory.Extension && _environmentInspectorPage is not null ? InspectorExtensionOrder : [];
+            foreach (var page in pages) yield return _inspectorPropertyButtons[page];
+        }
+        var buttons = _inspectorCategoryOrder.SelectMany(Navigation).Where(button => button.Visible && button.Enabled).ToArray();
         if (keyData is Keys.Enter or Keys.Space)
         {
             var focused = buttons.FirstOrDefault(button => button.Focused);
@@ -721,6 +764,8 @@ internal sealed partial class MainForm
     {
         InspectorCategory.Tools => "Tool",
         InspectorCategory.Document => "Document",
+        InspectorCategory.Extension => "Minecraft Scene",
+        InspectorCategory.Environment => "MC Environment",
         _ => "Object"
     };
 
@@ -728,6 +773,8 @@ internal sealed partial class MainForm
     {
         InspectorCategory.Tools => SvgIconKind.InspectorTools,
         InspectorCategory.Document => SvgIconKind.InspectorProperties,
+        InspectorCategory.Extension => SvgIconKind.MinecraftImportFile,
+        InspectorCategory.Environment => SvgIconKind.MinecraftEnvironment,
         _ => SvgIconKind.InspectorObject
     };
 

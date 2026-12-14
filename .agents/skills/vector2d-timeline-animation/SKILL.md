@@ -28,6 +28,7 @@ Keep timeline identity, Cel ownership, tween evaluation, editor feedback, and co
 
 ## Invariants
 
+- Use the layer and source-Cel index for large bitmap edits and validate [bitmap composition](../vector2d-stage-workflow/references/bitmap-composition.md) across F6, Auto Key and restore.
 - Frame 0 retains a key; clearing it produces a blank key.
 - A populated exposure and matching `ObjectKeyframeFrame` are both required for local geometry visibility.
 - Auto Key materializes the playhead frame before edits; with Auto Key off, edits target the held source.

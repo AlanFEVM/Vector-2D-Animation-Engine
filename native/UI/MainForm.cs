@@ -1669,7 +1669,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         _timeline.MaximumContentHeight = () => Math.Min(
             body.ClientSize.Height - (_timeline.Height - _timeline.ContentHeight) - 148,
             _timeline.ContentHeight + stagePanel.ClientSize.Height
-                - (_stage.Top + _toolPalette.Height + ScaleResponsive(flyoutRowHeight, DeviceDpi / 96d)));
+                - (_stage.Top + (ToolPaletteOnLeft ? 0 : _toolPalette.Height) + ScaleResponsive(flyoutRowHeight, DeviceDpi / 96d)));
         _timeline.HeightResizeStarted += (_, _) =>
         {
             _stage.DeferResizePaint = true;
@@ -2541,7 +2541,9 @@ internal sealed partial class MainForm : Form, IMessageFilter
         var top = stagePanel.Top + _stage.Top;
         var width = Math.Max(1, _vaultDrawerExpandedWidth - stagePanel.Padding.Left);
         var bottom = stagePanel.ClientSize.Height - stagePanel.Padding.Bottom;
-        if (_toolPalette.Visible && _toolPalette.Left < stagePanel.Padding.Left + width)
+        if (_toolPalette.Visible && ToolPaletteOnLeft)
+            left = stagePanel.Left + _toolPalette.Right;
+        else if (_toolPalette.Visible && _toolPalette.Left < stagePanel.Padding.Left + width)
             bottom = Math.Min(bottom, _toolPalette.Top);
         var height = Math.Max(0, bottom - _stage.Top);
         if (vaultDrawer.Left != left || vaultDrawer.Top != top

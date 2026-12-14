@@ -23,6 +23,7 @@ internal static class MinecraftSectionImport
     internal sealed record Tile(string Id, int X, int Y, int Depth, bool Occludes, string TextureSuffix = "")
     {
         internal string TextureKey => Id + TextureSuffix;
+        internal string? BlockProperties { get; init; }
         internal SceneBlockGrid.Cell Cell => new(X, Y, Depth);
         internal uint ShadowCorners { get; init; }
         internal uint WarmLightCorners { get; init; }
@@ -38,7 +39,7 @@ internal static class MinecraftSectionImport
         Tile[] Tiles, Dictionary<string, Texture> Textures, string[] Missing, int MissingCount,
         Tile[]? GridTiles = null, bool ProceduralLighting = false, int MissingHiddenCount = 0, int LightDepth = 0,
         SceneBlockLightQuality LightQuality = SceneBlockLightQuality.Low, int SectionDepth = 0, Tile[]? ChunkTiles = null,
-        bool NightVision = false, int[]? Horizon = null);
+        bool NightVision = false, int[]? Horizon = null, int? EnvironmentMinutes = null, string SectionFront = "maxZ");
 
     /// <summary>
     /// First terrain row of every column, stored one entry per column. When the export marks the
@@ -263,6 +264,8 @@ internal static class MinecraftSectionImport
             throw new InvalidDataException(string.Format(UiLocalization.T("Expected 1 to {0:N0} source blocks."), MaxBlocks));
         var positions = new HashSet<(int, int, int)>();
         var candidates = new List<Tile>(blocks.GetArrayLength());
+        var propertySets = new HashSet<string>(StringComparer.Ordinal);
+        var properties = new SortedList<string, string>(StringComparer.Ordinal);
         foreach (var block in blocks.EnumerateArray())
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -270,7 +273,7 @@ internal static class MinecraftSectionImport
             if (x < minX || x > maxX || y < minY || y > maxY || z < minZ || z > maxZ || !positions.Add((x, y, z)))
                 throw new InvalidDataException("A block is outside the section or duplicated.");
             var id = block.GetProperty("id").GetString();
-            if (id is null || id.Length is < 1 or > 160 || id.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('_' or '-' or ':' or '.')))
+            if (id is null || !BlockGridMaterial.IsValidBlockId(id))
                 throw new InvalidDataException("Invalid block ID.");
             if (id is "minecraft:air" or "minecraft:cave_air" or "minecraft:void_air") continue;
             var (screenX, depth) = front switch
@@ -281,13 +284,14 @@ internal static class MinecraftSectionImport
                 _ => (maxZ - z, maxX - x)
             };
             var screenY = maxY - y;
-            var (emission, filter) = importLighting ? MinecraftLightMaterials.Read(id, block) : default;
-            var suffix = TextureSuffix(id, block);
+            var (emission, filter, suffix) = MinecraftLightMaterials.Read(id, block);
+            if (suffix.Length == 0) suffix = TextureSuffix(id, block);
             var occludes = id is not ("minecraft:torch" or "minecraft:wall_torch")
                 && !BlockGridMaterial.IsFlatGroundCover(id)
                 && (!block.TryGetProperty("occlude", out var opacity) || opacity.GetBoolean());
             candidates.Add(new(id, screenX, screenY, depth, occludes, suffix)
             {
+                BlockProperties = editable ? ReadBlockProperties(block) : null,
                 Emission = emission, LightFilter = filter,
                 BiomeTintArgb = MinecraftLightMaterials.ReadBiomeTint(id, suffix, block),
                 Covered = block.TryGetProperty("covered", out var covered) && covered.ValueKind == JsonValueKind.True
@@ -366,9 +370,22 @@ internal static class MinecraftSectionImport
             var name = id[(id.IndexOf(':') + 1)..];
             var mapped = tile.TextureSuffix.Length == 0 ? null
                 : ResolveTextureName(map, tile.TextureKey, name + tile.TextureSuffix);
-            var path = new[] { mapped, tile.TextureSuffix.Length == 0 ? null : name + tile.TextureSuffix,
+            var stateTexture = name + tile.TextureSuffix;
+            var variant = stateTexture switch
+            {
+                "magma_block" => "magma",
+                "soul_campfire_log" => "campfire_log",
+                "wall_torch" => "torch",
+                "redstone_wall_torch" => "redstone_torch",
+                "redstone_wall_torch_off" => "redstone_torch_off",
+                "soul_wall_torch" => "soul_torch",
+                "copper_wall_torch" => "copper_torch",
+                _ when stateTexture.StartsWith("waxed_", StringComparison.Ordinal) => stateTexture[6..],
+                _ => null
+            };
+            var path = new[] { mapped, tile.TextureSuffix.Length == 0 ? null : stateTexture,
                     ResolveTextureName(map, id, name), name,
-                    name is "water" or "lava" ? name + "_still" : null, name == "wall_torch" ? "torch" : null,
+                    name is "water" or "lava" ? name + "_still" : null, variant,
                     name + "_side", name + "_front" }
                 .Where(candidate => !string.IsNullOrEmpty(candidate))
                 .Select(candidate => TexturePath(basePath, candidate!)).FirstOrDefault(File.Exists);
@@ -397,11 +414,42 @@ internal static class MinecraftSectionImport
             foreach (var key in missing) textures[key] = placeholder;
         }
         var sceneName = Path.GetFileNameWithoutExtension(jsonPath);
+        // MC tick zero is 06:00. Retain the source time for opt-in environment creation.
+        int? minutes = root.TryGetProperty("dayTime", out var time) && time.ValueKind == JsonValueKind.Number
+            && time.TryGetInt64(out var ticks) ? (int)((ticks % 24000 + 30000) % 24000 * 1440 / 24000) : null;
         return new(sceneName[..Math.Min(80, sceneName.Length)], (int)width, (int)height, cellSize,
             blocks.GetArrayLength(), tiles.Select(ResolveTextureTint).ToArray(), textures, missing.Take(12).ToArray(), missing.Count,
             editable ? candidates.Select(ResolveTextureTint).ToArray() : null, importLighting, missingHidden, lightDepth,
             importLighting ? quality : SceneBlockLightQuality.Low, editable ? sectionDepth : 0,
-            chunkTiles?.Select(ResolveTextureTint).ToArray(), importLighting && nightVision, horizon);
+            chunkTiles?.Select(ResolveTextureTint).ToArray(), importLighting && nightVision, horizon, minutes, front);
+
+        string? ReadBlockProperties(JsonElement block)
+        {
+            if (!block.TryGetProperty("props", out var props) || props.ValueKind == JsonValueKind.Null) return null;
+            if (props.ValueKind != JsonValueKind.Object) throw new InvalidDataException("Invalid block properties.");
+            properties.Clear();
+            foreach (var property in props.EnumerateObject())
+            {
+                var name = property.Name;
+                var value = property.Value.ValueKind switch
+                {
+                    JsonValueKind.String => property.Value.GetString()!,
+                    JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False => property.Value.GetRawText(),
+                    _ => throw new InvalidDataException("Invalid block property value.")
+                };
+                if (properties.Count >= BlockGridMaterial.MaxProperties || !BlockGridMaterial.IsPropertyToken(name)
+                    || !BlockGridMaterial.IsPropertyToken(value) || !properties.TryAdd(name, value))
+                    throw new InvalidDataException("Invalid or duplicate block property.");
+            }
+            if (properties.Count == 0) return null;
+            // Only the state table owns strings for repeated orientations and connection patterns.
+            var state = string.Join(',', properties.Select(pair => $"{pair.Key}={pair.Value}"));
+            if (propertySets.TryGetValue(state, out var existing)) return existing;
+            if (state.Length > BlockGridMaterial.MaxPropertyText || propertySets.Count >= SceneBlockGrid.MaxMaterials)
+                throw new InvalidDataException("Block state limit exceeded.");
+            propertySets.Add(state);
+            return state;
+        }
 
         Tile ResolveTextureTint(Tile tile)
         {
@@ -433,24 +481,35 @@ internal static class MinecraftSectionImport
                 if ((info.Attributes & FileAttributes.ReparsePoint) != 0 || info.Length is < 1 or > MaxTextureBytes
                     || byPath.Count >= MaxTextures || (textureBytes += info.Length) > MaxCombinedTextureBytes)
                     throw new InvalidDataException($"Texture limit exceeded or linked texture: {info.Name}");
-                using var stream = OpenBounded(path, MaxTextureBytes);
-                // Read the PNG size before decoding; oversized images never enter GDI+.
-                Span<byte> header = new byte[24];
-                stream.ReadExactly(header);
-                var w = System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(header[16..]);
-                var h = System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(header[20..]);
-                if (!header[..8].SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 })
-                    || !header[12..16].SequenceEqual("IHDR"u8) || w is < 1 or > 2048 || h is < 1 or > 2048)
-                    throw new InvalidDataException($"Unsupported PNG texture: {info.Name}");
-                stream.Position = 0;
-                using (var image = Image.FromStream(stream, useEmbeddedColorManagement: false, validateImageData: true))
-                    if (image.Width != w || image.Height != h) throw new InvalidDataException($"Invalid PNG texture: {info.Name}");
-                stream.Position = 0;
-                texture = new(path, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream)), w, h);
+                texture = ReadBlockTexture(path);
                 byPath.Add(path, texture);
             }
             return texture;
         }
+    }
+
+    internal static Texture ReadBlockTexture(string path, Action<Image>? inspect = null)
+    {
+        var info = new FileInfo(path);
+        if ((info.Attributes & FileAttributes.ReparsePoint) != 0 || info.Length is < 1 or > MaxTextureBytes)
+            throw new InvalidDataException($"Invalid block texture: {info.Name}");
+        using var stream = OpenBounded(path, MaxTextureBytes);
+        // Read the PNG size before decoding; oversized images never enter GDI+.
+        Span<byte> header = new byte[24];
+        stream.ReadExactly(header);
+        var w = System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(header[16..]);
+        var h = System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(header[20..]);
+        if (!header[..8].SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 })
+            || !header[12..16].SequenceEqual("IHDR"u8) || w is < 1 or > 2048 || h is < 1 or > 2048)
+            throw new InvalidDataException($"Unsupported PNG texture: {info.Name}");
+        stream.Position = 0;
+        using (var image = Image.FromStream(stream, useEmbeddedColorManagement: false, validateImageData: true))
+        {
+            if (image.Width != w || image.Height != h) throw new InvalidDataException($"Invalid PNG texture: {info.Name}");
+            inspect?.Invoke(image);
+        }
+        stream.Position = 0;
+        return new(path, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream)), w, h);
     }
 
     private static string TextureSuffix(string id, JsonElement block)
@@ -497,6 +556,29 @@ internal static class MinecraftSectionImport
         }
     }
 
+    internal static ImageAssetDefinition ImportBlockTexture(VectorProject project, Texture texture,
+        IEnumerable<string> keys, HashSet<string> usedNames, bool reuse, out bool created)
+    {
+        var stem = Path.GetFileNameWithoutExtension(texture.Path);
+        var name = UniqueTextureName(MinecraftBlockNames.TextureName(stem, keys), usedNames);
+        var firstFrameHeight = texture.Height > texture.Width && texture.Height % texture.Width == 0
+            ? (float)texture.Width / texture.Height : 1f;
+        var settings = BitmapImageImportSettings.Default with
+        {
+            FilterMode = ImageFilterMode.Point, Mipmaps = false, GenerateMipmapsForAlpha = false,
+            Compression = ImageCompression.Raw, CropHeight = firstFrameHeight
+        };
+        created = false;
+        if (reuse && project.ImageAssets.FirstOrDefault(item => item.ImportSettings == settings
+            && string.Equals(item.Sha256, texture.Hash, StringComparison.OrdinalIgnoreCase)) is { } existing)
+            return existing;
+        if (!project.TryAddImageAssetFromSource(name,
+                texture.Path, texture.Hash, texture.Width, texture.Height, 100, settings, out var asset) || asset is null)
+            throw new InvalidDataException($"Could not copy texture: {Path.GetFileName(texture.Path)}");
+        created = true;
+        return asset;
+    }
+
     internal static (SceneDefinition Scene, ImageAssetRestartSnapshot[] Assets) CreateScene(VectorProject project, Plan plan)
     {
         var uniqueTextures = plan.Textures.GroupBy(entry => entry.Value, entry => entry.Key).ToArray();
@@ -514,23 +596,16 @@ internal static class MinecraftSectionImport
             foreach (var keys in uniqueTextures)
             {
                 var texture = keys.Key;
-                var stem = Path.GetFileNameWithoutExtension(texture.Path);
-                var name = UniqueTextureName(MinecraftBlockNames.TextureName(stem, keys), usedNames);
-                var firstFrameHeight = texture.Height > texture.Width && texture.Height % texture.Width == 0
-                    ? (float)texture.Width / texture.Height : 1f;
-                var settings = BitmapImageImportSettings.Default with
-                {
-                    FilterMode = ImageFilterMode.Point, Mipmaps = false, GenerateMipmapsForAlpha = false,
-                    Compression = ImageCompression.Raw, CropHeight = firstFrameHeight
-                };
-                if (!project.TryAddImageAssetFromSource(name,
-                        texture.Path, texture.Hash, texture.Width, texture.Height, 100, settings, out var asset) || asset is null)
-                    throw new InvalidDataException($"Could not copy texture: {Path.GetFileName(texture.Path)}");
+                var asset = ImportBlockTexture(project, texture, keys, usedNames, false, out _);
                 assets.Add(texture, asset);
             }
 
             var scene = project.AddScene(plan.Name);
-            if (!project.TrySetSceneCanvas(scene.Id, new() { Width = plan.Width, Height = plan.Height }))
+            if (!project.TrySetSceneCanvas(scene.Id, new()
+                {
+                    Width = plan.Width, Height = plan.Height,
+                    Environment = plan.EnvironmentMinutes is { } minutes ? new() { Minutes = minutes } : null
+                }))
                 throw new InvalidOperationException("Could not create the scene canvas.");
             var grouped = plan.SectionDepth > 0;
             var projection = plan.ChunkTiles ?? plan.Tiles;
@@ -569,9 +644,12 @@ internal static class MinecraftSectionImport
             {
                 var columns = plan.Width / plan.CellSize;
                 var rows = plan.Height / plan.CellSize;
-                var paletteKeys = gridTiles.Select(MaterialKey).Distinct().ToList();
-                var torch = (MinecraftLightMaterials.Torch, false, MinecraftLightMaterials.TorchEmission, 0, (int?)null, false);
-                if (plan.ProceduralLighting && plan.Textures.ContainsKey(torch.Item1) && !paletteKeys.Contains(torch)) paletteKeys.Add(torch);
+                var paletteKeys = gridTiles.Select(MaterialKey).Distinct().Take(SceneBlockGrid.MaxMaterials + 1).ToList();
+                if (plan.ProceduralLighting && plan.Textures.ContainsKey(MinecraftLightMaterials.Torch)
+                    && !paletteKeys.Any(key => key.TextureKey == MinecraftLightMaterials.Torch))
+                    paletteKeys.Add(MaterialKey(new(MinecraftLightMaterials.Torch, 0, 0, 0, false)
+                        { Emission = MinecraftLightMaterials.TorchEmission }));
+                if (paletteKeys.Count > SceneBlockGrid.MaxMaterials) throw new InvalidDataException("Block palette is full.");
                 var paletteIndices = paletteKeys.Select((key, index) => (key, index)).ToDictionary(item => item.key, item => item.index);
                 var positions = gridTiles.Select(tile => (long)tile.Depth * columns * rows + tile.Y * columns + tile.X).ToArray();
                 var materials = gridTiles.Select(tile => paletteIndices[MaterialKey(tile)]).ToArray();
@@ -579,12 +657,14 @@ internal static class MinecraftSectionImport
                 var grid = new SceneBlockGrid(new()
                 {
                     Columns = columns, Rows = rows, CellPixels = plan.CellSize, SectionDepth = plan.SectionDepth,
+                    SectionFront = plan.SectionFront,
                     Layers = grouped ? Enumerable.Range(0, plan.SectionDepth).ToDictionary(depth => depth,
                         depth => layerIds[SceneBlockChunk.Bucket(depth)])
                         : depths.Select((depth, index) => (depth, index)).ToDictionary(item => item.depth, item => layerIds[item.index]),
                     Palette = paletteKeys.Select(key => new BlockGridMaterial(key.TextureKey,
                         plan.Textures.TryGetValue(key.TextureKey, out var texture) ? assets[texture].Id : null, key.Occludes)
                         {
+                            BlockId = key.Id, BlockProperties = key.BlockProperties,
                             LightEmission = key.Emission, LightFilter = key.LightFilter,
                             BiomeTintArgb = key.BiomeTintArgb, BiomeTintGrassSide = key.BiomeTintGrassSide
                         }).ToArray(),
@@ -635,8 +715,9 @@ internal static class MinecraftSectionImport
                         }
             }
 
-            static (string TextureKey, bool Occludes, int Emission, int LightFilter, int? BiomeTintArgb, bool BiomeTintGrassSide)
-                MaterialKey(Tile tile) => (tile.TextureKey, tile.Occludes, tile.Emission, tile.LightFilter, tile.BiomeTintArgb, tile.BiomeTintGrassSide);
+            static (string TextureKey, bool Occludes, int Emission, int LightFilter, int? BiomeTintArgb, bool BiomeTintGrassSide,
+                string Id, string? BlockProperties) MaterialKey(Tile tile) => (tile.TextureKey, tile.Occludes, tile.Emission,
+                    tile.LightFilter, tile.BiomeTintArgb, tile.BiomeTintGrassSide, tile.Id, tile.BlockProperties);
 
             var ids = assets.Values.Select(asset => asset.Id).ToHashSet(StringComparer.Ordinal);
             return (scene, project.CreateImageAssetRestartSnapshots().Where(asset => ids.Contains(asset.Id)).ToArray());

@@ -1667,6 +1667,8 @@ internal sealed partial class MainForm : Form
             _shotPlaybackSecondsIntoFrame = 0;
             SyncTopPlaybackFps();
             _timeline.PlaybackFps = _playbackSettings.Fps;
+            UpdateCanvasWorkspace();
+            RefreshNativeEnvironmentInspector();
             RebuildEditableInstanceComposition();
             UpdateStatusBar();
             PersistProjectPlaybackFps();
@@ -2363,9 +2365,15 @@ internal sealed partial class MainForm : Form
     private void MarkProjectDirtyCore(bool preserveCurrentComposition)
     {
         if (!_changingCanvasSettings) _canvasSettingsRedo.Clear();
+        var environmentEdit = _changingCanvasSettings && _presentedCanvasSettings is { } previous
+            && ActiveScene()?.Canvas is { } current
+            && (previous.BackgroundKind == SceneBackgroundKind.MinecraftEnvironment
+                || current.BackgroundKind == SceneBackgroundKind.MinecraftEnvironment)
+            && previous.Width == current.Width && previous.Height == current.Height;
         UpdateCanvasWorkspace();
         if (_playing) StopPlaybackCompositionPreload();
-        if (preserveCurrentComposition) InvalidateCachedSceneFrames();
+        if (environmentEdit) ClearPreparedWorkspaceFrames();
+        else if (preserveCurrentComposition) InvalidateCachedSceneFrames();
         else InvalidateSceneCompositionCache();
         SetProjectDirty(true);
     }
@@ -2924,10 +2932,12 @@ internal sealed partial class MainForm : Form
                 HideBrushColorPalette();
                 CancelTraditionalPenPath();
                 CancelPenCurve();
+                CommitNativeExtensionPointerSession();
                 FinishPointerInteractionForFrameChange();
                 // Only user-initiated navigation is worth a breadcrumb; playback would flood the ring.
                 SessionBreadcrumbs.Record("Frame", $"Moved {_frame} -> {next}");
             }
+            ClearNativeExtensionSelection();
         }
         _syncingFrame = true;
         try
@@ -3021,6 +3031,7 @@ internal sealed partial class MainForm : Form
                 _stage.Frame = next;
             }
             TracePlaybackDiagnostic($"set_frame_stage frame={next}");
+            if (_inspectorCategory == InspectorCategory.Environment) RefreshNativeEnvironmentInspector();
             RefreshShotPreview();
             if (_playing && frameChanged) _playbackCompositionPreloader?.NotifyCurrentFrame(next);
             if (IsSceneCompositionContext() && !_playing)
@@ -3149,6 +3160,12 @@ internal sealed partial class MainForm : Form
             return true;
         }
         var focusedEditor = ContainsFocusedEditor(this);
+        if (!focusedEditor && _stage.ContainsFocus && IsNativeExtensionToolContext())
+        {
+            var extensionHandled = false;
+            HandleNativeExtensionKey(keyData, ref extensionHandled);
+            if (extensionHandled) return true;
+        }
         if (!focusedEditor && keyData == Keys.Escape && CloseNativeExtensionChunk(restoreTimeline: true)) return true;
         var interactiveControlFocused = ContainsFocusedInteractiveControl(this);
         var commandButtonFocused = ContainsFocusedButton(this);

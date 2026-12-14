@@ -158,6 +158,33 @@ if (-not (Test-Path -LiteralPath $benchmarkMapFile -PathType Leaf)) {
     }
 }
 
+# Keep navigation on the same cache owner as camera capture. Materializing the legacy
+# dictionary from a render or composition loop copies every bitmap in the snapshot.
+$renderSources = Get-ChildItem -LiteralPath (Join-Path $repoRoot 'native\Rendering') -Recurse -File -Filter '*.cs'
+$compositionSources = Get-ChildItem -LiteralPath (Join-Path $repoRoot 'native\Engine') -File -Filter 'SceneCompositionBuilder*.cs'
+foreach ($source in @($renderSources) + @($compositionSources)) {
+    $code = [IO.File]::ReadAllText($source.FullName) -replace '(?m)//.*$', ''
+    if ($code -cmatch '\.\s*BitmapObjects\b') {
+        Add-WorkflowError "Use BitmapObjectView instead of materializing all placements in $($source.Name)"
+    }
+    if ($source.Name -ne 'Direct2DStageRenderer.BlockTiles.cs' -and $code -cmatch '\b_(shotBlockTiles|blockTiles)\b') {
+        Add-WorkflowError "Use PrepareBlockTiles instead of accessing the terrain cache from $($source.Name)"
+    }
+}
+$requiredCalls = @{
+    'native\Engine\SceneCompositionBuilder.cs' = 'TryAppendCompositeBitmaps'
+    'native\Rendering\Direct2DStageRenderer.BlockTiles.cs' = 'CanReuseBlockTiles'
+    'native\Rendering\StageControl.ShotParallax.cs' = 'WithPoseOverrides'
+    'native\Extensions\MinecraftScene\Benchmark.MinecraftPerformance.cs' = 'VerifyLargeBitmapComposition'
+}
+foreach ($entry in $requiredCalls.GetEnumerator()) {
+    $path = Join-Path $repoRoot $entry.Key
+    if (-not (Test-Path -LiteralPath $path) -or
+            ([IO.File]::ReadAllText($path) -replace '(?m)//.*$', '') -cnotmatch ("\b" + $entry.Value + "\s*\(")) {
+        Add-WorkflowError "Missing bitmap architecture call $($entry.Value) in $($entry.Key)"
+    }
+}
+
 $powerShellFiles = @(Get-ChildItem -LiteralPath (Join-Path $repoRoot ".agents") -Recurse -File -Filter *.ps1)
 foreach ($powerShellFile in $powerShellFiles) {
     $tokens = $null
@@ -175,7 +202,11 @@ $validationScript = Join-Path $skillsRoot "vector2d-validate-change\scripts\invo
 if (Test-Path -LiteralPath $validationScript -PathType Leaf) {
     try {
         $validationPlan = (& $validationScript -Suite All -Plan | ConvertFrom-Json)
-        $expectedSuites = @("Build", "Launcher", "Release", "Timeline", "Pressure", "Freehand", "Stress", "Render", "GpuOptics")
+        $expectedSuites = @("Build", "Launcher", "Release", "Timeline", "Pressure", "Freehand", "Stress", "Render", "GpuOptics", "Minecraft")
+        if ($validationPlan.AlwaysEnforcedPerformanceSuites -notcontains 'Minecraft' -or
+                [IO.File]::ReadAllText($validationScript) -notmatch 'assert-bitmap-regression\.ps1') {
+            Add-WorkflowError 'Minecraft must enforce budgets and bitmap evidence.'
+        }
         foreach ($expectedSuite in $expectedSuites) {
             if ($validationPlan.Suites -notcontains $expectedSuite) {
                 Add-WorkflowError "Validation All plan does not include suite: $expectedSuite"
@@ -211,6 +242,8 @@ if (Test-Path -LiteralPath $validationScript -PathType Leaf) {
     } catch {
         Add-WorkflowError "Validation plan smoke test failed: $($_.Exception.Message)"
     }
+} else {
+    Add-WorkflowError "Missing validation runner: $validationScript"
 }
 
 if ($errors.Count -gt 0) {

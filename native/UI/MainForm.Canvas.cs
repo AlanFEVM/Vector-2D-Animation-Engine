@@ -56,7 +56,11 @@ internal sealed partial class MainForm
         StopPlayback();
         FinishPointerInteractionForContextChange();
         CompleteSceneShotEdit();
-        using var dialog = new SceneCanvasDialog(scene.Canvas, _project.ImageAssets, ResolveImageAssetPath);
+        BitmapImageRaster? moonTexture = null;
+        if (_environmentInspectorPage is not null || scene.Canvas?.BackgroundKind == SceneBackgroundKind.MinecraftEnvironment)
+            ResolveNativeMoonTexture(scene.Canvas?.Environment?.MoonPhase ?? 0, ref moonTexture);
+        using var dialog = new SceneCanvasDialog(scene.Canvas, _project.ImageAssets, ResolveImageAssetPath,
+            _environmentInspectorPage is not null, _frame, _playbackSettings.Fps, moonTexture);
         if (dialog.ShowDialog(this) != DialogResult.OK) return false;
         var settings = dialog.Settings;
         ImageAssetDefinition? addedImage = null;
@@ -68,6 +72,14 @@ internal sealed partial class MainForm
             if (addedImage is null) return false;
             settings = settings with { ImageAssetId = addedImage.Id };
         }
+        if (!ApplyCanvasSettings(scene, settings, addedImage)) return false;
+        if (settings.BackgroundKind == SceneBackgroundKind.MinecraftEnvironment && IsSceneWorkspaceSelected)
+            RevealInspectorCategory(InspectorCategory.Environment, "canvas background");
+        return true;
+    }
+
+    private bool ApplyCanvasSettings(SceneDefinition scene, SceneCanvasSettings settings, ImageAssetDefinition? addedImage = null)
+    {
         var previous = scene.Canvas;
         if (previous == settings) return true;
         _changingCanvasSettings = true;
@@ -96,14 +108,9 @@ internal sealed partial class MainForm
         {
             _changingCanvasSettings = false;
         }
-        _libraryVaultPanel.RefreshProjectObjects();
-        UpdateCanvasWorkspace();
-        if (previous is null && IsSceneWorkspaceSelected) _stage.FitCanvas();
-        UpdateDocumentInfoPanel();
-        RefreshShotDirector(force: true);
-        UpdateShotFramingGizmo();
-        RefreshShotPreview(force: true);
-        _stage.Invalidate();
+        if (previous?.ImageAssetId != settings.ImageAssetId || addedImage is not null)
+            _libraryVaultPanel.RefreshProjectObjects();
+        RefreshCanvasSettingsPresentation(fitCanvas: previous is null && IsSceneWorkspaceSelected);
         return true;
     }
 
@@ -139,10 +146,16 @@ internal sealed partial class MainForm
                     AppLog.Error("Unable to prepare scene background image", exception);
                 }
             }
+            BitmapImageRaster? moonTexture = null;
+            if (settings is { BackgroundKind: SceneBackgroundKind.MinecraftEnvironment,
+                Environment: { Moon: true, Dimension: EnvironmentDimension.Overworld } environment })
+                ResolveNativeMoonTexture(environment.MoonPhase, ref moonTexture);
             _stage.SetCanvasPresentation(settings is null ? null : new SceneCanvasPresentation(
                 settings, raster, raster is null ? SizeF.Empty : new SizeF(raster.PixelWidth, raster.PixelHeight),
-                asset?.ImportSettings.FilterMode == ImageFilterMode.Point));
+                asset?.ImportSettings.FilterMode == ImageFilterMode.Point, _playbackSettings.Fps, moonTexture));
         }
+        else if (_stage.CanvasPresentation is { } current && current.Fps != _playbackSettings.Fps)
+            _stage.SetCanvasPresentation(current with { Fps = _playbackSettings.Fps });
     }
 
     private bool TryUndoCanvasSettings(long latestOtherSequence)
@@ -187,13 +200,15 @@ internal sealed partial class MainForm
         }
     }
 
-    private void RefreshCanvasSettingsPresentation()
+    private void RefreshCanvasSettingsPresentation(bool fitCanvas = false)
     {
         UpdateCanvasWorkspace();
+        if (fitCanvas) _stage.FitCanvas();
+        RefreshNativeEnvironmentInspector();
         UpdateDocumentInfoPanel();
         RefreshShotDirector(force: true);
         UpdateShotFramingGizmo();
         RefreshShotPreview(force: true);
-        _stage.Invalidate();
+        _stage.InvalidateOverlay();
     }
 }

@@ -30,6 +30,7 @@ Keep input state, editable model state, transient overlays, 2D camera state, and
 
 ## Invariants
 
+- Route large bitmap cache decisions through [bitmap composition](references/bitmap-composition.md), including ordinary artwork mixed with grid layers.
 - Finish or cancel every pointer session on all lifecycle exits.
 - Do not consume shortcuts while an editor control owns input.
 - Materialize virtual topology parts and consume index remaps before local geometry edits.

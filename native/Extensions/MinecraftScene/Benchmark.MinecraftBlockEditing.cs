@@ -24,13 +24,14 @@ internal static partial class Benchmark
             var bound = new { minX = 0, minY = 0, minZ = 0, maxX = 5, maxY = 4, maxZ = 1 };
             File.WriteAllText(source, System.Text.Json.JsonSerializer.Serialize(new
             {
-                bounds = bound, front = "maxZ", skyDarken = 11,
+                bounds = bound, front = "maxZ", skyDarken = 11, dayTime = 18000,
                 blocks = blocks.Append(new { x = 3, y = 1, z = 0, id = "test:stone", faceSky = 15, faceBlock = 15 })
             }));
             WriteTexture("stone", Color.Gray);
             WriteTexture("torch", Color.Gold);
             WriteTexture("dirt", Color.SaddleBrown);
             WriteTexture("oak_log", Color.SaddleBrown);
+            VerifyMinecraftBlock3D(temporary.FullName);
             RunMinecraftCameraScrubRegression(temporary.FullName);
             VerifyTreeSurfaceLighting(temporary.FullName);
             VerifyChunks(temporary.FullName);
@@ -50,6 +51,8 @@ internal static partial class Benchmark
                 "Initial lighting should match in both modes and respect its toggle.");
 
             var (scene, _) = MinecraftSectionImport.CreateScene(project, plan);
+            Require(scene.Canvas is { BackgroundKind: SceneBackgroundKind.None, Environment.Minutes: 0 },
+                "Imported dayTime should preset midnight without enabling the environment.");
             var grid = scene.BlockGrid ?? throw new InvalidOperationException("Missing block grid.");
             var torch = Enumerable.Range(0, grid.Palette.Count).Single(i => grid.Palette[i].Name == MinecraftLightMaterials.Torch);
             var roof = new SceneBlockGrid.Cell(3, 0, 0);
@@ -206,6 +209,56 @@ internal static partial class Benchmark
                     Require(gdi.GetPixel(point.X, point.Y).ToArgb() == ReadPixel(point),
                         $"Batched Direct2D and GDI disagree on the ground cover at {point}.");
             }
+
+            var terrainBuilds = renderer.BlockTileCacheBuilds;
+            var terrainUploads = renderer.BlockTileBitmapUploads;
+            var daylight = 0;
+            foreach (var minutes in new[] { 720, 0 })
+            {
+                var sky = new SceneEnvironmentSettings { Minutes = minutes, Clouds = false, Stars = false };
+                var canvas = scene.Canvas! with { BackgroundKind = SceneBackgroundKind.MinecraftEnvironment, Environment = sky };
+                stage.SetCanvasPresentation(new(canvas, null, SizeF.Empty, false));
+                PaintStage(stage);
+                pixels = CaptureStageGpuPixels(stage);
+                var blue = Color.FromArgb(ReadPixel(new(edge.X, edge.Y - 48))).B;
+                if (minutes == 720) daylight = blue;
+                Require(stage.LastFrameUsedDirect2D && renderer.DrewBlockTilesThisFrame
+                    && renderer.BlockTileCacheBuilds == terrainBuilds && renderer.BlockTileBitmapUploads == terrainUploads
+                    && PixelIs(edge, Color.HotPink) && PixelIs(edge with { Y = edge.Y + 2 }, Color.LimeGreen)
+                    && (minutes == 720 || blue + 100 < daylight),
+                    "An environment edit rebuilt terrain, obscured ground cover, or left stale sky pixels.");
+            }
+            var moonSky = new SceneEnvironmentSettings
+                { Minutes = 0, Clouds = false, Stars = false, Horizon = 100, MoonPhase = 4, MoonSize = 25 };
+            var moonCanvas = scene.Canvas! with { BackgroundKind = SceneBackgroundKind.MinecraftEnvironment, Environment = moonSky };
+            var bounds = stage.CanvasUnrotatedScreenBounds();
+            var center = Point.Round(new PointF(bounds.Left + bounds.Width * .5f, bounds.Top + bounds.Height * .26f));
+            Require(stage.ClientRectangle.Contains(center), "Moon must be visible for the texture change check.");
+            foreach (var color in new[] { Color.Cyan, Color.Yellow })
+            {
+                var pack = Path.Combine(directory, color.Name, "Textures");
+                var folder = Directory.CreateDirectory(Path.Combine(pack, "environment", "celestial", "moon"));
+                using var image = new Bitmap(16, 16);
+                using (var graphics = Graphics.FromImage(image))
+                {
+                    graphics.Clear(Color.Black);
+                    using var brush = new SolidBrush(color);
+                    graphics.FillRectangle(brush, 6, 6, 4, 4);
+                }
+                image.Save(Path.Combine(folder.FullName, "new_moon.png"), System.Drawing.Imaging.ImageFormat.Png);
+                var textures = new MinecraftMoonTextures(pack);
+                var moon = textures.Resolve(4);
+                Require(moon is not null && moon.Pixels[3] == 0 && ReferenceEquals(moon, textures.Resolve(4))
+                    && textures.Resolve(0) is null, "Moon texture lost transparency, reuse or missing-phase fallback.");
+                stage.SetCanvasPresentation(new(moonCanvas, null, SizeF.Empty, false, MoonTexture: moon));
+                PaintStage(stage);
+                pixels = CaptureStageGpuPixels(stage);
+                Require(stage.LastFrameUsedDirect2D && PixelIs(center, color) && renderer.DrewBlockTilesThisFrame
+                    && renderer.BlockTileCacheBuilds == terrainBuilds && renderer.BlockTileBitmapUploads == terrainUploads,
+                    $"Moon texture change left stale pixels at {center} ({ReadPixel(center):X8}) or rebuilt terrain.");
+            }
+            Console.WriteLine("minecraft_moon_texture=pack_switch,new_moon,transparent_edges,terrain_reused");
+            stage.SetCanvasPresentation(null);
 
             var navigationView = stage.CaptureViewState() with { Zoom = .8f };
             var seamCell = grid.Center(new(12, flowerRow + 1, 0));
@@ -559,6 +612,39 @@ internal static partial class Benchmark
                 target = Point.Round(projectedTarget);
             return new MouseEventArgs(MouseButtons.Left, 1, target.X, target.Y, 0);
         }
+        var diamond = MinecraftCatalogTexture.All.Single(entry => entry.Name == "minecraft:diamond_block");
+        var paletteCount = grid.Palette.Count;
+        var assetCount = project.ImageAssets.Count;
+        var originalMaterial = grid.Get(editCell);
+        form.MinecraftBlockMaterial = diamond.Index;
+        activate.Invoke(form, [ToolMode.BlockPaint]);
+        Require(grid.Palette.Count == paletteCount && project.ImageAssets.Count == assetCount,
+            "Choosing a catalog texture must not import it.");
+        down.Invoke(form, [stage, PointerAt(editCell)]);
+        Require(project.ImageAssets.Count == assetCount, "A brush preview must not import a texture.");
+        up.Invoke(form, [stage, PointerAt(editCell)]);
+        Require(grid.Palette.Count == paletteCount + 1 && project.ImageAssets.Count == assetCount + 1
+            && grid.Get(editCell) == paletteCount && grid.Palette[paletteCount].Name == diamond.Name,
+            "The first placement must register the chosen texture and place its real grid index.");
+        var importedId = grid.Palette[paletteCount].AssetId;
+        down.Invoke(form, [stage, PointerAt(nextCell)]);
+        up.Invoke(form, [stage, PointerAt(nextCell)]);
+        Require(grid.Get(nextCell) == paletteCount && project.ImageAssets.Count == assetCount + 1
+            && grid.Palette.Count == paletteCount + 1, "Repeated placement must reuse the imported material.");
+        var undoCatalog = RequireMethod(typeof(MainForm), "UndoLastEditCore");
+        Require((bool)undoCatalog.Invoke(form, null)! && (bool)undoCatalog.Invoke(form, null)!
+            && grid.Get(editCell) == originalMaterial && grid.Palette.Count == paletteCount
+            && project.ImageAssets.Count == assetCount, "Undo must remove the first placement and its new asset together.");
+        Require((bool)RequireMethod(typeof(MainForm), "RedoLastEdit").Invoke(form, null)!
+            && grid.Get(editCell) == paletteCount && grid.Palette[paletteCount].AssetId == importedId,
+            "Redo must restore the original texture ID.");
+        var savedCatalog = ProjectVaultStore.Save(project, Path.Combine(directory, "Catalog", "Catalog.v2dProject"));
+        var loadedCatalog = ProjectVaultStore.Load(savedCatalog);
+        var loadedGrid = loadedCatalog.Scenes.Single(item => item.Id == scene.Id).BlockGrid!;
+        Require(loadedGrid.Palette[loadedGrid.Get(editCell)].AssetId == importedId
+            && loadedCatalog.FindImageAsset(importedId) is { } savedTexture && File.Exists(savedTexture.SourcePath),
+            "Reopening must resolve the placed catalog block from the managed image asset.");
+        Require((bool)undoCatalog.Invoke(form, null)!, "Restore the original chunk after testing catalog placement.");
         form.MinecraftBlockMaterial = material;
         activate.Invoke(form, [ToolMode.BlockPaint]);
         down.Invoke(form, [stage, PointerAt(editCell)]);
@@ -1237,12 +1323,13 @@ internal static partial class Benchmark
             "Closing the roof left stale far-slab brightness.");
         var beforeTorch = ReadLighting(front);
         Require(MinecraftBlockEditing.ApplyLight(project, scene, front with { Y = 30 }, 15)
-            && ReadLighting(front) != beforeTorch && ReadLighting(front).Warmth != 0
+            && grid.Lighting().Block(front with { Y = 30 }) == 15
+            && ReadLighting(front) == beforeTorch && beforeTorch.Warmth == 0
             && ReadLighting(front) == grid.Lighting().Shade(front, grid.IsCrossSectionCell(front)),
-            "The front cut retained its baked lighting after adding light.");
+            "A neighbouring light changed the brightness or warmth of the front cut.");
         Require(MinecraftBlockEditing.ApplyLight(project, scene, front with { Y = 30 }, 0)
             && ReadLighting(front) == beforeTorch, "Removing the light left stale front-cut lighting.");
-        Console.WriteLine("minecraft_deep_skylight=local_front_air,vertical_relight,front_cut_relight");
+        Console.WriteLine("minecraft_deep_skylight=local_front_air,vertical_relight,front_cut_isolation");
 
         uint ReadShadows(SceneBlockGrid.Cell cell) => ReadLighting(cell).Shadows;
 

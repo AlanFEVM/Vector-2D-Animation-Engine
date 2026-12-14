@@ -7,7 +7,9 @@ internal sealed record SceneCanvasPresentation(
     SceneCanvasSettings Settings,
     BitmapImageRaster? Image,
     SizeF ImagePixelSize,
-    bool PointSampling);
+    bool PointSampling,
+    decimal Fps = 24,
+    BitmapImageRaster? MoonTexture = null);
 
 internal static class SceneCanvasCheckerboard
 {
@@ -35,6 +37,25 @@ internal sealed partial class StageControl
     internal SceneCanvasPresentation? CanvasPresentation { get; private set; }
     private bool _renderingCanvasOutput;
 
+    internal SceneEnvironmentSettings? CanvasEnvironment => CanvasPresentation?.Settings is
+        { BackgroundKind: SceneBackgroundKind.MinecraftEnvironment } settings ? settings.Environment : null;
+
+    internal double EnvironmentSubframeSeconds { get; set; }
+    internal double EnvironmentSeconds => CanvasEnvironment is { IsAnimated: true }
+        ? Frame / (double)CanvasPresentation!.Fps + EnvironmentSubframeSeconds : 0;
+
+    internal PointF EnvironmentCameraOffset(SceneShotSettings? shot) => shot is { } camera
+        ? new PointF(camera.X / CanvasWorldWidth, camera.Y / CanvasWorldHeight) : PointF.Empty;
+
+    internal void DrawEnvironmentGdi(Graphics graphics, RectangleF bounds, SceneShotSettings? shot)
+    {
+        if (CanvasEnvironment is not { } environment) return;
+        var seconds = EnvironmentSeconds;
+        var frame = Frame + EnvironmentSubframeSeconds * (double)CanvasPresentation!.Fps;
+        SceneEnvironmentPainter.Draw(graphics, bounds, environment, environment.SampleMinutes(frame, seconds),
+            seconds, EnvironmentCameraOffset(shot), CanvasPresentation.MoonTexture);
+    }
+
     internal int? SolidShotBackgroundArgb => CanvasPresentation?.Settings is
         { BackgroundKind: SceneBackgroundKind.Solid } settings ? settings.ColorArgb : null;
 
@@ -46,9 +67,14 @@ internal sealed partial class StageControl
     internal void SetCanvasPresentation(SceneCanvasPresentation? presentation)
     {
         if (CanvasPresentation == presentation) return;
+        var sameSize = CanvasPresentation is { } old && presentation is not null
+            && old.Settings.Width == presentation.Settings.Width && old.Settings.Height == presentation.Settings.Height;
+        if (CanvasEnvironment is not null && presentation?.Settings.BackgroundKind != SceneBackgroundKind.MinecraftEnvironment)
+            _direct2DRenderer.ClearEnvironmentSurface();
         CanvasPresentation = presentation;
         ClearGdiBaseFrameCache();
-        Invalidate();
+        RequestStageFrame(basePresentationChanged: true, preserveSelectionRenderCache: sameSize,
+            preserveReference3DRenderPlanCache: sameSize, preserveReferenceNavigation: sameSize);
     }
 
     internal RectangleF CanvasScreenBounds()
@@ -92,7 +118,7 @@ internal sealed partial class StageControl
         return RectangleF.FromLTRB(topLeft.X, topLeft.Y, bottomRight.X, bottomRight.Y);
     }
 
-    internal void DrawCanvasBackgroundGdi(Graphics graphics, RectangleF? boundsOverride = null)
+    internal void DrawCanvasBackgroundGdi(Graphics graphics, RectangleF? boundsOverride = null, SceneShotSettings? shot = null)
     {
         if (CanvasPresentation is not { } canvas) return;
         var bounds = boundsOverride ?? CanvasUnrotatedScreenBounds();
@@ -107,6 +133,11 @@ internal sealed partial class StageControl
                 graphics.MultiplyTransform(transform);
             }
             graphics.SetClip(bounds, CombineMode.Intersect);
+            if (CanvasEnvironment is not null)
+            {
+                DrawEnvironmentGdi(graphics, bounds, shot);
+                return;
+            }
             if (!_renderingCanvasOutput)
             {
                 using var tile = SceneCanvasCheckerboard.Raster.AcquireBitmap();

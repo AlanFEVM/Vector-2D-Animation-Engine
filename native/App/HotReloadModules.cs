@@ -65,7 +65,13 @@ internal static class HotReloadModuleResolver
         nameof(WorkspaceColorPickerPanel),
         nameof(SceneCanvasDialog),
         "MinecraftSceneExtensionPanel",
-        nameof(MinecraftBlockPalette),
+        "MinecraftEnvironmentPanel",
+        "MinecraftMoonTextures",
+        "MinecraftBlockPalette",
+        "MinecraftBlockViewport",
+        "MinecraftBlockStudio",
+        nameof(SceneEnvironmentSettings),
+        nameof(SceneEnvironmentPainter),
         nameof(LayerBlendModePanel),
         nameof(DocumentInfoPanel),
         nameof(DocumentInfo),
@@ -212,7 +218,7 @@ internal static class HotReloadModuleResolver
             return HotReloadModule.Rendering;
         }
 
-        if (typeName is nameof(SceneCanvasPresentation) or nameof(SceneCanvasCheckerboard))
+        if (typeName is nameof(SceneCanvasPresentation) or nameof(SceneCanvasCheckerboard) or nameof(SceneEnvironmentPainter))
         {
             return HotReloadModule.Rendering;
         }
@@ -360,6 +366,7 @@ internal static class HotReloadModuleResolver
             or nameof(WorkspaceColorFlyout)
             or nameof(WorkspaceColorPickerPanel)
             or nameof(SceneCanvasDialog)
+            or "MinecraftEnvironmentPanel"
             or nameof(ReleaseNotesCatalog)
             or nameof(ReleaseNotesDialog)
             or nameof(ReleaseNotesPanel)
@@ -406,6 +413,9 @@ internal static class HotReloadModuleResolver
             or nameof(SymbolFilterValidation)
             or nameof(VectorProject)
             or nameof(SceneCanvasSettings)
+            or nameof(SceneEnvironmentSettings)
+            or nameof(EnvironmentDimension)
+            or nameof(EnvironmentWeather)
             or nameof(SceneBackgroundKind)
             or nameof(CanvasImageFit)
             or nameof(SceneCanvasLayout)

@@ -44,7 +44,7 @@ internal sealed class SceneBlockLightVolume
 
     private int Index(SceneBlockGrid.Cell cell) => (cell.Depth * _height + cell.Y) * _width + cell.X;
     private bool Contains(SceneBlockGrid.Cell cell) => (uint)cell.X < _width && (uint)cell.Y < _height && (uint)cell.Depth < _depth;
-    private bool Opaque(SceneBlockGrid.Cell cell) => Contains(cell) && Opaque(_materials[Index(cell)]);
+    internal bool Opaque(SceneBlockGrid.Cell cell) => Contains(cell) && Opaque(_materials[Index(cell)]);
     private static bool Opaque(byte material) => (material & 128) != 0;
     private static int Filter(byte material) => material >> 4 & 7;
     private static int Emission(byte material) => material & 15;
@@ -166,14 +166,14 @@ internal sealed class SceneBlockLightVolume
         var cutHorizon = CutHorizon(cell.X, plane);
         var ownEmission = Emission(_materials[Index(cell)]);
         var centerSky = FaceSky(p);
-        var centerBlock = Math.Max(Block(p), ownEmission);
+        // An artificial cut exposes solid material, not a surface facing the lit cave air.
+        var centerBlock = cutFace ? ownEmission : Math.Max(Block(p), ownEmission);
         if (cutFace)
         {
             var above = p with { Y = p.Y - 1 };
             var left = p with { X = p.X - 1 };
             var right = p with { X = p.X + 1 };
             centerSky = Math.Max(CutSky(above, cutHorizon), Math.Max(CutSky(left, cutHorizon), CutSky(right, cutHorizon)));
-            centerBlock = Math.Max(centerBlock, Math.Max(Block(above), Math.Max(Block(left), Block(right))));
         }
 
         for (var corner = 0; corner < 4; corner++)
@@ -213,7 +213,7 @@ internal sealed class SceneBlockLightVolume
             {
                 if (covered || (uint)sample.X >= _width || sample.Y >= _height) return;
                 sky += cutFace ? CutSky(sample, cutHorizon) : FaceSky(sample);
-                block += Block(sample);
+                if (!cutFace) block += Block(sample);
                 weight++;
             }
         }

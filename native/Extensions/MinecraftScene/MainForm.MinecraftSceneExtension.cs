@@ -57,11 +57,12 @@ internal sealed partial class MainForm
         if (!_minecraftExtensionEnabled || !MinecraftSectionImport.IsAvailable(AppContext.BaseDirectory)) return;
         var generator = new MinecraftSceneExtensionPanel();
         generator.RasterResolver = ResolveBitmapImageRaster;
+        WireMinecraftPalette(generator.BlockPalette);
         generator.GenerateRequested += plan => GenerateMinecraftScene(generator, plan);
         generator.ExitChunkRequested += () => CloseNativeExtensionChunk(restoreTimeline: true);
         // The panel is one of the entry points for the block brush; it switches the workspace tool
         // instead of keeping a second tool state of its own.
-        generator.MaterialChanged += material => MinecraftBlockMaterial = material;
+        generator.MaterialChanged += ChooseMinecraftPaintMaterial;
         generator.ToolChanged += () => ActivateTool(generator.Tool switch
         {
             MinecraftSceneExtensionPanel.BlockTool.Paint => ToolMode.BlockPaint,
@@ -80,6 +81,7 @@ internal sealed partial class MainForm
     partial void RefreshNativeExtensionInspector()
     {
         RefreshNativeExtensionToolbarOptions();
+        CheckMinecraftSelectionContext();
         if (_extensionInspectorPage is not MinecraftSceneExtensionPanel panel) return;
         var scene = IsSceneCompositionContext() ? ActiveScene() : null;
         var (layer, depth) = MinecraftActiveLayer(scene);
@@ -88,8 +90,9 @@ internal sealed partial class MainForm
         // native tool page), so the panel mirrors the stored value instead of owning it.
         if (scene?.BlockGrid is { } grid)
         {
-            if ((uint)_minecraftBlockMaterial >= grid.Palette.Count
-                || _project.FindImageAsset(grid.Palette[_minecraftBlockMaterial].AssetId) is null)
+            if (MinecraftCatalogTexture.Find(_minecraftBlockMaterial) is null
+                && ((uint)_minecraftBlockMaterial >= grid.Palette.Count
+                    || _project.FindImageAsset(grid.Palette[_minecraftBlockMaterial].AssetId) is null))
                 _minecraftBlockMaterial = panel.Material;
             if (panel.Material != _minecraftBlockMaterial) panel.SelectMaterial(_minecraftBlockMaterial);
         }
@@ -105,6 +108,7 @@ internal sealed partial class MainForm
             panel.SelectTool(MinecraftSceneExtensionPanel.BlockTool.Locate);
         if (_minecraftChunkEditor is { } editor && ReferenceEquals(editor.Scene, scene))
             panel.BeginChunkEditing(editor.Chunk);
+        if (scene?.BlockGrid is { } activeGrid) RefreshMinecraftMaterialOrder(activeGrid);
     }
 
     partial void HandleNativeExtensionStageClick(MouseEventArgs e, ref bool handled)
@@ -126,18 +130,24 @@ internal sealed partial class MainForm
         handled = true;
         if (_extensionInspectorPage is not MinecraftSceneExtensionPanel panel) return;
         var blockBrush = e.Button == MouseButtons.Left && _tool is (ToolMode.BlockPaint or ToolMode.BlockErase);
-        // Opening the inspector during a brush press can resize the Stage under the pointer.
-        if (!blockBrush && (!_inspectorPanelOpen || _inspectorCategory != InspectorCategory.Extension)) OpenMinecraftSceneExtension();
-        var (layer, depth) = MinecraftActiveLayer(scene);
+        var (_, depth) = MinecraftActiveLayer(scene);
         if (_playing || !IsScene2DFrontView())
         {
             panel.ReportBlockEdit(UiLocalization.T("Stop playback and switch to the front view to edit blocks."));
             return;
         }
 
+        // Resolve the click before opening the inspector can resize the Stage.
         if (!TryGetMinecraftCell(e.Location, grid, depth, out var x, out var y, out var world)
-            || SceneBlockChunk.FromCell(x, y, editor.Chunk.Z * SceneBlockChunk.CellCount) != editor.Chunk) return;
+            || SceneBlockChunk.FromCell(x, y, editor.Chunk.Z * SceneBlockChunk.CellCount) != editor.Chunk)
+        {
+            if (e.Button == MouseButtons.Left) _stage.HideBlockLayerHighlightTemporarily();
+            return;
+        }
 
+        var pick = e.Button == MouseButtons.Left && (IsAltPressed() || _minecraftAction == BlockAction.Pick);
+        if (!blockBrush && !pick && _minecraftAction == BlockAction.None && !IsControlPressed()
+            && (!_inspectorPanelOpen || _inspectorCategory != InspectorCategory.Extension)) OpenMinecraftSceneExtension();
         grid = MinecraftGridAtPlayhead(scene, grid);
 
         if (e.Button == MouseButtons.Right)
@@ -152,7 +162,7 @@ internal sealed partial class MainForm
             {
                 var name = MinecraftBlockNames.DisplayName(grid.Palette[material].Name);
                 var label = $"{SceneBlockChunk.DepthLabel(cell.Depth)}  |  {name}";
-                menu.Items.Add(label, null, (_, _) => LocateMinecraftBlock(panel, scene, grid, cell, material));
+                menu.Items.Add(label, null, (_, _) => LocateMinecraftBlock(panel, scene, editor.Grid, cell, material));
             }
             // Dispose after the message loop has released the dropdown: disposing inside Closed lets
             // ToolStripManager keep a disposed strip as the active dropdown and the next mouse-down
@@ -162,7 +172,8 @@ internal sealed partial class MainForm
             return;
         }
 
-        if (!blockBrush && panel.Tool == MinecraftSceneExtensionPanel.BlockTool.Locate)
+        if (!pick && HandleMinecraftBlockAction(editor, grid, depth, x, y)) return;
+        if (pick || !blockBrush && (IsSelectionArrow(_tool) || panel.Tool == MinecraftSceneExtensionPanel.BlockTool.Locate))
         {
             foreach (var (cell, material) in grid.Column(x, y, visibleOnly: true, chunkDepth: editor.Chunk.Z))
             {
@@ -176,9 +187,23 @@ internal sealed partial class MainForm
                     var texY = Math.Clamp((int)((0.5f + (world.Y - center.Y) / grid.CellSize) * raster.PixelHeight), 0, raster.PixelHeight - 1);
                     if (raster.Pixels[texY * raster.Stride + texX * 4 + 3] == 0) continue;
                 }
-                LocateMinecraftBlock(panel, scene, grid, cell, material);
+                if (pick)
+                {
+                    if (_minecraftAction == BlockAction.Pick) SetMinecraftAction(BlockAction.None);
+                    MinecraftBlockMaterial = material;
+                    _stage.ShowBlockLayerHighlightImmediately();
+                    ReportMinecraftBlock(panel, grid, cell, material);
+                    return;
+                }
+                // Switching depth can reset the fade, so remember the state at mouse-down.
+                var restoreTint = _stage.BlockLayerHighlightRecovering;
+                LocateMinecraftBlock(panel, scene, editor.Grid, cell, material);
+                if (restoreTint) _stage.ShowBlockLayerHighlightImmediately();
+                else if (cell.Depth != depth && grid.Get(new(x, y, depth)) < 0)
+                    _stage.HideBlockLayerHighlightTemporarily();
                 return;
             }
+            _stage.HideBlockLayerHighlightTemporarily();
             panel.ReportBlockEdit(UiLocalization.T("No visible block here."));
             return;
         }
@@ -186,25 +211,7 @@ internal sealed partial class MainForm
         // Place and Remove both run through the workspace block brush: it owns the stroke and keeps
         // painting while the pointer is down, so one press only seeds the session with the first cell.
         // The arrows never reach this branch — they send the panel back to Locate.
-        if (!blockBrush) return;
-        var index = layer is null ? -1 : Array.IndexOf(scene.DrawingScene.LayerIds, layer.Id);
-        if (index < 0 || scene.DrawingScene.IsLayerEffectivelyLocked(index) || !scene.DrawingScene.IsLayerEffectivelyVisible(index))
-        {
-            panel.ReportBlockEdit(UiLocalization.T("Select a visible, unlocked block layer in the timeline."));
-            return;
-        }
-        if (!IsMinecraftGridExposure(scene, grid.Layers[depth]))
-        {
-            panel.ReportBlockEdit(UiLocalization.T("Choose a frame that shows an editable block keyframe."));
-            return;
-        }
-        if (editor.IsDepthHidden(depth))
-        {
-            panel.ReportBlockEdit(string.Format(UiLocalization.T("Depth {0} is hidden in this chunk."), depth));
-            return;
-        }
-        // The brush writes to the layer selected in the timeline, so its per-depth lock is not a
-        // reason to refuse the stroke.
+        if (!blockBrush || !CanEditMinecraftDepth(editor, depth)) return;
         if (_tool == ToolMode.BlockPaint && _minecraftBlockMaterial < 0)
         {
             panel.ReportBlockEdit(UiLocalization.T("Choose a block in the material list first."));
@@ -213,6 +220,33 @@ internal sealed partial class MainForm
         if (!BeginMinecraftBlockBrush(scene, grid, editor, depth,
                 _tool == ToolMode.BlockErase ? -1 : _minecraftBlockMaterial)) return;
         PaintMinecraftBlockBrushLine(x, y);
+    }
+
+    private bool CanEditMinecraftDepth(SceneBlockChunkTimeline editor, int depth)
+    {
+        var scene = editor.Scene;
+        var grid = editor.Grid;
+        var (layer, activeDepth) = MinecraftActiveLayer(scene);
+        if (_playing || !IsScene2DFrontView() || activeDepth != depth) return false;
+        var index = layer is null ? -1 : Array.IndexOf(scene.DrawingScene.LayerIds, layer.Id);
+        if (index < 0 || scene.DrawingScene.IsLayerEffectivelyLocked(index) || !scene.DrawingScene.IsLayerEffectivelyVisible(index))
+        {
+            ReportMinecraftDepthEdit(UiLocalization.T("Select a visible, unlocked block layer in the timeline."));
+            return false;
+        }
+        if (!IsMinecraftGridExposure(scene, grid.Layers[depth]))
+        {
+            ReportMinecraftDepthEdit(UiLocalization.T("Choose a frame that shows an editable block keyframe."));
+            return false;
+        }
+        if (editor.IsDepthHidden(depth))
+        {
+            ReportMinecraftDepthEdit(string.Format(UiLocalization.T("Depth {0} is hidden in this chunk."), depth));
+            return false;
+        }
+        // The brush writes to the layer selected in the timeline, so its per-depth lock is not a
+        // reason to refuse the stroke.
+        return true;
     }
 
     // Legacy grids own the base Cel. Animated block Cels keep their own cell data.
@@ -266,6 +300,7 @@ internal sealed partial class MainForm
         _minecraftChunkChanged = true;
         MarkProjectDirty();
         if (!ReferenceEquals(ActiveScene(), scene) || !IsSceneCompositionContext()) return;
+        if (composite && scene.BlockGrid is { } grid) RefreshMinecraftMaterialOrder(grid);
         ClearSelection();
         if (composite || !ReferenceEquals(_scene, scene.DrawingScene)) RebuildSceneComposition();
         _timeline.Invalidate();

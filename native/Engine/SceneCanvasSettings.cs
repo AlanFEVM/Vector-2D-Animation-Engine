@@ -6,7 +6,8 @@ internal enum SceneBackgroundKind
 {
     None,
     Solid,
-    Image
+    Image,
+    MinecraftEnvironment
 }
 
 internal enum CanvasImageFit
@@ -21,6 +22,8 @@ internal sealed record SceneCanvasSettings
     public int Width { get; init; } = 1920;
     public int Height { get; init; } = 1080;
     public SceneBackgroundKind BackgroundKind { get; init; } = SceneBackgroundKind.None;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SceneEnvironmentSettings? Environment { get; init; }
     public int ColorArgb { get; init; } = Color.White.ToArgb();
     public string ImageAssetId { get; init; } = "";
     public CanvasImageFit ImageFit { get; init; } = CanvasImageFit.Contain;
@@ -30,10 +33,19 @@ internal sealed record SceneCanvasSettings
     public float ImageOpacity { get; init; } = 1f;
     public bool DimOutside { get; init; } = true;
 
+    internal SceneCanvasSettings WithoutImage() => this with
+    {
+        BackgroundKind = BackgroundKind == SceneBackgroundKind.MinecraftEnvironment
+            ? SceneBackgroundKind.MinecraftEnvironment : SceneBackgroundKind.None,
+        ImageAssetId = ""
+    };
+
     [JsonIgnore]
     public bool IsValid => Width is >= 1 and <= 32768
         && Height is >= 1 and <= 32768
         && Enum.IsDefined(BackgroundKind)
+        && Environment is not { IsValid: false }
+        && (BackgroundKind != SceneBackgroundKind.MinecraftEnvironment || Environment is not null)
         && Enum.IsDefined(ImageFit)
         && ImageAssetId is not null
         && (BackgroundKind != SceneBackgroundKind.Image || !string.IsNullOrWhiteSpace(ImageAssetId))

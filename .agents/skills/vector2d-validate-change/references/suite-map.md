@@ -13,7 +13,7 @@
 | Explicit GPU optical shading, pixel comparison, swap-chain resize/presentation | `GpuOptics` plus affected `Render` checks |
 | Focused large-selection frame-time and spike budgets | `SelectionPerf` (also reached by `Render`) |
 | Realistic-scale (50–1,000 mixed objects with layer effects) pan/zoom/drag/playback frame-time data at 1080p and 4K | `RealisticInteraction` |
-| Minecraft terrain combined with other scene artwork, camera and timeline editing, or animation export | `Minecraft` |
+| Large bitmap placement storage, Cel indexing, composition reuse, terrain batches, camera and timeline editing or Minecraft export | `Minecraft` plus affected suites above |
 | Source launcher, dotnet watch, restart-token or development-launcher behavior | `Launcher` |
 | `release-manager/`, release manifest/version sources, distribution bootstrap, or publishing scripts | `Release` |
 | Non-Stage panel/control layout | affected build suite plus UI screenshot/manual matrix |
@@ -39,6 +39,8 @@
 
 `All` also includes `Minecraft`. Its time budgets always fail the suite when exceeded. Run it serially on a Windows desktop with the Minecraft extension and hardware Direct2D. Record the actual viewport and renderer. The interactive P95 target is 33.3 ms at 30 fps. The logs include first, average and maximum times, and independent budgets for playback gaps, single actions and export. The MP4 case runs when FFmpeg is installed. Set `VECTOR_BENCH_MINECRAFT_SCRUB_PROJECT` to a local `.v2d` document to add camera and playhead checks on real terrain. The package is loaded for measurement without saving it.
 
+The [bitmap evidence check](../scripts/assert-bitmap-regression.ps1) runs for `Minecraft` including `All` and `-NoBuild`. Selected-camera wheel and pan must draw all 30,721 objects. The 960×540 camera capture must draw all 30,724 objects throughout 24 edits. Both require hardware rendering, zero warm terrain rebuilds/uploads, P95 ≤ 33.333 ms and maximum ≤ 100 ms. Missing samples, missing editability checks or failed Stage/PNG seam checks fail validation even with a successful native exit code. Run `test-validation-runner.ps1` after changes to this check.
+
 `GpuOptics` rejects `VECTOR_BENCH_SCENE_PERFORMANCE=1`: that variable replaces the optical checks with a separate manual scene benchmark. The GPU colour delta is currently diagnostic; only its existing assertions are enforced. A successful suite does not establish a new colour-error tolerance.
 
 See [benchmark-map.md](benchmark-map.md) for the partial-to-entrypoint map.
@@ -51,6 +53,6 @@ See [benchmark-map.md](benchmark-map.md) for the partial-to-entrypoint map.
 4. Compare with the pre-change dirty baseline when feasible; otherwise report uncertainty.
 5. Never waive a failure only because it appears outside the nominal feature area.
 
-With `-EnforcePerformanceBudget`, any output line ending in `_budget_met=false` (allowing trailing whitespace) fails validation even if the native process exits zero. Without the switch, these markers produce warnings and `PassedWithWarnings`, not a clean pass. Existing in-process budget assertions remain mandatory in either mode.
+With `-EnforcePerformanceBudget`, any output line ending in `_budget_met=false` (allowing trailing whitespace) fails validation even if the native process exits zero. Without the switch, these markers fail `Minecraft` and produce warnings and `PassedWithWarnings` for other suites. Existing in-process budget assertions remain mandatory in either mode.
 
 Every run emits a final JSON summary, including on failure, with per-step `Passed`, `PassedWithWarnings`, `Failed` or `NotRun`, elapsed time, benchmark exit code and failure/budget details. `-Plan` uses `Planned` and executes nothing. The default remains fail-fast; `-ContinueOnFailure` continues subsequent suites serially but still fails the overall run. Native build failure always stops the run to avoid testing stale binaries. Results are suite-level: a failing assertion can still prevent later cases within that suite from running.

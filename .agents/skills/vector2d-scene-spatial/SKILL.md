@@ -28,6 +28,7 @@ Keep scene ownership, spatial transforms, camera projection, mask semantics, int
 
 ## Invariants
 
+- For camera navigation, capture and parallax, preserve the [bitmap composition contract](../vector2d-stage-workflow/references/bitmap-composition.md) and sparse artwork pose overrides.
 - Drawing-only tools are disabled or reinterpreted in reference views.
 - Transform axes, focus, handedness, projection, and hit testing must use the same coordinate convention.
 - Camera transitions are cancelable and finish at the exact target frame without accumulating drift.

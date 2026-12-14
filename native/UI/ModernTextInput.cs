@@ -154,15 +154,13 @@ internal sealed class ModernTextInput : UserControl
         var surface = highContrast ? SystemColors.Window
             : !Enabled ? Theme.DisabledSurface
             : quiet ? Parent?.BackColor ?? Theme.Panel
-            : Theme.Mix(Theme.PanelStrong, Theme.Field, ContainsFocus ? 0.35f : _hovered ? 0.45f : 0.60f);
+            : ContainsFocus ? Theme.FieldFocus : _hovered ? Theme.FieldHover : Theme.Field;
         _editor.BackColor = surface;
         _editor.ForeColor = highContrast ? Enabled ? SystemColors.WindowText : SystemColors.GrayText
             : Enabled ? ForeColor : Theme.DisabledText;
         e.Graphics.Clear(Theme.GetCornerBackground(this));
         using var fill = new SolidBrush(surface);
-        using var border = new Pen(quiet ? surface : Theme.ControlOutline, Math.Max(1f, DeviceDpi / 96f));
-        // Leave a full device pixel outside the entire stroke, including the
-        // square-corner path at fractional DPI. The child editor stays inside.
+        using var border = Theme.CreateFieldBorder(this, ContainsFocus);
         var surfaceBounds = Rectangle.Inflate(ClientRectangle, -1, -1);
         if (surfaceBounds.Width > 0 && surfaceBounds.Height > 0)
         {
@@ -170,7 +168,7 @@ internal sealed class ModernTextInput : UserControl
             {
                 using var path = new System.Drawing.Drawing2D.GraphicsPath();
                 var diameter = Math.Min(surfaceBounds.Height - 2f, 16f * DeviceDpi / 96f);
-                var box = RectangleF.Inflate(surfaceBounds, -border.Width / 2f, -border.Width / 2f);
+                RectangleF box = surfaceBounds;
                 path.AddArc(box.Left, box.Top, diameter, diameter, 180, 90);
                 path.AddArc(box.Right - diameter, box.Top, diameter, diameter, 270, 90);
                 path.AddArc(box.Right - diameter, box.Bottom - diameter, diameter, diameter, 0, 90);
@@ -179,7 +177,6 @@ internal sealed class ModernTextInput : UserControl
                 var state = e.Graphics.Save();
                 e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
                 e.Graphics.FillPath(fill, path);
-                e.Graphics.DrawPath(border, path);
                 e.Graphics.Restore(state);
             }
             else Theme.PaintUiSurface(e.Graphics, fill, border, surfaceBounds);

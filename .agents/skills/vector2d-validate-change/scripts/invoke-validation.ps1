@@ -235,6 +235,9 @@ try {
                 if ($exitCode -ne 0) {
                     throw "$name validation failed with exit code $exitCode"
                 }
+                if ($name -eq "Minecraft") {
+                    & (Join-Path $PSScriptRoot "assert-bitmap-regression.ps1") -Lines $output.ToArray()
+                }
 
                 if ($failedBudgets.Count -gt 0) {
                     if ($EnforcePerformanceBudget -or $name -eq "Minecraft") {

@@ -202,7 +202,7 @@ internal sealed partial class MainForm
                 foreach (var owner in _project.Scenes)
                     if (owner.Canvas is { } canvas && canvas.ImageAssetId == assetId)
                         RequireVaultChange(_project.TrySetSceneCanvas(owner.Id, replacementId is null
-                            ? canvas with { BackgroundKind = SceneBackgroundKind.None, ImageAssetId = "" }
+                            ? canvas.WithoutImage()
                             : canvas with { ImageAssetId = replacementId }));
             var removed = svg ? _project.TryRemoveExternalSvgAsset(assetId, out _)
                 : _project.TryRemoveImageAsset(assetId, out _);

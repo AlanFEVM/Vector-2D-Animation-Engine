@@ -10,6 +10,7 @@ Use the smallest suite set that covers every changed contract, then broaden when
 ## Route Validation
 
 - Read [suite-map.md](references/suite-map.md) to map changed behavior to suites.
+- Include `Minecraft` for [large bitmap composition](../vector2d-stage-workflow/references/bitmap-composition.md). Its budgets and [required measurements](scripts/assert-bitmap-regression.ps1) are always enforced.
 - Read [benchmark-map.md](references/benchmark-map.md) when adding/moving regressions or interpreting which CLI entry point reaches a partial.
 - Read [launcher-release.md](references/launcher-release.md) only for development-launcher, lifecycle, Release Manager, bootstrap, or formal-package acceptance.
 
@@ -40,8 +41,7 @@ Use the smallest suite set that covers every changed contract, then broaden when
 
 - The repository has no solution, test project, or CI pipeline; `Benchmark.*.cs` is the native CLI regression harness.
 - Use `-Restore` only after dependency/project changes or missing assets, and `-NoBuild` only after an unchanged successful Release build.
-- Performance budget booleans require `-EnforcePerformanceBudget` when they are acceptance criteria.
-- Without strict enforcement, failed budget markers are reported as `PassedWithWarnings`, never a clean pass.
+- For other suites use `-EnforcePerformanceBudget` when budget booleans are acceptance criteria. Otherwise failed markers produce `PassedWithWarnings`.
 - `All` includes hardware-required `GpuOptics`; `SelectionPerf` is a focused alternative to its coverage within `Render`. The external-fixture collision probe stays manual.
 - Inspect the final JSON `Results` on failure: `NotRun` is not a pass. `-ContinueOnFailure` continues suites, not individual cases, and never proceeds past a failed native build.
 - Benchmark output streams as each line arrives; the final JSON remains the only success-stream output and retains process exit codes and failed budget markers.

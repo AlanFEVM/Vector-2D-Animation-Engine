@@ -1087,7 +1087,10 @@ internal sealed partial class Direct2DStageRenderer
         }
 
         var backgroundPixels = _reference3DPlaybackBackgroundPixels;
-        if (backgroundPixels is null)
+        // A frame can be queued before paint has published its new sky pixels. Paint
+        // refreshes the background and retries with the matching immutable array.
+        if (backgroundPixels is null || _reference3DPlaybackBackgroundKey.CanvasPresentation != stage.CanvasPresentation
+            || _reference3DPlaybackBackgroundKey.EnvironmentSeconds != stage.EnvironmentSeconds)
         {
             LastReference3DCpuRasterFallbackReason = "background_pixels_unavailable";
             return false;

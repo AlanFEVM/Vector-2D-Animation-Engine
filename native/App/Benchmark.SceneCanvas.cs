@@ -94,6 +94,24 @@ internal static partial class Benchmark
             AssertPixel(translucent, 32, 32, sentinel, "Solid alpha outside canvas");
         }
 
+        var sky = new SceneEnvironmentSettings { Clouds = false, Stars = false, AutoCycle = true, TimeScale = 600 };
+        var environment = none with { Settings = settings with
+            { BackgroundKind = SceneBackgroundKind.MinecraftEnvironment, Environment = sky } };
+        using (var noon = Render(environment))
+        {
+            stage.HeldBlockPlaybackFrame = 0;
+            var first = stage.CreateReference3DBaseFrameRenderState(useHeldExposure: true);
+            stage.Frame = 24;
+            using var midnight = Render(environment);
+            var last = stage.CreateReference3DBaseFrameRenderState(useHeldExposure: true);
+            AssertTimeline(first.Frame == last.Frame && first.EnvironmentSeconds != last.EnvironmentSeconds
+                && noon.GetPixel(80, 80).B > midnight.GetPixel(80, 80).B + 100,
+                "A held terrain exposure also held the environment clock.");
+            AssertPixel(midnight, 32, 32, sentinel, "Environment outside canvas");
+            stage.HeldBlockPlaybackFrame = null;
+            stage.Frame = 0;
+        }
+
         var red = Color.FromArgb(224, 32, 48);
         var blue = Color.FromArgb(32, 64, 224);
         var raster = new BitmapImageRaster(new BitmapImageRasterKey("scene-canvas-render-regression", 32, 16));
@@ -251,9 +269,15 @@ internal static partial class Benchmark
             && defaults.DimOutside,
             "A new scene or canvas settings did not retain the no-canvas defaults.");
 
+        var timeKeys = System.Collections.Immutable.ImmutableSortedDictionary<int, int>.Empty.Add(10, 1380).Add(30, 60);
+        var sky = new SceneEnvironmentSettings { TimeKeys = timeKeys, AutoCycle = true };
+        AssertTimeline(sky.SampleMinutes(0, 0) == 1380 && sky.SampleMinutes(20, 1) == 0
+            && sky.SampleMinutes(20.5, 2) == 3 && sky.SampleMinutes(40, 3) == 60,
+            "Time keys must take priority, interpolate through midnight and hold their endpoints.");
         SceneCanvasSettings[] validSettings =
         [
             defaults,
+            defaults with { BackgroundKind = SceneBackgroundKind.MinecraftEnvironment, Environment = sky },
             defaults with { Width = 1, Height = 32768, ImageScale = 0.001f, ImageOpacity = 0f },
             defaults with { Width = 32768, Height = 1, ImageScale = 100f, ImageOpacity = 1f },
             defaults with { Width = 32768, Height = 32768, ImageOffsetX = -5_000_000f, ImageOffsetY = 5_000_000f },
@@ -278,7 +302,10 @@ internal static partial class Benchmark
             defaults with { Height = -1 },
             defaults with { Height = 32769 },
             defaults with { BackgroundKind = (SceneBackgroundKind)(-1) },
-            defaults with { BackgroundKind = (SceneBackgroundKind)3 },
+            defaults with { BackgroundKind = (SceneBackgroundKind)4 },
+            defaults with { BackgroundKind = SceneBackgroundKind.MinecraftEnvironment },
+            defaults with { Environment = sky with { TimeKeys = timeKeys.Add(11, 1440) } },
+            defaults with { Environment = sky with { CloudSpeed = float.NaN } },
             defaults with { ImageFit = (CanvasImageFit)(-1) },
             defaults with { ImageFit = (CanvasImageFit)3 },
             defaults with { ImageScale = float.NaN },
@@ -594,6 +621,16 @@ internal static partial class Benchmark
                 DimOutside = false
             };
             var secondScene = project.AddScene("Shared canvas image");
+            var skyScene = project.AddScene("Sky");
+            var sky = new SceneEnvironmentSettings { Weather = EnvironmentWeather.Rain, CloudSpeed = -2 };
+            sky = sky with { TimeKeys = sky.TimeKeys.Add(0, 1234).Add(8, 300) };
+            AssertTimeline(project.TrySetSceneCanvas(skyScene.Id, new SceneCanvasSettings
+            {
+                BackgroundKind = SceneBackgroundKind.MinecraftEnvironment, Environment = sky
+            }), "Could not configure the environment scene.");
+            bool SkyRestored(VectorProject copy) => copy.Scenes.Single(s => s.Id == skyScene.Id).Canvas is
+                { BackgroundKind: SceneBackgroundKind.MinecraftEnvironment, Environment: { } restored }
+                && restored.TimeKeys.SequenceEqual(sky.TimeKeys) && (restored with { TimeKeys = sky.TimeKeys }) == sky;
             var dismissedScene = project.AddScene("Dismissed canvas welcome");
             dismissedScene.DismissCanvasWelcome();
             scene.DismissCanvasWelcome();
@@ -614,6 +651,7 @@ internal static partial class Benchmark
             File.Delete(sourcePath);
             var managedPath = Path.Combine(projectRoot, ".Vault", "Images", $"{asset.Id}.png");
             var loaded = ProjectVaultStore.Load(manifestPath);
+            AssertTimeline(SkyRestored(restart) && SkyRestored(loaded), "Restart or managed save lost the environment.");
             var loadedScene = loaded.Scenes.Single(item => item.Id == scene.Id);
             var loadedAsset = loaded.ImageAssets.Single(item => item.Id == asset.Id);
             AssertTimeline(

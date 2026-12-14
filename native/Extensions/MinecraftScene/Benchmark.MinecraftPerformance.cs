@@ -353,9 +353,9 @@ internal static partial class Benchmark
         var largeSection = Path.Combine(directory, "large-camera.json");
         File.WriteAllText(largeSection, System.Text.Json.JsonSerializer.Serialize(new
         {
-            bounds = new { minX = 0, minY = 0, minZ = 0, maxX = 143, maxY = 95, maxZ = 31 },
+            bounds = new { minX = 0, minY = 0, minZ = 0, maxX = 159, maxY = 95, maxZ = 31 },
             front = "maxZ",
-            blocks = from x in Enumerable.Range(0, 144) from y in Enumerable.Range(0, 96)
+            blocks = from x in Enumerable.Range(0, 160) from y in Enumerable.Range(0, 96)
                      from z in new[] { 0, 16 } select new { x, y, z, id = "test:stone" }
         }));
         var largeProject = new VectorProject();
@@ -373,8 +373,9 @@ internal static partial class Benchmark
         Application.DoEvents();
         stage.Fit();
         PaintStage(stage);
-        Require(stage.HasSelectedShotFrame && stage.Scene.ObjectCount >= 27_648, "The large camera fixture lost terrain.");
+        Require(stage.HasSelectedShotFrame && stage.Scene.ObjectCount >= LargeTerrainFaces + 1, "The large camera fixture lost terrain.");
         VerifyMinecraftCameraNavigation(stage, "large");
+        VerifyLargeBitmapComposition(largeProject, large, largeShot, directory);
     }
 
     private static void DragMinecraftTimelineLayer(SceneDefinition scene, TimelineStrip timeline,
@@ -562,7 +563,8 @@ internal static partial class Benchmark
             var name = $"{fixture}_camera_{operation}";
             Console.WriteLine($"minecraft_navigation case={name} viewport={stage.Width}x{stage.Height} objects={stage.Scene.ObjectCount} reference={stage.RendersReferenceProjection} min_drawn={minimumDrawn} gpu={stage.GpuAccelerationActive} tile_draws={renderer.BlockTileCacheDraws - draws} tile_builds={renderer.BlockTileCacheBuilds - builds} tile_uploads={renderer.BlockTileBitmapUploads - uploads}");
             ReportMinecraftBudget(name, samples, MinecraftInteractiveBudget, 100);
-            Require(samples.Count >= 8 && minimumDrawn > (fixture == "large" ? 15_000 : 1_000)
+            Require(samples.Count >= 8 && minimumDrawn >= (fixture == "large" ? stage.Scene.ObjectCount : 1_001)
+                && stage.GpuAccelerationActive && (fixture == "base" || stage.RendersReferenceProjection)
                 && stage.HasSelectedShotFrame && stage.LastFrameUsedDirect2D && renderer.BlockTileCacheDraws > draws
                 && renderer.BlockTileCacheBuilds == builds && renderer.BlockTileBitmapUploads == uploads,
                 $"{name} failed to navigate the populated camera workspace with warm terrain.");
