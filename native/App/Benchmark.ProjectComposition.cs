@@ -1286,13 +1286,14 @@ internal static partial class Benchmark
         AssertTimeline(touchingMarqueeInstances.SequenceEqual([secondNested!]) && gapMarqueeInstances.Count == 0,
             "A crossing marquee must select the touched nested instance without selecting its neighbor.");
 
-        RunDrawingObjectInstancePlaybackRegression();
-        RunConvertSelectionToSymbolRegression();
-        RunDrawingObjectAnchorRegression();
-        RunSparseLayerCompositionRegression();
-        RunLayerEffectCompositionRegression();
-        RunSceneSpatialPoseCompositionRegression();
-        RunDegeneratePathCompositionRegression();
+        RunIndependent("scene-composition",
+            RunDrawingObjectInstancePlaybackRegression,
+            RunConvertSelectionToSymbolRegression,
+            RunDrawingObjectAnchorRegression,
+            RunSparseLayerCompositionRegression,
+            RunLayerEffectCompositionRegression,
+            RunSceneSpatialPoseCompositionRegression,
+            RunDegeneratePathCompositionRegression);
         RunChunkedCompositionRegression();
         RunSkewedSceneCompositionRegression();
     }

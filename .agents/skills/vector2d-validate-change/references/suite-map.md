@@ -21,6 +21,14 @@
 
 `Build` is implied before native benchmark suites unless `-NoBuild` is set. `Release` builds the Release Manager and runs disposable formal-package validation; it does not replace affected native functional suites.
 
+## Worker limits and measurements
+
+Suites always run in order under the repository lock. The runner defaults to half the available logical processors, rounded down and clamped to 1–4. `-Workers 1` preserves serial order. Only `Timeline`, `Freehand` and `Pressure` accept additional workers (`--workers 2` through `--workers 8` after the native argument). Direct native calls default to one. Shared state, UI, rendering, GC and performance checks stay outside independent batches. A failed batch joins running cases before returning the failure.
+
+`-Plan` shows the requested limit and each step's limit. Compare `DurationMilliseconds` on the same build, suites and machine with `-Workers 1` and the candidate limit. Inspect `Results[].Batches` for completed counts, actual peak concurrency and the slowest case. Batch diagnostics do not change performance budgets.
+
+The separate PowerShell 7 scanner `scripts/test-fla-import.ps1 -Source <file-or-folder> -OutputDirectory <new-folder> -AnimationOnly -Workers 2` uses the same repository lock and one isolated STA process per file. The automatic limit is half the logical processors clamped to 1–2, with a manual range of 1–8. Use one worker for large files under memory pressure. Omit `-AnimationOnly` for the regular importer. Inspect `results.csv` in inventory order and `summary.json` for timings, build identity and failures.
+
 ## CLI Entry Points
 
 | Suite | Native argument | Main coverage |

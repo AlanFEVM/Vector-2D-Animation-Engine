@@ -710,8 +710,8 @@ Settings and Canvas & Background open at 900 × 700 logical pixels, Export Anima
 
 2D 舞台：
 
-- 鼠标滚轮：以光标为中心缩放。每个刻度约 1.25 倍，并按显示帧率分多帧连续逼近目标倍率，不再整格跳变；连续滚动累积到同一目标，未触及倍率上下限时等量反向滚动精确回到原倍率。
-- Mouse wheel: zoom around the cursor. One notch is about 1.25× and is reached through several interpolated frames instead of a single jump; consecutive notches accumulate into one target, and an equal reverse scroll returns to the exact original zoom while inside the zoom limits.
+- 元件绘制和场景编辑都支持平滑滚轮缩放。元件绘制以光标为中心，每格放大约 1.25 倍。场景的正视、侧视和顶底参考视图保持视图中心不动，每格放大约 1.11 倍。
+- Wheel zoom is smooth in both Basic Drawing and the Scene Editor. In Basic Drawing, each notch zooms in by about 1.25× around the pointer. In front, side, top and bottom scene views, each notch zooms in by about 1.11× around the view center.
 - 鼠标中键拖动：平移。
 - `Ctrl+鼠标中键` 上下拖动：连续缩放。
 - 按住 `Space` 再左键拖动：临时手形平移，松开后恢复原工具。
@@ -719,7 +719,7 @@ Settings and Canvas & Background open at 900 × 700 logical pixels, Export Anima
 
 硬件加速的二维舞台会在中键或临时手形平移产生位移时立即提交第一帧，后续移动按正常节奏刷新。
 
-中键平移、滚轮或按钮连续缩放和 `Space` 临时平移期间，舞台优先响应视图导航，暂时清除工具悬停提示、填充区域预览及笔刷光标，停止相关命中和吸附查询；拖动结束或连续缩放停止约 250 ms 后恢复当前工具反馈。填充、吸附点、钢笔、选择等工具均使用同一导航规则，大量元素时不会因滚动伴随的鼠标移动重新计算填充区域。点击舞台会立即结束暂停并按当前工具处理。滚轮按实际滚动量连续缩放：离散的滚轮刻度先累积成目标倍率，再由独立的约 144 Hz 帧循环逼近，因此空舞台缩放也是连续运动而不是随滚轮刻度一跳一格；光标下的内容在整段缩放中保持不动。未触及倍率上下限时，等量反向滚动恢复原倍率；工具栏、快捷键、`Fit Stage` 等程序化缩放仍然即时生效。
+中键平移、滚轮或按钮连续缩放和 `Space` 临时平移期间，舞台优先响应视图导航，暂时清除工具悬停提示、填充区域预览及笔刷光标，停止相关命中和吸附查询；拖动结束或连续缩放停止约 250 ms 后恢复当前工具反馈。填充、吸附点、钢笔、选择等工具均使用同一导航规则，大量元素时不会因滚动伴随的鼠标移动重新计算填充区域。点击舞台会停止缩放，当前工具随即接管。连续滚动时，整格和不足一格的输入都会累积到同一目标，舞台逐帧靠近该目标。在没有触及缩放限制时，反向滚动相同的量可恢复原倍率。工具栏、快捷键和 `Fit Stage` 仍即时生效。
 
 在 `Scene & Animation` 的 2D 视图中，画布右下角提供上、下、左、右和 Front 参考视图。方向按钮只切换观察方向，不修改实例位置；所有方向均可使用鼠标中键拖动平移。Front 返回正交正视图，并按实例真实的 XYZ 位置、三维旋转和相机深度显示及命中内容。处于侧视或顶/底视图时，同样使用正交投影；在 2D 视图放置的实例默认位于 `Z = 0` 基准平面。
 
@@ -735,7 +735,8 @@ Settings and Canvas & Background open at 900 × 700 logical pixels, Export Anima
 - 右键单击后松开：打开原有场景菜单；按住但未拖动时，松开也会打开菜单。超过拖动阈值后才进入环视，环视结束时不弹出菜单。`Alt+右键` 仍用于平移，变换操作中的右键仍优先取消变换。
 - `Shift+鼠标中键`：在镜头目标平面上跟随鼠标平移；正交视图不受观察距离影响，透视视图随当前深度和倍率调整移动量。
 - 切换到 3D 或点击舞台后，按 `←` / `→` 沿镜头横向移动，按 `↑` / `↓` 沿当前镜头中心视线前进 / 后退；旋转或俯仰镜头后，移动方向会随镜头朝向同步改变。按住键位会连续平滑移动，按住 `Shift` 以 4 倍速度移动。
-- `Ctrl+鼠标中键` 或滚轮：透视模式推近/拉远，正交模式缩放视图。滚轮按实际滚动量连续响应；未触及倍率或距离上下限时，等量反向滚动恢复原倍率。
+- 滚轮平滑推近或拉远透视视图，在正交视图中平滑调整倍率。按住 `Ctrl` 滚动时只调整倍率，观察距离保持不变。`Ctrl+鼠标中键` 上下拖动可直接推拉透视视图或缩放正交视图。
+- In perspective, the wheel moves the camera smoothly toward or away from its target. In orthographic views it smoothly changes magnification. Hold `Ctrl` while scrolling to change magnification at a fixed distance.
 - `Numpad 1/3/7`：前/右/顶视图；配合 `Ctrl` 查看反方向。
 - 舞台顶部右侧的 `正交` / `透视` 按钮：显示当前投影并一键切换；`Numpad 5` 提供相同操作，`Home` 重置视图。
 
@@ -765,7 +766,7 @@ Switching scene dimensions rebuilds the current composition and rebinds the appr
 
 机制：视图缩放和平移只改变观察方式，不修改对象坐标。工程内部使用矢量单位，`1 px = 25 vu`；线宽以 pt 输入，`1 pt = 0.5 px = 12.5 vu`。
 
-顶部状态栏和底部状态栏的 `Zoom` 百分比始终显示**当前工作区**的缩放，与画面一致。三个工作区的缩放相互独立：Basic Drawing 与 2D Front 场景视图使用绘制相机倍率，3D 场景视图、侧向/顶底参考视图和镜头工作区使用参考相机倍率。因此在不同工作区之间切换时，百分比会切换为各自保存的值，而不会带着上一个工作区的倍率。顶部工具条的放大/缩小按钮与滚轮都会作用于当前工作区的相机。绘制相机的倍率范围约为 2%–6400%，参考相机的倍率范围为 25%–800%；3D 视图的滚轮推拉改变摄像机距离，属于观察距离而非倍率，不计入 `Zoom` 百分比。
+顶部和底部状态栏的 `Zoom` 百分比随当前工作区切换。元件绘制使用绘制相机倍率（2%–6400%），场景编辑的正视、侧视、顶底视图和 3D 视图以及导演台使用参考相机倍率（25%–800%）。顶部工具条的放大和缩小按钮调整当前视图的倍率。透视视图中，单独滚动滚轮会改变观察距离，`Zoom` 百分比保持不变。
 
 大量选中对象时，Basic Drawing 的 GPU 绘制路径会复用完整的矢量选区绘制指令；平移只改变这些指令的屏幕偏移，不隐藏选框或将场景截图拉伸。滚轮和拖动缩放复用世界坐标矢量选区几何，选框线宽和控制点尺寸保持屏幕像素大小。对象、选区、帧或图层变化后重新生成，设备重建时释放并重建缓存；非 GPU 路径保留原有绘制。鼠标拖动和连续滚轮缩放期间固定选区高亮相位，交互结束后恢复动画。全部对象已选中时直接绘制原始矢量场景，避免缩放预览先画 LOD、随后重复画全部选中对象；纯画布导航不执行对象命中所需的延迟覆盖层准备。
 
@@ -905,13 +906,31 @@ Solid Pressure Brush ink uses an incremental preview with retained completed pie
 
 On release, pending input is completed and editable boundaries are extracted from the displayed curves while preserving color. Unchanged input reuses its live preview. Object drawing, gradients, merging with existing paint and single-step undo retain their existing workflows.
 
-Brush 和 Pressure Brush 保存为闭合 Path 填色。关闭对象绘制时，同一图层、同一 Cel 内符合条件的纯色填色会按相同颜色和透明度合并，边界接近时沿用 `10 vu` 的规则。复杂笔触超过异色裁切预算时，仍会执行同色合并。重复覆盖同一轮廓可复用原有贝塞尔曲线，独立岛屿之间保留空隙。
+Brush 和 Pressure Brush 保存为闭合 Path 填色。关闭对象绘制并开启填色覆盖时，同一图层、同一 Cel 内颜色和透明度相同的纯色填色可以合并，边界接近时沿用 `10 vu` 的规则。补画同色时，编辑器会尽量保留远处与其他颜色的交界和叠放顺序。如果合并会让被遮住的旧颜色重新露出，两笔会保持独立。重复覆盖同一轮廓可复用原有贝塞尔曲线，独立岛屿之间保留空隙。
 
-Brush and Pressure Brush are stored as closed Path fills. With Object Drawing off, eligible solid fills on the same layer and Cel merge when their color and opacity match, including boundaries within the existing `10 vu` rule. Same-color merging still runs when a complex stroke exceeds the budget for cutting other colors. Repainting identical coverage can reuse the original Bézier curves, and separate islands retain their gaps.
+Brush and Pressure Brush are stored as closed Path fills. With Object Drawing off and Overwrite fills on, solid fills on the same layer and Cel can merge when their color and opacity match, including boundaries within the existing `10 vu` rule. Extending a fill can preserve its original stacking order at distant edges shared with other colors. If merging would expose a hidden color outside the new stroke, the two fills stay separate. Repainting identical coverage can reuse the original Bézier curves, and separate islands retain their gaps.
 
 笔刷提交时会把预览轮廓拟合为更少的可编辑锚点。曲线拟合受局部偏差限制，并检查孔洞与独立区域。橡皮擦使用笔尖面板的 `Smooth` 设置做轨迹防抖和曲线拟合。连续擦除时，预览绘制贝塞尔轮廓，裁切使用这条轮廓的采样。圆形、椭圆形和软圆笔尖会修圆扫掠中的尖角。整条擦除边界都落在填色内时，切出的孔洞直接保留该曲线。
 
 Brush commits fit the preview outline to fewer editable anchors, with checks for local deviation, holes and separate regions. Eraser uses the tip panel's `Smooth` setting for pointer stabilization and curve fitting. In continuous mode it draws a Bézier outline and samples that same outline for clipping. Round, elliptical, and soft round tips soften sharp sweep joins. A cut enclosed by a vector fill retains the original eraser curves as the hole boundary.
+
+### 线段覆盖、填色覆盖与单点橡皮擦 / Overwrite and point eraser
+
+在右侧 **工具 → 工具设置** 中分别切换。开关影响之后的绘制，适用于同一绘图层、同一 Cel 的可编辑矢量。开启 **对象绘制** 后，独立组不会裁切宿主图形，两个覆盖开关暂时禁用。
+
+- **线段覆盖** 默认关闭。直线、两种钢笔、铅笔和形状描边重描已有线段时，开启后只用新线替换重合部分。普通交叉保留两条线。形状、笔刷和压力笔刷新画的不透明填色也会裁掉内部的旧线段，保留边界、孔洞中的线和外侧部分。半透明填色和填色桶不会擦线。
+- **填色覆盖** 默认开启。形状、笔刷、压力笔刷与填色工具按同色合并、异色裁切的规则绘制。即使一笔跨过多块填色，松笔时也会从旧填色中裁掉本笔覆盖的部分。移开或删除新笔后，原交叉处会留下缺口。关闭后再画，底下的填色会保留。重新开启只影响之后的绘制。填色桶点已有分区仍给该分区改色。移动已有图形时沿用原有合并绘制规则。
+- **单点橡皮擦** 默认关闭。选橡皮擦并开启此项，单击当前图层的一段描边或一块填色即可擦除，笔尖大小不影响范围。可分别开关 **擦除线条** 和 **擦除填色**，两项同时开启时优先擦线。删除外边保留填色，交点另一侧的线仍在。关闭单点模式后按原笔尖范围擦除。单点模式跳过图片、文字、整体 SVG、混色笔刷与带扭曲包络的对象。
+- 两个封闭区域共用顶点时，用黑箭头选中一侧描边按 `Delete` 或 `Backspace`，也可以用单点橡皮擦删边。另一侧的描边仍与填色相连。取消选区后拖动共用顶点，填色会跟随，删掉的边保持缺口。
+- 选中整圈或单段描边都可以调整线宽，线条中心位置保持不变。局部改宽后，取消选区再拖动该边端点，原填色会跟随。可用 `Ctrl+Z` 撤销。
+
+In **Tools → Tool Settings**, the switches apply to subsequent drawing on the same layer and Cel. **Object Drawing** disables overwrite while drawing independent groups.
+
+- **Overwrite lines** is off by default. Line, Pen, Simple Pen, Pencil and shape outlines replace retraced intervals and keep ordinary crossings. New opaque shape and brush fills also trim older lines inside them, leaving their borders, holes and exterior lines intact. Translucent fills and the Fill tool leave lines alone.
+- **Overwrite fills** is on by default. Shapes, Brush, Pressure Brush and Fill merge matching paint and cut other colors. Even when a stroke crosses many fills, releasing it cuts its footprint out of the older fills. Moving or deleting the stroke leaves a gap at each crossing. Turn the option off to keep underlying fills. Turning it back on affects subsequent drawing only. Clicking a painted region with Fill still recolors it. Moving existing artwork retains the usual merge behavior.
+- **Point eraser** is off by default. Enable it to click a single segment or filled region on the active layer. **Erase Lines** takes priority when both targets are enabled. Removing an outer edge preserves the paint and stops at intersections. Tip size applies only with Point eraser off. Images, text, whole SVG objects, mixing paint and warped objects are excluded.
+- When two closed regions share a vertex, select an edge with the black arrow and press `Delete` or `Backspace`, or use Point eraser. The other outline stays attached to its fill. Clear the selection and drag the shared vertex to reshape the fills while keeping the gap open.
+- Changing the width of an outline or a single edge keeps its centerline in place. After resizing one edge, clear the selection and drag its endpoint to reshape the original fill. Use `Ctrl+Z` to undo a gesture.
 
 ### 对象绘制 / Object Drawing
 
@@ -1124,8 +1143,8 @@ When a closed boundary crosses itself into two filled faces, both faces remain, 
   Line drawing, branch extension, arc reshaping and corner drags respond to the first move immediately, then coalesce rapid input to the latest position for each preview frame, reducing repeated snapping and geometry work. Release commits the actual release position; cancellation or capture loss clears queued previews.
 - 拖动共享端点时，相连线条会保持连接；拖动过程中实际描边与黄色编辑线、端点手柄同步刷新，直线折角也保持重合。端点及折点编辑的对象吸附半径为屏幕上的 8 像素，画线时仍为 32 像素；关闭吸附可自由调整。拖动新拆出的折点时排除正在编辑的两段，按住 Ctrl 创建折点不会强制开启对象吸附；抓取偏移在整个拖动中保持，回到按下位置恢复原锚点。
   Connected endpoints stay joined during dragging; the actual stroke, yellow editing outline and endpoint handles update together, including straight corners. Endpoint and corner editing snaps within 8 screen pixels, while drawing retains its 32-pixel radius. Disabling snapping allows free adjustment. A new corner excludes both edited segments from snap targets; holding Ctrl to create it does not force object snapping on. The initial grab offset is preserved, and returning to the press position restores the original anchor.
-- 线段（`Line`、Pencil 描边、未填充的 Path 描边）作为独立对象编辑：**调整曲率**时可让重合的填色边界一起变化——拖动曲率方向柄（三次线段的两条方向柄、二次线段的单个控制方格）、在未选中线段上拖动中段拉弧、`Ctrl+拖动` 拉折角、拖动 Pencil 锚点，以及与边界重合的端点共享关系，都会同步该填色的对应边。**只移动线段本身**时不带动任何填色——选中整条线段拖动、拖动端点、使用变换框缩放/旋转/倾斜，填色边界保持在原处（三次贝塞尔线段同样如此）。填色也可以随时通过自己的边界控制点单独编辑。
-  Strokes (`Line`, Pencil freehand, unfilled Path strokes) are independent objects: dragging a **curvature** handle (either direction handle of a cubic stroke, the single control of a quadratic one), pulling the arc of an unselected stroke, `Ctrl`+dragging a corner, dragging a Pencil anchor, or moving an endpoint shared with the fill boundary keeps a coincident fill edge in sync. **Moving the stroke itself** — dragging a selected stroke, dragging an endpoint, or scaling/rotating/skewing it with the transform box — never moves a fill edge (cubic-Bezier strokes included). Fills stay editable through their own boundary controls.
+- 线段（`Line`、Pencil 描边、未填充的 Path 描边）作为独立对象编辑：**调整曲率**时可让重合的填色边界一起变化——拖动曲率方向柄（三次线段的两条方向柄、二次线段的单个控制方格）、在未选中线段上拖动中段拉弧、`Ctrl+拖动` 拉折角、拖动 Pencil 锚点，以及与边界重合的端点共享关系，都会同步该填色的对应边。拖动独立绘制的线条端点、移动整条已选线段，或用变换框缩放、旋转、倾斜线段时，填色边界保持在原处。单独改过线宽的原始边界仍属于填色，拖动它的端点会同步调整轮廓。填色也可以随时通过自己的边界控制点单独编辑。
+  Strokes (`Line`, Pencil freehand, unfilled Path strokes) are independent objects: dragging a **curvature** handle (either direction handle of a cubic stroke, the single control of a quadratic one), pulling the arc of an unselected stroke, `Ctrl`+dragging a corner, dragging a Pencil anchor, or moving an endpoint shared with the fill boundary keeps a coincident fill edge in sync. Dragging the endpoint of a separately drawn line, moving a selected stroke or transforming the stroke leaves the fill in place. An original boundary with its own width still reshapes its fill when you drag the endpoint. Fills stay editable through their own boundary controls.
 - 独立线段（包括封闭填色外的线段）的端点命中优先于曲率控制柄和中段拉弧；端点与曲率调整区域重叠时，拖动会调整端点，未选中线段也遵循此规则。
   Independent Line endpoints, including lines outside closed fills, take priority over curvature handles and arc dragging. When their hit areas overlap, dragging edits the endpoint, even when the line is unselected.
 - 封闭填色的边界描边同样优先命中黄色端点，避免曲率手柄或未选中边界的拉弧手势抢占端点拖动。拖动这种边界端点会同时调整填色轮廓与相连边界，不会把描边分离成独立线段。
@@ -1253,25 +1272,25 @@ In All view, layer rows in the same group share a background tint and swatch, us
 
 机制：遮罩先裁切，再执行图层混合和透明度计算。
 
-单元件 SVG 导出会保留锁定 Mask 的裁切；空、隐藏或当前帧为空白曝光的 Mask 会输出透明覆盖，不会露出原始内容。同一个 Mask 被多个内容层引用时，导出只生成一个遮罩定义。工程保存重开会保留已有的共享遮罩引用；当前 UI 建立遮罩关系仍使用单内容层绑定。FLA 中的 Mask 尚未开放导入，嵌套元件的遮罩组合仍在补齐。
+单元件 SVG 导出会保留锁定 Mask 的裁切；空、隐藏或当前帧为空白曝光的 Mask 会输出透明覆盖，不会露出原始内容。同一个 Mask 被多个内容层引用时，导出只生成一个遮罩定义。工程保存重开会保留已有的共享遮罩引用；当前 UI 建立遮罩关系仍使用单内容层绑定。FLA 可导入锁定遮罩及共享遮罩关系，复杂嵌套效果请核对转换画面。
 
-Single-symbol SVG export retains clipping from locked masks. Empty, hidden or blank-exposure masks suppress their content, and shared masks use one SVG definition. Save/Open preserves existing shared mask references; creating a mask link in the UI still binds one content layer. FLA mask import remains unsupported while nested-symbol mask composition is being completed.
+Single-symbol SVG export retains clipping from locked masks. Empty, hidden or blank-exposure masks suppress their content, and shared masks use one SVG definition. Save/Open preserves existing shared mask references; creating a mask link in the UI still binds one content layer. FLA import supports locked masks and shared mask links. Review complex nested results.
 
 对元件内直接绘制的原生遮罩，重复放置元件时每次放置使用该位置的遮罩变换；同一元件经不同嵌套分支或场景实例出现时，不会与其它位置的遮罩串绑。
 
 Masks drawn directly in a native symbol keep their own transforms when that symbol is placed repeatedly, including placements reached through different nested branches or scene instances.
 
-普通二维矢量组合绘制已接入嵌套遮罩：不同遮罩取交集，同一遮罩内的独立图元取并集，保留曲线与复合路径孔洞；锁定遮罩的嵌套图形不作为正文显示。文件夹的滤镜先接收完整子层输入，再由父遮罩裁剪结果。场景参考投影、播放缓存等路径仍在对齐，因此这不表示 FLA 遮罩已支持直接导入。
+普通二维矢量组合绘制已接入嵌套遮罩：不同遮罩取交集，同一遮罩内的独立图元取并集，保留曲线与复合路径孔洞；锁定遮罩的嵌套图形不作为正文显示。文件夹的滤镜先接收完整子层输入，再由父遮罩裁剪结果。场景参考投影、播放缓存等路径仍在对齐。
 
-The standard 2D vector composition renderer intersects nested masks, unions separate objects within each mask, retains curves and compound-path holes, and hides the artwork nested inside locked masks. Folder filters receive their complete child input before the parent mask clips the result. Scene reference projection and playback-cache paths are still being aligned; direct FLA mask import remains unsupported.
+The standard 2D vector composition renderer intersects nested masks, unions separate objects within each mask, retains curves and compound-path holes, and hides the artwork nested inside locked masks. Folder filters receive their complete child input before the parent mask clips the result. Scene reference projection and playback-cache paths are still being aligned.
 
 在 Basic Drawing 中编辑元件时，嵌套实例底图也会使用自身的组合遮罩计划；清除底图或切换编辑元件后会清除对应绑定，避免把旧遮罩用于新场景。宿主图层的原生遮罩仍在宿主绘制边界应用。
 
 While editing a symbol in Basic Drawing, nested instance underlays also use their own composition mask plans. Clearing the underlay or switching the edited symbol clears that binding, preventing old masks from being applied to another scene. Native host-layer masks still apply at the host drawing boundary.
 
-参考投影绘制也已接入组合遮罩计划。正交投影保留曲线和孔洞；穿越近裁剪面的图形及透视投影沿现有裁剪轮廓绘制。隔离滤镜/混合组沿现有 GDI 合成路径，在滤镜完成后的组边界应用遮罩；子层保留自身内遮罩，继承的父遮罩延后到父组。CPU 栅格播放预载和完整选择链路仍需进一步对齐，这些阶段性支持不表示 FLA 遮罩已可直接导入。
+参考投影绘制也已接入组合遮罩计划。正交投影保留曲线和孔洞；穿越近裁剪面的图形及透视投影沿现有裁剪轮廓绘制。隔离滤镜/混合组沿现有 GDI 合成路径，在滤镜完成后的组边界应用遮罩；子层保留自身内遮罩，继承的父遮罩延后到父组。CPU 栅格播放预载和完整选择链路仍需进一步对齐。
 
-Reference projection also uses composition mask plans. Orthographic projection retains curves and holes; geometry crossing the near plane and perspective views use the existing clipped contour representation. Isolated filter and blend groups use the existing GDI compositor, which applies masks at group boundaries after filtering. Children retain their own inner masks while inherited parent masks are deferred to the parent group. CPU raster playback preparation and the full selection pipeline still need further alignment, so direct FLA mask import remains unsupported.
+Reference projection also uses composition mask plans. Orthographic projection retains curves and holes; geometry crossing the near plane and perspective views use the existing clipped contour representation. Isolated filter and blend groups use the existing GDI compositor, which applies masks at group boundaries after filtering. Children retain their own inner masks while inherited parent masks are deferred to the parent group. CPU raster playback preparation and the full selection pipeline still need further alignment.
 
 播放组合帧绑定保留遮罩计划；播放预载和工作区缓存会区分不同计划。尚未实现组合遮罩的 CPU 栅格预载会交回已有矢量绘制路径，避免套用未遮罩的旧位图；这不表示 CPU 栅格预载已支持遮罩，也不构成该路径的性能验收。
 
@@ -1285,9 +1304,9 @@ Object picking in reference projection uses the same composition mask coverage. 
 
 Symbol previews dragged from the Vault retain nested masks as their position changes. Both ordinary 2D and reference projection use their mask rendering paths. Canceling the drag, binding an ordinary preview, or switching scenes clears the previous composition binding.
 
-普通二维组合遮罩中的未畸变文字使用与文字绘制相同的字形轮廓，保留字形内孔；空白文字产生空覆盖。文字畸变和位图遮罩仍需继续核对；SVG 支持范围见下文。FLA 遮罩导入尚未开放。
+普通二维组合遮罩中的未畸变文字使用与文字绘制相同的字形轮廓，保留字形内孔；空白文字产生空覆盖。文字畸变和位图遮罩仍需继续核对；SVG 支持范围见下文。
 
-Undistorted text in ordinary 2D composition masks uses the same glyph contours as text drawing, including counters. Whitespace supplies empty coverage. Distorted text and bitmap masks still require further alignment; SVG support is limited as described below. Direct FLA mask import remains unsupported.
+Undistorted text in ordinary 2D composition masks uses the same glyph contours as text drawing, including counters. Whitespace supplies empty coverage. Distorted text and bitmap masks still require further alignment; SVG support is limited as described below.
 
 普通二维组合遮罩中的未畸变 SVG，若可精确转换且只含填色，会使用独立填色的矢量轮廓，保留孔洞、重叠并集及对象缩放／旋转。正交参考视图在整个轮廓位于近裁剪面前时也使用这些轮廓进行绘制和点选。含描边、无法精确转换、透视投影或穿越近裁剪面的 SVG 仍沿原有边界／投影轮廓路径；这些情况尚未对齐 Adobe 遮罩语义。
 
@@ -1924,7 +1943,7 @@ Scene & Animation 的 2D Front 始终使用正交空间投影，并按实例在�
 
 在 2D 视图移动元件时按住 `Shift`，或在 3D Transform 中移动元件时按住 `Ctrl`，所选实例的吸附点会与其他当前可见实例的吸附点相互吸附。判定使用约 `10 px` 的屏幕距离，因此缩放和透视镜头下仍保持稳定精度；多选时会检查所有选中实例，并排除自身和同组选中对象。2D Front 移动只修正 X/Y，侧向和顶/底参考视图只修正当前观察平面；3D gizmo 的轴移动和面移动仍严格保留当前轴或平面约束。命中时舞台显示源点到目标点的指示器，松开、取消或离开移动会清除。包含大量吸附点或曲线对象时，候选点会在当前拖动会话内建立近邻索引并复用；平移、缩放或切换镜头后只更新屏幕投影索引，不再为每次指针移动执行全部点对匹配。
 
-3D 视图中滚轮向上放大、向下缩小；`Ctrl+滚轮` 调整参考视图倍率。透视模式在推近或拉远期间保持固定焦距：摄像机推近时对象变大，拉远时对象变小，同一镜头内靠近摄像机的对象大于远处对象；正交模式直接改变显示倍率，不修改观察距离。滚轮和连续缩放保持方向一致，小幅滚动与多格滚动按实际输入量响应。滚轮缩放只改变投影倍率，不会平移视图目标：向上滚再向下滚相同格数会精确回到原画面。因此镜头焦距或正交尺寸的大小不会影响滚轮缩放的手感，缩放也不会因为当前镜头不同而漂移。
+3D 视图中滚轮向上放大，向下缩小。透视模式下，摄像机保持固定焦距，平滑靠近或远离观察目标。同一镜头内，靠近摄像机的对象大于远处对象。正交模式或按住 `Ctrl` 滚动时，只平滑调整投影倍率。两种操作都保持观察目标不动。未触及倍率或距离限制时，等量反向滚动可恢复原画面。
 
 在 3D 视图使用 `Select` 点击场景实例后，会自动切换到 `3D Transform`，实例边缘使用橙色实线高亮。使用 `3D Transform` 可以调整三维位置、旋转和缩放：舞台 gizmo 的 X/Y/Z 轴可直接拖动；移动模式中的 XY、XZ、YZ 方形面手柄可在对应平面内同时调整两个坐标；舞台右上角的 Transform 浮动面板可输入精确数值，并可为移动、旋转选择 `Global`（全局）或 `Local`（局部）坐标系。浮动面板固定在舞台顶部工具条下方，窗口缩放时保持右侧间距，不再占用右侧层级检查器的高度；选中一个或多个实例时会弹性滑入，取消全部选择后弹性滑出，切换到 2D、Mask 或其他工作区时立即隐藏。舞台上的 Transform gizmo 会同步弹性展开和收起；收起开始后立即停止命中，拖动手柄时则稳定为最终尺寸，避免改变操作灵敏度。多选时 gizmo 原点位于所有选中实例的平均位置，局部轴方向取主选实例；缩放固定使用局部轴，以保持当前工程中 Scale X/Y/Z 数据的可表示性。鼠标悬浮到轴、旋转环、平面或缩放标记时，对应手柄会高亮；拖动期间高亮锁定到活动手柄，重叠旋转环按屏幕最近距离命中。
 
@@ -2242,6 +2261,45 @@ Nested 2D symbols are exported at the selected frame in their authored coordinat
 - 导入前会完整校验并预先解析包内容：不支持的版本、重复或悬空的元件引用、递归嵌套、非法目录路径、以及越界的图层/时间轴元数据都会被拒绝，此时工程不会被修改。
 - 若在写入元件过程中失败，本次导入已创建的元件会被移除，不会留下部分导入的元件；目录与标签为新增型元数据，可能保留但不会错误关联到其它元件。
 
+### 多轨配音 / Multitrack dubbing
+
+在 **场景与动画 → 全部** 或普通图层分组中，音轨显示在动画图层下方，与帧格共用播放头、帧宽和横向滚动条。已有配音的场景打开时会显示波形。点击右上角的 **波形** 图标可展开或收起音轨，收起后声音仍会播放。元件绘制和单独的镜头分组不显示这排按钮。
+
+| 时间轴图标 | 操作 |
+| --- | --- |
+| 音符加号、音符向下箭头 | 新建音轨、在当前帧直接导入音频。多选文件会对齐同一帧。 |
+| 麦克风 | 打开配音编辑器，保留所选轨道、片段和播放头位置。点击编辑器中的 **录音** 才会开始采集。 |
+| 剪刀、垃圾桶 | 在播放头处切分选中片段、删除选中片段。窄窗口可双击音轨打开编辑器使用这些命令。 |
+| 轨道左侧的扬声器、耳机 | 切换该轨静音、独奏。静音优先。 |
+
+单击波形定位画面，拖动空白处浏览帧。拖动片段中部可移动或换轨，拖动两端可裁切，按 `Esc` 取消拖动。同轨片段不能重叠。音轨区域获得焦点后，上下键换轨，左右键逐帧定位，空格播放或停止，`M` 静音，`S` 独奏，`Delete` 删除选中片段。滚轮切换可见音轨，`Shift` 加滚轮横向滚动。时间轴上的修改立即生效，可用 `Ctrl+Z` 和 `Ctrl+Y` 撤销与重做。暗化的尾部超出场景时长，如需播放完整配音，请将动画延长到片段结束处。
+
+**从资源管理器拖入音频**。把文件拖到场景时间轴的帧格或标尺上，按黄色竖线和帧号确定起点，松手即可新建并展开音轨。已有音轨时，拖到波形区可指定轨道和起始帧，拖到左侧轨道名称上则从播放头开始。配音编辑器也支持拖入，拖到空白行会新建音轨。拖入多个文件时，每个文件从同一帧开始，重叠的片段自动分轨。一次撤销可移除整批导入。混入不支持的文件会拒绝整批拖放，解码失败或取消导入时不会留下部分片段。源文件保持原样。
+
+选择 **控制 → 配音与音轨编辑器…**。每个场景有独立的音轨。普通绘制工作区会切到场景，正在编辑嵌套元件时请先回到场景时间轴。
+
+1. 在时间尺或波形上单击定位，舞台会跟随显示对应帧。按 `Home` 回到开头，左右方向键逐帧移动，空格播放或停止。用 `+`、`−` 或 `Ctrl + 滚轮` 缩放时间尺。
+2. 选择音轨并点击 **录音**，使用 Windows 默认麦克风从当前位置录制。点击 **结束录音** 保留片段。需要听着已有配音录制时，先打开 **录音时播放已有音轨**，建议戴耳机。默认关闭此选项。
+3. 也可以用 **导入音频…** 一次选择多个文件。各文件从同一位置开始，录音或导入与当前轨道上的片段重叠时会新建音轨。可直接读取单声道或双声道 WAV，支持 8、16、24、32 位整数 PCM 和 32 位浮点。MP3、FLAC、OGG、M4A、AAC 使用与视频导出相同的 FFmpeg。未找到时，请在弹窗中选择 `ffmpeg.exe`。
+4. 拖动片段主体可移动或换轨，拖动两端可裁切。选中片段后在内部定位，再点击 **切分**。同一轨道的片段不能重叠。切分和裁切保留原始音源。选择轨道可重命名、调整音量（0–200%）、静音或独奏。可以独奏多条轨道，静音优先。
+5. 编辑时可用 `Ctrl+Z` 和 `Ctrl+Y` 撤销与重做。点击 **应用** 将本次编辑作为一项可撤销操作写入场景，再保存工程。选择 **取消** 并确认放弃会丢弃本次录音与编辑。音频随工程保存，文件夹工程的音源位于 `.Vault/Audio`。旧工程默认没有音轨，保存了音轨的工程需使用支持配音的版本打开。
+
+场景播放和循环使用当前混音。**导出 WAV…** 从时间零点导出到最后一个片段结束。音频不会延长动画。导出场景视频时仅混入所选帧范围内的可听片段，MP4 使用 AAC，WebM 使用 libopus。动态 WebP、PNG 序列和单元件导出不带配音。
+
+配音使用 44.1 kHz、16 位单声道 PCM。每个场景最多 64 条音轨、4,096 个片段、30 分钟和 256 MiB 音源。单个音源解码后最多 32 MiB，约 6 分 20 秒。录音到达容量或时间上限时自动停止。片段位置按时间保存，修改项目帧率后请重新检查对白与画面的同步。
+
+In **Scene & Animation**, the **All** and layer group tabs show audio below the animation layers. The waveform shares the animation playhead, frame width and horizontal scroll bar. Click the **waveform** icon to show or hide tracks without muting playback. Use the **note with a plus** to add a track and the **note with a down arrow** to import audio at the current frame. The **microphone** opens the dubbing editor at the current selection. Recording starts only when you click **Record**. The **scissors** split the selected clip at the playhead and the **trash can** deletes it. Double-click a track to reach the full editor on a narrow screen. The speaker and headphones toggle mute and solo per track. These controls are hidden while editing symbols or viewing the camera-only tab.
+
+Click a waveform to seek, drag empty space to scrub, drag a clip to move it or change tracks, and drag its ends to trim. Press `Esc` to cancel a drag. With the audio area focused, use Up and Down to select tracks, Left and Right to step through frames, Space to play or stop, `M` to mute, `S` to solo, and `Delete` to remove the selected clip. Scroll vertically through tracks or hold Shift to scroll horizontally. Timeline edits apply immediately and support `Ctrl+Z` and `Ctrl+Y`. A dimmed tail extends beyond the scene. Extend the animation to include it in playback.
+
+**Drag audio files from File Explorer** onto the scene grid or ruler to create and reveal a new track at the highlighted frame. Drop onto a waveform row to choose the track and start frame, or onto its name to start at the playhead. In the dubbing editor, drop onto an empty row to create a track. Multiple files start together and overlapping clips go on separate tracks. One undo removes the batch. Unsupported files reject the entire drop. A canceled or failed import leaves the audio unchanged. Original files stay in place.
+
+Choose **Control → Dubbing and Audio Tracks…** on the scene timeline. Click the ruler or a waveform to preview the corresponding frame. Use `Home`, the arrow keys and Space to navigate and play. Click **Record** to capture the default Windows microphone and **End take** to keep the clip. Enable **Play existing tracks while recording** to hear the mix through headphones. This option starts off.
+
+**Import audio…** places all selected files at the playhead. Overlapping takes or imports create additional tracks. Mono and stereo PCM or 32-bit float WAV files open directly. MP3, FLAC, OGG, M4A and AAC use the same FFmpeg as video export. Choose `ffmpeg.exe` if prompted. Drag clips between tracks or along the ruler, trim either edge, or **Split** at the playhead. Clips on one track cannot overlap. Each track has a name, volume, mute and solo. Mute takes priority over solo. Use `Ctrl+Z` and `Ctrl+Y` while editing. **Apply** commits one undoable edit. Save the project to keep the source audio. Projects containing tracks require an audio-aware version of V2D.
+
+Scene playback follows the mix. **Export WAV…** includes the full timeline through the last clip. MP4 (AAC) and WebM (libopus) include audible scene audio in the selected frame range. Clips do not extend the animation. Symbol exports, PNG sequences and animated WebP are silent. Audio uses 44.1 kHz, 16-bit mono PCM. Each scene allows 64 tracks, 4,096 clips, 30 minutes and 256 MiB of source audio. Each decoded source can occupy up to 32 MiB (about 6 minutes 20 seconds). Recording stops at the applicable limit. Check synchronization after a frame-rate change.
+
 ### 导出动画 / Export Animation
 
 从 **文件 → 导出动画…** 导出当前场景或基础绘制工作区中的当前元件。**输出设置** 包含格式、分辨率、帧率和编码质量。分辨率默认选 1080p，也可以选取景尺寸、720p、2K（1440p）、4K（2160p）或自定义宽高。预设按取景比例装入对应尺寸，选项和底部状态栏都会显示实际像素。例如，16:9 镜头的 2K 输出为 2560 × 1440。
@@ -2263,7 +2321,7 @@ MP4、WebM 和动态 WebP 需要包含 `libx264`、`libvpx-vp9` 和 `libwebp_ani
 
 ## 12. 保存、打开与工程结构
 
-主菜单和右键菜单采用统一的圆角外框、柔和悬停底色和淡色快捷键提示。参数下拉列表采用相同配色的圆角选中底色，长列表最多展开八行，其余选项可滚动选择。主菜单采用两级分组：`Project Files / 工程文件` 包含新建、打开、保存、另存为、重命名、动画导出与画布设置；`Import / 导入` 包含 Flash 工程、视觉转换桥、SVG 与图片入口。`Settings / 设置` 与 `Window / 窗口` 保留在一级菜单，更新公告与鸣谢收在 `Help / 帮助` 下。子菜单继续显示当前方案的快捷键。菜单文字和快捷键按实际行高垂直居中，与悬停底色及箭头保持同一中心线。
+主菜单和右键菜单采用统一的圆角外框、柔和悬停底色和淡色快捷键提示。参数下拉列表采用相同配色的圆角选中底色，长列表最多展开八行，其余选项可滚动选择。`File / 文件` 包含新建、打开、保存、另存为、重命名、动画导出与画布设置。`Insert / 插入` 包含 Flash 动画与工程、视觉转换桥、SVG 与图片入口。`Control / 控制` 包含播放、停止和配音。设置位于 `Edit / 编辑`，更新公告与鸣谢位于 `Help / 帮助`。子菜单显示当前方案的快捷键。
 
 参数下拉列表使用居中的内缩选中底色；焦点提示遵循系统键盘提示状态，使用短下划线，不在鼠标悬浮的选项外叠加矩形边框。
 
@@ -2273,7 +2331,9 @@ Parameter dropdowns use centered inset selection fills. Focus cues follow the sy
 | --- | --- |
 | `New Project` | `Ctrl+N` |
 | `Open Project...` | `Ctrl+O` |
+| `Insert → Import Flash Animation…` | 导入动画素材，保留可映射的图稿与时间轴，报告近似和省略项 |
 | `Import Flash Project...` | 单向导入 Flash / Animate `.fla`、未压缩 `.xfl` 或视觉桥的 `manifest.json`，生成新的 V2D 工程 |
+| `Control → Dubbing and Audio Tracks…` | 为当前场景录制、编辑与混合多条音轨 |
 | `Create Flash Visual Bridge...` | 生成 Adobe Animate 逐帧 SVG 转换脚本，用于直接导入不能表示的画面内容 |
 | `Import SVG...` | 仅在可绘制上下文（Basic Drawing，或 Scene Mask 编辑面）中可用 |
 | `Import Image...` | 同上；可多选导入图片素材库，通过 Vault 使用或拖到舞台后作为整体位图对象放置 |
@@ -2284,10 +2344,41 @@ Parameter dropdowns use centered inset selection fills. Focus cues follow the sy
 
 ### Flash / Animate → V2D 单向转换
 
-选择 `Import Flash Project... / 导入 Flash 工程...`，先选择一个空目录，软件会自动创建并保存普通 `.v2dProject` 工程，保存成功后在新标签页打开转换结果。转换使用既有场景、元件、实例、图层、时间轴和 SVG 对象，不改变 V2D 的工程格式。导入不会改写原始 FLA，也不会自动导出回 FLA；解析或保存失败时不会替换当前工程。
+只需要动画素材时，选择 **插入 → 导入 Flash 动画…**，选中 `.fla`、`.xfl` 或 `DOMDocument.xml`。转换完成后，软件直接在新标签页打开未保存的工程。按 **Ctrl+S** 再选择保存位置。源文件和原工程保持不变。**插入 → 导入 Flash 工程** 先尝试严格映射，遇到不兼容的映射会自动切到动画导入。两种入口都不执行脚本，不迁移交互逻辑或原声，可在新场景中另外配音。
+
+有转换提示时，点击当前工程底部的 **Flash 导入报告** 查看各类提示的数量和首个位置。日志按类别记录前 20 项。未知混合方式改用正常混合，无法映射的滤镜单独跳过，三维变换只保留已有的二维矩阵。未知元件类型沿用素材库时间轴，未知播放方式按正向循环处理。无法采样的运动补间保留关键帧和曝光时长。视频等不支持的元素会跳过，同帧其他图稿继续导入。若跳过后没有可用图稿或位图，软件会提示失败。需要对照原画检查降级效果时，可使用下方的视觉转换桥。
+
+- 动画模式按原舞台尺寸居中场景，使用文件中明确设置的背景色，保留元件的局部坐标。任一边超过 32,768 像素时不套用原画布，请按报告提示在导出前检查取景。
+- 保留库元件、实例、曝光及可表示的二维动画。可转换的组件保留设计时画面，矩形、圆角矩形和椭圆转为矢量路径，曲线部分采用二次贝塞尔近似。按钮保留库内状态帧，按钮实例显示弹起状态。动态或输入文字使用设计时内容，多样式文字与部分 TLF 段落保留文字和颜色，字体和排版可能变化。
+- 支持的经典补间旋转、分属性缓动、运动对象曲线和结构匹配的形状补间会采样为逐帧状态。转成可编辑路径时，导入器会保留形状中心的小数坐标，直到生成路径节点时才取整，避免中间帧因重复取整变宽或变窄。部分端点不匹配的补间只保留关键帧及其间的延续曝光。请在报告中检查 `tween-keys-retained`，并复核中间帧。
+- 单个形状、元件实例、位图或文本所在帧的 `frameFilters` 和 `frameColor` 可保留支持的模糊、发光、投影和颜色变换。形状仍可编辑，效果随该帧的曝光显示。遮罩、组、多元素或与实例效果冲突的帧会保留图稿，并在报告中以 `flash-effect-omitted` 标明未映射的效果。
+- 图形元件支持反向循环、反向播放一次，以及包含首尾帧的 `firstFrame` 到 `lastFrame` 播放区间。超出元件时长的起始帧按循环取余或停在末帧，越界终点取末帧。请按 `graphic-start-adjusted` 和 `graphic-end-adjusted` 核对表情、口型等逐帧选择。
+- 引导线两端与变换中心匹配时，动画模式可插值变化的中心和末帧朝向。若静态单路径的端点无法匹配，报告会注明 `guide-binding-unresolved`，此时保留关键位置、变换和缓动，中间位置按普通补间计算。场景遮罩的图稿单独保存，不会重复绘制到内容层。
+- 小于 4 磅的文字以最小可编辑字号排版，再等比缩回原尺寸。遇到不可逆的线性渐变矩阵，保留色标并用剩余方向轴或路径边界重建渐变。请按 `text-size-scaled` 和 `gradient-axis-approximated` 检查换行和颜色方向。
+- 库清单漏列元件时，导入器只按实际引用查找 `LIBRARY/完整元件名.xml`。定义名称必须一致，恢复结果见 `library-unlisted-symbol`。文件缺失、路径越界、引用循环仍会中止导入。
+- 旧版二进制转换后，若缺失填充的边界与现有描边或两侧共用边的端点精确匹配，可沿原始曲线恢复，并报告 `legacy-shared-edge-restored`。单一填充的缺口若交替落在一条透明闭合描边上，会选用估算总长度较短的一组原始弧段，报告 `legacy-outline-approximated`。请检查轮廓和孔洞。普通缺口的四像素修复上限保持不变。
+- 无法拆成原生节点的图形尽量保留为完整 SVG。填充边界缺口超过四像素且无法恢复时，只跳过对应的填充样式，保留其他填色和描边。部分特殊描边转为实线。所需素材缺失、文件损坏、骨骼动画、动态相机、复杂路径和超出容量限制仍可能导致导入失败。
+
+For animation assets, use **Insert → Import Flash Animation…** and select the source. The result opens in a new unsaved tab. Press **Ctrl+S** to choose where to save. The source and previous project are preserved. **Import Flash Project** tries strict mapping first and automatically retries incompatible mappings in animation mode. Neither command runs scripts or imports the original soundtrack. Add new dialogue in the scene audio editor.
+
+When there are conversion notes, click **Flash import report** in the status bar for counts and a sample location per category. The log includes the first 20 entries in each category. Unknown blend modes use Normal. Unsupported filters are skipped individually. For 3D placements, only the existing 2D matrix is used. Unknown symbol types use the authored timeline. Unknown playback modes loop forward. Unreadable motion curves fall back to held keys. Unsupported elements such as video are skipped while other artwork on the same frame remains. Unclosed fills beyond the repair tolerance are omitted by style, preserving independent strokes and fills. Import fails if these omissions leave no usable artwork or bitmap.
+
+The scene uses the centered Flash stage, its dimensions and any explicit background color. Symbol coordinates remain local. If either dimension exceeds 32,768 pixels, check framing before export. Supported components retain their design-time artwork. Rectangles, rounded rectangles and ovals become vector paths with quadratic approximations for curves.
+
+For a frame containing one shape, symbol instance, bitmap or text object, animation import preserves supported blur, glow, drop shadow and color transforms from `frameFilters` and `frameColor`. Shapes remain editable through the exposure. For masks, groups, multiple elements or conflicting instance effects, check the report for `flash-effect-omitted` and review the artwork.
+
+Graphic symbols support reverse looping, reverse play once and inclusive ranges from `firstFrame` to `lastFrame`. Out-of-range starts wrap for loops or stop at the final frame. Oversized end indices use the final frame. Review `graphic-start-adjusted` and `graphic-end-adjusted` for poses and lip sync. A bound guide can interpolate the pivot and adjust orientation to match the final key. If the pivots miss the endpoints of a single static path, `guide-binding-unresolved` indicates ordinary eased motion between keys. Scene masks store their artwork separately from content layers.
+
+Text smaller than 4 pt uses a compensating scale. Singular linear gradients keep their stops along the remaining axis or the path bounds. Review wrapping and gradient direction when the report lists `text-size-scaled` or `gradient-axis-approximated`.
+
+For a missing library index entry, animation import checks only the exact referenced path under `LIBRARY` and requires a matching XML symbol name. The report lists recoveries under `library-unlisted-symbol`. Missing files, unsafe paths and reference cycles still stop import.
+
+In converted legacy files, `legacy-shared-edge-restored` identifies fill boundaries recovered from existing strokes or shared edges with exact matching endpoints. If a single fill has alternating gaps on one transparent closed stroke, the importer uses the set of original arcs with the shorter estimated total length. Review silhouettes and holes marked `legacy-outline-approximated`. The four-pixel gap limit still applies to ordinary repairs.
+
+Animation import samples supported classic and object motion curves and matching shape contours. When creating editable paths, the importer preserves fractional centers until it rounds the final nodes. This avoids small changes in width from rounding twice on intermediate frames. Some incompatible endpoints retain held exposures between keys. Button instances show the Up state. Dynamic text uses authored values. Rich text, some TLF paragraphs, special strokes and effects can differ. Bitmap paint and some fine shapes remain whole SVG objects. Check the report for approximations, omitted effects and camera framing. Missing artwork, rigs, moving cameras, complex paths or size limits may still prevent import.
 
 
-导入或转换桥失败时，错误窗口上方显示可选中的失败原因，下方显示可滚动的诊断报告。可按 Ctrl+A / Ctrl+C 或右键全选、复制，也可点击“复制报告 / Copy report”复制完整内容；复制不会关闭窗口。报告包含失败阶段、源文件、目标目录（已选择时）、程序版本、程序集路径、构建标识、日志路径（可用时）、完整异常链及已捕获的 stack trace。后台解析和保存异常保留原始堆栈；没有捕获到堆栈时明确说明，不生成虚假调用位置。定位问题时可提供完整报告，同时确认报告中的程序路径和构建标识对应正在使用的版本。
+导入或转换桥失败时，错误窗口上方显示可选中的失败原因，下方显示可滚动的诊断报告。可按 Ctrl+A / Ctrl+C 或右键全选、复制，也可点击“复制报告 / Copy report”复制完整内容；复制不会关闭窗口。报告包含失败阶段、源文件、目标目录（已选择时）、程序版本、程序集路径、构建标识、日志路径（可用时）、完整异常链及已捕获的 stack trace。后台解析异常保留原始堆栈。定位问题时可提供完整报告，同时确认报告中的程序路径和构建标识对应正在使用的版本。
 
 部分 Animate FLA 的 ZIP 目录长度包含未列入目录的固定 `mimetype` 条目记录。导入器仅在目录、本地条目和该固定条目结构完全匹配时，通过只读流修正长度字段；不改写源文件，也不尝试通用修复损坏档案。静态延续曝光只保存必要实例状态，减少长时间轴的重复数据。
 
@@ -2305,17 +2396,17 @@ ZIP 库文件名区分大小写，例如 `Hat.xml` 和 `hat.xml` 可分别引用
 
 ZIP library filenames are case-sensitive: `Hat.xml` and `hat.xml` remain distinct, while duplicate exact paths are rejected. Unsupported static-text layout errors list parameter names and values.
 
-静态文本允许显式 `lineSpacing="0"`；非零附加行距尚未映射，会停止转换。该参数对应 Adobe 的段落 leading，其他文本排版差异仍以导入诊断为准。[Adobe TextAttrs 参数目录](https://github.com/AdobeDocs/developers-animatesdk-docs/blob/master/JSAPI.md)。
+完整项目和仅动画导入都支持 `lineSpacing="0"`。自动扩展的单样式横排静态文本设置了非零附加行距时，导入器按原文本框高度和行距排列显式换行的内容，每行可单独编辑，并报告 `text-leading-mapped`。请核对字体度量和换行位置。固定宽度文本框含非零附加行距时，完整项目导入仍会停止，仅动画导入会使用原生行距并报告差异。参见 [Adobe TextAttrs 参数目录](https://github.com/AdobeDocs/developers-animatesdk-docs/blob/master/JSAPI.md)。
 
-Static text accepts explicit `lineSpacing="0"`; nonzero leading stops conversion until mapped. Other text-layout limitations remain disclosed in import diagnostics.
+Both import modes accept `lineSpacing="0"`. For auto-expanding, single-style horizontal static text with nonzero leading, explicit lines become separate editable objects positioned using the original box height and leading. Import reports `text-leading-mapped`. Check font metrics and wrapping. For fixed-width boxes with nonzero leading, full project import stops and animation-only import reports the difference and uses native spacing.
 
-支持的静态文本使用独立元件承载外观，因此可保留与元件实例相同的已支持混合模式、颜色变换和 Blur/Glow/DropShadow 滤镜链。文本排版限制仍适用，不代表支持全部富文本或动态文本。
+支持的静态文本使用独立元件承载外观，可保留与元件实例相同的已支持混合模式、颜色变换和模糊、发光、投影、调整颜色滤镜链。富文本或动态文本仍受排版和内容限制。
 
-Supported static text uses an isolated symbol for its supported blend modes, color transforms and Blur/Glow/DropShadow filter chain. Existing text-layout restrictions still apply; rich and dynamic text are not implied.
+Supported static text uses an isolated symbol to preserve supported blend modes, color transforms and chains of Blur, Glow, Drop Shadow and Adjust Color filters. Layout and content restrictions still apply to rich and dynamic text.
 
-直接导入的参数上限以当前解析器为准：舞台宽高各 1–100,000 像素，帧率 1–120 FPS；最多 128 个场景、16,384 个库元件、每条时间轴 4,096 层和 10,000 帧，元件嵌套不超过 64 层；最多导入 100,000 个视觉元素和烘焙 500,000 个实例状态。FLA 压缩文件与累计展开内容各不超过 512 MiB，ZIP 最多 20,000 个条目、单条目不超过 128 MiB。达到限制会停止转换并报告原因，不通过删除内容绕过限制。无法在本地节点精度下保留的极小填色保留完整 SVG，并产生 `shape-vector-retained` 诊断。
+直接导入的参数上限以当前解析器为准：舞台宽高各 1–100,000 像素，帧率 1–120 FPS；最多 128 个场景、16,384 个库元件、每条时间轴 4,096 层和 10,000 帧，元件嵌套不超过 64 层；最多导入 100,000 个视觉元素和烘焙 500,000 个实例状态。FLA 压缩文件与累计展开内容各不超过 512 MiB，ZIP 最多 20,000 个条目、单条目不超过 128 MiB。达到限制会停止转换并报告原因，不通过删除内容绕过限制。动画模式下，部分低于原生节点精度的图形保留完整 SVG，并产生 `shape-vector-retained` 诊断。
 
-Direct import accepts stage dimensions of 1–100,000 pixels and 1–120 FPS, with up to 128 scenes, 16,384 library symbols, 4,096 layers and 10,000 frames per timeline, and 64 levels of symbol nesting. Limits also include 100,000 visual elements and 500,000 baked instance states. Both archive size and total expanded size are bounded at 512 MiB; ZIP containers allow at most 20,000 entries, each no larger than 128 MiB. Exceeding a limit stops conversion with a report. Tiny fills that cannot survive native node precision retain their complete SVG with a `shape-vector-retained` diagnostic.
+Direct import accepts stage dimensions of 1–100,000 pixels and 1–120 FPS, with up to 128 scenes, 16,384 library symbols, 4,096 layers and 10,000 frames per timeline, and 64 levels of symbol nesting. Limits also include 100,000 visual elements and 500,000 baked instance states. Both archive size and total expanded size are bounded at 512 MiB; ZIP containers allow at most 20,000 entries, each no larger than 128 MiB. Exceeding a limit stops conversion with a report. In animation mode, some shapes below native precision retain their complete SVG with a `shape-vector-retained` diagnostic.
 
 XML 读取另有独立预算：单个 XML 文件不超过 128 MiB，单次导入累计读取不超过 384 MiB，XML 嵌套深度不超过 128，单文件 XmlReader 读取节点数不超过 4,000,000；禁止 DTD 与外部资源解析。以上预算同样约束未压缩 XFL，不代表达到 ZIP 展开上限前一定能够导入。视觉桥读取 `DOMDocument.xml` 的独立上限为 32 MiB。
 
@@ -2335,13 +2426,23 @@ Repeated Includes resolving to the same exact path and identical complete symbol
 
 | 来源 | 转换路径与实际边界 |
 | --- | --- |
-| Flash CS5、CS5.5、CS6、Flash Professional CC、Animate 的 ZIP/XFL 型 `.fla` | 直接读取容器，无需安装 Adobe。也可选择未压缩工程的 `.xfl` 或 `DOMDocument.xml`。支持范围取决于实际内容，而不是文件版本号。 |
-| Flash CS4 及更早版本的 OLE 二进制 `.fla` | 检测到 Java 与 JPEXS FLA Convert 时，`Import Flash Project...` 会用源文件的临时副本生成 CS6 ZIP/XFL，沿用现有导入器，并在保存前显示 JPEXS 的转换报告。缺少工具时仍可生成 `convert.jsfl`，在 Flash CS5+ / Animate 的 `Commands > Run Command` 中运行，再导入 `converted.fla`。 |
-| 直接映射不能表达的视觉内容 | 选择 `Create Flash Visual Bridge...`，在空目录生成脚本，在 Animate 2020+ 中运行，再通过 `Import Flash Project...` 选择生成的 `manifest.json`。视觉桥按场景顺序将逐帧 SVG 合成一条动画，原始库结构、可编辑补间、声音和脚本不保留。 |
+| Flash CS5、CS5.5、CS6、Flash Professional CC、Animate 的 ZIP/XFL 型 `.fla` | 直接读取容器，无需安装 Adobe。也可选择未压缩工程的 `.xfl` 或 `DOMDocument.xml`。支持范围取决于实际内容。 |
+| Flash CS4 及更早的 OLE 二进制 `.fla` | 两种导入命令都可在本机通过 Java 和 JPEXS 把源文件临时副本转成 CS6 ZIP/XFL，再由 V2D 读取。请检查转换器和导入器的报告。转换器可识别的复合文档跨 Flash 1 到 CS4，具体文件能否转为可用动画还取决于内部对象和编码。 |
+| 直接映射不能表达的视觉内容 | 在「插入」菜单或 FLA 转换失败窗口选择「创建 Flash 视觉转换桥」。在空目录生成脚本，在 Animate 2020+ 中运行，再选择生成的 `manifest.json` 导入。视觉桥按场景顺序把逐帧 SVG 合成一条动画，不保留原始库结构、可编辑补间、声音或脚本。 |
 
-旧版二进制 FLA 的自动转换使用 Java 8 或更新版本。将 `fla_convert.jar` 放在 `%LOCALAPPDATA%\Vector2DAnimationEngine\Tools\JpexsFlaConvert\`，Java 可通过 `JAVA_HOME` 或 `PATH` 提供。已用 JPEXS 3.1.0 验证此路径。非 Unicode 旧文件沿用转换器的 Windows-1252 默认编码，使用其他代码页的文档需选用源代码页自行转成 XFL。转换结果仍受下文的 V2D 内容映射范围约束。[JPEXS FLA Convert](https://github.com/jindrapetrik/jpexs-fla-convert/releases/tag/v3.1.0)
+动画模式可读取 `03 05` 无损位图中的未压缩 ARGB 像素，像素长度必须与行宽和高度一致。普通 XFL 位图没有声明 `bitmapDataHRef` 时，可从工程 `LIBRARY` 内读取 `href` 指定的 PNG 或 JPEG。已声明的内嵌数据如果缺失或损坏，导入会报错。不会访问原作者电脑上的外部图片路径。
 
-Automatic legacy OLE FLA conversion uses Java 8 or newer and looks for `fla_convert.jar` under `%LOCALAPPDATA%\Vector2DAnimationEngine\Tools\JpexsFlaConvert\`. Java is resolved via `JAVA_HOME` or `PATH`. This path was checked with JPEXS 3.1.0. V2D converts a temporary copy to CS6 ZIP/XFL, then presents the converter report before saving. The Adobe JSFL workflow remains available when Java or the converter is missing. The converter defaults to Windows-1252 for legacy ANSI strings. For other code pages, convert to XFL using the source charset before importing. V2D's content mapping limits still apply to the converted file. [JPEXS FLA Convert](https://github.com/jindrapetrik/jpexs-fla-convert/releases/tag/v3.1.0)
+Animation import reads uncompressed ARGB rows in `03 05` lossless bitmaps and checks the exact payload length against row stride and height. An XFL bitmap without a `bitmapDataHRef` can use a PNG or JPEG referenced by `href` inside the project's `LIBRARY`. Missing or invalid declared bitmap data still fails validation. External source paths are ignored.
+
+旧版转换优先使用 `JAVA_HOME` 或 `PATH` 中的 Java（需 8 或更新版本）和 `%LOCALAPPDATA%\Vector2DAnimationEngine\Tools\JpexsFlaConvert\` 下的 `fla_convert.jar`。缺少工具时，选「是」可从 GitHub 下载缺少的 [JPEXS FLA Convert 3.1.0](https://github.com/jindrapetrik/jpexs-fla-convert/releases/tag/v3.1.0) 或 Temurin 17，合计不超过 43 MiB。V2D 校验 SHA-256 后安装到本地工具目录，不更改系统 Java。选「否」可生成 `convert.jsfl`，在能打开原文件的 Flash CS5+ 或 Animate 中通过「命令 → 运行命令」运行，再导入 `converted.fla`。选「取消」退出。非 Unicode 字符串按当前区域的 ANSI 代码页转换。若旧文件使用其他编码，请按源编码另转 XFL。动画模式读取本地转换器从旧位图解码的 PNG 或 JPEG，普通 XFL 继续校验内嵌像素。
+
+V2D converts a temporary copy of legacy OLE files locally to CS6 ZIP/XFL. It first checks `JAVA_HOME` and `PATH` for Java 8+ and the local `Tools\JpexsFlaConvert` directory for `fla_convert.jar`. Choose **Yes** to fetch missing JPEXS FLA Convert 3.1.0 or Temurin 17 packages from GitHub (up to 43 MiB). V2D verifies SHA-256 and installs them locally. Choose **No** to generate `convert.jsfl`, run it in a compatible Adobe application and import `converted.fla`. The report identifies the regional ANSI encoding used. If the source uses a different encoding, convert it separately using that charset. Legacy compound document recognition does not guarantee successful animation conversion.
+
+For ZIP/XFL documents from Flash CS5 onward, select the FLA, XFL or DOMDocument.xml directly. If FLA conversion fails, **Create Flash Visual Bridge** in the error dialog reuses the selected file. Run the generated script in Animate 2020 or newer and import `manifest.json` for a sequence of SVG frames. This loses the original library structure and editable tweens.
+
+以下说明以 **导入 Flash 工程** 的严格模式为准。动画模式的扩展与近似项见本节开头。
+
+The following mapping details describe strict project import. Animation mode also supports the conversions and approximations listed above.
 
 直接导入保留多场景、库元件和嵌套引用、普通图层及文件夹、显示/锁定状态、图层颜色/轮廓显示、填色/实线描边、二维仿射变换、空白帧与曝光时长。每个源库元件对应一个可复用的 V2D 元件，同一元件的多个实例共享定义；库目录映射到 Vault 目录，也保留空目录。目录名遵循现有 V2D 命名规则；首尾空白被规范化时会在报告中说明，源元件引用仍按原始完整路径区分。图形元件的首帧和循环通过实例状态重采样，普通曝光保留原始关键帧与延续帧；支持的经典实例补间会烘焙为逐帧关键帧，并在转换报告中说明。支持作用于全部属性的 CustomEase 分段三次 Bézier 曲线，以及 quadIn、quadOut、quadInOut、cubicIn、cubicOut、cubicInOut；实际采样帧存在歧义或超调时仍拒绝。末尾关键帧上的 motion 标记按普通曝光处理；支持范围内的运动引导路径会烘焙为普通逐帧关键帧，不增加 V2D 引导层功能；自定义旋转仍不支持。导入成功后，可精确表示的矢量叶节点自动拆离为 V2D 原生路径、贝塞尔控制点和原生描边。渐变会生成原生材质；径向映射和微小轮廓允许有诊断的近似。默认原生导入遇到尚不支持的位图填充或超过拆离点预算的形状会停止，并报告具体位置，不保留需要用户二次拆离的 SVG。导入不会因此静默栅格化、简化或跳过部件。
 
@@ -2361,19 +2462,23 @@ For a one-frame Graphic in `loop` mode, a stale `firstFrame` beyond its duration
 
 In the internal compatibility visual path, fully transparent shapes or shapes below native node precision retain their complete SVG when exact Break Apart is unavailable. `shape-vector-retained` identifies this representation; paths and original opacity survive Save/Open. This does not imply native node editability.
 
-内部兼容视觉路径中的 `BitmapFill` 平铺及边缘延展模式可保留为带内嵌 PNG 的完整 SVG 矢量形状，报告 `bitmap-fill-svg-retained`。保留路径、位图映射矩阵、透明度及库位图的 `allowSmoothing`：关闭时逐点采样，开启时在预乘颜色中双线性采样。矩阵四个线性分量从 twips 换算为像素，平移保持舞台像素单位；镜像和倾斜映射保留。源图像和生成 SVG 仍受既有大小/像素预算限制。该表示可保存重开，但不提供原生位图填充节点编辑；`bitmapIsClipped=true` 使用边缘像素延展（clamp），边界外不重复纹理；已用 Adobe 生成的合成样本核对。尚未完成整份工程与 Adobe 的画面一致性验收。
+动画模式和内部兼容视觉路径中的 `BitmapFill` 平铺及边缘延展模式可保留为带内嵌 PNG 的完整 SVG 矢量形状，报告 `bitmap-fill-svg-retained`。保留路径、位图映射矩阵、透明度及库位图的 `allowSmoothing`：关闭时逐点采样，开启时在预乘颜色中双线性采样。矩阵四个线性分量从 twips 换算为像素，平移保持舞台像素单位；镜像和倾斜映射保留。源图像和生成 SVG 仍受既有大小/像素预算限制。该表示可保存重开，但不提供原生位图填充节点编辑；`bitmapIsClipped=true` 使用边缘像素延展（clamp），边界外不重复纹理；已用 Adobe 生成的合成样本核对。尚未完成整份工程与 Adobe 的画面一致性验收。
 
-In the internal compatibility visual path, tiled and edge-clamped `BitmapFill` is retained as a whole SVG vector shape with embedded PNG pixels and a `bitmap-fill-svg-retained` diagnostic. Paths, affine mapping, opacity and the library bitmap's `allowSmoothing` are retained. Sampling is point or bilinear in premultiplied colour. The four linear matrix components convert twips to pixels; translation stays in stage pixels. Reflection and skew are retained. Existing image and SVG budgets still apply. This representation survives Save/Open but does not provide native bitmap-paint node editing. `bitmapIsClipped=true` extends edge texels without repeating the texture, as checked against an Adobe-generated synthetic fixture. Whole-document Adobe visual parity has not been established.
+In animation mode and the internal compatibility visual path, tiled and edge-clamped `BitmapFill` is retained as a whole SVG vector shape with embedded PNG pixels and a `bitmap-fill-svg-retained` diagnostic. Paths, affine mapping, opacity and the library bitmap's `allowSmoothing` are retained. Sampling is point or bilinear in premultiplied colour. The four linear matrix components convert twips to pixels; translation stays in stage pixels. Reflection and skew are retained. Existing image and SVG budgets still apply. This representation survives Save/Open but does not provide native bitmap-paint node editing. `bitmapIsClipped=true` extends edge texels without repeating the texture, as checked against an Adobe-generated synthetic fixture. Whole-document Adobe visual parity has not been established.
 
 位图实例 `DOMBitmapInstance` 会映射为直接引用图片资产的原生位图对象，像素资源保存到工程的 `.Vault/Images`，保留图层、曝光、位置及可表示的缩放/旋转。支持内嵌 JPEG，以及已验证的 `03 05` ARGB 和 `03 03` 索引色分块 zlib 无损位图。索引色使用1–256项 ARGB 调色板、每像素一个索引，行长按4字节对齐；只读取可见像素，行尾填充不作为索引校验。调色板、索引和透明度已用 Adobe 导出位图核对。无损数据解码为 PNG；透明数据的预乘解码规则和诊断见上文。原始 PNG 仅在 Alpha 和重新预乘后的颜色与内嵌像素一致时原样保留；像素不一致时使用内嵌数据并报告 `bitmap-original-mismatch`。未知编码/压缩方式、越界索引、非法预乘数据、截断或超量像素会停止转换，仍使用现有图片尺寸与像素预算。成功保存后重载托管资源，后续保存不依赖临时图片。
 
 Lossless bitmap import supports verified chunked-zlib `03 05` ARGB and `03 03` indexed images. Indexed images use an ARGB palette of 1–256 entries and one index per pixel, with rows padded to four bytes. Padding bytes are not visible pixel indices. Stored alpha and premultiplied colours are retained; unknown formats/compression, invalid palettes/indices, truncation and oversized decoded data reject import under the existing image budgets. Adobe bitmap export comparisons cover opaque and partial-alpha samples; whole-document visual parity remains a separate check.
 
-直接映射元件实例的 normal、layer、multiply、screen、lighten、darken、difference、add、subtract、invert、overlay、hardlight；其中 add 对应 Linear Dodge，layer 对应 Isolated Group。alpha、erase、shader 和未确认的数字模式仍严格拒绝。导入在生成几何和解码位图前预检效果，报错显示元件、图层、帧及具体模式/滤镜名称。支持按源顺序保留最多 32 项 BlurFilter、GlowFilter 和 DropShadowFilter；不同模糊参数不再合并，Quality 各自保留 1–15，保留 Inner、Knockout 和 Hide Object。导入的效果链随保存、重启和复制保留，由 CPU/GPU 执行；现有滤镜面板尚不能逐项编辑导入的附加链。支持滤镜之前的 brightness、tint、RGB multiplier/offset 和 AlphaMultiplier，非零 alphaOffset 仍拒绝。经典补间可逐帧烘焙兼容的模糊宽度和颜色变换；离散 Quality 在区间内保持起点值，到端点使用终点值，转换报告会说明。BevelFilter、GradientGlowFilter、AdjustColorFilter 等尚未映射的 Flash 效果仍停止直接导入。元件内容保持透明，Flash 舞台背景颜色尚未映射为 V2D 原生场景背景；滤镜及补间尚未通过 Adobe 逐像素画面对比，不能从导入成功推断整份 FLA 外观完全一致。混合语义参考 [Adobe BlendMode](https://help.adobe.com/en_US/FlashPlatform/reference/actionscript/3/flash/display/BlendMode.html)，滤镜参数参考 [Adobe BlurFilter](https://help.adobe.com/en_US/FlashPlatform/reference/actionscript/3/flash/filters/BlurFilter.html)。
+严格模式直接映射元件实例的 normal、layer、multiply、screen、lighten、darken、difference、add、subtract、invert、overlay、hardlight；其中 add 对应 Linear Dodge，layer 对应 Isolated Group。alpha、erase、shader 和未确认的数字模式仍严格拒绝。导入在生成几何和解码位图前预检效果，报错显示元件、图层、帧及具体模式/滤镜名称。支持按源顺序保留最多 32 项 `BlurFilter`、`GlowFilter`、`DropShadowFilter` 和 `AdjustColorFilter`。模糊参数按项保留，适用时保留 Quality（1–15）、Inner、Knockout 和 Hide Object。导入的效果链随保存、重启和复制保留，由 CPU/GPU 执行；现有滤镜面板尚不能逐项编辑导入的附加链。支持滤镜之前的 brightness、tint、RGB multiplier/offset 和 AlphaMultiplier，非零 alphaOffset 仍拒绝。经典补间可逐帧烘焙兼容的模糊宽度和颜色变换；离散 Quality 在区间内保持起点值，到端点使用终点值，转换报告会说明。严格映射不接受 BevelFilter、GradientGlowFilter 等效果，动画导入会跳过它们。元件内容保持透明，动画导入可保留显式指定的舞台背景色。滤镜及补间尚未通过 Adobe 逐像素画面对比，不能从导入成功推断整份 FLA 外观完全一致。混合语义参考 [Adobe BlendMode](https://help.adobe.com/en_US/FlashPlatform/reference/actionscript/3/flash/display/BlendMode.html)，滤镜参数参考 [Adobe BlurFilter](https://help.adobe.com/en_US/FlashPlatform/reference/actionscript/3/flash/filters/BlurFilter.html)。
 
-单样式 DOMStaticText 映射为可编辑 V2D 文本，保留字符、请求的字体、字号、颜色、二维变换和左/中/右对齐。字号优先取 `size`（像素）；缺省时取 `bitmapSize / 20`，两者都缺省时为12像素，保存为 pt 时乘0.75，仍受4–512 pt限制。字体缺失时报告 text-font-missing，并使用 V2D 现有替代字体显示；原字体名称仍随工程保存。Flash 字形度量、行距和换行排版未做视觉匹配，报告 text-layout-mapped 会提示核对。多样式文本、动态/输入文本仍不支持。复杂形状补间、尚未支持的运动路径/其他高级缓动、遮罩/骨骼、按钮、视频、未映射的滤镜及三维/相机等内容不能保证直接映射；不支持的内容指明位置并拒绝直接导入。位图的倾斜、镜像或嵌套后产生的非正交变换仍受现有位图组合能力限制。声音、脚本和帧标签不会转移，转换前显示报告；脚本不会执行。独立 Movie Clip 播放仅从放置帧采样，不能复现脚本控制的交互。视觉桥也不能承诺 Adobe SVG 导出未支持的效果或交互无损，请核对输出画面。源文件属于旧版本时，Adobe 自身还可能转换已弃用的功能。
+完整项目和仅动画导入都会保留 `AdjustColorFilter` 的亮度、对比度、饱和度、色相和启用状态。调整颜色保留透明度，按它在滤镜链中的位置生效。经典补间两端的滤镜顺序及其他参数兼容时，四项调色参数逐帧插值。若一端只有调色滤镜，另一端没有滤镜，则从中性值过渡或回到中性值。
 
-Static text uses `size` in pixels, falling back to `bitmapSize / 20`, then 12 pixels when neither attribute exists. Conversion to points multiplies by 0.75; the existing 4–512 pt limit applies. Justified and multi-style text remain unsupported; glyph metrics and wrapping still require visual comparison.
+Both full project and animation-only import preserve brightness, contrast, saturation, hue and the enabled state of `AdjustColorFilter`. Adjust Color preserves alpha and runs in source order within a chain of up to 32 filters. Compatible classic tweens interpolate the four settings per frame. A missing adjustment-only chain at one end uses neutral values. The filter panel cannot yet edit individual entries in the imported chain.
+
+单样式 DOMStaticText 映射为可编辑 V2D 文本，保留字符、请求的字体、字号、颜色、二维变换和左/中/右对齐。字号优先取 `size`（像素）；缺省时取 `bitmapSize / 20`，两者都缺省时为12像素，保存为 pt 时乘0.75，仍受4–512 pt限制。字体缺失时报告 text-font-missing，并使用 V2D 现有替代字体显示；原字体名称仍随工程保存。Flash 字形度量、行距和换行排版未做视觉匹配，报告 text-layout-mapped 会提示核对。严格模式不接收多样式文本、动态或输入文本。复杂形状补间、尚未支持的运动路径/其他高级缓动、遮罩/骨骼、按钮、视频、未映射的滤镜及三维/相机等内容不能保证直接映射；不支持的内容指明位置并拒绝直接导入。位图的倾斜、镜像或嵌套后产生的非正交变换仍受现有位图组合能力限制。声音、脚本和帧标签不会转移，转换前显示报告；脚本不会执行。独立 Movie Clip 播放仅从放置帧采样，不能复现脚本控制的交互。视觉桥也不能承诺 Adobe SVG 导出未支持的效果或交互无损，请核对输出画面。源文件属于旧版本时，Adobe 自身还可能转换已弃用的功能。
+
+Static text uses `size` in pixels, falling back to `bitmapSize / 20`, then 12 pixels when neither attribute exists. Conversion to points multiplies by 0.75; the existing 4–512 pt limit applies. Strict import rejects justified and multi-style text. Check glyph metrics and wrapping in animation mode.
 
 Animate 静态文字的零字符片段可记录插入位置样式。导入器按有字符的片段判定样式，空格和换行也计入文字内容。
 
@@ -2387,7 +2492,13 @@ Animate static text may include zero-character runs that carry insertion styles.
 
 Visual bridge preparation shares direct import's FLA container reader, including the recognized Animate ZIP directory-length variant and a unique root document with case or directory variations. The source is copied byte for byte. Root XML remains bounded at 32 MiB; DTDs, ambiguous roots, duplicate entries and unsafe paths are rejected. Foreign authoring namespaces such as TLF may be passed to Adobe for export; this does not add native TLF layout support.
 
-转换先读取、校验并构建独立项目，再保存并打开转换结果的工程标签页；解析窗口的取消会在当前解析结束后丢弃结果。源中的危险路径、重复条目、XML DTD、过大内容、悬空引用和递归嵌套会被拒绝。直接导入上限包括 512 MiB 容器及展开内容、单 XML 128 MiB、累计 XML 384 MiB、10,000 帧、16,384 个库元件；高复杂度文件还受节点、图元、SVG 和帧状态预算限制。
+转换先读取、校验并构建独立工程，再直接打开新标签页。转换包含大量填色或描边的形状时，进度窗口会显示当前元件、图层、帧和该形状的路径处理进度。路径分批读取时计数连续，完成后统一建立几何索引。
+
+读取或转换 FLA/XFL 时，点「取消」会在下一个检查点停止并清理本次导入的临时资源，当前工程和源文件保持不变。正在读取单个文件或解码图片时，可能需要等这一步完成。转换旧版二进制 FLA 时，取消也会停止本次启动的转换器。导入完成后自行保存工程。
+
+During FLA/XFL conversion, the progress window shows the symbol, layer, frame and path count for large shapes. The count continues across chunks of the same shape. Cancel stops the import at the next checkpoint and releases its temporary resources. A file read or image decode in progress may need to finish. Cancel also stops the legacy converter started for this import. Save the project after import.
+
+源中的危险路径、重复条目、XML DTD、过大内容、悬空引用和递归嵌套会被拒绝。直接导入上限包括 512 MiB 容器及展开内容、单 XML 128 MiB、累计 XML 384 MiB、10,000 帧、16,384 个库元件；高复杂度文件还受节点、图元、SVG 和帧状态预算限制。
 
 旧版 OLE 和新版 ZIP/XFL 都有转换入口。跨版本保真度取决于转换器和 V2D 是否能表达源文档中的功能。脚本、交互按钮和部分文本布局仍属于未覆盖范围。[Adobe 的格式及旧功能转换说明](https://helpx.adobe.com/animate/desktop/multimedia-and-video/opening-cs6-files-cc.html) · [SVG 导出 API](https://github.com/AdobeDocs/developers-animatesdk-docs/blob/master/Document_object/docu6074.md)
 
@@ -2398,6 +2509,7 @@ Project Name.v2d          ← 一个文件就是完整工程（ZIP 容器）
   ├─ Project.v2dProject
   ├─ .Vault/
   │    ├─ Images/
+  │    ├─ Audio/             ← 有配音音源时按场景保存
   │    └─ ExternalSvg/
   └─ .TimeLine/
 ```
@@ -2409,6 +2521,7 @@ Project Folder/
   Project Name.v2dProject
   .Vault/
     Images/
+    Audio/                   ← 有配音音源时按场景保存
     ExternalSvg/
   .TimeLine/
 ```
@@ -2960,9 +3073,9 @@ FLA 填充间隙允许最多 4 个源像素的近似：优先连接最近的方�
 
 FLA fill gaps allow an approximation of up to four source pixels: nearest degree-deficit endpoints are connected first, with coordinate ordering for ties. Original curves remain unchanged; straight connectors are added. Diagnostics report count and maximum distance; details and holes may change, so review the artwork. Hairline strokes use a one-source-pixel approximation and may scale differently. Unsupported content such as morph animation can still prevent full-project import.
 
-FLA 支持固定轮廓的 MorphShape 渐变矩阵动画，按帧线性插值并记录诊断；末端关键帧保持至空白曝光。真实轮廓变形仍不支持，Flash 缓动外观尚未核对。
+FLA 支持固定轮廓的 MorphShape 渐变矩阵动画，按帧线性插值并记录诊断；末端关键帧保持至空白曝光。动画模式还可采样结构匹配的轮廓变形。Flash 缓动外观尚未核对。
 
-FLA stationary-contour MorphShape paint matrices are baked using linear per-frame interpolation, with diagnostics. Terminal keys hold until blank exposure. Actual contour morphing remains unsupported; Flash easing parity is unverified.
+FLA stationary-contour MorphShape paint matrices are baked using linear per-frame interpolation, with diagnostics. Terminal keys hold until blank exposure. Animation mode can also sample matching contour changes. Flash easing parity is unverified.
 
 FLA 导入支持锁定原生遮罩及多个内容层共享遮罩；一帧 shape 曝光保留该帧内容，无中间形变采样。静态文字 autoKern 沿用原生排版并报告字距近似。
 
@@ -3101,6 +3214,6 @@ Flash symbol instances with 2D matrices import with zero extrusion depth. Saved 
 
 Native editable FLA import creates assets for actual library symbols, without extra shape, text, bitmap-placement or scene-timeline helper symbols. Shapes become native paths and strokes, text remains native text, bitmap placements reference image assets, and nested symbols continue sharing their definitions. Mixed drawing/instance order may require drawing sublayers inside the source layer. Scene folder contents become native scene layers with effective visibility, locks, outlines and masks retained. Documents with no library symbols keep one empty default symbol because the project model requires at least one.
 
-默认原生导入不再以完整 SVG 叶节点作为无法编辑的回退。非均匀缩放的描边允许转换为可编辑矢量轮廓。渐变色标会转为原生渐变；径向渐变的椭圆映射、焦点偏移，以及非标准延展或插值方式会报告近似。微小形状使用最小 2 vu 范围，仍塌缩且不足 1 像素的轮廓允许两倍放大重试并记录诊断；零面积填色不生成绘制元素。尚不支持的位图填充或超出节点预算的形状仍会停止导入并报告位置；源 FLA 不会改变。内部兼容视觉路径仍保留原有 SVG 表示，不属于原生可编辑导入的完成保证。
+严格模式的原生导入不再以完整 SVG 叶节点作为无法编辑的回退。非均匀缩放的描边允许转换为可编辑矢量轮廓。渐变色标会转为原生渐变；径向渐变的椭圆映射、焦点偏移，以及非标准延展或插值方式会报告近似。微小形状使用最小 2 vu 范围，仍塌缩且不足 1 像素的轮廓允许两倍放大重试并记录诊断；零面积填色不生成绘制元素。尚不支持的位图填充或超出节点预算的形状仍会停止导入并报告位置；源 FLA 不会改变。内部兼容视觉路径仍保留原有 SVG 表示，不属于原生可编辑导入的完成保证。
 
-Default native import no longer falls back to opaque SVG leaves. Non-uniformly scaled strokes may become editable vector outlines. Gradient stops become native paint; elliptical radial mapping, focal offsets and nonstandard spread/interpolation report approximations. Tiny shapes use a minimum 2 vu extent; collapsed sub-pixel contours may retry at twice their extent with a diagnostic. Zero-area fills create no drawing element. Unsupported bitmap fills and node-budget overruns still stop import with a source location; the original FLA remains unchanged. The internal compatibility visual path retains its older SVG representation and is not the native-editability contract.
+Strict native project import no longer falls back to opaque SVG leaves. Non-uniformly scaled strokes may become editable vector outlines. Gradient stops become native paint; elliptical radial mapping, focal offsets and nonstandard spread/interpolation report approximations. Tiny shapes use a minimum 2 vu extent; collapsed sub-pixel contours may retry at twice their extent with a diagnostic. Zero-area fills create no drawing element. Unsupported bitmap fills and node-budget overruns still stop import with a source location; the original FLA remains unchanged. The internal compatibility visual path retains its older SVG representation and is not the native-editability contract.

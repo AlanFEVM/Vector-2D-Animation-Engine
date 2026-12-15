@@ -1105,6 +1105,149 @@ internal static partial class Benchmark
         AssertTopologyHit(diagonalScene, new PointF(150, 75), diagonalSecond, DrawingElementKind.Stroke, 1, 0.5f, 1, "diagonal collinear second line");
     }
 
+    private static void RunDrawingOverwriteRegression()
+    {
+        var defaults = new DrawSettings();
+        AssertTimeline(!defaults.OverwriteStrokes && defaults.OverwriteFills && !defaults.PointEraser,
+            "Drawing modes must preserve the existing tool defaults.");
+        foreach (var overwriteFills in new[] { false, true })
+        foreach (var overwriteLines in new[] { false, true })
+        {
+            var scene = new VectorScene();
+            scene.CreateEmpty(2);
+            var fill = AddTopologyFill(scene, 0, 0);
+            var line = AddTopologyLine(scene, 0, new(-350, 0), new(350, 0));
+            var other = AddTopologyLine(scene, 1, new(-350, 0), new(350, 0));
+            var fillOrder = scene.ObjectOrder[fill];
+            var lineOrder = scene.ObjectOrder[line];
+            var otherOrder = scene.ObjectOrder[other];
+            var paint = scene.AddObject(0, PointF.Empty, new SizeF(100, 400), 0, 0,
+                Color.Coral, Color.Transparent, 12, ShapeKind.Rectangle);
+            var retained = scene.NormalizePaintForInteractiveCommit([paint],
+                overwriteFills: overwriteFills, overwriteStrokes: overwriteLines);
+            var objects = Enumerable.Range(0, scene.ObjectCount).ToArray();
+            AssertTimeline(retained.Length == 1 && scene.FillContainsPoint(retained[0], PointF.Empty)
+                && objects.Any(i => scene.ObjectOrder[i] == fillOrder && scene.FillContainsPoint(i, PointF.Empty)) == !overwriteFills
+                && objects.Count(i => scene.ObjectOrder[i] == lineOrder) == (overwriteLines ? 2 : 1)
+                && objects.Count(i => scene.ObjectOrder[i] == otherOrder) == 1,
+                $"Overwrite choices were coupled or crossed layers: fills={overwriteFills}, lines={overwriteLines}.");
+        }
+
+        var strokes = new VectorScene();
+        strokes.CreateEmpty();
+        var original = AddTopologyLine(strokes, 0, new(-300, 0), new(300, 0));
+        var oldOrder = strokes.ObjectOrder[original];
+        var crossing = AddTopologyLine(strokes, 0, new(0, -200), new(0, 200));
+        var crossOrder = strokes.ObjectOrder[crossing];
+        var locked = AddTopologyLine(strokes, 0, new(-100, 0), new(100, 0));
+        strokes.ObjectLocked[locked] = true;
+        var ink = strokes.AddLineSegment(0, new(100, 0), new(-100, 0), 40, Color.Transparent, Color.Red, 6);
+        ink = strokes.OverwriteCoincidentStrokes(ink, 0);
+        var indices = Enumerable.Range(0, strokes.ObjectCount).ToArray();
+        AssertTimeline(strokes.StrokeArgb[ink] == Color.Red.ToArgb() && strokes.Stroke[ink] == 40
+            && indices.Count(i => strokes.ObjectLocked[i]) == 1
+            && indices.Count(i => strokes.ObjectOrder[i] == crossOrder) == 1
+            && indices.Count(i => strokes.ObjectOrder[i] == oldOrder) == 2
+            && indices.Where(i => strokes.ObjectOrder[i] == oldOrder).All(i => Math.Abs(strokes.X[i]) >= 199),
+            "A reversed partial retrace left old ink, lost the incoming line, or changed a crossing or locked line.");
+    }
+
+    private static void RunPointEraserBoundaryRegression()
+    {
+        foreach (var vertical in new[] { false, true })
+        foreach (var side in new[] { -1, 1 })
+        {
+            var scene = new VectorScene();
+            scene.CreateEmpty();
+            PointF At(float x, float y) => vertical ? new(y, x) : new(x, y);
+            var first = scene.AddObject(0, At(side * 200, 0), new SizeF(400, 400), 0,
+                20, Color.Coral, Color.Black, 24, ShapeKind.Rectangle);
+            var other = scene.AddObject(0, At(-side * 200, 0), new SizeF(400, 400), 0,
+                20, Color.Teal, Color.Black, 24, ShapeKind.Rectangle);
+            other = scene.OverwriteCoincidentStrokes(other, 0);
+            var before = scene.CreateSnapshot();
+            var outer = At(side * 400, 0);
+            var hit = scene.HitPointEraser(outer, 0, 0, lines: true, fills: true);
+            AssertTimeline(hit.Key.Kind == DrawingElementKind.BoundaryStroke && scene.EraseDrawingPart(hit.Key, 0),
+                "Point eraser missed the outside edge.");
+            AssertTimeline(scene.ObjectCount == 2 && scene.GetBoundaryParts(first, 0).Length == 2
+                && scene.GetBoundaryParts(other, 0).Length == 4
+                && scene.HitTestElement(PointF.Empty, 0, 0).Key.ObjectIndex == other
+                && !scene.HitPointEraser(outer, 0, 0, true, false).IsValid
+                && scene.FillContainsPoint(first, At(side * 200, 0))
+                && scene.FillContainsPoint(other, At(-side * 200, 0)),
+                "Erasing one outer edge changed the neighbour, duplicated the shared edge, or removed paint.");
+            var all = scene.GetBoundaryParts(other, 0).Select(part =>
+                new DrawingElementKey(other, DrawingElementKind.BoundaryStroke, part.PartIndex)).ToArray();
+            var outline = scene.MaterializeStrokeWidthTargets(all, 0);
+            AssertTimeline(outline.Success && !outline.Changed && outline.Parts.All(part => part.Result.ObjectIndex == other),
+                "A whole-outline width edit detached its fill.");
+            var local = scene.HitPointEraser(At(-side * 200, -200), 0, 0, true, false);
+            var width = scene.MaterializeStrokeWidthTargets([local.Key], 0);
+            var edge = width.Parts.Single().Result.ObjectIndex;
+            foreach (var size in new[] { 65f, 4f, 20f })
+            {
+                scene.Stroke[edge] = size;
+                scene.RebuildGeometryIndex();
+                AssertTimeline(scene.ObjectCount == 3 && scene.GetBoundaryParts(other, 0).Length == 3
+                    && scene.CaptureFillBoundaryLineLinks(edge, 0).Any(link => link.FillObjectIndex == other)
+                    && scene.FillContainsPoint(other, At(-side * 200, -199)),
+                    "Changing a single edge width broke the connection to its fill.");
+            }
+            var edited = scene.CreateSnapshot();
+            scene.RestoreSnapshot(before);
+            AssertTimeline(scene.HitPointEraser(outer, 0, 0, true, false).IsValid, "Undo lost the original outline.");
+            scene.RestoreSnapshot(edited);
+            AssertTimeline(!scene.HitPointEraser(outer, 0, 0, true, false).IsValid
+                && scene.CaptureFillBoundaryLineLinks(edge, 0).Length > 0, "Restoring the edit lost the gap or boundary link.");
+        }
+
+        var layers = new VectorScene();
+        layers.CreateEmpty(2);
+        var behind = AddTopologyFill(layers, 1, 0);
+        var ahead = AddTopologyFill(layers, 0, 0);
+        layers.ActiveLayer = 1;
+        var lower = layers.HitPointEraser(PointF.Empty, 0, 0, false, true);
+        AssertTimeline(lower.IsValid && lower.Key.ObjectIndex == behind
+            && layers.HitPointEraser(PointF.Empty, 0, 0, true, true).Key == lower.Key
+            && !layers.EraseDrawingPart(new(ahead, DrawingElementKind.Fill, 0), 0),
+            "Point eraser target toggles must use the same active-layer scope.");
+        var marquee = new VectorScene();
+        marquee.CreateEmpty();
+        AddTopologyFill(marquee, 0, 20);
+        var gap = new PointF(-200, 0);
+        var sideHit = marquee.HitPointEraser(gap, 0, 0, true, false);
+        AssertTimeline(marquee.EraseDrawingPart(sideHit.Key, 0)
+            && marquee.MaterializeMarqueeSelectionParts(new RectangleF(-220, -60, 130, 120), 0).Changed
+            && !marquee.HitPointEraser(gap, 0, 0, true, false).IsValid
+            && marquee.HitPointEraser(new(200, 0), 0, 0, true, false).IsValid,
+            "A marquee cut restored a hidden edge or lost the opposite edge.");
+
+        var split = new VectorScene();
+        split.CreateEmpty();
+        var oval = split.AddObject(0, PointF.Empty, new SizeF(800, 460), 0,
+            30, Color.Coral, Color.Black, 48, ShapeKind.Ellipse);
+        var arc = split.GetBoundaryParts(oval, 0)[0];
+        var arcWidth = split.MaterializeStrokeWidthTargets([new(oval, DrawingElementKind.BoundaryStroke, arc.PartIndex)], 0);
+        AssertTimeline(arcWidth.Success && split.GetBoundaryParts(oval, 0).Length == 3
+            && split.CaptureFillBoundaryLineLinks(arcWidth.Parts.Single().Result.ObjectIndex, 0)
+                .Any(link => link.FillObjectIndex == oval), "Materializing an arc broke the exact fill link.");
+        split.CreateEmpty();
+        var box = AddTopologyFill(split, 0, 20);
+        AssertTimeline(split.GetHiddenBoundaryStrokeParts(box) is null, "An empty scene reused a previous outline gap.");
+        AddTopologyLine(split, 0, new(0, -120), new(0, 120));
+        var left = split.HitPointEraser(new(-100, -120), 0, 0, true, true);
+        AssertTimeline(split.EraseDrawingPart(left.Key, 0)
+            && !split.HitPointEraser(new(-100, -120), 0, 0, true, false).IsValid
+            && split.HitPointEraser(new(100, -120), 0, 0, true, false).IsValid
+            && split.FillContainsPoint(box, new(100, -119)), "A point cut crossed a junction.");
+        var region = split.HitPointEraser(new(-100, 0), 0, 0, false, true);
+        AssertTimeline(region.Key.Kind == DrawingElementKind.Fill && split.EraseDrawingPart(region.Key, 0)
+            && !split.HitPointEraser(new(-100, 0), 0, 0, false, true).IsValid
+            && split.HitPointEraser(new(100, 0), 0, 0, false, true).IsValid,
+            "Fill-only point erasure affected the neighbouring face.");
+    }
+
     private static void RunOutlinedBoundaryTopologyRegression()
     {
         var scene = new VectorScene();

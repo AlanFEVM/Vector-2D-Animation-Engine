@@ -37,6 +37,9 @@ internal sealed class DrawSettings
     }
     public bool AngleSnapEnabled { get; set; }
     public bool KeepAspectRatio { get; set; }
+    public bool OverwriteStrokes { get; set; }
+    public bool OverwriteFills { get; set; } = true;
+    public bool PointEraser { get; set; }
     public bool EraseLines { get; set; } = true;
     public bool EraseFills { get; set; } = true;
     public bool BrushContinuous { get; set; } = true;

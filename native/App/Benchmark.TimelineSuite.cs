@@ -7,9 +7,173 @@ internal static partial class Benchmark
 {
     static partial void RunMinecraftBlockEditingRegression();
 
+    private static void RunDubbingRegression()
+    {
+        static byte[] Pcm(params short[] samples)
+        {
+            var bytes = new byte[samples.Length * 2];
+            Buffer.BlockCopy(samples, 0, bytes, 0, bytes.Length);
+            return bytes;
+        }
+
+        var original = Pcm(1000, -1000, 20000, -20000);
+        var timeline = DubbingTimeline.Empty.AddClip(null, "Voice", "take.wav", 1, original, out var first);
+        Array.Clear(original);
+        timeline = timeline.AddClip(timeline.Tracks[0].Id, "Voice 2", "second.wav", 3,
+            Pcm(20000, -20000, 100), out _);
+        var mixed = Pcm(0, 1000, -1000, short.MaxValue, short.MinValue, 100);
+        AssertTimeline(timeline.Tracks.Length == 2 && timeline.Mix(0, 6).SequenceEqual(mixed),
+            "Overlapping takes must have independent tracks, stable source samples and saturated mixing.");
+        var voice = timeline.Tracks[0];
+        var split = timeline.Split(voice, voice.Clips.Single(), 3);
+        AssertTimeline(split.Tracks[0].Clips[0].Id == first && split.Sources.Length == 2 &&
+            split.Tracks[0].Clips[1].Offset == 2 && split.Mix(2, 6).SequenceEqual(mixed[4..]),
+            "Splitting changed the mixed audio, source ownership or subrange alignment.");
+        var solo = timeline.Replace(voice with { Solo = true, Volume = 50 });
+        AssertTimeline(solo.Mix(0, 6).SequenceEqual(Pcm(0, 500, -500, 10000, -10000, 0))
+            && !solo.Replace(solo.Tracks[0] with { Muted = true }).IsAudible(0, 6),
+            "Track volume, mute or solo did not affect the same mix.");
+        var clipped = voice.Clips[0] with { Start = 0, Offset = 1, Length = 2 };
+        AssertTimeline(timeline.Replace(voice with { Clips = [clipped] }).Mix(0, 3).SequenceEqual(Pcm(-1000, 20000, 0)),
+            "Non-destructive trim did not respect the source offset.");
+        var moved = timeline.EditClip(voice.Id, clipped, timeline.Tracks[1].Id);
+        AssertTimeline(moved.Tracks[0].Clips.IsEmpty && moved.Tracks[1].Clips[0].Id == first
+            && moved.Mix(0, 3).SequenceEqual(Pcm(-1000, 20000, 0)) && moved.Sources.Length == 2,
+            "Moving an audio clip changed its trim, ID or source.");
+        ExpectInvalidData(() => timeline.EditClip(voice.Id, voice.Clips[0], timeline.Tracks[1].Id),
+            "Moving a clip onto an occupied range must fail without changing either track.");
+        ExpectInvalidData(() => timeline.Replace(voice with { Clips = [clipped with { Offset = int.MaxValue }] }),
+            "The audio source range overflowed.");
+        ExpectInvalidData(() => DubbingTimeline.Validate(timeline with { Tracks = [voice, voice] }),
+            "Duplicate audio track IDs were accepted.");
+        AssertTimeline(DubbingTimeline.FrameSample(2997, 23.976m) == 125 * DubbingTimeline.Rate,
+            "Fractional frame rate drifted away from audio sample time.");
+        var boundary = DubbingTimeline.FrameSample(17, 23.976m);
+        AssertTimeline(DubbingTimeline.FrameAtSample(boundary - 1, 23.976m) == 16
+            && DubbingTimeline.FrameAtSample(boundary, 23.976m) == 17,
+            "Audio preview advanced the animation before the exposure boundary.");
+
+        var root = CreateTemporaryDirectory("dubbing");
+        string? packageWorkspace = null;
+        try
+        {
+            var wave = Path.Combine(root, "mix.wav");
+            using (var stream = File.Create(wave)) DubbingAudioFile.Write(stream, mixed);
+            AssertTimeline(DubbingAudioFile.Read(wave).SequenceEqual(mixed), "WAV mix export changed samples.");
+            using (var writer = new BinaryWriter(File.Create(wave)))
+            {
+                writer.Write("RIFF"u8); writer.Write(36 + 480 * 4); writer.Write("WAVEfmt "u8);
+                writer.Write(16); writer.Write((short)1); writer.Write((short)2); writer.Write(48000);
+                writer.Write(192000); writer.Write((short)4); writer.Write((short)16);
+                writer.Write("data"u8); writer.Write(480 * 4);
+                for (var i = 0; i < 480; i++) writer.Write(Pcm(100, 300));
+            }
+            AssertTimeline(DubbingAudioFile.Read(wave).SequenceEqual(Pcm(Enumerable.Repeat((short)200, 441).ToArray())),
+                "48 kHz stereo WAV downmix or resampling failed.");
+            File.WriteAllBytes(wave, "RIFF"u8.ToArray());
+            ExpectInvalidData(() => DubbingAudioFile.Read(wave), "Truncated RIFF was accepted.");
+
+            var project = VectorProject.CreateEmpty();
+            project.Scenes[0].SetDubbing(split);
+            project.AddScene("Silent");
+            var restarted = VectorProject.RestoreRestartSnapshot(EditorRestartStore.RoundTripProjectSnapshot(project.CreateRestartSnapshot()));
+            AssertTimeline(restarted.Scenes[0].Dubbing.Mix(0, 6).SequenceEqual(mixed)
+                && restarted.Scenes[1].Dubbing.Tracks.IsEmpty, "Audio crossed scenes on restart.");
+            var manifest = ProjectVaultStore.Save(restarted, Path.Combine(root, "Project", "Mix.v2dProject"));
+            var restored = ProjectVaultStore.Load(manifest).Scenes[0].Dubbing;
+            AssertTimeline(restored.Tracks[0].Id == voice.Id && restored.Tracks[0].Clips[0].Id == first &&
+                restored.Mix(0, 6).SequenceEqual(mixed), "Saved audio references or mix were lost.");
+            var packagePath = Path.Combine(root, "Mix.v2d");
+            packageWorkspace = Path.GetDirectoryName(ProjectPackageStore.SavePackage(restarted, packagePath));
+            var (packaged, _) = ProjectPackageStore.OpenPackage(packagePath);
+            AssertTimeline(packaged.Scenes[0].Dubbing.Mix(0, 6).SequenceEqual(mixed)
+                && packaged.Scenes[1].Dubbing.Tracks.IsEmpty, "Packaged audio was lost or crossed scenes.");
+            var pcm = Directory.EnumerateFiles(Path.Combine(root, "Project", ".Vault", "Audio"), "*.pcm",
+                SearchOption.AllDirectories).First();
+            var corrupt = File.ReadAllBytes(pcm);
+            corrupt[0] ^= 1;
+            File.WriteAllBytes(pcm, corrupt);
+            ExpectInvalidData(() => ProjectVaultStore.Load(manifest), "Corrupt project audio was accepted.");
+            Console.WriteLine("dubbing_mix_wave_restart_integrity=ok");
+        }
+        finally
+        {
+            if (packageWorkspace is not null) DeleteTemporaryDirectory(packageWorkspace);
+            DeleteTemporaryDirectory(root);
+        }
+    }
+
+    private static void RunEmbeddedAudioTimelineChecks()
+    {
+        var scene = new SceneDefinition(120);
+        var cue = DubbingTimeline.FrameSample(24, 23.976m);
+        scene.SetDubbing(DubbingTimeline.Empty.AddClip(null, "Voice", "cue.wav", cue,
+            new byte[2 * DubbingTimeline.Rate], out var id));
+        using var host = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+            Location = new Point(-32000, -32000), ClientSize = new Size(930, 280) };
+        using var strip = new TimelineStrip(scene) { Dock = DockStyle.Fill, PlaybackFps = 23.976m, FrameWidth = 17 };
+        host.Controls.Add(strip);
+        host.Show();
+        Application.DoEvents();
+        var rows = strip.Controls.OfType<DubbingTrackView>().Single();
+        var wave = strip.Controls.OfType<SvgIconButton>().Single(b => b.Icon == SvgIconKind.AudioWave);
+        var header = (int)RequireField(typeof(DubbingTrackView), "_gutter").GetValue(rows)!;
+        RequireMethod(typeof(TimelineStrip), "SetFirstVisibleFrame").Invoke(strip, [20, true]);
+        var x = (int)RequireMethod(typeof(DubbingTrackView), "X").Invoke(rows, [cue])!;
+        AssertTimeline(rows.Visible && x == header + strip.FrameWidth * 4,
+            "The waveform no longer follows the frame ruler at fractional FPS.");
+        var pointer = new MouseEventArgs(MouseButtons.Left, 1, x + 2 * strip.FrameWidth + 1, rows.Height / 2, 0);
+        RequireMethod(typeof(DubbingTrackView), "OnMouseDown").Invoke(rows, [pointer]);
+        RequireMethod(typeof(DubbingTrackView), "OnMouseUp").Invoke(rows, [pointer]);
+        AssertTimeline(strip.CurrentFrame == 26 && strip.AudioClipId == id, "Waveform clicks must seek the shared playhead.");
+        strip.CurrentFrame = 30;
+        AssertTimeline((int)RequireField(typeof(DubbingTrackView), "_frame").GetValue(rows)! == 30,
+            "The audio playhead did not follow an animation frame change.");
+
+        static DragDropEffects DropFiles(Control target, Point pointer, params string[] paths)
+        {
+            var data = new DataObject();
+            data.SetData(DataFormats.FileDrop, paths.Select(path => Path.GetFullPath(path)).ToArray());
+            var screen = target.PointToScreen(pointer);
+            var args = new DragEventArgs(data, 0, screen.X, screen.Y, DragDropEffects.Copy, DragDropEffects.None);
+            RequireMethod(typeof(Control), "OnDragEnter").Invoke(target, [args]);
+            if (args.Effect != DragDropEffects.None) RequireMethod(typeof(Control), "OnDragDrop").Invoke(target, [args]);
+            else RequireMethod(typeof(Control), "OnDragLeave").Invoke(target, [EventArgs.Empty]);
+            return args.Effect;
+        }
+
+        var drops = new List<(int Count, Guid? Track, int At)>();
+        strip.AudioFilesDropped += (files, track, at) => drops.Add((files.Length, track, at));
+        var free = new Point(header + strip.FrameWidth * 2 - 1, rows.Height / 2);
+        var grid = new Point(rows.Left + free.X, rows.Top - 3);
+        AssertTimeline(rows.AllowDrop && strip.AllowDrop &&
+            DropFiles(rows, free, "voice.WAV", "music.mp3") == DragDropEffects.Copy &&
+            drops.Single() == (2, strip.AudioTrackId, DubbingTimeline.FrameSample(21, strip.PlaybackFps)),
+            "An audio file drop missed the hovered track or the scrolled animation frame.");
+        AssertTimeline(DropFiles(rows, free, "voice.wav", "image.png") == DragDropEffects.None && drops.Count == 1,
+            "An unsupported file in a batch must reject the whole audio drop.");
+        wave.PerformClick();
+        AssertTimeline(!rows.Visible && scene.Dubbing.Tracks.Length == 1, "Hiding audio changed the scene mix.");
+        AssertTimeline(DropFiles(strip, grid, "new.flac") == DragDropEffects.Copy &&
+            drops.Count == 2 && drops[1].Track is null && drops[1].At == drops[0].At && strip.CurrentFrame == 30,
+            "Dropping onto the grid with hidden audio should request a new track without seeking.");
+        wave.PerformClick();
+        AssertTimeline(rows.Visible && strip.AudioClipId == id, "Reopening audio lost the selected clip.");
+        strip.BindSceneDefinition(new SceneDefinition(60));
+        AssertTimeline(!rows.Visible && strip.AudioTrackId is null && strip.AudioClipId is null,
+            "Audio selection or waveform leaked into a second scene.");
+        strip.BindScene(scene.DrawingScene);
+        AssertTimeline(!wave.Visible && !rows.Visible, "Audio controls appeared on the drawing timeline.");
+        AssertTimeline(DropFiles(strip, grid, "voice.wav") == DragDropEffects.None && drops.Count == 2,
+            "The drawing timeline accepted a scene audio drop.");
+    }
+
     public static void RunTimelineRegression()
     {
-        VerifyCompositeBitmapEditing();
+        RunIndependent("timeline-persistence",
+            RunDubbingRegression,
+            VerifyCompositeBitmapEditing);
+        RunEmbeddedAudioTimelineChecks();
         RunMinecraftBlockEditingRegression();
         RunPanelUsabilityRegression();
         RunSceneCanvasModelRegression();
@@ -162,28 +326,32 @@ internal static partial class Benchmark
         RunSymbolPackageRegression();
         RunVectorSceneCelOwnershipRegression();
         RunRandomFractureTimelineRegression();
-        RunAutoKeyframeMaterializationRegression();
-        RunTimelineLayerWorkflowRegression();
-        RunTimelineLayerRemovalRegression();
+        RunIndependent("timeline-layers",
+            RunAutoKeyframeMaterializationRegression,
+            RunTimelineLayerWorkflowRegression,
+            RunTimelineLayerRemovalRegression);
         RunTimelineKeyframePerformanceRegression();
         RunTimelineHeldInsertFrameShortcutRegression();
-        RunVectorSceneKeyframeBoundaryRegression();
-        RunProjectDocumentStructureRegression();
-        RunSnapPointModelRegression();
-        RunProjectAssetFolderRegression();
+        RunIndependent("project-model",
+            RunVectorSceneKeyframeBoundaryRegression,
+            RunProjectDocumentStructureRegression,
+            RunSnapPointModelRegression,
+            RunProjectAssetFolderRegression);
         RunAssetTagRegression();
         RunAssetLibraryCategoryRegression();
         RunImageDropRegression();
         RunClipboardImagePasteRegression();
-        RunSceneMaskTimelineRegression();
-        RunSceneInstanceTimelineRegression();
-        RunSceneOnionSkinRegression();
+        RunIndependent("scene-timeline",
+            RunSceneMaskTimelineRegression,
+            RunSceneInstanceTimelineRegression,
+            RunSceneOnionSkinRegression);
         RunSceneOnionSkinRangeHandleRegression();
         RunLayeredInstanceIndexRegression();
         RunSceneCompositionRegression();
         RunScenePerformanceRegression();
-        RunSceneOpticsModelRegression();
-        RunSceneOpticsPersistenceRegression();
+        RunIndependent("scene-optics",
+            RunSceneOpticsModelRegression,
+            RunSceneOpticsPersistenceRegression);
         RunEditorRestartSnapshotRegression();
         RunProjectTabSessionRegression();
         RunProjectVaultPersistenceRegression();

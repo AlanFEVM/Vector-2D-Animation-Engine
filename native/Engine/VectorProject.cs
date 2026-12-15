@@ -1122,6 +1122,7 @@ internal sealed partial class VectorProject
             Scenes = _scenes
                 .Select(scene => new SceneRestartSnapshot
                 {
+                    Dubbing = scene.Dubbing,
                     Id = scene.Id,
                     Name = scene.Name,
                     Detail = scene.Detail,
@@ -1228,6 +1229,7 @@ internal sealed partial class VectorProject
                 BlockGrid = item.BlockGrid is { } grid ? new SceneBlockGrid(grid) : null,
                 CreatedAt = item.CreatedAt
             };
+            scene.SetDubbing(item.Dubbing);
             scene.RestoreLights(CreateRestartLights(item), item.Lights is not null);
             scene.RestoreCanvas(item.Canvas, item.CanvasWelcomeDismissed);
             scene.RulerGuides.AddRange(RulerGuideValidation.Copy(item.RulerGuides));

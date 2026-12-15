@@ -595,6 +595,10 @@ internal sealed partial class MainForm : Form
         _stage.Invalidate();
     }
 
+    private static bool IsWidthOnlyChange(MaterialChangedEventArgs material) =>
+        material.StrokeWidthChanged && !material.ApplyAll && !material.FillChanged
+        && !material.StrokeChanged && !material.OpacityChanged;
+
     private void ApplyMaterialToSelectedElements(MaterialChangedEventArgs material, float strokeUnits)
     {
         var selected = _selectedElements.ToArray();
@@ -605,7 +609,10 @@ internal sealed partial class MainForm : Form
         if (affected.Count == 0) return;
 
         var snapshot = CreateMaterialUndoSnapshot();
-        var materialized = _scene.MaterializeSelectedParts(affected.ToArray(), _frame);
+        var widthOnly = IsWidthOnlyChange(material);
+        var materialized = widthOnly
+            ? _scene.MaterializeStrokeWidthTargets(affected.ToArray(), _frame)
+            : _scene.MaterializeSelectedParts(affected.ToArray(), _frame);
         if (!materialized.Success)
         {
             RestoreCanvasMutationSnapshot(snapshot);
@@ -630,9 +637,12 @@ internal sealed partial class MainForm : Form
                 continue;
             }
 
-            var color = TargetStrokeColor(objectIndex, material);
-            _scene.Argb[objectIndex] = Color.FromArgb(0, color).ToArgb();
-            _scene.StrokeArgb[objectIndex] = color.ToArgb();
+            if (!widthOnly)
+            {
+                var color = TargetStrokeColor(objectIndex, material);
+                _scene.Argb[objectIndex] = Color.FromArgb(0, color).ToArgb();
+                _scene.StrokeArgb[objectIndex] = color.ToArgb();
+            }
             if (_scene.ShapeKind[objectIndex] == ShapeKind.Line
                 && (material.ApplyAll || material.StrokeChanged || material.OpacityChanged))
             {
@@ -649,7 +659,8 @@ internal sealed partial class MainForm : Form
                 else
                 {
                     _scene.Stroke[objectIndex] = targetStrokeUnits;
-                    _scene.Height[objectIndex] = Math.Max(VectorUnits.FromPixels(3), targetStrokeUnits + VectorUnits.FromPixels(2));
+                    if (_scene.ShapeKind[objectIndex] == ShapeKind.Line)
+                        _scene.Height[objectIndex] = Math.Max(VectorUnits.FromPixels(3), targetStrokeUnits + VectorUnits.FromPixels(2));
                 }
 
                 geometryChanged = true;
@@ -662,14 +673,24 @@ internal sealed partial class MainForm : Form
             .Select(part => part.Result.ObjectIndex)
             .Distinct()
             .ToArray();
-        SetSelection(selectedObjects);
+        if (widthOnly && materialized.Parts.Any(part => part.Result.Kind == DrawingElementKind.BoundaryStroke))
+        {
+            // Keep the stroke selection through subsequent slider ticks. Switching
+            // to whole shapes here would also target their fills on the next edit.
+            var hits = selected.ToDictionary(hit => hit.Key);
+            var remapped = materialized.Parts.Select(part => part.Result.Kind == DrawingElementKind.BoundaryStroke
+                ? hits[part.Source] with { Key = part.Result }
+                : new DrawingElementHit(part.Result, 0, 0, 1)).ToArray();
+            SetSelection(remapped, remapped[^1]);
+        }
+        else SetSelection(selectedObjects);
         var hierarchyChanged = materialized.Changed;
         if (affected.Any(key => key.Kind == DrawingElementKind.Fill))
         {
             hierarchyChanged |= MergeSelectedFillsAfterMaterialChange();
         }
 
-        hierarchyChanged |= MergeCompatibleLinesAfterMaterialChange();
+        if (!widthOnly) hierarchyChanged |= MergeCompatibleLinesAfterMaterialChange();
 
         PushMaterialUndoSnapshot(snapshot);
         RefreshHierarchyAfterMaterialChange(hierarchyChanged);
@@ -699,7 +720,7 @@ internal sealed partial class MainForm : Form
         var hierarchyChanged = false;
         var changedFill = material.ApplyAll || material.FillChanged || material.OpacityChanged;
         if (changedFill) hierarchyChanged |= MergeSelectedFillsAfterMaterialChange();
-        hierarchyChanged |= MergeCompatibleLinesAfterMaterialChange();
+        if (!IsWidthOnlyChange(material)) hierarchyChanged |= MergeCompatibleLinesAfterMaterialChange();
         PushMaterialUndoSnapshot(snapshot);
         RefreshHierarchyAfterMaterialChange(hierarchyChanged);
         RefreshInspectorAfterMaterialChange();

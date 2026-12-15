@@ -214,7 +214,7 @@ internal readonly record struct SymbolFlashColorTransform
         && multiplier is >= -1 and <= 1 && float.IsFinite(offset) && offset is >= -1 and <= 1;
 }
 
-internal enum SymbolFlashFilterKind { Blur, Glow, Shadow }
+internal enum SymbolFlashFilterKind { Blur, Glow, Shadow, AdjustColor }
 
 internal readonly record struct SymbolFlashFilter
 {
@@ -231,8 +231,17 @@ internal readonly record struct SymbolFlashFilter
     public bool Inner { get; init; }
     public bool Knockout { get; init; }
     public bool HideObject { get; init; }
+    public float Brightness { get; init; }
+    public float Contrast { get; init; }
+    public float Saturation { get; init; }
+    public float Hue { get; init; }
     internal SymbolBlurFilter Blur => new() { Enabled = Enabled, FlashCompatible = true, BlurX = BlurX, BlurY = BlurY, Quality = Quality };
-    internal bool IsValid => Enum.IsDefined(Kind) && Blur.IsValid
+    internal bool IsValid => Enum.IsDefined(Kind)
+        && (Kind == SymbolFlashFilterKind.AdjustColor
+            ? Quality == 0 && BlurX == 0 && BlurY == 0
+                && Brightness is >= -100 and <= 100 && Contrast is >= -100 and <= 100
+                && Saturation is >= -100 and <= 100 && Hue is >= -180 and <= 180
+            : Blur.IsValid && Brightness == 0 && Contrast == 0 && Saturation == 0 && Hue == 0)
         && float.IsFinite(Strength) && Strength is >= 0 and <= 255
         && SymbolFilterValidation.Opacity(Opacity) && float.IsFinite(Angle)
         && float.IsFinite(Distance) && Distance is >= -256 and <= 256;

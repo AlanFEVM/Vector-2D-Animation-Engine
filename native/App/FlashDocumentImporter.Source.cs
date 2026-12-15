@@ -80,9 +80,9 @@ internal static partial class FlashDocumentImporter
             }
         }
 
-        internal XElement ReadXml(string relativePath)
+        internal XElement ReadXml(string relativePath, bool animationOnly)
         {
-            try { return ReadXmlCore(relativePath); }
+            try { return ReadXmlCore(relativePath, animationOnly); }
             catch (XmlException exception) { throw new InvalidDataException($"Invalid XFL XML [{relativePath}]: {exception.Message}", exception); }
         }
 
@@ -128,7 +128,7 @@ internal static partial class FlashDocumentImporter
             return File.Exists(path);
         }
 
-        private XElement ReadXmlCore(string relativePath)
+        private XElement ReadXmlCore(string relativePath, bool animationOnly)
         {
             relativePath = SafeRelativePath(relativePath);
             using var stream = Open(relativePath);
@@ -165,7 +165,8 @@ internal static partial class FlashDocumentImporter
             var root = XElement.Load(reader, LoadOptions.PreserveWhitespace);
             if (root.Name.NamespaceName is not ("" or "http://ns.adobe.com/xfl/2008/"))
                 throw new InvalidDataException($"Unknown XFL namespace in {relativePath}.");
-            if (root.Descendants().Any(node => node.Name.Namespace != root.Name.Namespace))
+            if (root.Descendants().Any(node => node.Name.Namespace != root.Name.Namespace
+                && !(animationOnly && IsTextFlowNode(node, root.Name.Namespace))))
                 throw new InvalidDataException($"Mixed XML namespaces in {relativePath}.");
             return root;
         }

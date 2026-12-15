@@ -33,6 +33,9 @@ function dotnet {
     } elseif ($args -contains '--bench-minecraft') {
         $global:Vector2DValidationRunnerMock.MinecraftLines
     } else {
+        if ($args -contains "--workers") {
+            'regression_batch {"Name":"mock","Total":4,"Completed":4,"PeakWorkers":2,"DurationMilliseconds":25,"SlowestCase":"MockCase","SlowestMilliseconds":14}'
+        }
         "mock_process_passed"
         $global:Vector2DValidationRunnerMock.StreamedDuringInvocation =
             $global:Vector2DValidationRunnerMock.LastHostLine -eq "mock_process_passed"
@@ -68,6 +71,7 @@ try {
     New-Item -ItemType Directory -Path $runnerDirectory -Force | Out-Null
     New-Item -ItemType Directory -Path (Split-Path -Parent $fixtureDll) -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "invoke-validation.ps1") -Destination $runner
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "enter-validation-lock.ps1") -Destination $runnerDirectory
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "assert-bitmap-regression.ps1") -Destination $runnerDirectory
     [IO.File]::WriteAllText($fixtureDll, "Mock fixture; never execute as an assembly.")
     $env:VECTOR_BENCH_SCENE_PERFORMANCE = $null
@@ -79,6 +83,26 @@ try {
     Assert-Runner ($scenario.Summary.BenchmarkArguments.SelectionPerf -eq "--bench-selection-perf") "Selection performance routing is missing."
     Assert-Runner (@($scenario.Summary.Results | Where-Object Status -ne "Planned").Count -eq 0) "Plan steps must remain planned."
     Assert-Runner ($global:Vector2DValidationRunnerMock.Calls.Count -eq 0) "Plan invoked dotnet."
+    Assert-Runner ($scenario.Summary.Workers -in 1..4 -and $scenario.Summary.DurationMilliseconds -eq 0) "Unexpected automatic limit or plan timing."
+    $checks++
+
+    $scenario = Invoke-RunnerScenario @{ Suite = @("All"); Plan = $true; Workers = 8 }
+    Assert-Runner (($scenario.Summary.ParallelCaseSuites -join ',') -eq 'Timeline,Pressure,Freehand') "Parallel scope changed."
+    Assert-Runner (@($scenario.Summary.Results | Where-Object Workers -eq 8).Count -eq 3) "Only independent cases may use extra workers."
+    Assert-Runner ($global:Vector2DValidationRunnerMock.Calls.Count -eq 0) "Worker planning invoked dotnet."
+    $checks++
+
+    $scenario = Invoke-RunnerScenario @{ Suite = @("Timeline", "Freehand", "Pressure", "Render", "Stress", "GpuOptics", "SelectionPerf", "RealisticInteraction"); Workers = 3 }
+    $calls = $global:Vector2DValidationRunnerMock.Calls
+    Assert-Runner (-not $scenario.Failed -and $calls.Count -eq 9 -and $calls[0].StartsWith("build ")) "Suites must reuse one native build."
+    Assert-Runner (($calls[1..3] -replace '^.* --bench-', '' -join ',') -eq 'timeline --workers 3,freehand --workers 3,pressure --workers 3') "Incorrect worker routing."
+    Assert-Runner (@($calls[4..8] -match '--workers').Count -eq 0) "A measured suite received parallel workers."
+    Assert-Runner ($scenario.Summary.DurationMilliseconds -gt 0 -and $scenario.Summary.Results[1].Batches[0].PeakWorkers -eq 2) "Batch measurements were lost."
+    $checks++
+
+    $scenario = Invoke-RunnerScenario @{ Suite = @("Timeline", "Pressure"); Workers = 1; NoBuild = $true }
+    Assert-Runner (-not $scenario.Failed -and $scenario.Summary.ParallelCaseSuites.Count -eq 0) "Single-worker mode was not serial."
+    Assert-Runner ($calls.Count -eq 2 -and $calls[0].EndsWith("--bench-timeline") -and $calls[1].EndsWith("--bench-pressure")) "Serial invocation changed."
     $checks++
 
     $global:Vector2DValidationRunnerMock.FailCommand = "--bench-timeline"
@@ -185,6 +209,72 @@ try {
     Remove-Item -LiteralPath $fixtureDll
     $scenario = Invoke-RunnerScenario @{ Suite = @("Pressure"); NoBuild = $true }
     Assert-Runner ($scenario.Failed -and $scenario.Summary.Results[0].Status -eq "Failed" -and $global:Vector2DValidationRunnerMock.Calls.Count -eq 0) "Missing native binaries must be reported without invoking dotnet."
+    $checks++
+
+    $workerLog = @(& pwsh -NoProfile -File (Join-Path $PSScriptRoot 'test-validation-workers.ps1') 2>&1)
+    Assert-Runner ($LASTEXITCODE -eq 0) "Scheduler fixture failed: $workerLog"
+    $batches = @($workerLog | Where-Object { $_ -match '^regression_batch ' } | ForEach-Object {
+        ($_ -replace '^regression_batch ', '') | ConvertFrom-Json
+    })
+    Assert-Runner ($batches.Count -eq 3 -and $batches[0].PeakWorkers -eq 1 -and $batches[1].PeakWorkers -eq 2 -and $batches[1].Completed -eq 6) "Incorrect batch evidence."
+    Assert-Runner (@($workerLog -match 'regression_failure batch=failure case=.*Fail').Count -eq 1 -and $batches[2].FailedCases[0] -match 'Fail') "Failed case identity lost."
+    $checks++
+
+    # Exercise the scanner's coordinator only. Replace the entire probe before creating the script.
+    $scanner = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '..\..\..\..\scripts\test-fla-import.ps1')
+    $probeStart = $scanner.IndexOf('if ($Probe) {')
+    $coordinator = $scanner.IndexOf('$files = @(if (Test-Path')
+    Assert-Runner ($probeStart -gt 0 -and $coordinator -gt $probeStart) "Cannot isolate the FLA coordinator."
+    $stub = @'
+if ($Probe) {
+    $name = [IO.Path]::GetFileNameWithoutExtension($Source)
+    if ([bool]$AnimationOnly -ne ($name -ne 'single') -or [Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA') { exit 9 }
+    $parent = Split-Path -Parent $OutputDirectory
+    if ($name -eq 'first') {
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        while (!(Test-Path -LiteralPath (Join-Path $parent 'second-ready'))) {
+            if ($watch.Elapsed.TotalSeconds -gt 10) { exit 8 }
+            Start-Sleep -Milliseconds 20
+        }
+    }
+    if ($name -eq 'second') { [IO.File]::WriteAllText((Join-Path $parent 'second-ready'), ''); exit 7 }
+    [pscustomobject]@{ Path=$Source; Status='ok'; Phase='compare'; Process=$PID } | ConvertTo-Json -Compress
+    exit 0
+}
+
+'@
+    $scanScript = Join-Path $temporaryRoot 'scripts\test-fla-import.ps1'
+    $sourceDirectory = Join-Path $temporaryRoot 'mock files'
+    $outputDirectory = Join-Path $temporaryRoot 'mock results'
+    [IO.Directory]::CreateDirectory((Split-Path -Parent $scanScript)) | Out-Null
+    [IO.Directory]::CreateDirectory($sourceDirectory) | Out-Null
+    [IO.File]::WriteAllText($scanScript, $scanner.Substring(0, $probeStart) + $stub + $scanner.Substring($coordinator))
+    [IO.File]::WriteAllText($fixtureDll, "Not an assembly.")
+    foreach ($file in 'first', 'second', 'third') { [IO.File]::WriteAllText((Join-Path $sourceDirectory "$file.fla"), "fixture") }
+    $scanArguments = @('-NoProfile', '-File', $scanScript, '-Source', $sourceDirectory, '-OutputDirectory', $outputDirectory, '-AnimationOnly', '-Workers', '2')
+    $held = & (Join-Path $runnerDirectory 'enter-validation-lock.ps1') -RepositoryRoot $temporaryRoot
+    try {
+        $locked = @(& pwsh @scanArguments 2>&1)
+        Assert-Runner ($LASTEXITCODE -ne 0 -and ($locked -join ' ') -match 'Validation is already running') "Scanner bypassed the repository lock: $locked"
+    } finally {
+        try { $held.ReleaseMutex() } finally { $held.Dispose() }
+    }
+    $checks++
+    $scanLog = @(& pwsh @scanArguments 2>&1)
+    Assert-Runner ($LASTEXITCODE -eq 1 -and (Test-Path -LiteralPath (Join-Path $outputDirectory 'summary.json'))) "Scanner fixture failed: $scanLog"
+    $scanSummary = Get-Content -Raw -LiteralPath (Join-Path $outputDirectory 'summary.json') | ConvertFrom-Json
+    $rows = @(Import-Csv -LiteralPath (Join-Path $outputDirectory 'results.csv'))
+    Assert-Runner ($scanSummary.Workers -eq 2 -and $scanSummary.UnchangedBuild -and $scanSummary.Passed -eq 2 -and $scanSummary.Failed -eq 1 -and $scanSummary.DurationMilliseconds -gt 0) "Unexpected scanner summary: $scanLog"
+    Assert-Runner (($rows.Status -join ',') -eq 'ok,failed,ok' -and $rows[1].Error -match 'code 7' -and $rows[0].Path.EndsWith('first.fla') -and $rows[2].Path.EndsWith('third.fla')) "FLA ordering or probe exit code changed."
+    $checks++
+
+    $singleSource = Join-Path $sourceDirectory 'single.fla'
+    $singleOutput = Join-Path $temporaryRoot 'single result'
+    [IO.File]::WriteAllText($singleSource, "fixture")
+    $singleLog = @(& pwsh -NoProfile -File $scanScript -Source $singleSource -OutputDirectory $singleOutput -Workers 1 2>&1)
+    Assert-Runner ($LASTEXITCODE -eq 0) "Single-file serial probe failed: $singleLog"
+    $singleSummary = Get-Content -Raw -LiteralPath (Join-Path $singleOutput 'summary.json') | ConvertFrom-Json
+    Assert-Runner ($singleSummary.Workers -eq 1 -and $singleSummary.Passed -eq 1 -and !$singleSummary.AnimationOnly) "Single-file mode changed."
     $checks++
 
     [pscustomobject]@{ Checks = $checks; ProductBuildOrRegressionExecuted = $false; Status = "ok" } | ConvertTo-Json -Compress

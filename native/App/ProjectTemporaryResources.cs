@@ -191,27 +191,42 @@ internal static class ProjectTemporaryResources
         }
     }
 
+    // A fresh import that never reached a document tab has no undo history.
+    // Release only its own lease, leaving every open project and restart intact.
+    internal static void DiscardUnopenedImport(string projectId)
+    {
+        lock (Gate)
+        {
+            if (!Roots.Remove(projectId, out var root) || !Leases.Remove(root, out var lease)) return;
+            lease.Dispose();
+            TryReclaimRoot(root);
+        }
+    }
+
     private static void ReclaimExpired()
     {
         if (!Directory.Exists(Parent)) return;
         RejectReparsePath(Parent);
         foreach (var root in Directory.EnumerateDirectories(Parent))
+            if (!Leases.ContainsKey(root)) TryReclaimRoot(root);
+    }
+
+    private static void TryReclaimRoot(string root)
+    {
+        try
         {
-            try
-            {
-                ValidateRoot(root);
-                if (IsPreserved(root)) continue;
-                var leasePath = Path.Combine(root, ".lease");
-                RejectReparsePath(leasePath);
-                using (var lease = new FileStream(leasePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
-                    DeleteContents(root, leasePath);
-                File.Delete(leasePath);
-                Directory.Delete(root);
-            }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
-            {
-                AppLog.Warn($"Temporary project cleanup deferred: {exception.Message}");
-            }
+            ValidateRoot(root);
+            if (IsPreserved(root)) return;
+            var leasePath = Path.Combine(root, ".lease");
+            RejectReparsePath(leasePath);
+            using (var lease = new FileStream(leasePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                DeleteContents(root, leasePath);
+            File.Delete(leasePath);
+            Directory.Delete(root);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            AppLog.Warn($"Temporary project cleanup deferred: {exception.Message}");
         }
     }
 

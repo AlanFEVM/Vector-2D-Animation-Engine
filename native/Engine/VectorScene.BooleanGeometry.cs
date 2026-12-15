@@ -10,13 +10,16 @@ internal sealed partial class VectorScene
     private bool TryBuildSameColorFillMerge(
         int a,
         int b,
+        int frame,
         bool connectNearby,
         RectangleF mergeBounds,
         out PointF[][] mergedPath,
-        out int unchangedBoundary)
+        out int unchangedBoundary,
+        out int stackSource)
     {
         mergedPath = Array.Empty<PointF[]>();
         unchangedBoundary = -1;
+        stackSource = -1;
         if ((uint)a >= ObjectCount || (uint)b >= ObjectCount) return false;
         if (ObjectLocked[a] || ObjectLocked[b] || FillAutoMergeProtected[a] || FillAutoMergeProtected[b]) return false;
         if (ObjectLayer[a] != ObjectLayer[b] || Argb[a] != Argb[b]) return false;
@@ -35,11 +38,13 @@ internal sealed partial class VectorScene
         if (SameClipperBoundaries(pathsA, pathsB))
         {
             unchangedBoundary = a;
+            stackSource = CompareObjectStack(a, b) >= 0 ? a : b;
             return true;
         }
 
         if (!ClipperPathsIntersect(pathsA, pathsB) && !FillBoundariesWithin(contoursA, contoursB, mergeDistance))
             return false;
+        if (!TryChooseFillMergeStack(a, pathsA, b, pathsB, frame, out stackSource)) return false;
 
         var union = BuildMergedFillPaths(pathsA, pathsB);
         if (union.Count == 0) return false;
@@ -48,6 +53,107 @@ internal sealed partial class VectorScene
         if (unchangedBoundary >= 0) return true;
         mergedPath = FromClipperPaths(union);
         return mergedPath.Length > 0;
+    }
+
+    // A union normally inherits the upper object's stack position. Only the part of the
+    // lower fill outside the upper one would move in front of intervening paint.
+    // A preview has no stack index yet and sits above the whole editable Cel.
+    private bool TryChooseFillMergeStack(int lower, Paths64 lowerPaths, int? upper, Paths64 upperPaths,
+        int frame, out int stackSource)
+    {
+        if (upper is int other && CompareObjectStack(lower, other) > 0)
+        {
+            (lower, upper) = (other, lower);
+            (lowerPaths, upperPaths) = (upperPaths, lowerPaths);
+        }
+
+        stackSource = upper ?? -1;
+        if (ObjectCount <= (upper.HasValue ? 2 : 1)) return true;
+        Paths64? raised = null;
+        PointF[][]? raisedContours = null;
+        try
+        {
+            foreach (var middle in QueryObjects(GetObjectWorldBounds(lower), frame, limit: ObjectCount))
+            {
+                if (ObjectLayer[middle] != ObjectLayer[lower]
+                    || ObjectKeyframeFrame[middle] != ObjectKeyframeFrame[lower]
+                    || CompareObjectStack(middle, lower) <= 0
+                    || upper.HasValue && CompareObjectStack(middle, upper.Value) >= 0) continue;
+
+                // These objects render in the fill pass but have no ordinary
+                // vector fill to clip against. Preserve their stacking order.
+                if (IsWholeObjectShape(ShapeKind[middle])
+                    || ShapeKind[middle] == VectorAnimationEngine.ShapeKind.BrushStroke) return false;
+                if (!HasFill(middle) || SameBrushColors(lower, middle)) continue;
+
+                if (raised is null)
+                {
+                    var difference = new Clipper64();
+                    difference.AddSubject(lowerPaths);
+                    difference.AddClip(upperPaths);
+                    raised = new Paths64();
+                    if (!difference.Execute(ClipType.Difference, FillRule.EvenOdd, raised)) return false;
+                    if (raised.Count == 0) return true;
+                }
+
+                var contours = SelectionOccluderContours(middle);
+                var cover = ToClipperPaths(contours);
+                if (cover.Count == 0) return false;
+                var clipper = new Clipper64();
+                clipper.AddSubject(raised);
+                clipper.AddClip(cover);
+                var overlap = new Paths64();
+                if (!clipper.Execute(ClipType.Intersection, FillRule.EvenOdd, overlap)
+                    || overlap.Count != 0) return false;
+
+                // A previous overwrite can leave an exact shared edge without
+                // any overlapping area. Swapping its draw order changes the
+                // antialiased pixels along that edge, even far from this stroke.
+                raisedContours ??= FromClipperPaths(raised, normalizeContours: false);
+                if (FillBoundariesWithin(raisedContours, contours, DrawingTopologyRules.UnitIntersectionTolerance))
+                {
+                    if (!upper.HasValue || HasGradient(lower)) return false;
+                    stackSource = lower;
+                }
+            }
+            // A solid extension away from that shared edge can be folded into
+            // the older fill without moving either side of the edge. Never
+            // lower it through intervening paint at the extension itself.
+            if (stackSource == lower && upper is int extension)
+            {
+                foreach (var middle in QueryObjects(GetObjectWorldBounds(extension), frame, limit: ObjectCount))
+                {
+                    if (ObjectLayer[middle] == ObjectLayer[lower]
+                        && ObjectKeyframeFrame[middle] == ObjectKeyframeFrame[lower]
+                        && CompareObjectStack(middle, lower) > 0 && CompareObjectStack(middle, extension) < 0
+                        && (IsWholeObjectShape(ShapeKind[middle])
+                            || ShapeKind[middle] == VectorAnimationEngine.ShapeKind.BrushStroke
+                            || HasFill(middle) && !SameBrushColors(lower, middle))) return false;
+                }
+            }
+            return true;
+        }
+        catch (Exception ex) when (ex is ClipperLibException or OverflowException)
+        {
+            // Keeping the two fills separate is lossless if clipping fails.
+            return false;
+        }
+    }
+
+    // Concentric soft-tip layers have the same colors at different opacities.
+    // They can pass each other, but the actual union still requires equal alpha.
+    private bool SameBrushColors(int a, int b)
+    {
+        const int rgb = 0x00ffffff;
+        if (!HasGradient(a) && !HasGradient(b)) return (Argb[a] & rgb) == (Argb[b] & rgb);
+        if (!IsMatchingShapeGradientFill(this, a) || !IsMatchingShapeGradientFill(this, b)
+            || !TryGetGradientStopsForRendering(a, out var first)
+            || !TryGetGradientStopsForRendering(b, out var second)
+            || first.Length != second.Length) return false;
+        for (var i = 0; i < first.Length; i++)
+            if (first[i].Position != second[i].Position || (first[i].Argb & rgb) != (second[i].Argb & rgb))
+                return false;
+        return true;
     }
 
     private static bool SameClipperBoundaries(Paths64 first, Paths64 second)
@@ -1353,7 +1459,11 @@ internal sealed partial class VectorScene
         if (cutters.Count > 0) clipper.AddClip(cutters);
         var clipType = cutters.Count > 0 ? ClipType.Difference : ClipType.Union;
         if (!clipper.Execute(clipType, FillRule.EvenOdd, tree)) return new List<FillRegion>();
+        return CollectFillRegions(tree);
+    }
 
+    private static List<FillRegion> CollectFillRegions(PolyTree64 tree)
+    {
         var regions = new List<FillRegion>();
         for (var i = 0; i < tree.Count; i++) CollectFillRegions(tree[i], regions);
         regions.Sort(CompareFillRegions);

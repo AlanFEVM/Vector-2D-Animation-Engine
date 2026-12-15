@@ -37,6 +37,12 @@ internal sealed partial class MainForm
             var enabled = value != 0;
             switch (kind)
             {
+                case ToolOptionKind.OverwriteStrokes: _drawSettings.OverwriteStrokes = enabled; break;
+                case ToolOptionKind.OverwriteFills: _drawSettings.OverwriteFills = enabled; break;
+                case ToolOptionKind.PointEraser:
+                    _drawSettings.PointEraser = enabled;
+                    _stage.ClearBrushTipCursor();
+                    break;
                 case ToolOptionKind.EraseStroke: _drawSettings.EraseLines = enabled; break;
                 case ToolOptionKind.EraseFill: _drawSettings.EraseFills = enabled; break;
                 case ToolOptionKind.Snap: _drawSettings.SnapEnabled = enabled; break;

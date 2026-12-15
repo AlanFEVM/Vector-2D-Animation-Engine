@@ -207,7 +207,7 @@ internal sealed partial class MainForm
                 _ => ToolPairName(_tool)
             };
         _toolContextPanel.SetContext(_tool, UiLocalization.T(toolName), ToolIconKind(_tool), CanActivateTool(_tool), _drawSettings,
-            _applicationSettings.SelectionArrows.BehaviorFor(_tool), _standardStrokeWidthPoints);
+            _applicationSettings.SelectionArrows.BehaviorFor(_tool), _standardStrokeWidthPoints, ObjectDrawingActive);
         ConfigureNativeExtensionToolPanel(_toolContextPanel);
     }
 

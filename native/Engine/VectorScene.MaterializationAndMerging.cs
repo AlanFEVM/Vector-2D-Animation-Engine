@@ -21,11 +21,18 @@ internal sealed partial class VectorScene
         return MaterializeSelectedParts(selectedParts, frame, strokeIntersectionsOnly: false, rollbackSnapshot);
     }
 
+    internal MaterializeSelectedPartsResult MaterializeStrokeWidthTargets(
+        IReadOnlyList<DrawingElementKey> keys, int frame) =>
+        MaterializeSelectedParts(keys, frame, strokeIntersectionsOnly: false, edit: PartEdit.Width);
+
+    private enum PartEdit { Detach, Width, Erase }
+
     private MaterializeSelectedPartsResult MaterializeSelectedParts(
         IReadOnlyList<DrawingElementKey> selectedParts,
         int frame,
         bool strokeIntersectionsOnly,
-        VectorSceneSnapshot? rollbackSnapshot = null)
+        VectorSceneSnapshot? rollbackSnapshot = null,
+        PartEdit edit = PartEdit.Detach)
     {
         if (selectedParts.Count == 0 || selectedParts.Any(key => !key.IsValid))
         {
@@ -36,6 +43,7 @@ internal sealed partial class VectorScene
         var oldObjectCount = ObjectCount;
         var remove = new bool[oldObjectCount];
         var clearStroke = new HashSet<int>();
+        var hideSegments = new Dictionary<int, HashSet<int>>();
         var additions = new List<MaterializedPartAddition>();
         var mixingAdditions = new List<MixingMaterializedPartAddition>();
         var bitmapAdditions = new List<BitmapTopologyAddition>();
@@ -163,7 +171,7 @@ internal sealed partial class VectorScene
                     return new MaterializeSelectedPartsResult(false, false, Array.Empty<MaterializedPartMapping>(), Array.Empty<int>());
                 }
 
-                if (splits.Count <= 2)
+                if (splits.Count <= 2 || edit == PartEdit.Width && selectedByPart.Count == splits.Count - 1)
                 {
                     foreach (var key in sourceKeys) mappedResults[key] = key;
                     continue;
@@ -300,15 +308,6 @@ internal sealed partial class VectorScene
             IReadOnlyList<BoundaryStrokePart> boundaryParts = boundaryKeys.Length > 0 || fillKeys.Length > 0 && HasStroke(source)
                 ? CachedBoundaryStrokeParts(source, frame, candidates)
                 : Array.Empty<BoundaryStrokePart>();
-            // Pulled-out (stroke-hidden) boundary segments already exist as independent
-            // lines: materialization must not resurrect them as visible stroke parts,
-            // otherwise moving the fill briefly spawns the detached edges again.
-            if (boundaryParts.Count > 0)
-            {
-                boundaryParts = boundaryParts
-                    .Where(part => !IsBoundaryPartHitHidden(source, part))
-                    .ToArray();
-            }
 
             if (selectedBoundaryParts.Keys.Any(part => boundaryParts.All(segment => segment.PartIndex != part)))
             {
@@ -324,11 +323,6 @@ internal sealed partial class VectorScene
                     if (detachBoundary)
                     {
                         clearStroke.Add(source);
-                        // The stroke is being removed from this fill entirely (either
-                        // spawned as visible boundary lines or already detached/hidden):
-                        // the hidden-segment bookkeeping becomes meaningless and would
-                        // block fill-boundary editing, so drop it.
-                        _hiddenBoundaryStrokeParts.Remove(source);
                         var boundaryAtoms = Math.Max(3u, atoms / (uint)Math.Max(1, boundaryParts.Count));
                         var retainedBoundarySubOrders = ReplacementSubOrders(
                             source,
@@ -406,13 +400,23 @@ internal sealed partial class VectorScene
                 continue;
             }
 
-            if (HasFill(source))
+            // A width change on the entire outline is a style edit, even at junctions.
+            if (edit == PartEdit.Width && boundaryParts.Count == boundaryKeys.Length)
             {
-                clearStroke.Add(source);
-                // Stroke leaves this fill entirely with the boundary materialization:
-                // drop the hidden-segment bookkeeping so fill-boundary editing keeps working.
-                _hiddenBoundaryStrokeParts.Remove(source);
+                foreach (var key in boundaryKeys) mappedResults[key] = key;
+                continue;
             }
+
+            // A hit may cover only part of a Bezier segment. Only that segment
+            // needs new strokes. The other edges stay on their original fill.
+            if (edit != PartEdit.Detach && HasFill(source)
+                && TryIsolateBoundarySegments(source, boundaryParts, selectedBoundaryParts,
+                    out var hidden, out var isolated))
+            {
+                hideSegments.Add(source, hidden);
+                boundaryParts = isolated;
+            }
+            else if (HasFill(source)) clearStroke.Add(source);
             else remove[source] = true;
             var atomsPerBoundary = Math.Max(3u, atoms / (uint)Math.Max(1, boundaryParts.Count));
             var boundarySubOrders = ReplacementSubOrders(source, boundaryParts.Count, preserveSourceSubOrder: true);
@@ -432,7 +436,19 @@ internal sealed partial class VectorScene
             }
         }
 
+        // Erasure is planned in the same transaction as the split. Do not
+        // append a throwaway fragment and compact the entire scene twice.
+        if (edit == PartEdit.Erase)
+        {
+            var erased = additions.RemoveAll(part => part.SourceKey.IsValid);
+            foreach (var key in mappedResults.Values) remove[key.ObjectIndex] = true;
+            if (erased + mappedResults.Count != keys.Length)
+                return new MaterializeSelectedPartsResult(false, false, [], []);
+            mappedResults.Clear();
+        }
+
         var changed = remove.Any(value => value)
+            || hideSegments.Count > 0
             || clearStroke.Count > 0
             || additions.Count > 0
             || mixingAdditions.Count > 0
@@ -468,11 +484,20 @@ internal sealed partial class VectorScene
         try
         {
             var oldToNew = CompactObjectsForMaterialization(remove);
-            var spatialIndexRemapped = TryRemapSpatialIndexAfterCompaction(oldToNew);
+            var spatialIndexRemapped = hideSegments.Count == 0 && TryRemapSpatialIndexAfterCompaction(oldToNew);
+            foreach (var (source, segments) in hideSegments)
+            {
+                var mapped = oldToNew[source];
+                if (!TryConvertFillToBezierPath(mapped, rebuildGeometryIndex: false))
+                    throw new InvalidOperationException("Could not preserve the original fill boundary.");
+                foreach (var segment in segments) HideBoundaryStrokePart(mapped, segment);
+            }
             foreach (var source in clearStroke)
             {
                 var mapped = oldToNew[source];
-                if (mapped >= 0) Stroke[mapped] = 0;
+                if (mapped < 0) continue;
+                Stroke[mapped] = 0;
+                ClearHiddenBoundaryStrokeParts(mapped);
             }
 
             foreach (var item in mappedResults.ToArray())
@@ -540,7 +565,14 @@ internal sealed partial class VectorScene
                 RebuildGeometryIndex();
                 RebuildSummaries();
             }
-            var mappings = keys.Select(key => new MaterializedPartMapping(key, mappedResults[key])).ToArray();
+            if (edit == PartEdit.Erase)
+            {
+                foreach (var (layer, frameIndex) in keyframesBySourceStack
+                             .Select(item => (item.Key.Layer, item.Value)).Distinct())
+                    SynchronizeKeyframeContentKind(layer, frameIndex);
+            }
+            var mappings = edit == PartEdit.Erase ? Array.Empty<MaterializedPartMapping>()
+                : keys.Select(key => new MaterializedPartMapping(key, mappedResults[key])).ToArray();
             return new MaterializeSelectedPartsResult(true, true, mappings, oldToNew);
         }
         catch
@@ -552,6 +584,37 @@ internal sealed partial class VectorScene
         {
             EditFrame = editFrame;
         }
+    }
+
+    private bool TryIsolateBoundarySegments(int source, IReadOnlyList<BoundaryStrokePart> parts,
+        IReadOnlyDictionary<int, DrawingElementKey> selected, out HashSet<int> hidden, out BoundaryStrokePart[] isolated)
+    {
+        hidden = [];
+        isolated = [];
+        if (selected.Count == parts.Count || !TryGetEditableFillBezierContours(source, out var contours)) return false;
+        var offsets = new int[contours.Length];
+        for (var i = 1; i < contours.Length; i++) offsets[i] = offsets[i - 1] + contours[i - 1].Length;
+        var segments = new int[parts.Count];
+        for (var i = 0; i < parts.Count; i++)
+        {
+            var part = parts[i];
+            if ((uint)part.ContourIndex >= contours.Length) return false;
+            var count = contours[part.ContourIndex].Length;
+            var segment = (int)MathF.Floor((part.StartT + part.EndT) * 0.5f * count);
+            // A legacy polygon part may span multiple anchors. Use the full
+            // outline fallback instead of hiding the wrong edge in that case.
+            if ((uint)segment >= count || part.StartT * count < segment - 0.0001f
+                || part.EndT * count > segment + 1.0001f) return false;
+            segments[i] = offsets[part.ContourIndex] + segment;
+            if (selected.ContainsKey(part.PartIndex)) hidden.Add(segments[i]);
+        }
+
+        var affected = new List<BoundaryStrokePart>();
+        for (var i = 0; i < parts.Count; i++)
+            if (hidden.Contains(segments[i])) affected.Add(parts[i]);
+        if (affected.Count == parts.Count) return false;
+        isolated = affected.ToArray();
+        return true;
     }
 
     private static uint[] AllocateMixingComponentAtoms(
@@ -1290,8 +1353,8 @@ internal sealed partial class VectorScene
             {
                 if (other == current || IsCollisionTerrainLayer(ObjectLayer[other])) continue;
                 if (ObjectLocked[other] || ObjectKeyframeFrame[other] != ObjectKeyframeFrame[current]) continue;
-                if (!TryBuildSameColorFillMerge(current, other, connectNearby, mergeBounds,
-                    out var mergedPath, out var unchangedBoundary)) continue;
+                if (!TryBuildSameColorFillMerge(current, other, frame, connectNearby, mergeBounds,
+                    out var mergedPath, out var unchangedBoundary, out var stackSource)) continue;
                 PathBezierNode[][] mergedBezierContours = [];
                 PathBezierNode[][] localBezier = [];
                 PointF[][] localSamples = [];
@@ -1322,15 +1385,14 @@ internal sealed partial class VectorScene
 
                 var layer = ObjectLayer[current];
                 var keyframeFrame = ObjectKeyframeFrame[current];
-                var topSource = CompareObjectStack(current, other) >= 0 ? current : other;
-                var order = ObjectOrder[topSource];
-                var subOrder = ObjectSubOrder[topSource];
+                var order = ObjectOrder[stackSource];
+                var subOrder = ObjectSubOrder[stackSource];
                 var fillColor = Color.FromArgb(Argb[current]);
                 var strokeColor = Color.FromArgb(StrokeArgb[current]);
                 var atoms = Math.Max(3u, AtomCount[current] + AtomCount[other]);
                 var boundaryAdditions = new List<MaterializedPartAddition>();
-                PlanBoundaryMaterializations(current, frame, boundaryAdditions, preserveSourceSubOrder: current == topSource);
-                PlanBoundaryMaterializations(other, frame, boundaryAdditions, preserveSourceSubOrder: other == topSource);
+                PlanBoundaryMaterializations(current, frame, boundaryAdditions, preserveSourceSubOrder: current == stackSource);
+                PlanBoundaryMaterializations(other, frame, boundaryAdditions, preserveSourceSubOrder: other == stackSource);
                 var affectedTileCells = new HashSet<int>
                 {
                     SummaryCellForObject(current, TileColumns, TileRows),
@@ -1430,7 +1492,7 @@ internal sealed partial class VectorScene
                     || ObjectLocked[other]
                     || FillAutoMergeProtected[other]
                     || !MatchingShapeGradientMaterial(this, current, this, other)
-                    || !TryBuildIntersectingFillUnion(current, other, mergeBounds, out var mergedPath))
+                    || !TryBuildIntersectingFillUnion(current, other, frame, mergeBounds, out var mergedPath))
                 {
                     continue;
                 }
@@ -1561,6 +1623,7 @@ internal sealed partial class VectorScene
             {
                 if (!IsObjectActive(candidate, frame)
                     || ObjectLayer[candidate] != additions.ObjectLayer[addition]
+                    || ObjectLocked[candidate] || FillAutoMergeProtected[candidate]
                     || IsCollisionTerrainLayer(ObjectLayer[candidate])
                     || !MatchingShapeGradientMaterial(this, candidate, additions, addition))
                 {
@@ -1568,7 +1631,8 @@ internal sealed partial class VectorScene
                 }
 
                 var candidatePaths = ToClipperPaths(FillWorldContours(candidate));
-                if (candidatePaths.Count > 0 && ClipperPathsIntersect(candidatePaths, additionPaths))
+                if (candidatePaths.Count > 0 && ClipperPathsIntersect(candidatePaths, additionPaths)
+                    && TryChooseFillMergeStack(candidate, candidatePaths, null, additionPaths, frame, out _))
                 {
                     matches.Add(candidate);
                     if (matches.Count >= maximumResults)
@@ -1685,6 +1749,7 @@ internal sealed partial class VectorScene
     private bool TryBuildIntersectingFillUnion(
         int a,
         int b,
+        int frame,
         RectangleF mergeBounds,
         out PointF[][] mergedPath)
     {
@@ -1692,7 +1757,8 @@ internal sealed partial class VectorScene
         if (!mergeBounds.IntersectsWith(GetObjectWorldBounds(b))) return false;
         var pathsA = ToClipperPaths(FillWorldContours(a));
         var pathsB = ToClipperPaths(FillWorldContours(b));
-        if (pathsA.Count == 0 || pathsB.Count == 0 || !ClipperPathsIntersect(pathsA, pathsB)) return false;
+        if (pathsA.Count == 0 || pathsB.Count == 0 || !ClipperPathsIntersect(pathsA, pathsB)
+            || !TryChooseFillMergeStack(a, pathsA, b, pathsB, frame, out _)) return false;
         mergedPath = BuildMergedFillPath(pathsA, pathsB);
         return mergedPath.Length > 0;
     }
@@ -1823,7 +1889,7 @@ internal sealed partial class VectorScene
         var retained = overwriteStrokes
             ? ApplyMovedFillStrokeOverwrite(objectIndices, frame, protectedObjects)
             : objectIndices;
-        return ApplyFillOverwriteToNewObjectsCore(retained, frame, mergeMatchingShapeGradients: true);
+        return ApplyFillOverwriteToNewObjectsCore(retained, frame);
     }
 
     private static bool StrokeCutterContainsPoint(PointF point, PointF[][] contours, bool includeBoundary) =>
@@ -1837,6 +1903,7 @@ internal sealed partial class VectorScene
     {
         if (!TryGetFreehandBezierWorldNodes(source, out var nodes) || nodes.Length < 2) return false;
         var intervals = new List<MarqueeOpenBezierInterval>();
+        var cut = false;
         for (var segmentIndex = 0; segmentIndex < nodes.Length - 1; segmentIndex++)
         {
             var curve = new CubicBoundarySegment(nodes[segmentIndex].Anchor, nodes[segmentIndex].OutgoingControl,
@@ -1857,7 +1924,11 @@ internal sealed partial class VectorScene
                 if (endParameter - startParameter <= 0.0001f) continue;
                 var midpoint = CubicPoint(curve.Start, curve.Control1, curve.Control2, curve.End,
                     (startParameter + endParameter) * 0.5f);
-                if (StrokeCutterContainsPoint(midpoint, cutterContours, includeBoundary: false)) continue;
+                if (StrokeCutterContainsPoint(midpoint, cutterContours, includeBoundary: false))
+                {
+                    cut = true;
+                    continue;
+                }
                 var start = new OpenBezierCut(segmentIndex, startParameter,
                     CubicPoint(curve.Start, curve.Control1, curve.Control2, curve.End, startParameter));
                 var end = new OpenBezierCut(segmentIndex, endParameter,
@@ -1867,6 +1938,7 @@ internal sealed partial class VectorScene
                 else intervals.Add(new MarqueeOpenBezierInterval(start, end, false));
             }
         }
+        if (!cut) return false;
         foreach (var interval in intervals)
         {
             if (!TryCreateOpenBezierRunNodes(nodes, interval.Start, interval.End, out var runNodes)) return false;
@@ -1905,19 +1977,11 @@ internal sealed partial class VectorScene
                 if (protectedSet.Contains(source) || ObjectLayer[source] != group.Key.Layer
                     || ObjectKeyframeFrame[source] != group.Key.Keyframe
                     || !IsObjectSelectable(source, frame) || !HasStroke(source)
-                    || IsWholeObjectShape(ShapeKind[source])
+                    || IsWholeObjectShape(ShapeKind[source]) || _objectDistortions.ContainsKey(source)
                     || IsCollisionTerrainLayer(ObjectLayer[source])) continue;
                 if (TryBuildBrushEraserPlan(source, cutter, contours,
                     eraseLines: true, eraseFills: false, out var plan, expandStrokeCutter: false))
-                    plans.Add(plan with
-                    {
-                        Replacements = plan.Replacements.Select(replacement => replacement with
-                        {
-                            SvgStrokeStyle = replacement.Stroke > 0 ? GetSvgStrokeStyle(source) : null,
-                            QuadraticEditing = replacement.Geometry == MaterializedPartGeometry.Curve && IsQuadraticLine(source),
-                            FillBoundaryLinkDetached = FillBoundaryLinkDetached[source]
-                        }).ToArray()
-                    });
+                    plans.Add(plan);
             }
         }
         if (plans.Count == 0) return selected;
@@ -1955,60 +2019,68 @@ internal sealed partial class VectorScene
     private int[] ApplyFillOverwriteToNewObjectsCore(
         IReadOnlyList<int> objectIndices,
         int frame,
-        bool mergeMatchingShapeGradients)
+        bool dense = false)
     {
         ArgumentNullException.ThrowIfNull(objectIndices);
-        var mergedShapeGradients = mergeMatchingShapeGradients
-            ? MergeMatchingShapeGradientFillsAroundNewObjects(objectIndices, frame)
-            : objectIndices
-                .Where(index => (uint)index < ObjectCount
-                    && HasFill(index)
-                    && !IsCollisionTerrainLayer(ObjectLayer[index]))
-                .Distinct()
-                .ToArray();
-        var newObjects = mergedShapeGradients
+        var newObjects = objectIndices
             .Where(index => (uint)index < ObjectCount
-                && HasFill(index)
+                && IsFillShape(ShapeKind[index]) && HasFill(index)
                 && !IsCollisionTerrainLayer(ObjectLayer[index]))
             .Distinct()
             .ToArray();
         if (newObjects.Length == 0) return Array.Empty<int>();
+        var mergeShapeGradients = newObjects.Any(index => IsMatchingShapeGradientFill(this, index));
+        if (newObjects.Length == ObjectCount)
+            return mergeShapeGradients ? MergeMatchingShapeGradientFillsAroundNewObjects(newObjects, frame) : newObjects;
 
-        var newObjectSet = newObjects.ToHashSet();
+        FillOverwriteCutter CaptureCutter(int index)
+        {
+            var paths = ToClipperPaths(FillWorldContours(index));
+            ReuseableDataContainer64? prepared = null;
+            if (dense && paths.Count > 0)
+            {
+                prepared = new ReuseableDataContainer64();
+                prepared.AddPaths(paths, PathType.Clip, false);
+            }
+            return new FillOverwriteCutter(HasGradient(index) ? null : Argb[index],
+                GetObjectWorldBounds(index), paths, prepared);
+        }
+
         var plans = new List<FillOverwritePlan>();
         try
         {
-            foreach (var group in newObjects.GroupBy(index => (Layer: ObjectLayer[index], Keyframe: ObjectKeyframeFrame[index])))
-            {
-                var cutterObjects = group.ToArray();
-                var bounds = GetObjectWorldBounds(cutterObjects[0]);
-                for (var index = 1; index < cutterObjects.Length; index++) bounds = RectangleF.Union(bounds, GetObjectWorldBounds(cutterObjects[index]));
+            // A shape-gradient union remaps object indices and extends beyond the
+            // new stroke. Only the actual brush footprint may cut older paint.
+            var originalCutters = newObjects.ToLookup(
+                index => (Layer: ObjectLayer[index], Keyframe: ObjectKeyframeFrame[index]), CaptureCutter);
+            if (mergeShapeGradients)
+                newObjects = MergeMatchingShapeGradientFillsAroundNewObjects(newObjects, frame);
 
-                var candidates = QueryObjects(bounds, frame)
+            var newObjectSet = newObjects.ToHashSet();
+            foreach (var group in originalCutters)
+            {
+                var cutters = group.Where(cutter => cutter.Paths.Count > 0).ToArray();
+                if (cutters.Length == 0) continue;
+                var bounds = cutters[0].Bounds;
+                for (var i = 1; i < cutters.Length; i++) bounds = RectangleF.Union(bounds, cutters[i].Bounds);
+                var candidates = QueryObjects(bounds, frame, limit: ObjectCount)
                     .Where(source => !ObjectLocked[source] && !newObjectSet.Contains(source)
                         && ObjectLayer[source] == group.Key.Layer
                         && ObjectKeyframeFrame[source] == group.Key.Keyframe
                         && !IsCollisionTerrainLayer(ObjectLayer[source])
-                        && HasFill(source)
-                        && cutterObjects.Any(cutter => HasGradient(cutter) || !SameFillMaterial(source, cutter)))
+                        && IsFillShape(ShapeKind[source]) && HasFill(source)
+                        && !_objectDistortions.ContainsKey(source)
+                        && cutters.Any(cutter => cutter.SolidArgb != Argb[source] || HasGradient(source)))
                     .ToArray();
                 if (candidates.Length == 0) continue;
-                var cutters = cutterObjects
-                    .Select(index => new FillOverwriteCutter(
-                        index,
-                        GetObjectWorldBounds(index),
-                        ToClipperPaths(FillWorldContours(index))))
-                    .Where(cutter => cutter.Paths.Count > 0)
-                    .ToArray();
-                if (cutters.Length == 0) continue;
                 var groupPlans = new FillOverwritePlan?[candidates.Length];
-                ParallelBatch.For(candidates.Length, 8, (_, start, end) =>
+                ParallelBatch.For(candidates.Length, dense ? 2 : 8, (_, start, end) =>
                 {
                     for (var candidateIndex = start; candidateIndex < end; candidateIndex++)
                     {
                         try
                         {
-                            if (TryBuildFillOverwritePlan(candidates[candidateIndex], cutters, frame, out var plan))
+                            if (TryBuildFillOverwritePlan(candidates[candidateIndex], cutters, out var plan))
                             {
                                 groupPlans[candidateIndex] = plan;
                             }
@@ -2112,7 +2184,9 @@ internal sealed partial class VectorScene
         IReadOnlyList<int> objectIndices,
         bool connectNearby = true,
         int frame = 0,
-        bool enforceComplexityBudget = false)
+        bool enforceComplexityBudget = false,
+        bool overwriteFills = true,
+        bool overwriteStrokes = false)
     {
         ArgumentNullException.ThrowIfNull(objectIndices);
         var retained = objectIndices
@@ -2123,18 +2197,14 @@ internal sealed partial class VectorScene
             .ToArray();
         if (retained.Length == 0) return retained;
 
-        // Matching shape gradients must still union when a long or complex stroke
-        // exceeds the broader overwrite budget used for interactive painting.
-        if (retained.Any(index => IsMatchingShapeGradientFill(this, index)))
-        {
-            retained = MergeMatchingShapeGradientFillsAroundNewObjects(retained, frame);
-        }
+        if (overwriteStrokes)
+            retained = ApplyMovedFillStrokeOverwrite(retained, frame, protectedObjects: null);
+        if (!overwriteFills || retained.Length == 1 && !HasFill(retained[0])) return retained;
 
-        if (retained.Length == 0) return retained;
-        // Overwrite can cut many unrelated materials. Matching fills must still
-        // merge as their accumulated atom count or the document size grows.
-        if (!enforceComplexityBudget || CanNormalizePaintInteractively(retained, frame))
-            retained = ApplyFillOverwriteToNewObjectsCore(retained, frame, mergeMatchingShapeGradients: false);
+        // Complexity changes the work distribution, never the paint left behind
+        // after the user moves or deletes the newly committed stroke.
+        var dense = enforceComplexityBudget && !CanNormalizePaintInteractively(retained, frame);
+        retained = ApplyFillOverwriteToNewObjectsCore(retained, frame, dense);
         return MergeSameColorFillsAroundNewObjects(retained, connectNearby, frame, compactFallback: enforceComplexityBudget);
     }
 
@@ -2187,7 +2257,6 @@ internal sealed partial class VectorScene
     private bool TryBuildFillOverwritePlan(
         int source,
         IReadOnlyList<FillOverwriteCutter> cutters,
-        int frame,
         out FillOverwritePlan plan)
     {
         plan = null!;
@@ -2201,12 +2270,11 @@ internal sealed partial class VectorScene
         List<FillRegion>? remainingRegions = null;
         foreach (var cutter in cutters)
         {
-            if (IsCollisionTerrainLayer(ObjectLayer[cutter.ObjectIndex])) continue;
             if (!sourceBounds.IntersectsWith(cutter.Bounds)) continue;
             // Solid fills with the same material are unioned later. A gradient fill
             // remains independent, so it covers every older fill material.
-            if (!HasGradient(cutter.ObjectIndex) && SameFillMaterial(source, cutter.ObjectIndex)) continue;
-            if (!TryDifferenceFillRegions(remainingContours, cutter.Paths, out var regions)) continue;
+            if (cutter.SolidArgb == Argb[source] && !HasGradient(source)) continue;
+            if (!TryDifferenceFillRegions(remainingContours, cutter.Paths, out var regions, cutter.PreparedClip)) continue;
             changed = true;
             remainingRegions = regions;
             remainingContours = regions.SelectMany(region => region.Contours).ToArray();
@@ -2245,22 +2313,6 @@ internal sealed partial class VectorScene
             subOrders,
             Math.Max(3u, AtomCount[source] / (uint)Math.Max(1, replacementCount)));
         return true;
-    }
-
-    private bool SameFillMaterial(int first, int second)
-    {
-        if (Argb[first] != Argb[second]) return false;
-        var firstHasGradient = HasGradient(first);
-        if (firstHasGradient != HasGradient(second)) return false;
-        if (!firstHasGradient) return true;
-        if (GradientKinds[first] != GradientKinds[second]
-            || GetGradientStart(first) != GetGradientStart(second)
-            || GetGradientEnd(first) != GetGradientEnd(second))
-        {
-            return false;
-        }
-
-        return GetGradientStops(first).SequenceEqual(GetGradientStops(second));
     }
 
     public LineSegmentMergeResult MergeCompatibleLineSegments(
@@ -2757,8 +2809,6 @@ internal sealed partial class VectorScene
             out var outsideBezierContours);
         var boundaryParts = Stroke[source] > 0
             ? BuildMarqueeBoundaryParts(source, bounds, activeCandidates, selectionPolygon)
-                .Where(boundary => !IsBoundaryPartHitHidden(source, boundary.Part))
-                .ToList()
             : new List<(BoundaryStrokePart Part, bool Selected)>();
         var replacementCount = boundaryParts.Count + 2;
         var subOrders = ReplacementSubOrders(source, replacementCount);
@@ -2828,6 +2878,9 @@ internal sealed partial class VectorScene
             var partIndex = 0;
             foreach (var exact in BuildPathBezierSegmentParts(exactContours))
             {
+                // The split parameters below are local to this curve, so test the
+                // original contour index before subdividing for the marquee.
+                if (IsBoundaryStrokePartHidden(source, exact.PartIndex)) continue;
                 var curve = new CubicBoundarySegment(
                     exact.Start,
                     exact.Control1,

@@ -53,6 +53,7 @@ internal sealed partial class MainForm
             }
             else _objectDrawingEnabled = !_objectDrawingEnabled;
             RefreshObjectDrawingToggle();
+            UpdateToolInspectorSummary();
             _stage.Focus();
         };
         tools.Controls.Add(button);

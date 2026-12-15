@@ -110,17 +110,19 @@ internal sealed partial class VectorScene
         return best;
     }
 
-    internal DrawingElementHit HitTestFillElement(PointF world, int frame, float toleranceWorld = 6)
+    internal DrawingElementHit HitTestFillElement(PointF world, int frame, float toleranceWorld = 6, int? layer = null)
     {
         GetHitTestRange(world, toleranceWorld, out var minX, out var maxX, out var minY, out var maxY);
         var candidates = CollectHitCandidates(minX, maxX, minY, maxY, frame, sort: false);
+        Func<int, bool>? filter = layer is int target ? index => ObjectLayer[index] == target : null;
         var best = DrawingElementHit.None;
         foreach (var index in candidates)
         {
+            if (filter is not null && !filter(index)) continue;
             if (!IsObjectSelectable(index, frame) || !HasFill(index)
                 || !TryInverseMapObjectPoint(index, world, out var source)
                 || !FillContainsRawPoint(index, source) || !OwnsFillUnit(world, index, candidates)
-                || !IsSelectionPointExposed(index, world, frame)) continue;
+                || !IsSelectionPointExposed(index, world, frame, objectFilter: filter)) continue;
             var part = FillPartIndex(source, index, frame, CollectTopologyCandidates(index, frame));
             if (part < 0) continue;
             var hit = new DrawingElementHit(new DrawingElementKey(index, DrawingElementKind.Fill, part), 0, 0, 1);
@@ -2581,6 +2583,12 @@ internal sealed partial class VectorScene
             if (!SetPathBezierContoursCore(objectIndex, contours)) return false;
 
             insertedPartIndex = partIndex + 1;
+            if (_hiddenBoundaryStrokeParts.TryGetValue(objectIndex, out var hidden))
+            {
+                var remapped = hidden.Select(index => index > partIndex ? index + 1 : index).ToHashSet();
+                if (hidden.Contains(partIndex)) remapped.Add(partIndex + 1);
+                _hiddenBoundaryStrokeParts[objectIndex] = remapped;
+            }
             CompletePathBezierMutation(rebuildGeometryIndex);
             return true;
         }
@@ -2782,6 +2790,14 @@ internal sealed partial class VectorScene
 
             var newPreviousIndex = targetIndex == 0 ? contour.Length - 2 : targetIndex - 1;
             remainingPartIndex = currentPart + newPreviousIndex;
+            if (_hiddenBoundaryStrokeParts.TryGetValue(objectIndex, out var hidden))
+            {
+                var removed = currentPart + targetIndex;
+                var remapped = hidden.Where(index => index != removed)
+                    .Select(index => index > removed ? index - 1 : index).ToHashSet();
+                if (hidden.Contains(removed)) remapped.Add(remainingPartIndex);
+                _hiddenBoundaryStrokeParts[objectIndex] = remapped;
+            }
             CompletePathBezierMutation(rebuildGeometryIndex);
             return true;
         }

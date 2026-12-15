@@ -416,7 +416,7 @@ internal sealed partial class TimelineStrip : Control
 
     public event EventHandler? CurrentFrameChanged;
     internal event EventHandler? PlayheadScrubCompleted;
-    internal bool IsScrubbingPlayhead => _draggingPlayhead;
+    internal bool IsScrubbingPlayhead => _draggingPlayhead || _audioRows.IsSeeking;
     public event EventHandler? ActiveLayerChanged;
     public event EventHandler? LayerVisibilityChanged;
     public event EventHandler? AddLayerRequested;
@@ -669,6 +669,7 @@ internal sealed partial class TimelineStrip : Control
             _onionNextFrames
         ]);
         InitializeTabGroupUi();
+        InitializeAudioUi();
         BindContext(context);
     }
 
@@ -700,6 +701,9 @@ internal sealed partial class TimelineStrip : Control
             var next = Math.Clamp(value, 1m, 120m);
             if (_playbackFps == next) return;
             _playbackFps = next;
+            SyncAudioWindow(CreateLayout());
+            UpdateAudioCommands();
+            SetFirstVisibleFrame(_firstVisibleFrame, invalidate: false);
             Invalidate();
         }
     }
@@ -764,6 +768,7 @@ internal sealed partial class TimelineStrip : Control
         _frameHeightPreset = next;
         _rowHeight = ScaleTimelineMetric(RowHeightFor(next));
         var nextLayout = CreateLayout();
+        LayoutHeaderControls(nextLayout, IsOnionSkinControlsAvailable());
         if (activeTrackPosition >= 0)
         {
             var desiredRow = (int)MathF.Round(
@@ -929,6 +934,11 @@ internal sealed partial class TimelineStrip : Control
                 InvalidateCursorTimeTransition(previousFrame, next);
             }
             else InvalidateFrameTransition(previousFrame, next);
+            if (_showAudio)
+            {
+                SyncAudioWindow(CreateLayout());
+                UpdateAudioCommands();
+            }
             if (_draggingFrameSelection) _frameSelectionFramePending = true;
             else CurrentFrameChanged?.Invoke(this, EventArgs.Empty);
         }
@@ -1031,7 +1041,8 @@ internal sealed partial class TimelineStrip : Control
             _timeline.TabGroupsChanged -= HandleTabGroupsChanged;
         }
 
-        if (!ReferenceEquals(_context, context)) _soloVisibilityRequested = false;
+        var contextChanged = !ReferenceEquals(_context, context);
+        if (contextChanged) _soloVisibilityRequested = false;
         ClearMotionParentHover();
         _context = context;
         _vectorScene = context as VectorScene;
@@ -1049,6 +1060,7 @@ internal sealed partial class TimelineStrip : Control
         _currentFrame = Math.Clamp(_currentFrame, _startFrame, _endFrame);
         _firstVisibleFrame = _startFrame;
         _firstVisibleTrack = 0;
+        BindAudio(contextChanged);
         _wheelRemainder = 0;
         _collapsedFolderLayerIds.Clear();
         _collapsedMaskLayerIds.Clear();
@@ -1076,6 +1088,7 @@ internal sealed partial class TimelineStrip : Control
 
     public void RefreshTimeline()
     {
+        BindAudio(contextChanged: false);
         _context.SynchronizeTimelineTracks();
         var boundTimeline = _context.Timeline;
         if (!ReferenceEquals(_timeline, boundTimeline))
@@ -1471,6 +1484,7 @@ internal sealed partial class TimelineStrip : Control
         DrawGutterDivider(graphics, layout);
         if (clip.Top < HeaderHeight) DrawHeaderDividers(graphics);
         if (preview) PaintResizeHeader(graphics);
+        else _gridAudioDrop.Draw(graphics);
         graphics.Restore(state);
         DrawDockFrame(graphics, bounds, content);
     }
@@ -3670,6 +3684,7 @@ internal sealed partial class TimelineStrip : Control
     /// </summary>
     internal void CancelDragForPlayback()
     {
+        _audioRows.CancelDrag();
         if (!_draggingFrameTransform && !_draggingFrameSelection && !_draggingPlayhead && _draggedLayerTrackId is null)
         {
             return;
@@ -5049,6 +5064,7 @@ internal sealed partial class TimelineStrip : Control
         var next = Math.Clamp(frame, StartFrame, maxFirst);
         if (_firstVisibleFrame == next) return;
         _firstVisibleFrame = next;
+        SyncAudioWindow(layout);
         if (invalidate) InvalidateFrameViewport();
     }
 
@@ -5292,8 +5308,11 @@ internal sealed partial class TimelineStrip : Control
 
     private int MaximumSelectableFrame(TimelineLayout layout)
     {
-        return (int)Math.Min(int.MaxValue,
-            (long)Math.Max(EndFrame, _knownFrameCount - 1) + VisibleFrameDrawCount(layout));
+        var last = Math.Max(EndFrame, _knownFrameCount - 1);
+        // Extra space for editing an audio tail does not extend scene playback or export.
+        if (layout.ScrollTop > layout.RowBottom && _lastAudioSample > 0)
+            last = Math.Max(last, DubbingTimeline.FrameAtSample(_lastAudioSample - 1, PlaybackFps));
+        return (int)Math.Min(int.MaxValue, (long)last + VisibleFrameDrawCount(layout));
     }
 
     private int MaximumFirstVisibleFrame(TimelineLayout layout)
@@ -5324,7 +5343,7 @@ internal sealed partial class TimelineStrip : Control
         var trackRight = Math.Max(trackLeft + 1, content.Right - 1);
         var rowTop = HeaderHeight + RulerHeight;
         var scrollTop = Math.Max(rowTop, content.Bottom - HorizontalScrollHeight);
-        var rowBottom = Math.Max(rowTop, scrollTop);
+        var rowBottom = scrollTop - AudioHeight(scrollTop - rowTop);
         return new TimelineLayout(
             trackLeft,
             trackRight,

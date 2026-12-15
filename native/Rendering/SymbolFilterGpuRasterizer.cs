@@ -120,6 +120,14 @@ internal sealed class SymbolFilterGpuRasterizer : IDisposable
                 {
                     var item = flash[i];
                     if (!item.Enabled) continue;
+                    if (item.Kind == SymbolFlashFilterKind.AdjustColor)
+                    {
+                        var (blue, green, red) = SymbolFilterRasterizer.FlashAdjustmentRows(item);
+                        var adjusted = Available(current, null);
+                        Dispatch(current, null, adjusted, new(new(width, height, 9, 0), blue, green, red));
+                        current = adjusted;
+                        continue;
+                    }
                     if (item.Kind == SymbolFlashFilterKind.Blur)
                     {
                         current = Blur(current, null, item.BlurX, item.BlurY, item.Quality, true);
@@ -532,6 +540,8 @@ internal sealed class SymbolFilterGpuRasterizer : IDisposable
             } else if (bounds.z == 8) {
                 value.xyz = value.w > 0 ? saturate(value.xyz / value.w * tint.xyz + effect.xyz) * value.w : 0;
                 value *= tint.w;
+            } else if (bounds.z == 9) {
+                value.xyz = clamp(float3(dot(kernel, value), dot(tint, value), dot(effect, value)), 0, value.www);
             } else if (bounds.z >= 3) {
                 bool glow = bounds.z == 5;
                 float signal = glow ? Alpha(p) : SampleAlpha((float2)p + effect.xy) - SampleAlpha((float2)p - effect.xy);

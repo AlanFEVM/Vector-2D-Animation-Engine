@@ -2182,40 +2182,36 @@ internal sealed partial class StageControl : Control
         Invalidate();
     }
 
+    private bool UsesPerspectiveDolly => ReferenceDimension == SceneDimension.ThreeD
+        && EffectiveReferenceProjection == CameraProjection.Perspective;
+
     public void DollyReferenceCamera(float wheelDelta)
     {
         if (!float.IsFinite(wheelDelta) || wheelDelta == 0) return;
-        CompleteReferenceCameraTransitionForDirectInput();
-        PulseReference3DOpticalInteractionPreview();
         var factor = MathF.Pow(ReferenceWheelDollyBase, wheelDelta / 120f);
         if (!float.IsFinite(factor) || factor <= 0) return;
-        if (ReferenceDimension == SceneDimension.ThreeD
-            && EffectiveReferenceProjection == CameraProjection.Perspective)
-        {
-            _referenceDistance = Math.Clamp(_referenceDistance * factor, 2000, 80000);
-        }
-        else
-        {
-            _referenceZoomScale = Math.Clamp(_referenceZoomScale / factor, 0.25f, 8f);
-        }
-        PulseReferenceNavigationPreview();
-        RequestStageFrame(basePresentationChanged: true, preserveReferenceNavigation: true, editorNavigationOnly: true);
+        CancelSmoothZoom();
+        CompleteReferenceCameraTransitionForDirectInput();
+        var dolly = UsesPerspectiveDolly;
+        ApplyReferenceZoom(dolly
+            ? Math.Clamp(_referenceDistance * factor, MinimumReferenceDistance, MaximumReferenceDistance)
+            : Math.Clamp(_referenceZoomScale / factor, MinimumReferenceZoom, MaximumReferenceZoom), dolly);
     }
 
     public void DollyReferenceCameraByPixels(float dy)
     {
         if (!float.IsFinite(dy)) return;
+        CancelSmoothZoom();
         CompleteReferenceCameraTransitionForDirectInput();
         var factor = MathF.Exp(dy * ReferencePixelDollyExponent);
         if (!float.IsFinite(factor) || factor <= 0) return;
-        if (ReferenceDimension == SceneDimension.ThreeD
-            && EffectiveReferenceProjection == CameraProjection.Perspective)
+        if (UsesPerspectiveDolly)
         {
-            _referenceDistance = Math.Clamp(_referenceDistance * factor, 2000, 80000);
+            _referenceDistance = Math.Clamp(_referenceDistance * factor, MinimumReferenceDistance, MaximumReferenceDistance);
         }
         else
         {
-            _referenceZoomScale = Math.Clamp(_referenceZoomScale / factor, 0.25f, 8f);
+            _referenceZoomScale = Math.Clamp(_referenceZoomScale / factor, MinimumReferenceZoom, MaximumReferenceZoom);
         }
         PulseReferenceNavigationPreview();
         RequestStageFrame(basePresentationChanged: true, preserveReferenceNavigation: true, editorNavigationOnly: true);
@@ -2225,18 +2221,17 @@ internal sealed partial class StageControl : Control
     {
         CancelSmoothZoom();
         CompleteReferenceCameraTransitionForDirectInput();
-        ApplyReferenceZoomScale(Math.Clamp(_referenceZoomScale * factor, MinimumReferenceZoom, MaximumReferenceZoom));
+        ApplyReferenceZoom(Math.Clamp(_referenceZoomScale * factor, MinimumReferenceZoom, MaximumReferenceZoom), dolly: false);
     }
 
-    private void ApplyReferenceZoomScale(float scale)
+    private void ApplyReferenceZoom(float value, bool dolly)
     {
         PulseReference3DOpticalInteractionPreview();
-        // Zoom only changes the projection scale. It must not touch the orbit target: the target is
-        // subtracted from every world point before projection, so translating it would slide the whole
-        // scene across the screen. Doing that on each wheel tick made zooming drift instead of scale,
-        // and the drift depended on the current lens, so the gesture felt unstable and did not reverse.
-        if (_referenceZoomScale == scale) return;
-        _referenceZoomScale = scale;
+        // Both forms of wheel navigation leave the orbit target fixed. A
+        // perspective dolly changes distance without changing the lens scale.
+        ref var parameter = ref (dolly ? ref _referenceDistance : ref _referenceZoomScale);
+        if (parameter == value) return;
+        parameter = value;
 
         PulseReferenceNavigationPreview();
         RequestStageFrame(basePresentationChanged: true, preserveReferenceNavigation: true, editorNavigationOnly: true);

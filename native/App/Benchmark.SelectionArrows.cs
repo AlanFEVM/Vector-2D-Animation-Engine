@@ -132,6 +132,7 @@ internal static partial class Benchmark
         RunSelectionStippleMotionRegression();
         RunSelectionFillDragPresentationRegression(form, scene, stage);
         RunSelectionArrowMoveOnlyRegression(form, scene, stage);
+        RunCompoundBoundaryPointerRegression(form, scene, stage);
         RunSelectionLineCoverageRegression();
         RunSelectionStippleOverlapRegression();
         RunSelectionMoveFeedbackRegression();
@@ -572,6 +573,81 @@ internal static partial class Benchmark
             AssertTimeline(!(bool)moveTarget.Invoke(form, arguments)!,
                 "The black-arrow move-only rule leaked into white-arrow geometry editing.");
         }
+    }
+
+    private static void RunCompoundBoundaryPointerRegression(MainForm form, VectorScene scene, StageControl stage)
+    {
+        var down = RequireMethod(typeof(MainForm), "StageMouseDown");
+        var move = RequireMethod(typeof(MainForm), "StageMouseMove");
+        var up = RequireMethod(typeof(MainForm), "StageMouseUp");
+        var clear = RequireMethod(typeof(MainForm), "ClearSelection", [typeof(bool)]);
+        var delete = RequireMethod(typeof(MainForm), "DeleteSelectedObject");
+        var undo = RequireMethod(typeof(MainForm), "UndoLastEdit");
+        var editor = (MaterialEditorPanel)RequireField(typeof(MainForm), "_materialEditor").GetValue(form)!;
+        var draw = (DrawSettings)RequireField(typeof(MainForm), "_drawSettings").GetValue(form)!;
+        draw.SnapEnabled = false;
+        RequireMethod(typeof(MainForm), "ActivateTool", [typeof(ToolMode)]).Invoke(form, [ToolMode.ObjectSelect]);
+        stage.ZoomAt(Point.Round(stage.WorldToScreen(0, 0)), 1.6f / stage.Zoom, interactivePreview: false);
+
+        MouseEventArgs Mouse(PointF world)
+        {
+            var screen = Point.Round(stage.WorldToScreen(world.X, world.Y));
+            return new MouseEventArgs(MouseButtons.Left, 1, screen.X, screen.Y, 0);
+        }
+        void Click(PointF point)
+        {
+            var e = Mouse(point);
+            down.Invoke(form, [stage, e]);
+            up.Invoke(form, [stage, e]);
+        }
+        void Drag(PointF start, PointF end)
+        {
+            down.Invoke(form, [stage, Mouse(start)]);
+            move.Invoke(form, [stage, Mouse(end)]);
+            up.Invoke(form, [stage, Mouse(end)]);
+        }
+
+        clear.Invoke(form, [false]);
+        scene.CreateEmpty();
+        var joint = new PointF(-227, 400);
+        var top = new PointF(-1100, -1600);
+        var source = scene.AddPathObjectContours(0,
+            [[joint, new(-1100, 400), top], [joint, new(1800, 400), new(100, 1150)]],
+            50, Color.Teal, Color.White, 42);
+        AssertTimeline(scene.TryConvertFillToBezierPath(source), "Could not prepare the two touching contours.");
+        Drag(joint, PointF.Empty);
+        var anchor = scene.GetEditableFillBezierSegmentParts(source).MinBy(part => part.Start.X * part.Start.X
+            + part.Start.Y * part.Start.Y).Start;
+        AssertTimeline(Math.Abs(anchor.X) < 30 && Math.Abs(anchor.Y) < 30,
+            "The first drag did not reshape the shared vertex.");
+        foreach (var point in new PointF[] { new(900, 200), new(950, 775), new(50, 575) })
+        {
+            Click(point);
+            AssertTimeline(stage.SelectedElement.Key.Kind == DrawingElementKind.BoundaryStroke
+                && delete.Invoke(form, null) is true && scene.ObjectCount == 1,
+                "Delete detached the other loop of a compound fill.");
+        }
+        Drag(anchor, new(750, -900));
+        AssertTimeline(scene.FillContainsPoint(source, new(150, -800))
+            && scene.GetBoundaryParts(source, 0).Length == 3 && scene.FillContainsPoint(source, new(900, 500)),
+            "After deleting three edges, dragging the common vertex left its fill behind or restored the gap.");
+        AssertTimeline(undo.Invoke(form, null) is true && !scene.FillContainsPoint(source, new(150, -800))
+            && scene.GetBoundaryParts(source, 0).Length == 3, "Undo did not preserve the deleted edges.");
+
+        Click(new(-550, -800));
+        editor.SetSelectionStrokeWidth(9);
+        clear.Invoke(form, [false]);
+        var styled = scene.HitTestElement(new(-550, -800), 0, 0).Key;
+        AssertTimeline(styled.Kind == DrawingElementKind.Stroke
+            && Math.Abs(scene.Stroke[styled.ObjectIndex] - VectorUnits.StrokePointsToUnits(9)) < 0.01f,
+            "The property panel did not style just the requested edge.");
+        Drag(top, new(600, -2000));
+        AssertTimeline(scene.FillContainsPoint(source, new(100, -800))
+            && scene.CaptureFillBoundaryLineLinks(styled.ObjectIndex, 0).Any(link => link.FillObjectIndex == source),
+            "Dragging a locally resized stroke endpoint detached the original fill.");
+        var independent = scene.AddLineSegment(0, new(100, 1150), new(1800, 400), 50, Color.Transparent, Color.Red, 6);
+        AssertTimeline(scene.FindBoundaryOwnerAtEndpoint(independent, true, 0) < 0,
+            "Drawing an unrelated line over the fill made it an owned boundary.");
     }
 
     private static void RunSelectionMoveFeedbackRegression()

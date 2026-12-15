@@ -631,7 +631,7 @@ internal sealed partial class VectorScene
         bounds.Inflate(1, 1);
         foreach (var index in QueryObjects(bounds, frame, limit: ObjectCount))
         {
-            if (!IsObjectActive(index, frame)) continue;
+            if (!IsObjectSelectable(index, frame)) continue;
             if (TryGetBitmapObjectData(index, out var bitmap))
             {
                 if (eraseFills && TryDifferenceFillRegions(FillWorldContours(index), cutter, out var regions))
@@ -863,11 +863,12 @@ internal sealed partial class VectorScene
 
         if (hasFill)
         {
-            var regions = changedFill
-                ? fillRegions
-                : ExecuteFillRegions(ToClipperPaths(FillWorldContours(source)), new Paths64());
+            // A stroke-only cut must not repartition a compound fill, resample its
+            // untouched islands or drop exact Bezier controls on a neighbouring loop.
+            PointF[][] intact = changedFill ? [] : FillWorldContours(source);
+            List<FillRegion> regions = changedFill ? fillRegions : [new FillRegion(intact, ContourBounds(intact), CompoundContourArea(intact))];
             var editableBezierContours = Array.Empty<PathBezierNode[]>();
-            if ((!changedFill && regions.Count == 1) || (cutterCurves is not null && regions.Count > 0))
+            if (!changedFill || (cutterCurves is not null && regions.Count > 0))
                 TryGetEditableFillBezierContours(source, out editableBezierContours);
             foreach (var region in regions)
             {
@@ -974,7 +975,10 @@ internal sealed partial class VectorScene
             additions[index] = additions[index] with
             {
                 Atoms = atoms + ((uint)index < atomRemainder ? 1u : 0u),
-                SubOrder = subOrders[index]
+                SubOrder = subOrders[index],
+                SvgStrokeStyle = additions[index].Stroke > 0 ? GetSvgStrokeStyle(source) : null,
+                QuadraticEditing = additions[index].Geometry == MaterializedPartGeometry.Curve && IsQuadraticLine(source),
+                FillBoundaryLinkDetached = FillBoundaryLinkDetached[source]
             };
         }
 
@@ -1307,6 +1311,7 @@ internal sealed partial class VectorScene
             ? CubicPoint(curve.Start, curve.Control1, curve.Control2, curve.End, parameter)
             : PolylinePointAt(freehandPoints, parameter);
 
+        var cut = false;
         for (var index = 0; index < normalizedSplits.Count - 1; index++)
         {
             var startT = normalizedSplits[index].T;
@@ -1315,7 +1320,11 @@ internal sealed partial class VectorScene
 
             var middleT = (startT + endT) * 0.5f;
             var middle = StrokePointAt(middleT);
-            if (StrokeCutterContainsPoint(middle, expandedContours, expandStrokeCutter)) continue;
+            if (StrokeCutterContainsPoint(middle, expandedContours, expandStrokeCutter))
+            {
+                cut = true;
+                continue;
+            }
             while (!expandStrokeCutter && index + 2 < normalizedSplits.Count
                 && !StrokeCutterContainsPoint(StrokePointAt((endT + normalizedSplits[index + 2].T) * 0.5f),
                     expandedContours, includeBoundary: false))
@@ -1372,7 +1381,7 @@ internal sealed partial class VectorScene
                 points));
         }
 
-        return true;
+        return expandStrokeCutter || cut;
     }
 
     private bool TryAddErasedFillBoundaryStrokeMaterializations(
@@ -1381,6 +1390,7 @@ internal sealed partial class VectorScene
         List<MaterializedPartAddition> additions,
         bool includeCutterBoundary = true)
     {
+        var cut = false;
         var parts = GetEditableFillBezierSegmentParts(source);
         if (parts.Length == 0) return false;
 
@@ -1390,6 +1400,7 @@ internal sealed partial class VectorScene
         var strokeColor = Color.FromArgb(StrokeArgb[source]);
         foreach (var part in parts)
         {
+            if (IsBoundaryStrokePartHidden(source, part.PartIndex)) continue;
             var curve = new CubicBoundarySegment(
                 part.Start,
                 part.Control1,
@@ -1424,7 +1435,11 @@ internal sealed partial class VectorScene
                     curve.Control2,
                     curve.End,
                     (startT + endT) * 0.5f);
-                if (StrokeCutterContainsPoint(middle, expandedContours, includeCutterBoundary)) continue;
+                if (StrokeCutterContainsPoint(middle, expandedContours, includeCutterBoundary))
+                {
+                    cut = true;
+                    continue;
+                }
                 while (!includeCutterBoundary && splitIndex + 2 < normalizedSplits.Count
                     && !StrokeCutterContainsPoint(CubicPoint(curve.Start, curve.Control1, curve.Control2,
                         curve.End, (endT + normalizedSplits[splitIndex + 2].T) * 0.5f),
@@ -1466,7 +1481,7 @@ internal sealed partial class VectorScene
             }
         }
 
-        return true;
+        return includeCutterBoundary || cut;
     }
 
     private void AddUnchangedStrokeMaterializations(int source, List<MaterializedPartAddition> additions)
@@ -1513,9 +1528,9 @@ internal sealed partial class VectorScene
             return;
         }
 
-        if (shape == VectorAnimationEngine.ShapeKind.Ellipse)
+        if (shape == VectorAnimationEngine.ShapeKind.Ellipse || _pathBezierLocalContours.ContainsKey(source))
         {
-            foreach (var part in BuildEllipseBoundaryStrokeParts(source, Array.Empty<int>()))
+            foreach (var part in BuildBoundaryStrokeParts(source, Array.Empty<int>()))
             {
                 additions.Add(BoundaryMaterialization(
                     part,
@@ -1556,6 +1571,20 @@ internal sealed partial class VectorScene
             return FreehandStrokeProcessor.CreateBrushOutlines(
                 StrokeSamples(objectIndex).Select(sample => sample.Point).ToArray(),
                 Stroke[objectIndex]);
+        }
+
+        if (GetHiddenBoundaryStrokeParts(objectIndex) is not null)
+        {
+            var outlines = new Paths64();
+            foreach (var part in BuildBoundaryStrokeParts(objectIndex, Array.Empty<int>()))
+            {
+                var path = ToClipperPath(part.Points, closed: false);
+                if (path.Count < 2) continue;
+                var area = Clipper.InflatePaths(new Paths64 { path }, Stroke[objectIndex] * 0.5d * ClipperCoordinateScale,
+                    JoinType.Round, EndType.Round);
+                outlines.AddRange(area);
+            }
+            return FromClipperPaths(Clipper.Union(outlines, FillRule.NonZero));
         }
 
         var boundary = ToClipperPaths(ShapeBoundaryContours(objectIndex));
@@ -1602,7 +1631,8 @@ internal sealed partial class VectorScene
     private static bool TryDifferenceFillRegions(
         PointF[][] sourceContours,
         Paths64 cutter,
-        out List<FillRegion> regions)
+        out List<FillRegion> regions,
+        ReuseableDataContainer64? preparedClip = null)
     {
         regions = new List<FillRegion>();
         var source = ToClipperPaths(sourceContours);
@@ -1611,15 +1641,20 @@ internal sealed partial class VectorScene
         try
         {
             var intersection = new Paths64();
-            var intersectionClipper = new Clipper64 { PreserveCollinear = true };
-            intersectionClipper.AddSubject(source);
-            intersectionClipper.AddClip(cutter);
-            if (!intersectionClipper.Execute(ClipType.Intersection, FillRule.EvenOdd, intersection) || intersection.Count == 0)
+            // Each worker owns its clipper. The immutable cutter vertices may be
+            // shared, and both operations can reuse the same input paths.
+            var clipper = new Clipper64 { PreserveCollinear = true };
+            clipper.AddSubject(source);
+            if (preparedClip is null) clipper.AddClip(cutter);
+            else clipper.AddReuseableData(preparedClip);
+            if (!clipper.Execute(ClipType.Intersection, FillRule.EvenOdd, intersection) || intersection.Count == 0)
             {
                 return false;
             }
 
-            regions = ExecuteFillRegions(source, cutter);
+            var tree = new PolyTree64();
+            if (!clipper.Execute(ClipType.Difference, FillRule.EvenOdd, tree)) return false;
+            regions = CollectFillRegions(tree);
             return true;
         }
         catch (Exception ex) when (ex is ClipperLibException or OverflowException)

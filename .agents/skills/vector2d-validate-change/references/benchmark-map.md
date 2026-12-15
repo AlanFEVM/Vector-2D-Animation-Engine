@@ -5,6 +5,7 @@
 | Partial | Primary suite(s) | Contract |
 | --- | --- | --- |
 | `Benchmark.cs` | `Stress` | dispatcher, stress scene, shared order/performance checks |
+| `Benchmark.RegressionBatch.cs` | `Timeline`, `Freehand`, `Pressure` | bounded parallelism for independent cases, isolated file fixtures, synchronous join and batch timing. Shared callers such as `Render` keep serial execution. |
 | `Benchmark.AppIntegration.cs` | `Render` | UI composition/refresh, inspector selection routing and manual navigation, object/tool isolation, bottom-ordered transforms, numeric undo/cancel, image preview/sampling, text defaults, instances and Auto Key; release-note loading and hot-reload routing |
 | `Benchmark.AssetLibraryCategories.cs` | `Timeline` | asset categories, external SVG persistence, spatial component assets |
 | `Benchmark.AssetTags.cs` | `Timeline` | asset tags and Vault previews |

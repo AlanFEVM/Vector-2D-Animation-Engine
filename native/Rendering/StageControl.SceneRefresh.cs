@@ -48,9 +48,9 @@ internal sealed partial class StageControl
             if (_sceneRefreshTimer is null || _disposingResources || !Visible || !IsHandleCreated) return;
             if (FindForm() is { } form && (!form.Visible || form.WindowState == FormWindowState.Minimized)) return;
             if (!ShouldScheduleSceneRefresh()) { StopSceneRefreshScheduling(); return; }
-            // Mouse input may have presented a newer frame since this callback
-            // was queued. That presentation already satisfies the refresh.
-            if (_lastFramePresentedAt != _sceneRefreshPostedPresentation) return;
+            // The wheel loop presents each interpolated frame itself. Leave the
+            // idle clock running so it can resume even if input cancels the zoom.
+            if (SmoothZoomActive || _lastFramePresentedAt != _sceneRefreshPostedPresentation) return;
             InvalidateOverlay();
             _presentingSceneRefresh = true;
             try { Update(); }

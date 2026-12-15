@@ -386,7 +386,12 @@ internal sealed partial class MainForm : Form
 
         if (_tool == ToolMode.Eraser)
         {
-            if (e.Button == MouseButtons.Left && _startWorld is { } eraserStart) BeginFreehandStroke(e.Location, eraserStart);
+            if (_drawSettings.PointEraser)
+            {
+                try { EraseAtPoint(_startWorld.Value); }
+                finally { FinishPointerInteraction(); }
+            }
+            else if (e.Button == MouseButtons.Left && _startWorld is { } eraserStart) BeginFreehandStroke(e.Location, eraserStart);
             else FinishPointerInteraction();
             return;
         }
@@ -405,14 +410,22 @@ internal sealed partial class MainForm : Form
         {
             BeginSelectionArrowGeometryFeedback();
             _stage.ClearHoveredLineElement();
-            if (endpointLine.Key.Kind == DrawingElementKind.BoundaryStroke)
+            var owner = endpointLine.Key.Kind == DrawingElementKind.BoundaryStroke
+                ? endpointLine.Key.ObjectIndex
+                : _scene.FindBoundaryOwnerAtEndpoint(endpointLine.Key.ObjectIndex,
+                    endpointHandle == EditHandleKind.LineStart, _frame);
+            if (owner >= 0)
             {
-                // Boundary anchors reshape their owning fill. The ordinary stroke
-                // handle path materializes a detached line and leaves the fill behind.
-                SetSelection(endpointLine.Key.ObjectIndex, deferPresentation: true);
+                // Native boundaries and separately styled edges share the same
+                // anchor edit, including all incident lines and closed contours.
+                SetSelection(owner, deferPresentation: true);
                 UpdateFillEdgeBezierOverlay();
-                BeginFillEdgeBezierPointer(e);
-                return;
+                if (endpointLine.Key.Kind == DrawingElementKind.BoundaryStroke
+                    || _stage.HitTestFillEdgeBezierOverlay(e.Location).Handle is EditHandleKind.LineStart or EditHandleKind.LineEnd)
+                {
+                    BeginFillEdgeBezierPointer(e);
+                    return;
+                }
             }
             SetSelection(StageControl.ResolvePresentedBezierSourceHit(endpointLine), deferPresentation: true);
             _activeHandle = endpointHandle;

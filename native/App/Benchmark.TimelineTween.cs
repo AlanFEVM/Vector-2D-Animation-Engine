@@ -408,8 +408,9 @@ internal static partial class Benchmark
             && strokeScene.TryGetFreehandWorldPoints(strokeMiddle, out var strokeMiddlePoints)
             && strokeMiddlePoints.Length >= 2,
             "Shape tween did not materialize an editable interpolated vector stroke.");
-        RunShapeTweenLineMatchingRegression();
-        RunOutlinedShapeTweenBoundaryRegression();
+        RunIndependent("shape-tween",
+            RunShapeTweenLineMatchingRegression,
+            RunOutlinedShapeTweenBoundaryRegression);
 
         var invalidScene = new VectorScene();
         invalidScene.CreateEmpty();
@@ -420,13 +421,14 @@ internal static partial class Benchmark
             !invalidScene.TryCreateTimelineTween(0, 0, 2, TimelineTweenKind.Classic, out _),
             "Classic tween accepted a frame containing multiple drawing objects.");
 
-        RunTimelineTweenInstanceRegression();
-        RunTimelineTweenDeletionRegression();
-        RunSceneBuildingTimelineTweenRegression();
-        RunTimelineTweenGradientRegression();
-        RunTimelineTweenComplexTopologyRegression();
-        RunTimelineTweenCurveRegression();
-        RunInterruptedTimelineTweenRegression();
+        RunIndependent("timeline-tween",
+            RunTimelineTweenInstanceRegression,
+            RunTimelineTweenDeletionRegression,
+            RunSceneBuildingTimelineTweenRegression,
+            RunTimelineTweenGradientRegression,
+            RunTimelineTweenComplexTopologyRegression,
+            RunTimelineTweenCurveRegression,
+            RunInterruptedTimelineTweenRegression);
         RunClassicTweenTimelineEditingRegression();
     }
 

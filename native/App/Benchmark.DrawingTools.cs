@@ -1362,6 +1362,30 @@ internal static partial class Benchmark
         }
     }
 
+    private static void AssertInspectorRows(UserControl panel, int preferredHeight, params int[] logicalHeights)
+    {
+        var section = panel.Controls.OfType<InspectorModuleStyle.Section>().Single();
+        var table = section.Body.Controls.OfType<TableLayoutPanel>().Single();
+        var rows = table.GetRowHeights();
+        int Scale(int value) => (int)Math.Round(value * panel.DeviceDpi / 96d);
+        var contentHeight = Scale(logicalHeights.Sum());
+        var expandedHeight = Scale(36) + Scale(8) + contentHeight;
+        if (!section.Heading.Expanded || !section.Visible || !section.Body.Visible || !table.Visible
+            || panel.MinimumSize != Size.Empty || panel.ClientSize.Height != expandedHeight
+            || preferredHeight != expandedHeight || section.Height != expandedHeight
+            || !section.Body.ClientRectangle.Contains(table.Bounds)
+            || table.Height != contentHeight || rows.Sum() != contentHeight
+            || rows.Length != logicalHeights.Length
+            || rows.Where((height, i) => height != Scale(logicalHeights[i])).Any()
+            || table.Controls.Cast<Control>().Any(control => control.Visible
+                && (logicalHeights[table.GetRow(control)] == 0 || !table.ClientRectangle.Contains(control.Bounds))))
+        {
+            throw new InvalidOperationException(
+                $"{panel.Name} ({panel.GetType().Name}) at {panel.DeviceDpi} DPI: expected expanded height {expandedHeight}, "
+                + $"got {panel.Height}, preferred {preferredHeight}, body {section.Body.Height}, rows [{string.Join(", ", rows)}].");
+        }
+    }
+
     private static void RunPencilSmoothingRegression()
     {
         var settings = new DrawSettings();
@@ -1381,6 +1405,7 @@ internal static partial class Benchmark
             panel.SetPencilPresentation();
             panel.ClientSize = new Size(248, panel.PreferredHeight);
             panel.PerformLayout();
+            AssertInspectorRows(panel, panel.PreferredHeight, 0, 0, 0, Theme.InspectorRowHeightComfortable);
             var privateInstance = System.Reflection.BindingFlags.Instance
                 | System.Reflection.BindingFlags.NonPublic;
             var slider = typeof(DrawSettingsPanel).GetField("_pencilSmoothing", privateInstance)?.GetValue(panel)
@@ -1394,10 +1419,9 @@ internal static partial class Benchmark
                 || aspect is null
                 || slider.Minimum != 0
                 || slider.Maximum != 100
+                || !slider.Visible || slider.Width <= 0 || slider.Height <= 0
                 || shape.Visible
-                || aspect.Visible
-                || panel.PreferredHeight != 78
-                || panel.MinimumSize.Height != panel.PreferredHeight)
+                || aspect.Visible)
             {
                 throw new InvalidOperationException("The compact Pencil smoothing panel layout or range was incorrect.");
             }

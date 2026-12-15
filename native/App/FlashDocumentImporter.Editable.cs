@@ -67,7 +67,8 @@ internal static partial class FlashDocumentImporter
         private void AppendEditableLeaf(DrawingObjectDefinition target, int layer,
             DrawingObjectDefinition leaf, InstanceFrameState state, string location)
         {
-            if (leaf.Scene.ShapeKind.Take(leaf.Scene.ObjectCount).Any(kind => kind == ShapeKind.ImportedSvg))
+            var containsSvg = leaf.Scene.ShapeKind.Take(leaf.Scene.ObjectCount).Any(kind => kind == ShapeKind.ImportedSvg);
+            if (containsSvg && !animationOnly)
                 throw Failure(location, "This paint cannot yet be converted to native editable drawing elements. No SVG helper symbol was created.");
             var holder = new DrawingObjectDefinition();
             holder.Scene.CreateEmpty(frameCount: 1);
@@ -85,8 +86,12 @@ internal static partial class FlashDocumentImporter
             var transformed = new VectorScene();
             try
             {
-                SceneCompositionBuilder.BuildDrawingObjectInstanceForBreakApart(
-                    transformed, holder, instance, [leaf], 0, fps);
+                // A generated bitmap-paint SVG must retain its clipping path and
+                // sampling attributes. Break Apart would discard the pattern.
+                if (containsSvg)
+                    SceneCompositionBuilder.BuildDrawingObjectChildren(transformed, holder, [leaf], 0, fps);
+                else
+                    SceneCompositionBuilder.BuildDrawingObjectInstanceForBreakApart(transformed, holder, instance, [leaf], 0, fps);
             }
             catch (InvalidDataException exception)
             {
@@ -178,7 +183,10 @@ internal static partial class FlashDocumentImporter
         // Restore the source keys before appending objects into those Cels.
         foreach (var index in Enumerable.Range(0, source.ObjectCount).OrderBy(index => source.ObjectOrder[index]))
         {
-            if (!mapping.TryGetValue(source.ObjectLayer[index], out var layer)) continue;
+            // Mask geometry is already in the row's MaskScene. Direct drawing
+            // objects may only belong to content rows in a persisted scene.
+            if (!mapping.TryGetValue(source.ObjectLayer[index], out var layer)
+                || rows[layer].Kind == SceneLayerKind.Mask) continue;
             drawing.EditFrame = source.ObjectKeyframeFrame[index];
             drawing.AppendClipboardObject(source, index, layer, PointF.Empty);
         }

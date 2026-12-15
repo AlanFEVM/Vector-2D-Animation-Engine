@@ -87,6 +87,31 @@ internal sealed partial class VectorScene
                 rebuildGeometryIndex: false);
     }
 
+    // A separately styled boundary is stored as a line with the source
+    // drawing order, unlike a new line drawn over an existing shape. Only
+    // redirect an endpoint while its actual curve still belongs to the fill.
+    internal int FindBoundaryOwnerAtEndpoint(int line, bool startEndpoint, int frame)
+    {
+        if (!IsObjectSelectable(line, frame) || ShapeKind[line] != VectorAnimationEngine.ShapeKind.Line
+            || !HasStroke(line) || FillBoundaryLinkDetached[line] || _objectDistortions.ContainsKey(line))
+            return -1;
+
+        var curve = LineCurve(line);
+        var anchor = startEndpoint ? curve.Start : curve.End;
+        var bounds = new RectangleF(anchor, SizeF.Empty);
+        bounds.Inflate(ConnectedStrokeEndpointToleranceUnits, ConnectedStrokeEndpointToleranceUnits);
+        foreach (var fill in QueryObjects(bounds, frame))
+        {
+            if (fill == line || ObjectOrder[fill] != ObjectOrder[line]
+                || ObjectLayer[fill] != ObjectLayer[line] || ObjectKeyframeFrame[fill] != ObjectKeyframeFrame[line]
+                || !IsObjectSelectable(fill, frame) || !HasFill(fill) || _objectDistortions.ContainsKey(fill)
+                || !TryGetEditableFillBezierContours(fill, out var contours)) continue;
+            if (TryFindLinkedFillBezierSegment(contours, curve, out _, out _, out _, out _, out _, out _, out _, out _)
+                && HasExposedPathFill(fill, frame)) return fill;
+        }
+        return -1;
+    }
+
     public FillBoundaryLineLink[] CaptureFillBoundaryLineLinks(int lineObjectIndex, int frame)
     {
         if ((uint)lineObjectIndex >= ObjectCount
@@ -1871,7 +1896,7 @@ internal sealed partial class VectorScene
                 .Where(candidate => candidate != seed
                     && (ShapeKind[candidate] == VectorAnimationEngine.ShapeKind.Line
                         || ShapeKind[candidate] == VectorAnimationEngine.ShapeKind.Freeform)
-                    && HasStroke(candidate)
+                    && HasStroke(candidate) && IsObjectSelectable(candidate, frame)
                     && ObjectLayer[candidate] == ObjectLayer[seed])
                 .ToArray();
             if (StrokeSplitParameters(seed, strokeCandidates).Count > 2) impacted.Add(seed);

@@ -6,6 +6,10 @@ using System.Xml.Linq;
 namespace VectorAnimationEngine;
 
 internal sealed record FlashParseProgress(string Stage, int Completed = 0, int Total = 0, string Item = "");
+internal interface ICancelableFlashProgress : IProgress<FlashParseProgress>
+{
+    CancellationToken Cancellation { get; }
+}
 internal sealed record FlashImportDiagnostic(string Code, string Location, string Message);
 internal sealed record FlashDocumentImportResult(
     VectorProject Project, string Name, decimal Fps, int FrameCount, float Width, float Height,
@@ -24,40 +28,86 @@ internal static partial class FlashDocumentImporter
         => Load(path, editableGeometry, null);
 
     internal static FlashDocumentImportResult Load(string path, bool editableGeometry, IProgress<FlashParseProgress>? progress)
+        => Load(path, editableGeometry, progress, animationOnly: false);
+
+    internal static FlashDocumentImportResult Load(string path, bool editableGeometry,
+        IProgress<FlashParseProgress>? progress = null, bool animationOnly = false)
     {
         if (FlashLegacyConversionBridge.IsLegacyBinaryFla(path) && FlashLegacyXflConverter.FindInstalled() is { } converter)
-            return converter.Import(path, progress, editableGeometry);
+            return converter.Import(path, progress, editableGeometry, animationOnly: animationOnly);
 
-        return LoadXfl(path, path, editableGeometry, progress, convertedLegacy: false);
+        return LoadXfl(path, path, editableGeometry, progress, convertedLegacy: false, animationOnly);
+    }
+
+    // Interactive imports can relax individual appearance mappings. The validation
+    // and automation entry points above keep their original rejection semantics.
+    internal static FlashDocumentImportResult LoadDirect(string path, bool animationOnly,
+        IProgress<FlashParseProgress>? progress = null)
+    {
+        (progress as ICancelableFlashProgress)?.Cancellation.ThrowIfCancellationRequested();
+        if (FlashLegacyConversionBridge.IsLegacyBinaryFla(path) && FlashLegacyXflConverter.FindInstalled() is { } converter)
+            return converter.Import(path, progress, editableGeometry: true, animationOnly, direct: true);
+        return LoadDirectXfl(path, path, progress, convertedLegacy: false, animationOnly);
+    }
+
+    internal static FlashDocumentImportResult LoadDirectXfl(string path, string sourcePath,
+        IProgress<FlashParseProgress>? progress, bool convertedLegacy, bool animationOnly)
+    {
+        FlashImportDiagnostic? retry = null;
+        if (!animationOnly)
+        {
+            try { return LoadXfl(path, sourcePath, true, progress, convertedLegacy, animationOnly: false); }
+            catch (InvalidDataException exception) when (exception.Message.StartsWith("XFL [", StringComparison.Ordinal)
+                || exception.Message.StartsWith("Mixed XML namespaces in ", StringComparison.Ordinal))
+            {
+                // LoadXfl has already discarded the incomplete project. Revalidate
+                // the entire source in animation mode, reusing any legacy conversion.
+                retry = new("flash-animation-fallback", Path.GetFileName(sourcePath), AnimationMessage(
+                    "Switched to animation import. ", "已自动切换到动画导入。") + exception.Message);
+            }
+        }
+        var result = LoadXfl(path, sourcePath, true, progress, convertedLegacy, animationOnly: true, allowFallback: true);
+        return retry is null ? result : result with { Diagnostics = [retry, .. result.Diagnostics] };
     }
 
     internal static FlashDocumentImportResult LoadConvertedLegacy(
-        string sourcePath, string convertedPath, bool editableGeometry, IProgress<FlashParseProgress>? progress)
-        => LoadXfl(convertedPath, sourcePath, editableGeometry, progress, convertedLegacy: true);
+        string sourcePath, string convertedPath, bool editableGeometry, IProgress<FlashParseProgress>? progress,
+        bool animationOnly = false)
+        => LoadXfl(convertedPath, sourcePath, editableGeometry, progress, convertedLegacy: true, animationOnly);
 
     private static FlashDocumentImportResult LoadXfl(
-        string path, string sourcePath, bool editableGeometry, IProgress<FlashParseProgress>? progress, bool convertedLegacy)
+        string path, string sourcePath, bool editableGeometry, IProgress<FlashParseProgress>? progress, bool convertedLegacy, bool animationOnly,
+        bool allowFallback = false)
     {
         var temporaryFiles = new List<string>();
-        try { return LoadCore(path, sourcePath, temporaryFiles, editableGeometry, progress, convertedLegacy); }
-        catch { DeleteTemporaryImages(temporaryFiles); throw; }
+        var project = VectorProject.CreateEmpty();
+        try { return LoadCore(path, sourcePath, project, temporaryFiles, editableGeometry, progress, convertedLegacy, animationOnly, allowFallback); }
+        catch
+        {
+            DeleteTemporaryImages(temporaryFiles);
+            ProjectTemporaryResources.DiscardUnopenedImport(project.Id);
+            throw;
+        }
     }
 
-    private static FlashDocumentImportResult LoadCore(string path, string sourcePath, List<string> temporaryFiles,
-        bool editableGeometry, IProgress<FlashParseProgress>? progress, bool convertedLegacy)
+    private static FlashDocumentImportResult LoadCore(string path, string sourcePath, VectorProject project, List<string> temporaryFiles,
+        bool editableGeometry, IProgress<FlashParseProgress>? progress, bool convertedLegacy, bool animationOnly, bool allowFallback)
     {
+        var cancellation = (progress as ICancelableFlashProgress)?.Cancellation ?? default;
+        cancellation.ThrowIfCancellationRequested();
         progress?.Report(new("Reading Flash document"));
         using var source = new XflSource(path);
-        var document = source.ReadXml("DOMDocument.xml");
+        var document = source.ReadXml("DOMDocument.xml", animationOnly);
         if (document.Name.LocalName != "DOMDocument") throw Failure("document", "Expected DOMDocument root.");
         var diagnostics = new List<FlashImportDiagnostic>();
         if (convertedLegacy)
         {
             var report = source.ReadLegacyConversionReport();
             diagnostics.Add(new("legacy-fla-converted", Path.GetFileName(sourcePath),
-                UiLocalization.T("JPEXS converted the binary FLA to XFL. Review its conversion limits before importing.")
+                UiLocalization.T("JPEXS converted the binary FLA to XFL. Check the log for conversion details.")
                 + "\r\n\r\n" + report));
         }
+        if (animationOnly) PrepareAnimationAppearance(document, "document", diagnostics, allowFallback);
         RejectVisualEffects(document, "document");
         var width = Number(document, "width", 550, 1, 100_000);
         var height = Number(document, "height", 400, 1, 100_000);
@@ -74,6 +124,7 @@ internal static partial class FlashDocumentImporter
         var readCount = 0;
         foreach (var include in includes)
         {
+            cancellation.ThrowIfCancellationRequested();
             progress?.Report(new("Reading Flash symbols", readCount++, includes.Length, Text(include, "href", "")));
             if (library.Count >= MaximumSymbols) throw Failure("library", "Too many library symbols.");
             var href = XflSource.SafeRelativePath(Required(include, "href"));
@@ -91,7 +142,7 @@ internal static partial class FlashDocumentImporter
                 unavailableIncludes.Add(include);
                 continue;
             }
-            var symbolXml = source.ReadXml("LIBRARY/" + resolvedHref);
+            var symbolXml = source.ReadXml("LIBRARY/" + resolvedHref, animationOnly);
             if (resolvedHref != href)
             {
                 var includeId = Text(include, "itemID", "");
@@ -100,32 +151,104 @@ internal static partial class FlashDocumentImporter
                 diagnostics.Add(new("library-path-escape-resolved", href,
                     "Resolved one extra Adobe ampersand-escape layer using the matching symbol itemID; exact ZIP/XFL paths take precedence."));
             }
-            if (symbolXml.Name.LocalName != "DOMSymbolItem") throw Failure(href, "Expected DOMSymbolItem root.");
+            RegisterSymbol(resolvedHref, symbolXml, Text(include, "itemID", ""));
+        }
+
+        void RegisterSymbol(string href, XElement symbolXml, string includeId)
+        {
+            var component = animationOnly && symbolXml.Name.LocalName == "DOMComponentItem";
+            if (!component && symbolXml.Name.LocalName != "DOMSymbolItem") throw Failure(href, "Expected DOMSymbolItem root.");
             var name = Required(symbolXml, "name");
+            if (component) diagnostics.Add(new("component-artwork-retained", name, AnimationMessage(
+                "The component uses its authored timeline. Runtime behavior and parameter bindings are not imported.",
+                "组件使用设计时的时间轴，不导入运行时行为和参数绑定。")));
             var symbolType = Text(symbolXml, "symbolType", "movie clip");
-            if (symbolType == "button") throw Failure(name, "Interactive button symbols require conversion through Adobe Animate.");
-            if (symbolType is not ("graphic" or "movie clip")) throw Failure(name, "Unknown symbol type: " + symbolType);
-            RejectVisualEffects(symbolXml, name);
+            if (symbolType == "button")
+            {
+                if (!animationOnly) throw Failure(name, "Interactive button symbols require conversion through Adobe Animate.");
+                diagnostics.Add(new("button-state-retained", name, AnimationMessage(
+                    "Button frames remain in the library. Placements show the Up state without interactivity.",
+                    "按钮各状态帧保留在素材库中，放置时仅显示弹起状态，不执行交互。")));
+            }
+            else if (symbolType is not ("graphic" or "movie clip"))
+            {
+                if (!allowFallback) throw Failure(name, "Unknown symbol type: " + symbolType);
+                diagnostics.Add(new("flash-symbol-approximated", name, AnimationMessage(
+                    $"Using the authored graphic timeline for {symbolType}.", $"{symbolType} 按图形元件保留原始时间轴。")));
+                symbolType = "graphic";
+            }
+            if (!animationOnly) RejectVisualEffects(symbolXml, name);
             DiagnoseNonFrameScripts(symbolXml, name, diagnostics);
             if (symbolXml.Attribute("scale9Grid") is not null || Child(symbolXml, "scale9Grid") is not null)
-                throw Failure(name, "Scale-nine symbols require Adobe visual conversion.");
+            {
+                if (!animationOnly) throw Failure(name, "Scale-nine symbols require Adobe visual conversion.");
+                diagnostics.Add(new("scale-nine-approximated", name, AnimationMessage(
+                    "Instances use ordinary transforms without nine-slice scaling.",
+                    "元件实例按普通变换缩放，未保留九宫格缩放规则。")));
+            }
             var timeline = Child(Child(symbolXml, "timeline"), "DOMTimeline") ?? throw Failure(name, "Missing symbol timeline.");
-            if (includedDefinitions.TryGetValue(resolvedHref, out var previousDefinition))
+            if (includedDefinitions.TryGetValue(href, out var previousDefinition))
             {
                 if (!XNode.DeepEquals(previousDefinition.Definition, symbolXml))
                     throw Failure(href, "A repeated library Include changed its symbol definition while reading.");
                 diagnostics.Add(new("library-repeated-include", href,
                     "Repeated Include resolves to the same path and identical complete symbol XML; retained one library definition. "
                     + "First Include itemID='" + previousDefinition.IncludeId + "', repeated Include itemID='"
-                    + Text(include, "itemID", "") + "', symbol itemID='" + Text(symbolXml, "itemID", "") + "'."));
-                continue;
+                    + includeId + "', symbol itemID='" + Text(symbolXml, "itemID", "") + "'."));
+                return;
             }
             if (!library.TryAdd(name, ParseTimeline(timeline, name) with { SymbolType = symbolType })) throw Failure(name, "Duplicate library symbol name.");
-            includedDefinitions.Add(resolvedHref, (symbolXml, Text(include, "itemID", "")));
+            includedDefinitions.Add(href, (symbolXml, includeId));
         }
         progress?.Report(new("Reading Flash symbols", includes.Length, includes.Length));
         progress?.Report(new("Validating Flash references"));
+        if (animationOnly)
+        {
+            // A saved library can contain referenced symbols absent from <symbols>.
+            // Follow references only, using exact library paths and declared names.
+            // Validate the complete graph, including recovered symbols, below.
+            var pending = new Queue<TimelineSpec>(library.Values.Concat(timelines));
+            while (pending.TryDequeue(out var spec))
+            {
+                cancellation.ThrowIfCancellationRequested();
+                if (!library.ContainsKey("__Camera__")) PrepareStaticCameraLayer(spec, diagnostics);
+                PrepareComponentReferences(spec, diagnostics);
+                foreach (var instance in spec.Xml.Descendants(spec.Xml.Name.Namespace + "DOMSymbolInstance"))
+                {
+                    var name = Required(instance, "libraryItemName");
+                    if (library.ContainsKey(name)) continue;
+                    var href = XflSource.SafeRelativePath(name + ".xml");
+                    if (href != name + ".xml" || includedDefinitions.ContainsKey(href)
+                        || !source.HasEntry("LIBRARY/" + href))
+                        throw Failure(spec.Name, "Missing library symbol: " + name);
+                    if (library.Count >= MaximumSymbols) throw Failure("library", "Too many library symbols.");
+                    var definition = source.ReadXml("LIBRARY/" + href, animationOnly);
+                    if (Required(definition, "name") != name)
+                        throw Failure(spec.Name, "Library symbol name does not match the referenced path: " + name);
+                    RegisterSymbol(href, definition, "");
+                    pending.Enqueue(library[name]);
+                    diagnostics.Add(new("library-unlisted-symbol", name, AnimationMessage(
+                        "Recovered a referenced symbol omitted from the library index using its exact XML path and name.",
+                        "库清单缺少该元件，已按实际引用的完整路径和同名 XML 定义恢复。")));
+                }
+            }
+        }
         ValidateReferences(library, timelines);
+        // Component instances participate in the same missing-reference and
+        // cycle checks as ordinary symbols before their appearance is mapped.
+        if (animationOnly)
+        {
+            foreach (var (href, entry) in includedDefinitions)
+            {
+                PrepareAnimationAppearance(entry.Definition, href, diagnostics, allowFallback);
+                RejectVisualEffects(entry.Definition, href);
+            }
+            foreach (var spec in library.Values.Concat(timelines))
+            {
+                cancellation.ThrowIfCancellationRequested();
+                PrepareAnimationTimeline(spec, library, diagnostics, allowFallback);
+            }
+        }
         // Animate can leave obsolete Include records for files no longer in the
         // archive. Admit them only after every real symbol reference resolves;
         // never create an empty replacement for missing, referenced artwork.
@@ -133,17 +256,22 @@ internal static partial class FlashDocumentImporter
             diagnostics.Add(new("library-stale-include", Required(include, "href"),
                 "The source lists an unavailable library file (itemID='" + Text(include, "itemID", "")
                 + "'). All actual symbol references resolve to available definitions; no replacement artwork was created."));
-        foreach (var spec in library.Values.Concat(timelines)) PreflightVisualEffects(spec);
+        foreach (var spec in library.Values.Concat(timelines))
+        {
+            cancellation.ThrowIfCancellationRequested();
+            PreflightVisualEffects(spec);
+        }
         foreach (var item in document.Descendants().Where(node => node.Name.LocalName is "DOMSoundItem" or "DOMVideoItem"))
             diagnostics.Add(new("media-not-converted", "library/" + Text(item, "name", item.Name.LocalName),
-                "Sound/video library data is not converted; placed video content is rejected."));
-        var project = VectorProject.CreateEmpty();
+                allowFallback ? AnimationMessage("Sound and video are omitted.", "未导入声音和视频。")
+                    : "Sound/video library data is not converted; placed video content is rejected."));
         project.Name = Directory.Exists(sourcePath) ? new DirectoryInfo(sourcePath).Name : Path.GetFileNameWithoutExtension(sourcePath);
         var folders = ImportLibraryFolders(project, document, library.Keys.Concat(
             document.Descendants().Where(node => node.Name.LocalName == "DOMBitmapItem").Select(item => Required(item, "name"))), diagnostics);
         var symbols = new Dictionary<string, DrawingObjectDefinition>(StringComparer.Ordinal);
         foreach (var (name, spec) in library)
         {
+            cancellation.ThrowIfCancellationRequested();
             var symbol = symbols.Count == 0 ? project.DrawingObjects[0] : project.AddDrawingObject(name);
             symbol.Name = name.Split('/')[^1];
             symbol.Detail = $"Imported XFL {spec.SymbolType} library symbol: {name}";
@@ -153,8 +281,10 @@ internal static partial class FlashDocumentImporter
             symbol.Scene.CreateEmpty(frameCount: spec.Duration); // All durations exist before any forward reference is sampled.
             symbols.Add(name, symbol);
         }
-        var bitmaps = ImportBitmaps(project, document, source, folders, temporaryFiles, diagnostics, progress, editableGeometry);
-        var builder = new ImportBuilder(project, symbols, bitmaps, fps, diagnostics, editableGeometry);
+        var bitmaps = ImportBitmaps(project, document, source, folders, temporaryFiles, diagnostics, progress,
+            editableGeometry, animationOnly, convertedLegacy);
+        var builder = new ImportBuilder(project, symbols, bitmaps, fps, diagnostics, editableGeometry, animationOnly,
+            convertedLegacy, progress, cancellation, allowFallback);
         var buildTimer = System.Diagnostics.Stopwatch.StartNew();
         var converted = 0;
         foreach (var (name, spec) in library)
@@ -163,6 +293,9 @@ internal static partial class FlashDocumentImporter
             builder.Build(symbols[name], spec);
             progress?.Report(new("Converting Flash symbols", ++converted, library.Count, name));
         }
+        var canvas = animationOnly ? AnimationCanvas(document, width, height, diagnostics) : null;
+        var stageOffset = canvas is null ? Vector2.Zero : new Vector2(
+            -VectorUnits.FromPixels(width / 2), -VectorUnits.FromPixels(height / 2));
         for (var index = 0; index < timelines.Length; index++)
         {
             var spec = timelines[index];
@@ -170,13 +303,18 @@ internal static partial class FlashDocumentImporter
             var wrapper = editableGeometry ? new DrawingObjectDefinition()
                 : library.Count == 0 && index == 0 ? project.DrawingObjects[0] : project.AddDrawingObject(spec.Name);
             wrapper.Name = spec.Name + " Timeline";
-            builder.Build(wrapper, spec);
+            builder.Build(wrapper, spec, stageOffset);
             var scene = index == 0 ? project.Scenes[0] : project.AddScene(spec.Name);
             scene.Name = spec.Name;
             if (editableGeometry) RestoreEditableNativeScene(project, scene, wrapper, diagnostics);
             else RestoreNativeScene(project, scene, wrapper, fps, diagnostics);
+            if (canvas is not null && scene.Canvas != canvas && !project.TrySetSceneCanvas(scene.Id, canvas))
+                throw Failure(spec.Name, "Cannot set the Flash stage dimensions.");
             progress?.Report(new("Converting Flash scenes", index + 1, timelines.Length, spec.Name));
         }
+        cancellation.ThrowIfCancellationRequested();
+        if (builder.SkippedVisual && !builder.HasArtwork && bitmaps.Count == 0)
+            throw Failure(project.Name, "No supported artwork remains after Flash conversion.");
         if (editableGeometry && project.DrawingObjects.Count != Math.Max(1, library.Count))
             throw Failure(project.Name, "Native import created an unexpected library symbol count.");
         AppLog.Info($"Flash import build: total={buildTimer.Elapsed.TotalMilliseconds:F1} ms, shape={builder.ShapeMilliseconds:F1} ms, native={builder.NativeMilliseconds:F1} ms");
@@ -242,9 +380,12 @@ internal static partial class FlashDocumentImporter
 
     private sealed partial class ImportBuilder(VectorProject project,
         Dictionary<string, DrawingObjectDefinition> symbols, Dictionary<string, DrawingObjectDefinition> bitmaps,
-        decimal fps, List<FlashImportDiagnostic> diagnostics, bool editableGeometry)
+        decimal fps, List<FlashImportDiagnostic> diagnostics, bool editableGeometry, bool animationOnly, bool convertedLegacy,
+        IProgress<FlashParseProgress>? importProgress, CancellationToken cancellation, bool allowFallback)
     {
         internal double ShapeMilliseconds, NativeMilliseconds;
+        internal bool SkippedVisual { get; private set; }
+        internal bool HasArtwork { get; private set; }
         private bool TryBakeStationaryShapeTween(DrawingObjectDefinition target, int layer, string trackId,
             XElement frame, XElement[] frames, int index, int start, int end, int duration, string location)
         {
@@ -276,7 +417,7 @@ internal static partial class FlashDocumentImporter
             if (matrices.Length != nextMatrices.Length) return false;
             for (var sample = start; sample < end; sample++)
             {
-                var clone = new XElement(elements[0]);
+                var clone = CopySampledShape(elements[0]);
                 var output = clone.Descendants().Where(node => node.Name.LocalName == "Matrix").ToArray();
                 var t = (sample - start) / (float)Math.Max(1, end - start);
                 for (var m = 0; m < output.Length; m++)
@@ -303,6 +444,7 @@ internal static partial class FlashDocumentImporter
         private int _importedComponents;
         private readonly Dictionary<string, BitmapFillSource> _bitmapFillSources = new(StringComparer.Ordinal);
         private long _bitmapFillBytes;
+        private long _retainedSvgBytes;
 
         private BitmapFillSource ResolveBitmapFill(string name, string location)
         {
@@ -329,8 +471,19 @@ internal static partial class FlashDocumentImporter
             return result;
         }
 
-        internal void Build(DrawingObjectDefinition target, TimelineSpec spec)
+        private Vector2 _stageOffset;
+
+        // Register only the root timeline on V2D's centered canvas. Guides,
+        // pivots and all nested library symbols retain their local coordinates.
+        private InstanceFrameState Place(InstanceFrameState state) => state with
         {
+            X = state.X + _stageOffset.X, Y = state.Y + _stageOffset.Y
+        };
+
+        internal void Build(DrawingObjectDefinition target, TimelineSpec spec, Vector2 stageOffset = default)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            _stageOffset = stageOffset;
             RejectVisualEffects(spec.Xml, spec.Name);
             var layers = Children(Child(spec.Xml, "layers"), "DOMLayer").ToArray();
             var native = target.Scene;
@@ -357,7 +510,8 @@ internal static partial class FlashDocumentImporter
                     var visuals = layer.Descendants().Where(node => node.Name.LocalName is "DOMShape" or "DOMStaticText" or "DOMBitmapInstance" or "DOMSymbolInstance").ToArray();
                     if (visuals.Any(node => node.Name.LocalName == "DOMSymbolInstance")
                         && visuals.Any(node => node.Name.LocalName != "DOMSymbolInstance")
-                        || visuals.Any(node => Child(node, "filters") is not null || Child(node, "color") is not null))
+                        || visuals.Any(node => node.Annotation<FrameShapeAppearance>() is not null
+                            || Child(node, "filters") is not null || Child(node, "color") is not null))
                         _editableSplitHosts.Add((target.Id, native.LayerIds[layerIndex]));
                 }
                 var kind = Text(layer, "layerType", "normal");
@@ -399,27 +553,62 @@ internal static partial class FlashDocumentImporter
                 var track = native.Timeline.FindTrackByTargetId(native.LayerIds[layerIndex])!;
                 for (var frameIndex = 0; frameIndex < frames.Length; frameIndex++)
                 {
+                    cancellation.ThrowIfCancellationRequested();
                     var frame = frames[frameIndex];
                     var start = Integer(frame, "index", 0, 0, spec.Duration - 1);
                     var duration = Integer(frame, "duration", 1, 1, MaximumFrameCount);
                     var end = start + duration;
                     var frameLocation = location + $"/frame {start + 1}";
                     RejectVisualEffects(frame, frameLocation);
-                    EnsureChildNames(frame, frameLocation, "elements", "Actionscript", "script", "tweens", "motionObjectXML", "morphShape", "MorphShape", "persistentData");
+                    CheckVisualChildren(frame, frameLocation, "elements", "Actionscript", "script", "tweens", "motionObjectXML", "morphShape", "MorphShape", "persistentData");
                     if (frame.Descendants().Any(node => node.Name.LocalName is "Actionscript" or "script"))
                         diagnostics.Add(new("script-not-converted", frameLocation, "Frame scripts are not executed or converted; they may change playback behavior."));
                     if (!string.IsNullOrEmpty(frame.Attribute("soundName")?.Value))
                         diagnostics.Add(new("sound-not-converted", frameLocation, "Timeline sound is not converted."));
                     if (!string.IsNullOrEmpty(frame.Attribute("name")?.Value))
                         diagnostics.Add(new("label-not-converted", frameLocation, "Frame labels are not stored in the V2D timeline."));
+                    if (animationOnly && Text(frame, "tweenType", "none") == "shape" && duration > 1
+                        && TryBakeShapeAnimation(target, layerIndex, track.Id, frames, frameIndex, start, end, spec.Duration, frameLocation))
+                        continue;
                     if (Text(frame, "tweenType", "none") == "shape"
                         && TryBakeStationaryShapeTween(target, layerIndex, track.Id, frame, frames, frameIndex,
                             start, end, spec.Duration, frameLocation)) continue;
                     var tween = Text(frame, "tweenType", "none");
-                    if (Child(frame, "motionObjectXML") is not null || Child(frame, "morphShape") is not null)
-                        throw Failure(frameLocation, "Object/shape tween geometry requires Adobe visual conversion.");
                     var elements = Children(Child(frame, "elements")).ToArray();
                     XElement? endpoint = null;
+                    SampleMotion? motion = null;
+                    if (animationOnly && (Child(frame, "motionObjectXML") is not null || tween == "motion object"))
+                    {
+                        try
+                        {
+                            if (elements.Length != 1 || elements[0].Name.LocalName != "DOMSymbolInstance")
+                                throw Failure(frameLocation, "Motion objects require a single symbol placement.");
+                            motion = ReadMotionObject(frame, elements[0], duration, frameLocation, diagnostics);
+                        }
+                        catch (InvalidDataException error) when (allowFallback &&
+                            !frame.Descendants().Where(node => node.Name.LocalName == "Keyframe").Skip(MaximumStateKeys).Any())
+                        {
+                            ReportHeldTween(frameLocation, error.Message);
+                        }
+                        tween = "none";
+                    }
+                    else if (allowFallback && (tween is not ("none" or "" or "shape" or "motion")
+                        || tween == "motion" && Children(Child(frame, "tweens")).Any(ease => ease.Name.LocalName is not ("CustomEase" or "Ease"))))
+                    {
+                        ReportHeldTween(frameLocation, tween);
+                        tween = "none";
+                    }
+                    else if (animationOnly && (tween == "shape" || Child(frame, "morphShape") is not null
+                        || tween == "motion" && frameIndex + 1 < frames.Length &&
+                            !CanMatchClassicEndpoints(elements, frames[frameIndex + 1], end)))
+                    {
+                        diagnostics.Add(new("tween-keys-retained", frameLocation, AnimationMessage(
+                            "The tween has incompatible endpoints. Original key artwork and timing are retained with held exposures between keys.",
+                            "补间端点结构不匹配，保留原始关键帧图稿和时序，中间帧采用延续曝光。")));
+                        tween = "none";
+                    }
+                    else if (Child(frame, "motionObjectXML") is not null || Child(frame, "morphShape") is not null)
+                        throw Failure(frameLocation, "Object/shape tween geometry requires Adobe visual conversion.");
                     if (tween is not ("none" or "") && !(tween == "motion" && frameIndex + 1 == frames.Length))
                     {
                         if (tween != "motion" || Child(frame, "motionObjectXML") is not null
@@ -431,18 +620,29 @@ internal static partial class FlashDocumentImporter
                         if (Integer(next, "index", 0, 0, spec.Duration - 1) != end || nextElements.Length != 1
                             || nextElements[0].Name.LocalName != "DOMSymbolInstance"
                             || Required(nextElements[0], "libraryItemName") != Required(elements[0], "libraryItemName")
-                            || Integer(frame, "motionTweenRotateTimes", 0, 0, 1000) != 0
-                            || Text(frame, "motionTweenRotate", "none") is not ("none" or "auto")
-                            || (guideLayer is null && Boolean(frame, "motionTweenOrientToPath", false))
-                            || !Boolean(frame, "motionTweenScale", true)
+                            || !animationOnly && (Integer(frame, "motionTweenRotateTimes", 0, 0, 1000) != 0
+                                || Text(frame, "motionTweenRotate", "none") is not ("none" or "auto")
+                                || (guideLayer is null && Boolean(frame, "motionTweenOrientToPath", false))
+                                || !Boolean(frame, "motionTweenScale", true))
                             || Children(Child(frame, "tweens")).Any(ease => ease.Name.LocalName is not ("CustomEase" or "Ease")))
                             throw Failure(frameLocation, "The classic tween endpoints or custom rotation/easing cannot be mapped exactly.");
                         endpoint = nextElements[0];
-                        diagnostics.Add(new("tween-baked", frameLocation, "Classic instance tween was baked to editable frame states."));
+                        if (animationOnly)
+                        {
+                            try { motion = ReadClassicMotion(frame, elements[0], endpoint, duration, frameLocation, diagnostics); }
+                            catch (InvalidDataException error) when (allowFallback)
+                            {
+                                endpoint = null;
+                                ReportHeldTween(frameLocation, error.Message);
+                            }
+                        }
+                        if (endpoint is not null)
+                            diagnostics.Add(new("tween-baked", frameLocation, "Classic instance tween was baked to editable frame states."));
                     }
                     native.EditFrame = start;
                     var guideMotion = endpoint is not null && guideLayer is not null
-                        ? ReadGuideMotion(guideLayer, frame, elements[0], endpoint, start, end, frameLocation) : null;
+                        ? ReadGuideMotion(guideLayer, frame, elements[0], endpoint, start, end, frameLocation,
+                            animationOnly ? diagnostics : null, allowFallback) : null;
                     if (guideMotion is not null) diagnostics.Add(new("guide-motion-baked", frameLocation,
                         "Guide motion was baked to ordinary editable keys using arc length, easing and the transformation point. Numerical arc-length tolerance is 0.01 stage pixel; Adobe visual parity has not been verified."));
                     native.Timeline.InsertBlankKeyframe(track.Id, start);
@@ -452,9 +652,9 @@ internal static partial class FlashDocumentImporter
                     foreach (var element in elements.Reverse())
                         AddElement(target, layerIndex, element, Matrix3x2.Identity, start, end, frameLocation, endpoint,
                             Number(frame, "acceleration", Number(frame, "tweenEasing", 0, -100, 100), -100, 100),
-                            endpoint is null ? null : ReadCustomEase(frame, frameLocation),
-                            endpoint is null ? "none" : ReadEaseMethod(frame, frameLocation), guideMotion);
-                    if (endpoint is not null)
+                            endpoint is null || motion is not null ? null : ReadCustomEase(frame, frameLocation),
+                            endpoint is null || motion is not null ? "none" : ReadEaseMethod(frame, frameLocation), guideMotion, motion);
+                    if (endpoint is not null || motion is not null)
                     {
                         // Only baked tweens need per-frame keys. Ordinary Flash exposures remain
                         // held native Cels; nested symbol playback samples the actual parent frame.
@@ -471,80 +671,139 @@ internal static partial class FlashDocumentImporter
             target.SynchronizeTimelineTracks();
         }
 
-        private void AddElement(DrawingObjectDefinition target, int layer, XElement element, Matrix3x2 inherited,
-            int start, int end, string location, XElement? endpoint, float acceleration, Vector2[]? customEase = null, string easeMethod = "none", GuideMotion? guideMotion = null)
+        private void ReportHeldTween(string location, string reason) =>
+            diagnostics.Add(new("tween-keys-retained", location, AnimationMessage(
+                "Unable to sample this tween. Original keys and exposure timing were retained. ",
+                "该补间无法采样，保留原始关键帧和曝光时序。") + reason));
+
+        private void CheckVisualChildren(XElement element, string location, params string[] supported)
         {
+            if (!allowFallback)
+            {
+                EnsureChildNames(element, location, supported);
+                return;
+            }
+            foreach (var extra in element.Elements().Where(node => !supported.Contains(node.Name.LocalName, StringComparer.Ordinal)))
+            {
+                diagnostics.Add(new("flash-data-omitted", location, AnimationMessage(
+                    $"Ignored {extra.Name.LocalName} on {element.Name.LocalName}.",
+                    $"{element.Name.LocalName} 中的 {extra.Name.LocalName} 未导入。")));
+            }
+        }
+
+        private void AddElement(DrawingObjectDefinition target, int layer, XElement element, Matrix3x2 inherited,
+            int start, int end, string location, XElement? endpoint, float acceleration, Vector2[]? customEase = null,
+            string easeMethod = "none", GuideMotion? guideMotion = null, SampleMotion? motion = null)
+        {
+            cancellation.ThrowIfCancellationRequested();
             if (++_elements > MaximumElements) throw Failure(location, "Too many imported visual elements.");
+            if (allowFallback && element.Name.LocalName is not
+                ("DOMGroup" or "DOMSymbolInstance" or "DOMShape" or "DOMBitmapInstance" or "DOMStaticText"))
+            {
+                SkippedVisual = true;
+                diagnostics.Add(new("flash-element-omitted", location, AnimationMessage(
+                    $"Unsupported {element.Name.LocalName} was skipped. Other elements retain their timing.",
+                    $"已跳过不支持的 {element.Name.LocalName}，其余元素保留原时序。")));
+                return;
+            }
             RejectVisualEffects(element, location);
             var matrix = ReadMatrix(element) * inherited;
             if (element.Name.LocalName == "DOMGroup")
             {
-                EnsureChildNames(element, location, "matrix", "transformationPoint", "members", "persistentData");
+                CheckVisualChildren(element, location, "matrix", "transformationPoint", "members", "persistentData");
                 if (Child(element, "color") is not null) throw Failure(location, "Group color transforms require Adobe visual conversion.");
                 foreach (var child in Children(Child(element, "members")).Reverse())
                     AddElement(target, layer, child, matrix, start, end, location, null, 0);
                 return;
             }
-            if (editableGeometry) layer = ResolveEditableLayer(target, layer, start, end, endpoint is not null);
+            if (editableGeometry) layer = ResolveEditableLayer(target, layer, start, end, endpoint is not null || motion is not null);
             DrawingObjectDefinition childSymbol;
             if (element.Name.LocalName == "DOMSymbolInstance")
             {
-                EnsureChildNames(element, location, "matrix", "transformationPoint", "color", "filters", "persistentData");
+                CheckVisualChildren(element, location, "matrix", "transformationPoint", "color", "filters", "persistentData");
                 childSymbol = symbols[Required(element, "libraryItemName")];
             }
             else if (element.Name.LocalName == "DOMBitmapInstance")
             {
-                EnsureChildNames(element, location, "matrix", "transformationPoint", "color", "filters", "persistentData");
+                CheckVisualChildren(element, location, "matrix", "transformationPoint", "color", "filters", "persistentData");
                 var bitmapName = Required(element, "libraryItemName");
                 if (!bitmaps.TryGetValue(bitmapName, out childSymbol!))
                     throw Failure(location, "Missing library bitmap: " + bitmapName);
             }
             else if (element.Name.LocalName == "DOMStaticText")
             {
-                EnsureChildNames(element, location, "matrix", "transformationPoint", "textRuns", "filters", "color", "persistentData");
+                CheckVisualChildren(element, location, "matrix", "transformationPoint", "textRuns", "filters", "color", "persistentData");
                 var runs = Children(Child(element, "textRuns"), "DOMTextRun").ToArray();
                 if (runs.Length == 0) throw Failure(location, "Missing static text run.");
                 // Animate can emit an empty run for the insertion style. Whitespace
                 // and line breaks still affect layout and must count as content.
                 var populatedRuns = runs.Where(run => Child(run, "characters")?.Value.Length > 0).ToArray();
-                if (populatedRuns.Length > 1) throw Failure(location, "Multi-style static text is not mapped.");
-                var textRun = populatedRuns.Length == 1 ? populatedRuns[0] : runs[0];
+                if (populatedRuns.Length > 1 && !animationOnly) throw Failure(location, "Multi-style static text is not mapped.");
+                var textRun = populatedRuns.Length > 0 ? populatedRuns[0] : runs[0];
                 var attrs = Child(Child(textRun, "textAttrs"), "DOMTextAttrs") ?? throw Failure(location, "Missing static text style.");
                 var allowed = new[] { "aliasText", "lineHeight", "lineSpacing", "size", "bitmapSize", "face", "fillColor", "alpha", "bold", "italic", "alignment", "autoKern" };
-                if (Number(attrs, "lineSpacing", 0, -100000, 100000) != 0)
-                    throw Failure(location, "Nonzero static-text lineSpacing is not mapped.");
+                var lineSpacing = Number(attrs, "lineSpacing", 0, -100000, 100000);
+                var autoWidth = Boolean(element, "autoExpand", false) && populatedRuns.Length <= 1
+                    && Text(element, "orientation", "horizontal") == "horizontal";
+                if (!animationOnly && lineSpacing != 0 && !autoWidth)
+                    throw Failure(location, "Nonzero static-text lineSpacing requires a single-style auto-expanding text box.");
                 var unsupportedAttributes = attrs.Attributes().Where(a => !a.IsNamespaceDeclaration
-                    && !allowed.Contains(a.Name.LocalName, StringComparer.Ordinal)).ToArray();
-                if (attrs.HasElements || unsupportedAttributes.Length > 0)
+                    && !allowed.Contains(a.Name.LocalName, StringComparer.Ordinal)
+                    && !IsDefaultTextLayoutAttribute(attrs, a)).ToArray();
+                if (attrs.HasElements || !animationOnly && unsupportedAttributes.Length > 0)
                     throw Failure(location, "Static text contains unsupported layout data: "
                         + string.Join(", ", unsupportedAttributes.Select(attribute => attribute.Name.LocalName + "=" + attribute.Value)
                             .Concat(attrs.Elements().Select(child => child.Name.LocalName))) + ".");
-                var alignment = Text(attrs, "alignment", "left") switch
-                { "left" => TextHorizontalAlignment.Left, "center" => TextHorizontalAlignment.Center, "right" => TextHorizontalAlignment.Right,
-                  _ => throw Failure(location, "Static text alignment is not mapped.") };
+                var alignment = ReadTextAlignment(attrs, location, animationOnly);
+                if (animationOnly && (populatedRuns.Length > 1 || lineSpacing != 0 && !autoWidth || unsupportedAttributes.Length > 0
+                    || Text(attrs, "alignment", "left") is "justify" or "justified"))
+                    diagnostics.Add(new("text-styles-approximated", location, AnimationMessage(
+                        "Text runs retain their content and RGB colors using the first run's font, size and opacity. Layout and justification may differ.",
+                        "保留各段文字和 RGB 颜色，字体、字号与透明度采用首段设置，排版和两端对齐可能有差异。")));
                 if (attrs.Attribute("autoKern") is not null)
                     diagnostics.Add(new("text-kerning-approximated", location, "Flash autoKern uses native text layout; character spacing may differ."));
                 var family = Required(attrs, "face");
                 var width = Number(element, "width", 1, 1, 100000); var height = Number(element, "height", 1, 1, 100000);
+                if (autoWidth)
+                    matrix = Matrix3x2.CreateTranslation(Number(element, "left", 0), Number(element, "top", 0)) * matrix;
                 // Animate omits size at its default but retains bitmapSize in twips.
                 // A 36px Adobe text run serializes as size=36, bitmapSize=720.
+                var minimumPixels = animationOnly ? 0.05f : TextGeometry.MinimumFontSizePoints / 0.75f;
                 var fontSizePixels = attrs.Attribute("size") is not null
-                    ? Number(attrs, "size", 12, TextGeometry.MinimumFontSizePoints / 0.75f, TextGeometry.MaximumFontSizePoints / 0.75f)
-                    : Number(attrs, "bitmapSize", 240, TextGeometry.MinimumFontSizePoints / 0.75f * 20,
-                        TextGeometry.MaximumFontSizePoints / 0.75f * 20) / 20;
+                    ? Number(attrs, "size", 12, minimumPixels, TextGeometry.MaximumFontSizePoints / 0.75f)
+                    : Number(attrs, "bitmapSize", 240, minimumPixels * 20, TextGeometry.MaximumFontSizePoints / 0.75f * 20) / 20;
+                var fontPoints = fontSizePixels * 0.75f;
+                if (animationOnly && fontPoints < TextGeometry.MinimumFontSizePoints)
+                {
+                    // Scale the layout and glyphs together, leaving the authored origin
+                    // and the visible text box unchanged under nested transforms.
+                    var scale = fontPoints / TextGeometry.MinimumFontSizePoints;
+                    width /= scale;
+                    height /= scale;
+                    lineSpacing /= scale;
+                    if (VectorUnits.FromPixels(Math.Max(width, height)) > TextGeometry.MaximumLayoutDimension)
+                        throw Failure(location, "Scaled text layout exceeds the native size limit.");
+                    fontPoints = TextGeometry.MinimumFontSizePoints;
+                    matrix = Matrix3x2.CreateScale(scale) * matrix;
+                    diagnostics.Add(new("text-size-scaled", location, AnimationMessage(
+                        "Small text uses the minimum editable font size with a compensating scale. Check wrapping.",
+                        "小字号文字按可编辑的最小字号排版并等比缩回原尺寸，请复核换行。")));
+                }
                 var data = new TextObjectData(Child(textRun, "characters")?.Value ?? "", family,
-                    fontSizePixels * 0.75f,
+                    fontPoints,
                     Boolean(attrs, "bold", false) ? Boolean(attrs, "italic", false) ? TextFontStyle.BoldItalic : TextFontStyle.Bold
                         : Boolean(attrs, "italic", false) ? TextFontStyle.Italic : TextFontStyle.Regular, alignment,
                     new SizeF(VectorUnits.FromPixels(width), VectorUnits.FromPixels(height)));
+                if (populatedRuns.Length > 1) data = MapTextRuns(data, populatedRuns, location);
                 var paint = Text(attrs, "fillColor", "#000000");
                 if (paint.Length != 7 || paint[0] != '#' || !uint.TryParse(paint[1..], NumberStyles.HexNumber, Invariant, out var rgb))
                     throw Failure(location, "Invalid static text fill color.");
                 childSymbol = editableGeometry ? new DrawingObjectDefinition { Name = "Text" } : project.AddDrawingObject("XFL Text");
                 childSymbol.Scene.CreateEmpty(frameCount: 1);
-                childSymbol.Scene.AppendTextObject(0, new PointF(VectorUnits.FromPixels(width / 2), VectorUnits.FromPixels(height / 2)),
-                    data.LayoutSize, 0, TextGeometry.NormalizeStoredData(data),
-                    Color.FromArgb((int)MathF.Round(Number(attrs, "alpha", 1, 0, 1) * 255), (int)(rgb >> 16), (int)((rgb >> 8) & 255), (int)(rgb & 255)).ToArgb());
+                var textColor = Color.FromArgb((int)MathF.Round(Number(attrs, "alpha", 1, 0, 1) * 255),
+                    (int)(rgb >> 16), (int)((rgb >> 8) & 255), (int)(rgb & 255)).ToArgb();
+                AppendFlashText(childSymbol.Scene, TextGeometry.NormalizeStoredData(data), textColor,
+                    autoWidth ? lineSpacing : 0, location);
                 using var fonts = new System.Drawing.Text.InstalledFontCollection();
                 if (!fonts.Families.Any(f => f.Name.Equals(family, StringComparison.OrdinalIgnoreCase)))
                     diagnostics.Add(new("text-font-missing", location, $"Font '{family}' is unavailable. Its name and text remain editable; display uses the V2D fallback font until a matching installed family is available."));
@@ -552,10 +811,18 @@ internal static partial class FlashDocumentImporter
             }
             else if (element.Name.LocalName == "DOMShape")
             {
-                EnsureChildNames(element, location, "matrix", "transformationPoint", "fills", "strokes", "edges", "persistentData");
+                CheckVisualChildren(element, location, "matrix", "transformationPoint", "fills", "strokes", "edges", "persistentData");
                 var shapeTimer = System.Diagnostics.Stopwatch.StartNew();
-                var shape = ConvertShape(element, location, name => ResolveBitmapFill(name, location));
+                var shape = ConvertShape(element, location, name => ResolveBitmapFill(name, location),
+                    animationOnly && convertedLegacy ? diagnostics : null, cancellation, allowFallback);
                 ShapeMilliseconds += shapeTimer.Elapsed.TotalMilliseconds;
+                if (shape.OmittedFills != 0)
+                {
+                    SkippedVisual = true;
+                    diagnostics.Add(new("flash-open-fill-omitted", location, AnimationMessage(
+                        $"Skipped {shape.OmittedFills} fill styles with open contours. Other fills and strokes were retained.",
+                        $"已跳过 {shape.OmittedFills} 个边界无法闭合的填充样式，其余填色和描边保留。")));
+                }
                 if (shape.Sources.Count == 0) return;
                 if (shape.ApproximatePixelHinting)
                     diagnostics.Add(new("pixel-hinted-stroke-approximated", location,
@@ -568,27 +835,56 @@ internal static partial class FlashDocumentImporter
                         $"Connected {shape.RepairedGaps} fill gaps using nearest endpoints (maximum {shape.MaximumGap.ToString("0.###", Invariant)} source pixels; limit 4) with straight segments. Original curves remain unchanged; review the imported artwork."));
                 childSymbol = editableGeometry ? new DrawingObjectDefinition { Name = "Shape" } : project.AddDrawingObject("XFL Shape");
                 childSymbol.Scene.CreateEmpty(frameCount: 1);
-                foreach (var source in editableGeometry ? shape.Sources : shape.Sources.Reverse())
+                var bitmapPaint = element.Descendants().Any(node => node.Name.LocalName == "BitmapFill");
+                var retainSvg = animationOnly && editableGeometry && bitmapPaint;
+                if (editableGeometry && !retainSvg)
                 {
-                    if (editableGeometry)
+                    var nativeTimer = System.Diagnostics.Stopwatch.StartNew();
+                    var reportStart = diagnostics.Count;
+                    try
                     {
-                        var nativeTimer = System.Diagnostics.Stopwatch.StartNew();
-                        try { AppendNativeShapeSource(childSymbol.Scene, source, shape.Bounds, location, diagnostics); }
-                        catch (InvalidDataException exception) { throw Failure(location, exception.Message); }
-                        finally { NativeMilliseconds += nativeTimer.Elapsed.TotalMilliseconds; }
-                        continue;
+                        var completedPaths = 0;
+                        foreach (var source in shape.Sources)
+                            completedPaths += AppendNativeShapeSource(childSymbol.Scene, source, location, diagnostics,
+                                animationOnly, importProgress, cancellation, completedPaths, shape.PathCount);
+                        if (shape.PathCount >= 128)
+                            importProgress?.Report(new("Converting Flash paths", completedPaths, shape.PathCount, location));
+                        cancellation.ThrowIfCancellationRequested();
+                        childSymbol.Scene.CompleteDeferredBuild();
                     }
-                    var part = editableGeometry || shape.Sources.Count == 1 ? childSymbol : project.AddDrawingObject("XFL Shape Part");
-                    if (part != childSymbol) part.Scene.CreateEmpty(frameCount: 1);
-                    var svgObject = part.Scene.AddImportedSvgObject(0,
-                        new PointF(VectorUnits.FromPixels(shape.Bounds.Left + shape.Bounds.Width / 2), VectorUnits.FromPixels(shape.Bounds.Top + shape.Bounds.Height / 2)),
-                        new SizeF(VectorUnits.FromPixels(shape.Bounds.Width), VectorUnits.FromPixels(shape.Bounds.Height)), source, "XFL Shape");
-                    if (element.Descendants().Any(node => node.Name.LocalName == "BitmapFill"))
+                    catch (InvalidDataException exception) when (allowFallback || animationOnly && IsNativePrecisionFailure(exception))
+                    {
+                        // Discard the entire isolated attempt, including earlier
+                        // successful chunks, so no path is painted twice.
+                        childSymbol.Scene.CreateEmpty(frameCount: 1);
+                        diagnostics.RemoveRange(reportStart, diagnostics.Count - reportStart);
+                        diagnostics.Add(new("shape-vector-retained", location, AnimationMessage(
+                            "Native editing is unavailable for this shape. Its paths are retained in SVG form. ",
+                            "该形状不能转换为原生节点，原路径以 SVG 形式保留。") + exception.Message));
+                        retainSvg = true;
+                    }
+                    catch (InvalidDataException exception) { throw Failure(location, exception.Message); }
+                    finally { NativeMilliseconds += nativeTimer.Elapsed.TotalMilliseconds; }
+                }
+                if (!editableGeometry || retainSvg)
+                {
+                    foreach (var source in editableGeometry ? shape.Sources : shape.Sources.Reverse())
+                    {
+                        if (retainSvg && (_retainedSvgBytes += System.Text.Encoding.UTF8.GetByteCount(source)) > 512L * 1024 * 1024)
+                            throw Failure(location, "Retained SVG data exceeds the import budget.");
+                        var part = editableGeometry || shape.Sources.Count == 1 ? childSymbol : project.AddDrawingObject("XFL Shape Part");
+                        if (part != childSymbol) part.Scene.CreateEmpty(frameCount: 1);
+                        part.Scene.AddImportedSvgObject(0,
+                            new PointF(VectorUnits.FromPixels(shape.Bounds.Left + shape.Bounds.Width / 2), VectorUnits.FromPixels(shape.Bounds.Top + shape.Bounds.Height / 2)),
+                            new SizeF(VectorUnits.FromPixels(shape.Bounds.Width), VectorUnits.FromPixels(shape.Bounds.Height)), source, "XFL Shape");
+                        if (part != childSymbol && !project.TryAddDrawingObjectInstance(childSymbol.Id, part.Id, PointF.Empty,
+                                childSymbol.Scene.LayerIds[0], out _))
+                            throw Failure(location, "Could not attach the bounded shape part.");
+                    }
+                    if (bitmapPaint)
                         diagnostics.Add(new("bitmap-fill-svg-retained", location,
-                            "Compatibility import retains bitmap paint as SVG; native pattern editing is unavailable."));
-                    if (part != childSymbol && !project.TryAddDrawingObjectInstance(childSymbol.Id, part.Id, PointF.Empty,
-                            childSymbol.Scene.LayerIds[0], out _))
-                        throw Failure(location, "Could not attach the bounded shape part.");
+                            AnimationMessage("Bitmap paint is retained in a whole SVG object. Pattern editing is unavailable.",
+                                "位图填充保留在完整 SVG 对象中，不能单独编辑图案。")));
                 }
             }
             else throw Failure(location, $"Visual element '{element.Name.LocalName}' was not mapped.");
@@ -596,9 +892,12 @@ internal static partial class FlashDocumentImporter
             // unsupported element never leaves a partially initialized visible placement.
             var basis = StateFromMatrix(new DrawingObjectInstanceDefinition().EvaluateState(0), matrix, location);
             basis = ApplyAppearance(basis, element, location) with { PlaybackFps = fps, PlaybackMode = DrawingObjectPlaybackMode.HoldFrame, Visible = false };
+            if (element.Annotation<FrameShapeAppearance>() is { } appearance)
+                basis = basis with { Filters = appearance.Filters };
             if (editableGeometry && element.Name.LocalName != "DOMSymbolInstance")
             {
-                AppendEditableLeaf(target, layer, childSymbol, basis with { Visible = Boolean(element, "visible", true) }, location);
+                AppendEditableLeaf(target, layer, childSymbol, Place(basis) with { Visible = Boolean(element, "visible", true) }, location);
+                HasArtwork |= childSymbol.Scene.ObjectCount > 0;
                 return;
             }
             var firstFrame = Integer(element, "firstFrame", 0, 0, MaximumFrameCount - 1);
@@ -606,7 +905,18 @@ internal static partial class FlashDocumentImporter
             var symbolType = Text(element, "symbolType", "movie clip");
             if (symbolType == "button") throw Failure(location, "Button instances are not converted.");
             if (symbolType is not ("graphic" or "movie clip")) throw Failure(location, "Unknown symbol instance type: " + symbolType);
-            if (loop is not ("loop" or "play once" or "single frame")) throw Failure(location, $"Unknown graphic playback mode: {loop}.");
+            var graphic = animationOnly && symbolType == "graphic";
+            var backwards = graphic && loop is "loop reverse" or "play once reverse";
+            var repeat = loop is "loop" or "loop reverse";
+            if (!backwards && loop is not ("loop" or "play once" or "single frame"))
+            {
+                if (!allowFallback) throw Failure(location, $"Unknown graphic playback mode: {loop}.");
+                diagnostics.Add(new("flash-playback-approximated", location, AnimationMessage(
+                    $"Unknown playback mode {loop}. Playing the symbol in a forward loop.",
+                    $"未知播放方式 {loop}，按正向循环播放。")));
+                loop = "loop";
+                repeat = true;
+            }
             if (firstFrame >= childSymbol.FrameCount)
             {
                 // Animate retains stale firstFrame offsets on single-frame looping
@@ -617,16 +927,42 @@ internal static partial class FlashDocumentImporter
                         $"Looping one-frame graphic starts at frame {firstFrame}; its sole frame is sampled without changing its content or transform."));
                     firstFrame = 0;
                 }
+                else if (graphic || allowFallback)
+                {
+                    var resolved = repeat ? firstFrame % childSymbol.FrameCount : childSymbol.FrameCount - 1;
+                    diagnostics.Add(new("graphic-start-adjusted", location, AnimationMessage(
+                        $"Graphic start index {firstFrame} exceeds its timeline. Using {resolved} for {loop} playback.",
+                        $"图形元件起始帧下标 {firstFrame} 超出时间轴范围，已按 {loop} 播放方式调整为 {resolved}。")));
+                    firstFrame = resolved;
+                }
                 else throw Failure(location, "Symbol firstFrame exceeds its duration.");
+            }
+            // Animate's graphic range includes both endpoints. Without a last
+            // frame a loop traverses the whole symbol, even with a start offset.
+            var frameCount = childSymbol.FrameCount;
+            var step = backwards ? -1 : 1;
+            var span = repeat ? frameCount : backwards ? firstFrame + 1 : frameCount - firstFrame;
+            if (loop == "single frame") span = 1;
+            else if (graphic && element.Attribute("lastFrame") is { Value: not "-1" })
+            {
+                var lastFrame = Integer(element, "lastFrame", 0, 0, MaximumFrameCount - 1);
+                if (lastFrame >= frameCount)
+                {
+                    diagnostics.Add(new("graphic-end-adjusted", location, AnimationMessage(
+                        "The graphic end exceeds its timeline. Playback stops or loops at the final available frame.",
+                        "图形元件结束帧超出时间轴范围，改用最后一帧作为播放终点。")));
+                    lastFrame = frameCount - 1;
+                }
+                span = 1 + (frameCount + step * (lastFrame - firstFrame)) % frameCount;
             }
             if (symbolType == "movie clip" && childSymbol.FrameCount > 1)
                 diagnostics.Add(new("movie-clip-sampled", location, "Movie clip playback is sampled from placement; independent scripted playback is not converted."));
             var endpointState = endpoint is null ? basis : ApplyAppearance(StateFromMatrix(basis, ReadMatrix(endpoint) * inherited, location), endpoint, location);
-            if (endpoint is not null && basis.Filters != endpointState.Filters)
+            if (endpoint is not null && motion is null && basis.Filters != endpointState.Filters)
             {
                 InterpolateImportedFilters(basis.Filters, endpointState.Filters, 0.5f, location);
                 diagnostics.Add(new("filter-tween-baked", location,
-                    "Blur widths and RGB color transforms are baked per frame. Discrete blur quality remains at the start value until the endpoint; Adobe pixel parity has not been verified."));
+                    "Blur widths, Adjust Color parameters and RGB transforms are baked per frame. Discrete blur quality stays at the start value until the endpoint. Adobe pixel parity has not been verified."));
             }
             DrawingObjectInstanceDefinition? instance;
             if (editableGeometry && !project.OwnsDrawingObject(target))
@@ -646,8 +982,8 @@ internal static partial class FlashDocumentImporter
                 target.Scene.LayerIds[layer], out instance) || instance is null)
                 throw Failure(location, "Could not add symbol instance.");
             instance.Name = Text(element, "name", childSymbol.Name);
-            instance.SetStateAtFrame(0, basis);
-            var constant = endpoint is null && (loop == "single frame" || childSymbol.FrameCount == 1);
+            instance.SetStateAtFrame(0, Place(basis));
+            var constant = endpoint is null && motion is null && span == 1;
             var sampleEnd = constant ? start + 1 : end;
             for (var frame = start; frame < sampleEnd; frame++)
             {
@@ -658,14 +994,36 @@ internal static partial class FlashDocumentImporter
                     : progress * (1 - acceleration / 100) + (1 - (1 - progress) * (1 - progress)) * acceleration / 100;
                 if (customEase is not null) progress = EvaluateCustomEase(customEase, (float)(frame - start) / (end - start), location);
                 else if (easeMethod != "none") progress = EvaluateEaseMethod(easeMethod, (float)(frame - start) / (end - start));
-                var state = endpoint is null ? basis : DrawingObjectInstanceDefinition.InterpolateState(basis, endpointState, progress);
-                if (endpoint is not null) state = state with { Filters = InterpolateImportedFilters(basis.Filters, endpointState.Filters, progress, location) };
-                if (guideMotion is not null) state = guideMotion.Apply(state, progress, basis.RotationZ);
-                var local = loop == "single frame" ? firstFrame : firstFrame + frame - start;
-                local = loop == "loop" ? local % childSymbol.FrameCount : Math.Min(local, childSymbol.FrameCount - 1);
-                instance.SetStateAtFrame(frame, state with { Visible = Boolean(element, "visible", true), HoldFrame = local });
+                var state = basis;
+                if (motion is not null)
+                {
+                    try { state = motion(basis, endpointState, frame - start, progress, guideMotion); }
+                    catch (InvalidDataException error) when (allowFallback)
+                    {
+                        // Replace the entire failed span, including samples already
+                        // written. Keep the nested symbol's own playback running.
+                        ReportHeldTween(location, error.Message);
+                        motion = null;
+                        endpoint = null;
+                        for (var previous = start; previous < frame; previous++)
+                        {
+                            var old = instance.EvaluateState(previous);
+                            instance.SetStateAtFrame(previous, Place(basis) with { Visible = old.Visible, HoldFrame = old.HoldFrame });
+                        }
+                    }
+                }
+                else if (endpoint is not null)
+                {
+                    state = DrawingObjectInstanceDefinition.InterpolateState(basis, endpointState, progress);
+                    state = state with { Filters = InterpolateImportedFilters(basis.Filters, endpointState.Filters, progress, location) };
+                    if (guideMotion is not null) state = guideMotion.Apply(state, progress, basis.RotationZ);
+                }
+                var elapsed = frame - start;
+                var offset = repeat ? elapsed % span : Math.Min(elapsed, span - 1);
+                var local = (firstFrame + step * offset + frameCount) % frameCount;
+                instance.SetStateAtFrame(frame, Place(state) with { Visible = Boolean(element, "visible", true), HoldFrame = local });
             }
-            if (end < target.FrameCount) instance.SetStateAtFrame(end, basis with { Visible = false });
+            if (end < target.FrameCount) instance.SetStateAtFrame(end, Place(basis) with { Visible = false });
         }
     }
 
@@ -760,13 +1118,43 @@ internal static partial class FlashDocumentImporter
         return (float)roots[0];
     }
 
+    private static bool TrySampleFlashStack(SymbolFlashFilterStack? from, SymbolFlashFilterStack? to,
+        float progress, out SymbolFlashFilterStack? result)
+    {
+        result = from;
+        if (Equals(from, to)) return true;
+        if (from is not null && to is not null && from.Count != to.Count) return false;
+        // A missing adjustment at either end is neutral. Never align unrelated
+        // filters by index if the stack changes shape or order.
+        var neutral = new SymbolFlashFilter { Kind = SymbolFlashFilterKind.AdjustColor, Enabled = true };
+        var count = (from ?? to!).Count;
+        var items = progress > 0 ? new SymbolFlashFilter[count] : null;
+        for (var i = 0; i < count; i++)
+        {
+            var a = from?[i] ?? neutral;
+            var b = to?[i] ?? neutral;
+            if (a != b && (a.Kind != SymbolFlashFilterKind.AdjustColor || a.Kind != b.Kind || a.Enabled != b.Enabled))
+                return false;
+            if (items is not null) items[i] = a == b ? a : a with
+            {
+                Brightness = float.Lerp(a.Brightness, b.Brightness, progress),
+                Contrast = float.Lerp(a.Contrast, b.Contrast, progress),
+                Saturation = float.Lerp(a.Saturation, b.Saturation, progress),
+                Hue = float.Lerp(a.Hue, b.Hue, progress)
+            };
+        }
+        if (items is not null) result = new SymbolFlashFilterStack(items);
+        return true;
+    }
+
     private static SymbolFilters InterpolateImportedFilters(SymbolFilters source, SymbolFilters target, float progress, string location)
     {
         if (source == target || progress <= 0) return source;
         if (progress >= 1) return target;
-        if (source with { Blur = default, AdditionalBlurs = null, ColorTransform = default }
-            != target with { Blur = default, AdditionalBlurs = null, ColorTransform = default }
-            || (source.AdditionalBlurs?.Count ?? 0) != (target.AdditionalBlurs?.Count ?? 0))
+        if (source with { Blur = default, AdditionalBlurs = null, ColorTransform = default, FlashFilters = null }
+            != target with { Blur = default, AdditionalBlurs = null, ColorTransform = default, FlashFilters = null }
+            || (source.AdditionalBlurs?.Count ?? 0) != (target.AdditionalBlurs?.Count ?? 0)
+            || !TrySampleFlashStack(source.FlashFilters, target.FlashFilters, progress, out var flash))
             throw Failure(location, "Tween changes unsupported filter types, order or parameters.");
         float Mix(float a, float b) => a + (b - a) * progress;
         SymbolBlurFilter MixBlur(SymbolBlurFilter a, SymbolBlurFilter b)
@@ -787,7 +1175,7 @@ internal static partial class FlashDocumentImporter
             for (int i = 0; i < mixed.Length; i++) mixed[i] = MixBlur(items[i], target.AdditionalBlurs![i]);
             stack = new SymbolBlurStack(mixed);
         }
-        return source with { Blur = MixBlur(source.Blur, target.Blur), AdditionalBlurs = stack,
+        return source with { Blur = MixBlur(source.Blur, target.Blur), AdditionalBlurs = stack, FlashFilters = flash,
             ColorTransform = source.ColorTransform.Enabled || target.ColorTransform.Enabled ? new SymbolFlashColorTransform
             { Enabled = true, AlphaMultiplier = Mix(a.AlphaMultiplier ?? 1, b.AlphaMultiplier ?? 1), RedMultiplier = Mix(a.RedMultiplier, b.RedMultiplier), GreenMultiplier = Mix(a.GreenMultiplier, b.GreenMultiplier),
               BlueMultiplier = Mix(a.BlueMultiplier, b.BlueMultiplier), RedOffset = Mix(a.RedOffset, b.RedOffset),
@@ -893,15 +1281,27 @@ internal static partial class FlashDocumentImporter
         var name = item.Name.LocalName;
         var allowed = name switch
         {
+            "AdjustColorFilter" => new[] { "brightness", "contrast", "saturation", "hue", "isEnabled" },
             "BlurFilter" => new[] { "blurX", "blurY", "quality", "isEnabled" },
             "GlowFilter" => new[] { "blurX", "blurY", "quality", "isEnabled", "color", "alpha", "strength", "inner", "knockout" },
             "DropShadowFilter" => new[] { "blurX", "blurY", "quality", "isEnabled", "color", "alpha", "strength", "inner", "knockout", "hideObject", "angle", "distance" },
             _ => throw Failure(location, $"Filter '{name}' is not mapped (quality={Text(item, "quality", "default")}). Conversion stopped without omitting the effect.")
         };
-        if (item.HasElements || item.Attributes().Any(a => !a.IsNamespaceDeclaration && !allowed.Contains(a.Name.LocalName, StringComparer.Ordinal)))
+        if (item.HasElements || !string.IsNullOrWhiteSpace(item.Value)
+            || item.Attributes().Any(a => !a.IsNamespaceDeclaration
+                && (a.Name.Namespace != XNamespace.None || !allowed.Contains(a.Name.LocalName, StringComparer.Ordinal))))
             throw Failure(location, $"{name} has unsupported attributes or child data.");
         try
         {
+            if (name == "AdjustColorFilter")
+                return new SymbolFlashFilter
+                {
+                    Kind = SymbolFlashFilterKind.AdjustColor, Enabled = Boolean(item, "isEnabled", true),
+                    Brightness = Number(item, "brightness", 0, -100, 100),
+                    Contrast = Number(item, "contrast", 0, -100, 100),
+                    Saturation = Number(item, "saturation", 0, -100, 100),
+                    Hue = Number(item, "hue", 0, -180, 180)
+                };
             var colorText = Text(item, "color", name == "GlowFilter" ? "#FF0000" : "#000000");
             if (colorText.Length != 7 || colorText[0] != '#' || !uint.TryParse(colorText[1..], NumberStyles.HexNumber, Invariant, out var rgb))
                 throw Failure(location, $"Invalid {name} color: {colorText}.");

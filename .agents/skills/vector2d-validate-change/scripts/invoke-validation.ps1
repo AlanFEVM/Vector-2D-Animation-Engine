@@ -9,6 +9,9 @@ param(
     [switch]$ContinueOnFailure,
     [switch]$Plan,
 
+    [ValidateRange(1, 8)]
+    [int]$Workers = [Math]::Max(1, [Math]::Min(4, [int][Math]::Floor([Environment]::ProcessorCount / 2))),
+
     [ValidateRange(0, 3600)]
     [int]$LockTimeoutSeconds = 0
 )
@@ -43,21 +46,6 @@ function Invoke-DotnetChecked {
     }
 }
 
-function Get-ValidationMutexName {
-    param([Parameter(Mandatory = $true)][string]$RepositoryRoot)
-
-    $normalizedRoot = [IO.Path]::GetFullPath($RepositoryRoot).TrimEnd([char[]]"\/").ToUpperInvariant()
-    $sha256 = [Security.Cryptography.SHA256]::Create()
-    try {
-        $hashBytes = $sha256.ComputeHash([Text.Encoding]::UTF8.GetBytes($normalizedRoot))
-    } finally {
-        $sha256.Dispose()
-    }
-
-    $hash = ([BitConverter]::ToString($hashBytes)).Replace("-", "").Substring(0, 24)
-    return "Local\Vector2D.Validation.$hash"
-}
-
 $selected = if ($Suite -contains "All") {
     @("Build", "Launcher", "Release", "Timeline", "Pressure", "Freehand", "Stress", "Render", "GpuOptics", "Minecraft")
 } else {
@@ -65,6 +53,7 @@ $selected = if ($Suite -contains "All") {
 }
 
 $benchmarkSuites = @($selected | Where-Object { $benchmarkArguments.Contains($_) })
+$parallelSuites = @($benchmarkSuites | Where-Object { $Workers -gt 1 -and $_ -in "Timeline", "Freehand", "Pressure" })
 $shouldBuildNative = ($selected -contains "Build") -or ($benchmarkSuites.Count -gt 0 -and -not $NoBuild)
 $shouldBuildLauncher = $selected -contains "Launcher"
 $shouldValidateRelease = $selected -contains "Release"
@@ -84,6 +73,8 @@ foreach ($name in $stepNames) {
     $results[$name] = [pscustomobject]@{
         Name = $name
         Status = if ($Plan) { "Planned" } else { "NotRun" }
+        Workers = if ($parallelSuites -contains $name) { $Workers } else { 1 }
+        Batches = [Collections.Generic.List[object]]::new()
         DurationMilliseconds = 0
         ExitCode = $null
         FailedBudgets = @()
@@ -120,6 +111,9 @@ function New-ValidationSummary {
 
     [pscustomobject]@{
         Mode = $Mode
+        Workers = $Workers
+        ParallelCaseSuites = $parallelSuites
+        DurationMilliseconds = if ($Plan) { 0 } else { [Math]::Round($runTimer.Elapsed.TotalMilliseconds, 2) }
         Suites = @($selected)
         Builds = @($builds)
         Benchmarks = @($benchmarkSuites)
@@ -145,21 +139,10 @@ if ($Plan) {
     return
 }
 
-$mutexName = Get-ValidationMutexName -RepositoryRoot $repoRoot
-$validationMutex = [Threading.Mutex]::new($false, $mutexName)
-$ownsMutex = $false
-
+$runTimer = [Diagnostics.Stopwatch]::StartNew()
+$validationMutex = $null
 try {
-    try {
-        $ownsMutex = $validationMutex.WaitOne([TimeSpan]::FromSeconds($LockTimeoutSeconds))
-    } catch [Threading.AbandonedMutexException] {
-        $ownsMutex = $true
-        Write-Warning "Recovered abandoned validation mutex for repository: $repoRoot"
-    }
-
-    if (-not $ownsMutex) {
-        throw "Validation is already running for '$repoRoot'. Retry after it completes or increase -LockTimeoutSeconds (current: $LockTimeoutSeconds)."
-    }
+    $validationMutex = & (Join-Path $PSScriptRoot "enter-validation-lock.ps1") -RepositoryRoot $repoRoot -LockTimeoutSeconds $LockTimeoutSeconds
 
     $locationPushed = $false
     try {
@@ -220,18 +203,23 @@ try {
                 if ($name -eq "GpuOptics" -and $env:VECTOR_BENCH_SCENE_PERFORMANCE -eq "1") {
                     throw "GpuOptics requires VECTOR_BENCH_SCENE_PERFORMANCE to be unset; that variable replaces optics checks with the manual scene performance probe."
                 }
-                $argument = $benchmarkArguments[$name]
-                Write-Host "dotnet $nativeDll $argument"
+                $arguments = @($nativeDll, $benchmarkArguments[$name])
+                if ($results[$name].Workers -gt 1) { $arguments += @("--workers", "$Workers") }
+                Write-Host ("dotnet " + ($arguments -join " "))
                 $output = [Collections.Generic.List[string]]::new()
-                & dotnet $nativeDll $argument 2>&1 | ForEach-Object {
+                $failedBudgets = [Collections.Generic.List[string]]::new()
+                & dotnet @arguments 2>&1 | ForEach-Object {
                     $line = $_.ToString()
-                    $output.Add($line)
                     Write-Host $line
+                    if ($name -eq "Minecraft") { $output.Add($line) }
+                    if ($line -match "_budget_met=false\s*$") { $failedBudgets.Add($line) }
+                    if ($line -match "^regression_batch (.+)$") {
+                        $results[$name].Batches.Add(($Matches[1] | ConvertFrom-Json))
+                    }
                 }
                 $exitCode = $LASTEXITCODE
                 $results[$name].ExitCode = $exitCode
-                $failedBudgets = @($output | Where-Object { $_.ToString() -match "_budget_met=false\s*$" } | ForEach-Object { $_.ToString() })
-                $results[$name].FailedBudgets = $failedBudgets
+                $results[$name].FailedBudgets = $failedBudgets.ToArray()
                 if ($exitCode -ne 0) {
                     throw "$name validation failed with exit code $exitCode"
                 }
@@ -253,11 +241,10 @@ try {
 } catch {
     $runError = $_
 } finally {
-    try {
-        if ($ownsMutex) { $validationMutex.ReleaseMutex() }
-    } finally {
-        $validationMutex.Dispose()
+    if ($validationMutex) {
+        try { $validationMutex.ReleaseMutex() } finally { $validationMutex.Dispose() }
     }
+    $runTimer.Stop()
     New-ValidationSummary -Mode "Run" | ConvertTo-Json -Depth 6 -Compress
 }
 

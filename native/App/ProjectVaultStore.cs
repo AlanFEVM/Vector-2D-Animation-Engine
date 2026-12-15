@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Numerics;
 using System.Text;
@@ -28,6 +29,8 @@ internal static class ProjectVaultStore
     internal const int CurrentManifestFormatVersion = ManifestFormatVersion;
 
     private const int TimelineFormatVersion = 1;
+    // Older readers must reject audio scenes instead of silently discarding their sources on save.
+    private const int AudioTimelineFormatVersion = 2;
     private const string VaultDirectoryName = ".Vault";
     private const string VaultImageDirectoryName = "Images";
     private const string TimelineDirectoryName = ".TimeLine";
@@ -175,7 +178,7 @@ internal static class ProjectVaultStore
             {
                 var timelineRelativePath = SceneTimelineRelativePath(scene.Id, ManifestFormatVersion);
                 var timelinePath = ResolveExpectedRelativePath(stagingRoot, timelineRelativePath, timelineRelativePath);
-                WriteCompressedJson(timelinePath, SceneTimelineDocument.From(scene));
+                WriteCompressedJson(timelinePath, SceneTimelineDocument.From(scene, stagingRoot));
                 ValidateMaximumFileSize(timelinePath, MaxTimelineBytes, "scene timeline");
                 sceneEntries.Add(new SceneManifestEntry
                 {
@@ -462,6 +465,7 @@ internal static class ProjectVaultStore
             ValidateSceneTimeline(timeline, entry.Id, manifest.DrawingObjects, manifest.ImageAssets);
             scenes[index] = new SceneRestartSnapshot
             {
+                Dubbing = ReadDubbing(projectRoot, timeline, ref projectBytes),
                 Id = entry.Id,
                 Name = entry.Name,
                 Detail = entry.Detail,
@@ -1403,6 +1407,7 @@ internal static class ProjectVaultStore
             {
                 throw new InvalidDataException("A scene snapshot is invalid.");
             }
+            DubbingTimeline.Validate(scene.Dubbing);
             ValidateInstances(scene.Instances, drawingIds, $"scene '{scene.Id}'");
             ValidateSceneCanvas(scene.Canvas, imageAssetIds, scene.Id);
             var (layerIds, contentLayerIds) = ValidateSceneLayerSnapshot(scene.Layers, scene.Id);
@@ -1625,7 +1630,9 @@ internal static class ProjectVaultStore
         IReadOnlyList<DrawingManifestEntry> drawings,
         IReadOnlyList<ImageAssetDescriptor> imageAssets)
     {
-        if (document is null || document.FormatVersion != TimelineFormatVersion
+        if (document is null || document.AudioTracks.IsDefault || document.AudioSources is null
+            || document.FormatVersion != (document.AudioTracks.Length == 0 ? TimelineFormatVersion : AudioTimelineFormatVersion)
+            || document.AudioTracks.Length > DubbingTimeline.MaxTracks || document.AudioSources.Length > DubbingTimeline.MaxClips
             || !string.Equals(document.SceneId, expectedSceneId, StringComparison.Ordinal)
             || document.Layers is null || document.Layers.Layers is null
             || document.Layers.InstanceLayerIds is null || document.Timeline is null || document.Instances is null
@@ -3077,8 +3084,42 @@ internal static class ProjectVaultStore
         }
     }
 
+    private sealed record AudioSourceEntry(Guid Id, string Name, string Sha256);
+
+    private static string AudioSourcePath(string root, string sceneId, Guid id)
+    {
+        var path = $"{VaultDirectoryName}/Audio/{sceneId}/{id:N}.pcm";
+        return ResolveExpectedRelativePath(root, path, path);
+    }
+
+    private static DubbingTimeline ReadDubbing(string root, SceneTimelineDocument document, ref long projectBytes)
+    {
+        var sources = ImmutableArray.CreateBuilder<DubbingSource>(document.AudioSources.Length);
+        var seen = new HashSet<Guid>();
+        long total = 0;
+        foreach (var entry in document.AudioSources)
+        {
+            if (entry is null || entry.Id == Guid.Empty || !seen.Add(entry.Id))
+                throw new InvalidDataException("Invalid project audio source ID.");
+            var path = AudioSourcePath(root, document.SceneId, entry.Id);
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (file.Length is < 2 or > DubbingTimeline.MaxSourceBytes || file.Length % 2 != 0 ||
+                (total += file.Length) > DubbingTimeline.MaxTotalBytes)
+                throw new InvalidDataException("Invalid project audio source size.");
+            projectBytes = AddProjectBytes(projectBytes, file.Length);
+            var bytes = new byte[(int)file.Length];
+            file.ReadExactly(bytes);
+            if (!string.Equals(Convert.ToHexString(SHA256.HashData(bytes)), entry.Sha256, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException($"Audio checksum mismatch for {entry.Id:N}.");
+            sources.Add(new(entry.Id, entry.Name, bytes));
+        }
+        return DubbingTimeline.Validate(new(document.AudioTracks, sources.MoveToImmutable()));
+    }
+
     private sealed class SceneTimelineDocument
     {
+        public ImmutableArray<DubbingTrack> AudioTracks { get; init; } = [];
+        public AudioSourceEntry[] AudioSources { get; init; } = [];
         public SceneBlockGridSnapshot? BlockGrid { get; init; }
         public RulerGuide[] RulerGuides { get; init; } = [];
         public int FormatVersion { get; init; }
@@ -3094,9 +3135,16 @@ internal static class ProjectVaultStore
         public int OnionSkinPreviousFrames { get; init; } = VectorScene.DefaultOnionSkinPreviousFrames;
         public int OnionSkinNextFrames { get; init; } = VectorScene.DefaultOnionSkinNextFrames;
 
-        public static SceneTimelineDocument From(SceneRestartSnapshot scene) => new()
+        public static SceneTimelineDocument From(SceneRestartSnapshot scene, string stagingRoot) => new()
         {
-            FormatVersion = ProjectVaultStore.TimelineFormatVersion,
+            FormatVersion = scene.Dubbing.Tracks.IsEmpty ? TimelineFormatVersion : AudioTimelineFormatVersion,
+            AudioTracks = scene.Dubbing.Tracks,
+            AudioSources = scene.Dubbing.Sources.Select(source =>
+            {
+                var path = AudioSourcePath(stagingRoot, scene.Id, source.Id);
+                WriteDurableBytes(path, source.Pcm.Span);
+                return new AudioSourceEntry(source.Id, source.Name, ComputeSha256(path));
+            }).ToArray(),
             SceneId = scene.Id,
             Canvas = scene.Canvas,
             BlockGrid = scene.BlockGrid,

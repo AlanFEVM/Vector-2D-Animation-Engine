@@ -12,13 +12,15 @@ internal static partial class Benchmark
         RunPressureInkRegression();
         RunPressurePreviewStablePrefixRegression();
         RunPressurePreviewTailReplacementRegression();
-        RunPressurePreviewCommitParityRegression();
-        RunPressureOptionsRegression();
+        RunIndependent("pressure-preview",
+            RunPressurePreviewCommitParityRegression,
+            RunPressureOptionsRegression);
         RunPressurePreviewReleaseRegression();
         RunPressurePathCurvatureAndWorkRegression();
         RunPressureInputKnotsRegression();
-        RunPressureTurnRoundingRegression();
-        RunDensePressureTurnRegression();
+        RunIndependent("pressure-turns",
+            RunPressureTurnRoundingRegression,
+            RunDensePressureTurnRegression);
         Console.WriteLine("pressure_preview_stability=ok");
     }
 

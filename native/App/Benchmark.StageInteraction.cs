@@ -8225,7 +8225,8 @@ internal static partial class Benchmark
             Scroll(120);
             RequireMethod(typeof(MainForm), "StageMouseDown").Invoke(form,
                 [stage, new MouseEventArgs(MouseButtons.Middle, 1, anchor.X, anchor.Y, 0)]);
-            AssertTimeline(active.GetValue(form) is false && RequireField(typeof(MainForm), "_viewPanning").GetValue(form) is true,
+            AssertTimeline(active.GetValue(form) is false && !stage.SmoothZoomActive
+                && RequireField(typeof(MainForm), "_viewPanning").GetValue(form) is true,
                 "Pointer down did not take over wheel navigation.");
             RequireMethod(typeof(MainForm), "EndGlobalViewDrag").Invoke(form, null);
             Scroll(120);
@@ -8269,7 +8270,7 @@ internal static partial class Benchmark
 
     /// <summary>
     /// 滚轮缩放必须是「离散输入 + 平滑逼近」：单格滚轮先推进一小部分，再由独立帧循环收敛到精确目标，
-    /// 期间光标下的世界坐标锚点保持不动；程序化缩放仍保持即时语义。
+    /// 绘制画布保持光标锚点，场景保持观察目标，程序化缩放仍即时生效。
     /// </summary>
     private static void RunSmoothWheelZoomRegression()
     {
@@ -8278,6 +8279,7 @@ internal static partial class Benchmark
             Size = new Size(1280, 800), ShowInTaskbar = false,
             StartPosition = FormStartPosition.Manual, Location = new Point(-30_000, -30_000)
         };
+        ConfigureExperimental3DForRegression(form);
         var stage = (StageControl)RequireField(typeof(MainForm), "_stage").GetValue(form)!;
         var scene = (VectorScene)RequireField(typeof(MainForm), "_scene").GetValue(form)!;
         scene.CreateEmpty();
@@ -8291,7 +8293,13 @@ internal static partial class Benchmark
         var before = stage.Zoom;
         var anchorWorld = stage.ScreenToWorld(anchor);
         var presentedFrames = 0;
-        EventHandler countFrame = (_, _) => presentedFrames++;
+        var cameraSamples = new HashSet<(float Scale, float Distance)>();
+        EventHandler countFrame = (_, _) =>
+        {
+            presentedFrames++;
+            if (stage.UsesReferenceProjection)
+                cameraSamples.Add((stage.ReferenceZoomScale, stage.ReferenceDistance));
+        };
         void Scroll(int delta) =>
             wheel.Invoke(stage, [new MouseEventArgs(MouseButtons.None, 0, anchor.X, anchor.Y, delta)]);
         void Settle()
@@ -8348,26 +8356,75 @@ internal static partial class Benchmark
 
             var tabs = (WorkspaceTabs)RequireField(typeof(MainForm), "_workspaceTabs").GetValue(form)!;
             tabs.SelectedView = WorkspaceView.SceneEditor;
+            Application.DoEvents();
+            AssertTimeline(stage.UsesSpatialFrontProjection
+                && RequireMethod(typeof(MainForm), "IsShotDirectorContext").Invoke(form, null) is false,
+                "Expected the ordinary scene editor before adding a shot.");
+            CheckReferenceStep("Scene editor front");
+            stage.SetReferenceViewDirection(ReferenceViewDirection.Right, ReferenceCameraMotion.Immediate);
+            CheckReferenceStep("Scene editor side");
+            stage.SetReferenceViewDirection(ReferenceViewDirection.Front, ReferenceCameraMotion.Immediate);
+
+            var definition = (SceneDefinition)RequireMethod(typeof(MainForm), "ActiveScene").Invoke(form, null)!;
+            var projection = definition.Camera.Projection;
+            definition.Camera.Projection = CameraProjection.Orthographic;
+            stage.ConfigureReferenceView(definition, SceneDimension.ThreeD);
+            CheckReferenceStep("Orthographic");
+            definition.Camera.Projection = CameraProjection.Perspective;
+            stage.ConfigureReferenceView(definition, SceneDimension.ThreeD);
+            CheckReferenceStep("Perspective", dolly: true);
+            Scroll(120);
+            var interruptedDistance = stage.ReferenceDistance;
+            CheckReferenceStep("Perspective Ctrl+wheel", zoomOnly: true);
+            AssertTimeline(stage.ReferenceDistance == interruptedDistance,
+                "Switching to projection zoom continued an earlier dolly.");
+            Scroll(-120);
+            stage.ZoomReferenceCamera(1.1f);
+            AssertTimeline(!stage.SmoothZoomActive, "Immediate camera zoom left a dolly running.");
+
+            definition.Camera.Projection = projection;
+            stage.ConfigureReferenceView(definition, SceneDimension.TwoD);
             RequireMethod(typeof(MainForm), "AddSceneShot").Invoke(form, null);
             Application.DoEvents();
-            var referenceBefore = stage.CaptureReferenceCameraFrameForPersistence();
-            var referenceTarget = Math.Clamp((float)((double)referenceBefore.ZoomScale
-                * (1f / StageControl.ReferenceWheelDollyBase)), 0.25f, 8f);
-            var framesBefore = presentedFrames;
-            Scroll(120);
-            AssertTimeline(stage.SmoothZoomActive && stage.ReferenceZoomScale > referenceBefore.ZoomScale
-                && stage.ReferenceZoomScale < referenceTarget,
-                "The director's 2D wheel skipped the intermediate zoom values.");
-            Settle();
-            var referenceAfter = stage.CaptureReferenceCameraFrameForPersistence();
-            AssertTimeline(!stage.SmoothZoomActive && referenceAfter.ZoomScale == referenceTarget
-                && ReferenceTargetDistance(referenceBefore, referenceAfter) < 0.01f
-                && presentedFrames - framesBefore >= 4,
-                "The director's wheel did not smoothly settle on the exact zoom at the same view center.");
+            AssertTimeline(RequireMethod(typeof(MainForm), "IsShotDirectorContext").Invoke(form, null) is true,
+                "Adding a shot did not activate the director.");
+            CheckReferenceStep("Director front");
             Console.WriteLine(FormattableString.Invariant(
                 $"smooth_wheel_zoom=frames={presentedFrames},step={StageControl.WheelZoomStepBase:0.###}"));
         }
         finally { stage.FrameRendered -= countFrame; }
+
+        void CheckReferenceStep(string view, bool dolly = false, bool zoomOnly = false)
+        {
+            void Input(int delta)
+            {
+                if (zoomOnly) stage.ScrollReferenceCamera(delta, zoomOnly: true);
+                else Scroll(delta);
+            }
+            var start = stage.CaptureReferenceCameraFrameForPersistence();
+            var targetScale = dolly ? start.ZoomScale
+                : Math.Clamp(start.ZoomScale * (1f / StageControl.ReferenceWheelDollyBase), 0.25f, 8f);
+            var targetDistance = dolly
+                ? Math.Clamp(start.Distance * StageControl.ReferenceWheelDollyBase, 2000f, 80000f)
+                : start.Distance;
+            cameraSamples.Clear();
+            Input(120);
+            AssertTimeline(stage.SmoothZoomActive && (dolly
+                    ? stage.ReferenceDistance < start.Distance && stage.ReferenceDistance > targetDistance
+                    : stage.ReferenceZoomScale > start.ZoomScale && stage.ReferenceZoomScale < targetScale),
+                $"{view} wheel skipped the intermediate values.");
+            Settle();
+            var finish = stage.CaptureReferenceCameraFrameForPersistence();
+            AssertTimeline(!stage.SmoothZoomActive && finish.ZoomScale == targetScale && finish.Distance == targetDistance
+                && ReferenceTargetDistance(start, finish) < 0.01f
+                && cameraSamples.Count >= 4,
+                $"{view} wheel did not settle smoothly at the exact target with the same view center.");
+            Input(-120);
+            Settle();
+            var reversed = stage.CaptureReferenceCameraFrameForPersistence();
+            AssertTimeline(!stage.SmoothZoomActive && CameraParametersNear(start, reversed)
+                && ReferenceTargetDistance(start, reversed) < 0.01f, $"{view} reverse wheel drifted.");
+        }
     }
 
     private static void RunDenseSelectionPanRenderRegressionCore()

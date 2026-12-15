@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Drawing;
 using System.Drawing.Imaging;
+using System.Numerics;
 using System.Runtime.InteropServices;
 
 namespace VectorAnimationEngine;
@@ -63,7 +64,7 @@ internal static class SymbolFilterRasterizer
             for (int i = 0; i < flash.Count; i++)
             {
                 var item = flash[i];
-                if (!item.Enabled) continue;
+                if (!item.Enabled || item.Kind == SymbolFlashFilterKind.AdjustColor) continue;
                 int x = BlurSupport(item.Blur, item.BlurX, pixelScale);
                 int y = BlurSupport(item.Blur, item.BlurY, pixelScale);
                 double angle = item.Angle * Math.PI / 180;
@@ -198,6 +199,18 @@ internal static class SymbolFilterRasterizer
             {
                 var item = flash[i];
                 if (!item.Enabled) continue;
+                if (item.Kind == SymbolFlashFilterKind.AdjustColor)
+                {
+                    var (blue, green, red) = FlashAdjustmentRows(item);
+                    for (int p = 0; p < components; p += 4)
+                    {
+                        var bgra = new Vector4(pixels[p], pixels[p + 1], pixels[p + 2], pixels[p + 3]);
+                        pixels[p] = Math.Clamp(Vector4.Dot(blue, bgra), 0, bgra.W);
+                        pixels[p + 1] = Math.Clamp(Vector4.Dot(green, bgra), 0, bgra.W);
+                        pixels[p + 2] = Math.Clamp(Vector4.Dot(red, bgra), 0, bgra.W);
+                    }
+                    continue;
+                }
                 if (item.Kind == SymbolFlashFilterKind.Blur)
                 {
                     for (int channel = 0; channel < 4; channel++)
@@ -283,6 +296,41 @@ internal static class SymbolFilterRasterizer
         }
         }
         finally { ArrayPool<byte>.Shared.Return(bytes); }
+    }
+
+    // Animate fl.motion.AdjustColor uses a nonlinear positive contrast scale.
+    // The table stores the extra gain in hundredths at each integer setting.
+    private static ReadOnlySpan<ushort> ContrastGainPercent =>
+    [
+          0,   1,   2,   4,   5,   6,   7,   8,  10,  11,
+         12,  14,  15,  16,  17,  18,  20,  21,  22,  24,
+         25,  27,  28,  30,  32,  34,  36,  38,  40,  42,
+         44,  46,  48,  50,  53,  56,  59,  62,  65,  68,
+         71,  74,  77,  80,  83,  86,  89,  92,  95,  98,
+        100, 106, 112, 118, 124, 130, 136, 142, 148, 154,
+        160, 166, 172, 178, 184, 190, 196, 200, 212, 225,
+        237, 250, 262, 275, 287, 300, 320, 340, 360, 380,
+        400, 430, 470, 490, 500, 550, 600, 650, 680, 700,
+        730, 750, 780, 800, 840, 870, 900, 940, 960, 980, 1000
+    ];
+
+    // Compose brightness, contrast, saturation and hue before clamping. Both
+    // backends use premultiplied BGRA: multiplying the offset by alpha avoids
+    // division at translucent edges and keeps transparent pixels transparent.
+    internal static (Vector4 Blue, Vector4 Green, Vector4 Red) FlashAdjustmentRows(SymbolFlashFilter item)
+    {
+        var contrast = item.Contrast > 0 ? ContrastGainPercent[(int)item.Contrast] : item.Contrast;
+        var gain = 1 + contrast / 100f;
+        var offset = (item.Brightness * gain + 63.5f * (1 - gain)) / 255f;
+        var saturation = 1 + item.Saturation * (item.Saturation > 0 ? 3 : 1) / 100f;
+        var (sin, cos) = MathF.SinCos(item.Hue * (MathF.PI / 180f));
+        var neutral = (1 - saturation) * new Vector3(0.082f, 0.6094f, 0.3086f)
+            + saturation * (1 - cos) * new Vector3(0.072f, 0.715f, 0.213f);
+        Vector4 Row(Vector3 axis, Vector3 rotation) =>
+            new(gain * (neutral + saturation * (cos * axis + sin * rotation)), offset);
+        return (Row(Vector3.UnitX, new(0.072f, 0.715f, -0.787f)),
+                Row(Vector3.UnitY, new(-0.283f, 0.140f, 0.143f)),
+                Row(Vector3.UnitZ, new(0.928f, -0.715f, -0.213f)));
     }
 
     private static void Validate(SymbolFilters filters, float pixelScale)

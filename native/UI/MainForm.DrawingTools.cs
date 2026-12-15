@@ -1299,7 +1299,7 @@ internal sealed partial class MainForm : Form
         }
 
         ApplyFillGradientToBrushObjects(scene, previewObjects, gradientPath, gradientPath[0], gradientPath[^1]);
-        var hiddenSources = gradient.Kind == GradientKind.ShapeRadial
+        var hiddenSources = _drawSettings.OverwriteFills && gradient.Kind == GradientKind.ShapeRadial
             ? MergeBrushShapeGradientPreview(scene, previewObjects) : [];
         if (!_freehandPressureBrush) _brushAreaPreviewSampleCount = _freehandSamples.Count;
         _shapeGradientPreviewUpdatedAt = now;
@@ -1656,6 +1656,29 @@ internal sealed partial class MainForm : Form
                 targetScene.SetShapeGradientMapping(objectIndex, shapeMappingContours);
             }
         }
+    }
+
+    private void EraseAtPoint(PointF point)
+    {
+        if (DrawingToolsBlocked()) return;
+        var hit = _scene.HitPointEraser(point, _frame, SelectionToleranceWorld(),
+            _drawSettings.EraseLines, _drawSettings.EraseFills);
+        if (!hit.IsValid) return;
+        var snapshot = CreateCanvasMutationSnapshot([hit.Key.ObjectIndex]);
+        if (!_scene.EraseDrawingPart(hit.Key, _frame))
+        {
+            RestoreCanvasMutationSnapshot(snapshot);
+            return;
+        }
+
+        ClearSelection();
+        _stage.ClearHoveredLineElement();
+        _scene.RefreshTimelineTweenMaterializationsAtEndpointFrame(_frame);
+        PushUndoSnapshot(snapshot);
+        _timeline.RefreshTimeline();
+        _hierarchyPanel.RefreshScene();
+        UpdateInspector();
+        _stage.Invalidate();
     }
 
     private void EraseAlongBrushStroke()
@@ -2676,6 +2699,8 @@ internal sealed partial class MainForm : Form
         PushUndoSnapshot(commit.Snapshot);
         if (newObject >= 0 && tool != ToolMode.Line)
         {
+            if (_drawSettings.OverwriteStrokes)
+                newObject = _scene.OverwriteCoincidentStrokes(newObject, _frame);
             var overwritten = NormalizeNewPaintObjects([newObject]);
             if (overwritten.Length > 0) newObject = overwritten[0];
         }

@@ -54,6 +54,21 @@ internal static partial class Benchmark
                 "Bitmap fill matrix, embedded pixels or point sampling changed after Save/Open.");
         }
         finally { FlashDocumentImporter.DeleteTemporaryImages(imported.TemporaryFiles); }
+        var animation = FlashDocumentImporter.Load(folder, editableGeometry: true, animationOnly: true);
+        try
+        {
+            var manifest = ProjectVaultStore.Save(animation.Project, Path.Combine(root, "AnimationPaint", "Fill.v2dProject"));
+            var reopened = ProjectVaultStore.Load(manifest);
+            var surface = new VectorScene();
+            SceneCompositionBuilder.Build(surface, reopened.Scenes[0], reopened.DrawingObjects, 0, animation.Fps);
+            AssertTimeline(surface.ObjectCount == 1 && surface.TryGetImportedSvgSource(0, out _),
+                "Animation import lost the bitmap-filled drawing after Save/Open.");
+            surface.TryGetImportedSvgSource(0, out var source);
+            var image = ImportedSvgRasterizer.Rasterize(source, 32, 16);
+            AssertTimeline(image.Pixels[4 * image.Stride + 2 * 4 + 2] == 255 && image.Pixels[4 * image.Stride + 10 * 4] == 255,
+                "Animation import lost bitmap paint sampling.");
+        }
+        finally { FlashDocumentImporter.DeleteTemporaryImages(animation.TemporaryFiles); }
         File.WriteAllText(Path.Combine(folder, "DOMDocument.xml"), xml.Replace("bitmapPath=\"Tile\"", "bitmapPath=\"Missing\"", StringComparison.Ordinal));
         ExpectInvalidData(() => FlashDocumentImporter.Load(folder), "A missing bitmap paint reference was silently accepted.");
         File.WriteAllText(Path.Combine(folder, "DOMDocument.xml"), xml.Replace("bitmapPath=\"Tile\"", "bitmapPath=\"Tile\" bitmapIsClipped=\"true\"", StringComparison.Ordinal));
@@ -65,6 +80,28 @@ internal static partial class Benchmark
                 "Clipped bitmap fill was interpreted as tiled.");
         }
         finally { FlashDocumentImporter.DeleteTemporaryImages(clampedImport.TemporaryFiles); }
+        var dat = Path.Combine(folder, "bin", "Tile.dat");
+        header[24] = 1;
+        header[25] = 0;
+        byte[] raw = [.. header, 255, 255, 0, 0, 128, 0, 0, 128, 0, 0, 0, 0, 255, 0, 255, 0];
+        File.WriteAllBytes(dat, raw);
+        var uncompressed = FlashDocumentImporter.Load(folder, true, animationOnly: true);
+        try
+        {
+            using var image = new Bitmap(uncompressed.Project.ImageAssets.Single().SourcePath);
+            AssertTimeline(image.GetPixel(0, 0).ToArgb() == Color.Red.ToArgb()
+                && image.GetPixel(1, 0).ToArgb() == Color.FromArgb(128, 0, 0, 255).ToArgb()
+                && image.GetPixel(0, 1).A == 0 && image.GetPixel(1, 1).ToArgb() == Color.Lime.ToArgb(),
+                "Raw lossless DAT changed row order, premultiplied alpha or channel order.");
+        }
+        finally { FlashDocumentImporter.DeleteTemporaryImages(uncompressed.TemporaryFiles); }
+        ExpectInvalidData(() => FlashDocumentImporter.Load(folder, editableGeometry: false), "Strict import admitted raw DAT.");
+        foreach (var invalid in new byte[][] { raw[..^1], [.. raw, 0], [.. raw[..26], 0, .. raw[27..]] })
+        {
+            File.WriteAllBytes(dat, invalid);
+            ExpectInvalidData(() => FlashDocumentImporter.Load(folder, true, animationOnly: true),
+                "Raw DAT bypassed length or premultiplied alpha checks.");
+        }
         Console.WriteLine("flash_bitmap_fill_import_save_reopen_sampling=ok");
     }
 

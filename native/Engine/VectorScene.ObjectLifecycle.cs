@@ -92,6 +92,8 @@ internal sealed partial class VectorScene
         _pathLocalContours.Clear();
         _svgStrokeStyles.Clear();
         _pathBezierLocalContours.Clear();
+        _hiddenBoundaryStrokeParts.Clear();
+        _openPathObjects.Clear();
         _freehandLocalPoints.Clear();
         _freehandBezierLocalNodes.Clear();
         _legacyFreehandBezierNodeCache.Clear();
@@ -192,6 +194,8 @@ internal sealed partial class VectorScene
         _pathLocalContours.Clear();
         _svgStrokeStyles.Clear();
         _pathBezierLocalContours.Clear();
+        _hiddenBoundaryStrokeParts.Clear();
+        _openPathObjects.Clear();
         _freehandLocalPoints.Clear();
         _freehandBezierLocalNodes.Clear();
         _legacyFreehandBezierNodeCache.Clear();
@@ -699,221 +703,18 @@ internal sealed partial class VectorScene
                     ? storedName
                     : "SVG";
 
-                // Layer creation controls organization, not paint semantics.
-                // Scene composition also disables new layers; its editable
-                // strokes must survive subsequent instance break-apart.
-                var extracted = ImportedSvgBreakApart.Extract(source, forceStrokeOutlines: false, requireExactGeometry);
-                var placementScaleX = Width[sourceObject] / extracted.IntrinsicSize.Width;
-                var placementScaleY = Height[sourceObject] / extracted.IntrinsicSize.Height;
-                if (Math.Abs(placementScaleX - placementScaleY) > Math.Max(placementScaleX, placementScaleY) * 0.001f)
-                {
-                    if (requireExactGeometry && extracted.Parts.Any(part => part is ImportedSvgBreakStroke))
-                        throw new InvalidDataException("Non-uniform SVG placement requires a flattened stroke outline; exact editable conversion stopped.");
-                    if (!requireExactGeometry) extracted = ImportedSvgBreakApart.Extract(source, forceStrokeOutlines: true);
-                }
-                approximations |= extracted.Approximations;
-                var keyframe = ObjectKeyframeFrame[sourceObject];
                 var order = ObjectOrder[sourceObject];
-                var subOrder = ObjectSubOrder[sourceObject];
                 var occupiedSubOrders = Enumerable.Range(0, ObjectCount)
                     .Where(index => index != sourceObject && ObjectOrder[index] == order)
                     .Select(index => ObjectSubOrder[index])
                     .ToHashSet();
-                var center = new PointF(X[sourceObject], Y[sourceObject]);
-                var size = new SizeF(Width[sourceObject], Height[sourceObject]);
-                var angle = Angle[sourceObject];
-                var scaleX = size.Width / extracted.IntrinsicSize.Width;
-                var scaleY = size.Height / extracted.IntrinsicSize.Height;
-                var strokeScale = MathF.Sqrt(Math.Abs(scaleX * scaleY));
-                var cos = MathF.Cos(angle);
-                var sin = MathF.Sin(angle);
-                var producedBeforeSource = producedKeys.Count;
-                var preparedParts = new List<(ImportedSvgBreakPart Part, PointF[][] Contours, PointF[] Points)>(extracted.Parts.Length);
-                foreach (var part in extracted.Parts.OrderBy(part => part.Order))
-                {
-                    switch (part)
-                    {
-                        case ImportedSvgBreakFill fill:
-                            var contours = NormalizePathContours(fill.Contours
-                                .Select(contour => contour.Select(ToWorld).ToArray())
-                                .ToArray());
-                            if (contours.Length == 0)
-                            {
-                                if (requireExactGeometry) throw new InvalidDataException("An SVG fill collapses at native coordinate precision.");
-                                approximations |= ImportedSvgBreakApproximation.SkippedInvalidGeometry;
-                                continue;
-                            }
-                            preparedParts.Add((part, contours, []));
-                            break;
-                        case ImportedSvgBreakStroke stroke:
-                            var points = NormalizeFreehandPoints(stroke.Points.Select(ToWorld).ToArray());
-                            if (points.Length == 0)
-                            {
-                                if (requireExactGeometry) throw new InvalidDataException("An SVG stroke collapses at native coordinate precision.");
-                                approximations |= ImportedSvgBreakApproximation.SkippedInvalidGeometry;
-                                continue;
-                            }
-                            preparedParts.Add((part, [], points));
-                            break;
-                        default:
-                            throw new InvalidDataException("The SVG break-apart result contains an unknown geometry part.");
-                    }
-                }
-
-                if (preparedParts.Count == 0)
-                {
-                    throw new InvalidDataException("The SVG break-apart result contains no visible geometry at the current object size.");
-                }
-
-                var usedLayerKeys = preparedParts.Select(item => item.Part.LayerKey).ToHashSet();
-                var sourceLayers = extracted.Layers
-                    .Where(layer => usedLayerKeys.Contains(layer.Key))
-                    .OrderBy(layer => layer.Order)
-                    .ToArray();
-                if (sourceLayers.Length == 0
-                    || sourceLayers.Select(layer => layer.Key).Distinct().Count() != sourceLayers.Length
-                    || usedLayerKeys.Except(sourceLayers.Select(layer => layer.Key)).Any())
-                {
-                    throw new InvalidDataException("The SVG break-apart result contains invalid layer metadata.");
-                }
-                if (createDrawingLayers && sourceLayers.Length + 1 > ushort.MaxValue - LayerCount)
-                {
-                    throw new InvalidOperationException("The SVG break-apart result exceeds the supported drawing-layer count.");
-                }
-
-                var hostLayer = ObjectLayer[sourceObject];
-                var destinationLayers = new Dictionary<int, int>(sourceLayers.Length);
-                if (createDrawingLayers)
-                {
-                    var hostLayerColor = LayerColorArgb[hostLayer];
-                    var hostLayerParentId = LayerParentIds[hostLayer];
-                    var hostLayerVisible = LayerVisible[hostLayer];
-                    var hostLayerOpacity = LayerOpacity[hostLayer];
-                    var hostLayerBlendMode = LayerBlendModes[hostLayer];
-                    var hostLayerOutline = LayerOutline[hostLayer];
-                    var insertionIndex = hostLayer + 1;
-                    var folderLayer = InsertLayer(
-                        DrawingLayerKind.Folder,
-                        insertionIndex++,
-                        importedSvgName);
-                    LayerParentIds[folderLayer] = hostLayerParentId;
-                    LayerColorArgb[folderLayer] = hostLayerColor;
-                    var folderId = LayerIds[folderLayer];
-                    foreach (var sourceLayer in sourceLayers.OrderByDescending(layer => layer.Order))
-                    {
-                        var destinationLayer = InsertLayer(DrawingLayerKind.Drawing, insertionIndex++, sourceLayer.Name);
-                        LayerParentIds[destinationLayer] = folderId;
-                        LayerVisible[destinationLayer] = hostLayerVisible;
-                        LayerOpacity[destinationLayer] = hostLayerOpacity;
-                        LayerBlendModes[destinationLayer] = hostLayerBlendMode;
-                        LayerColorArgb[destinationLayer] = hostLayerColor;
-                        LayerOutline[destinationLayer] = hostLayerOutline;
-                        PrepareImportedSvgBreakLayerFrame(destinationLayer, keyframe);
-                        destinationLayers.Add(sourceLayer.Key, destinationLayer);
-                    }
-                    ActiveLayer = folderLayer + 1;
-                }
-                else
-                {
-                    foreach (var sourceLayer in sourceLayers)
-                    {
-                        destinationLayers.Add(sourceLayer.Key, hostLayer);
-                    }
-                }
-                EditFrame = keyframe;
-
-                foreach (var prepared in preparedParts)
-                {
-                    var part = prepared.Part;
-                    var layer = destinationLayers[part.LayerKey];
-                    int created;
-                    switch (part)
-                    {
-                        case ImportedSvgBreakFill fill:
-                            var exactFill = fill.BezierContours.Select(contour => contour.Select(MapNode).ToArray()).ToArray();
-                            if (requireExactGeometry && (exactFill.Length == 0
-                                || exactFill.Any(contour => !TryPreparePathBezierContours([contour], out _, out _, out _))))
-                                throw new InvalidDataException("An SVG fill contour cannot be preserved as an editable native curve.");
-                            // Quantization may collapse tiny AN subpaths. Do not discard
-                            // the entire compound fill because one zero-area contour fails.
-                            exactFill = exactFill.Where(contour => TryPreparePathBezierContours([contour], out _, out _, out _)).ToArray();
-                            created = exactFill.Length > 0 ? AppendPathBezierObjectContours(
-                                layer, exactFill, 0, fill.Paint.Color, Color.Transparent,
-                                (uint)Math.Max(3, exactFill.Sum(contour => contour.Length))) : AppendPathObjectContours(
-                                layer,
-                                prepared.Contours,
-                                0,
-                                fill.Paint.Color,
-                                Color.Transparent,
-                                (uint)Math.Max(3, prepared.Contours.Sum(contour => contour.Length)));
-                            if (created < 0 && !requireExactGeometry) created = AppendPathObjectContours(layer, prepared.Contours,
-                                0, fill.Paint.Color, Color.Transparent, (uint)Math.Max(3, prepared.Contours.Sum(contour => contour.Length)));
-                            break;
-                        case ImportedSvgBreakStroke stroke:
-                            var exactStroke = stroke.BezierNodes.Select(MapNode).ToArray();
-                            created = stroke.Closed && exactStroke.Length >= 3
-                                ? AppendPathBezierObjectContours(layer, [exactStroke], stroke.Width * strokeScale,
-                                    Color.Transparent, stroke.Paint.Color, (uint)Math.Max(3, exactStroke.Length))
-                                : AppendFreehandBezierStroke(layer,
-                                    stroke.Closed ? [..exactStroke, exactStroke[0]] : exactStroke,
-                                    stroke.Width * strokeScale, stroke.Paint.Color, (uint)Math.Max(3, exactStroke.Length));
-                            if (created < 0 && stroke.Closed)
-                                created = AppendFreehandBezierStroke(layer, [..exactStroke, exactStroke[0]],
-                                    stroke.Width * strokeScale, stroke.Paint.Color, (uint)Math.Max(3, exactStroke.Length));
-                            if (created < 0 && !requireExactGeometry && stroke.Style.Cap != SvgNativeCap.Butt && exactStroke.Length > 0
-                                && exactStroke.All(node => node.Anchor == exactStroke[0].Anchor))
-                                created = AppendFreehandStroke(layer, [exactStroke[0].Anchor], stroke.Width * strokeScale,
-                                    stroke.Paint.Color, (uint)Math.Max(3, exactStroke.Length));
-                            if (created >= 0)
-                            {
-                                // Freehand append applies the drawing tool's minimum width.
-                                // Imported strokes retain their source width, including
-                                // thin strokes below the drawing tool minimum.
-                                Stroke[created] = stroke.Width * strokeScale;
-                                SetSvgStrokeStyle(created, stroke.Style);
-                            }
-                            break;
-                        default:
-                            throw new InvalidDataException("The SVG break-apart result contains an unknown geometry part.");
-                    }
-
-                    if (created < 0)
-                    {
-                        if (requireExactGeometry) throw new InvalidDataException("An SVG part cannot be preserved as editable native geometry.");
-                        approximations |= ImportedSvgBreakApproximation.SkippedInvalidGeometry;
-                        continue;
-                    }
-                    if (part is ImportedSvgBreakFill) FillAutoMergeProtected[created] = true;
-                    if (ObjectKeyframeFrame[created] != keyframe)
-                    {
-                        throw new InvalidOperationException("SVG break-apart wrote geometry into the wrong keyframe.");
-                    }
-                    do
-                    {
-                        subOrder = Math.BitIncrement(subOrder);
-                    }
-                    while (!occupiedSubOrders.Add(subOrder));
-                    ObjectKeyframeFrame[created] = keyframe;
-                    ObjectOrder[created] = order;
-                    ObjectSubOrder[created] = subOrder;
-                    producedKeys.Add((order, subOrder));
-                }
-
-                if (producedKeys.Count == producedBeforeSource)
-                {
-                    throw new InvalidDataException("The SVG break-apart result contains no visible geometry at the current object size.");
-                }
-
-                PathBezierNode MapNode(PathBezierNode node) => new(ToWorld(node.Anchor), ToWorld(node.IncomingControl), ToWorld(node.OutgoingControl));
-
-                PointF ToWorld(PointF point)
-                {
-                    var localX = point.X * scaleX - size.Width * 0.5f;
-                    var localY = point.Y * scaleY - size.Height * 0.5f;
-                    return VectorUnits.Quantize(new PointF(
-                        center.X + localX * cos - localY * sin,
-                        center.Y + localX * sin + localY * cos));
-                }
+                var first = ObjectCount;
+                approximations |= AppendSvgGeometry(source, new PointF(X[sourceObject], Y[sourceObject]),
+                    new SizeF(Width[sourceObject], Height[sourceObject]), Angle[sourceObject],
+                    ObjectLayer[sourceObject], ObjectKeyframeFrame[sourceObject], order, ObjectSubOrder[sourceObject],
+                    occupiedSubOrders, createDrawingLayers ? importedSvgName : null, requireExactGeometry);
+                for (var i = first; i < ObjectCount; i++)
+                    producedKeys.Add((ObjectOrder[i], ObjectSubOrder[i]));
             }
 
             if (requireExactGeometry && approximations != ImportedSvgBreakApproximation.None)
@@ -938,6 +739,226 @@ internal sealed partial class VectorScene
         {
             EditFrame = previousEditFrame;
         }
+    }
+
+    // Only for a fresh, private single-frame import scene. The caller discards
+    // the scene on failure and calls CompleteDeferredBuild once after all paths.
+    // A fresh order has no occupied suborders and no source object to remove.
+    internal void AppendImportedSvgPath(string source, PointF center, SizeF size)
+    {
+        if (LayerCount != 1 || EditFrame != 0)
+            throw new InvalidOperationException("Expected a single-layer SVG import scene at frame zero.");
+        AppendSvgGeometry(source, center, size, 0, 0, 0, ++_nextObjectOrder, 0, null, null, false);
+    }
+
+    private ImportedSvgBreakApproximation AppendSvgGeometry(string source, PointF center, SizeF size, float angle,
+        int hostLayer, int keyframe, long order, double subOrder, HashSet<double>? occupiedSubOrders,
+        string? importedSvgName, bool requireExactGeometry)
+    {
+        // Layer creation controls organization, not paint semantics.
+        // Scene composition also disables new layers; its editable
+        // strokes must survive subsequent instance break-apart.
+        var extracted = ImportedSvgBreakApart.Extract(source, forceStrokeOutlines: false, requireExactGeometry);
+        var placementScaleX = size.Width / extracted.IntrinsicSize.Width;
+        var placementScaleY = size.Height / extracted.IntrinsicSize.Height;
+        if (Math.Abs(placementScaleX - placementScaleY) > Math.Max(placementScaleX, placementScaleY) * 0.001f)
+        {
+            if (requireExactGeometry && extracted.Parts.Any(part => part is ImportedSvgBreakStroke))
+                throw new InvalidDataException("Non-uniform SVG placement requires a flattened stroke outline; exact editable conversion stopped.");
+            if (!requireExactGeometry) extracted = ImportedSvgBreakApart.Extract(source, forceStrokeOutlines: true);
+        }
+        var approximations = extracted.Approximations;
+        var scaleX = size.Width / extracted.IntrinsicSize.Width;
+        var scaleY = size.Height / extracted.IntrinsicSize.Height;
+        var strokeScale = MathF.Sqrt(Math.Abs(scaleX * scaleY));
+        var cos = MathF.Cos(angle);
+        var sin = MathF.Sin(angle);
+        var first = ObjectCount;
+        var preparedParts = new List<(ImportedSvgBreakPart Part, PointF[][] Contours, PointF[] Points)>(extracted.Parts.Length);
+        foreach (var part in extracted.Parts.OrderBy(part => part.Order))
+        {
+            switch (part)
+            {
+                case ImportedSvgBreakFill fill:
+                    var contours = NormalizePathContours(fill.Contours
+                        .Select(contour => contour.Select(ToWorld).ToArray())
+                        .ToArray());
+                    if (contours.Length == 0)
+                    {
+                        if (requireExactGeometry) throw new InvalidDataException("An SVG fill collapses at native coordinate precision.");
+                        approximations |= ImportedSvgBreakApproximation.SkippedInvalidGeometry;
+                        continue;
+                    }
+                    preparedParts.Add((part, contours, []));
+                    break;
+                case ImportedSvgBreakStroke stroke:
+                    var points = NormalizeFreehandPoints(stroke.Points.Select(ToWorld).ToArray());
+                    if (points.Length == 0)
+                    {
+                        if (requireExactGeometry) throw new InvalidDataException("An SVG stroke collapses at native coordinate precision.");
+                        approximations |= ImportedSvgBreakApproximation.SkippedInvalidGeometry;
+                        continue;
+                    }
+                    preparedParts.Add((part, [], points));
+                    break;
+                default:
+                    throw new InvalidDataException("The SVG break-apart result contains an unknown geometry part.");
+            }
+        }
+
+        if (preparedParts.Count == 0)
+        {
+            throw new InvalidDataException("The SVG break-apart result contains no visible geometry at the current object size.");
+        }
+
+        var usedLayerKeys = preparedParts.Select(item => item.Part.LayerKey).ToHashSet();
+        var sourceLayers = extracted.Layers
+            .Where(layer => usedLayerKeys.Contains(layer.Key))
+            .OrderBy(layer => layer.Order)
+            .ToArray();
+        if (sourceLayers.Length == 0
+            || sourceLayers.Select(layer => layer.Key).Distinct().Count() != sourceLayers.Length
+            || usedLayerKeys.Except(sourceLayers.Select(layer => layer.Key)).Any())
+        {
+            throw new InvalidDataException("The SVG break-apart result contains invalid layer metadata.");
+        }
+        if (importedSvgName is not null && sourceLayers.Length + 1 > ushort.MaxValue - LayerCount)
+        {
+            throw new InvalidOperationException("The SVG break-apart result exceeds the supported drawing-layer count.");
+        }
+
+        var destinationLayers = new Dictionary<int, int>(sourceLayers.Length);
+        if (importedSvgName is not null)
+        {
+            var hostLayerColor = LayerColorArgb[hostLayer];
+            var hostLayerParentId = LayerParentIds[hostLayer];
+            var hostLayerVisible = LayerVisible[hostLayer];
+            var hostLayerOpacity = LayerOpacity[hostLayer];
+            var hostLayerBlendMode = LayerBlendModes[hostLayer];
+            var hostLayerOutline = LayerOutline[hostLayer];
+            var insertionIndex = hostLayer + 1;
+            var folderLayer = InsertLayer(
+                DrawingLayerKind.Folder,
+                insertionIndex++,
+                importedSvgName);
+            LayerParentIds[folderLayer] = hostLayerParentId;
+            LayerColorArgb[folderLayer] = hostLayerColor;
+            var folderId = LayerIds[folderLayer];
+            foreach (var sourceLayer in sourceLayers.OrderByDescending(layer => layer.Order))
+            {
+                var destinationLayer = InsertLayer(DrawingLayerKind.Drawing, insertionIndex++, sourceLayer.Name);
+                LayerParentIds[destinationLayer] = folderId;
+                LayerVisible[destinationLayer] = hostLayerVisible;
+                LayerOpacity[destinationLayer] = hostLayerOpacity;
+                LayerBlendModes[destinationLayer] = hostLayerBlendMode;
+                LayerColorArgb[destinationLayer] = hostLayerColor;
+                LayerOutline[destinationLayer] = hostLayerOutline;
+                PrepareImportedSvgBreakLayerFrame(destinationLayer, keyframe);
+                destinationLayers.Add(sourceLayer.Key, destinationLayer);
+            }
+            ActiveLayer = folderLayer + 1;
+        }
+        else
+        {
+            foreach (var sourceLayer in sourceLayers)
+            {
+                destinationLayers.Add(sourceLayer.Key, hostLayer);
+            }
+        }
+        EditFrame = keyframe;
+
+        foreach (var prepared in preparedParts)
+        {
+            var part = prepared.Part;
+            var layer = destinationLayers[part.LayerKey];
+            int created;
+            switch (part)
+            {
+                case ImportedSvgBreakFill fill:
+                    var exactFill = fill.BezierContours.Select(contour => contour.Select(MapNode).ToArray()).ToArray();
+                    if (requireExactGeometry && (exactFill.Length == 0
+                        || exactFill.Any(contour => !TryPreparePathBezierContours([contour], out _, out _, out _))))
+                        throw new InvalidDataException("An SVG fill contour cannot be preserved as an editable native curve.");
+                    // Quantization may collapse tiny AN subpaths. Do not discard
+                    // the entire compound fill because one zero-area contour fails.
+                    exactFill = exactFill.Where(contour => TryPreparePathBezierContours([contour], out _, out _, out _)).ToArray();
+                    created = exactFill.Length > 0 ? AppendPathBezierObjectContours(
+                        layer, exactFill, 0, fill.Paint.Color, Color.Transparent,
+                        (uint)Math.Max(3, exactFill.Sum(contour => contour.Length))) : AppendPathObjectContours(
+                        layer,
+                        prepared.Contours,
+                        0,
+                        fill.Paint.Color,
+                        Color.Transparent,
+                        (uint)Math.Max(3, prepared.Contours.Sum(contour => contour.Length)));
+                    if (created < 0 && !requireExactGeometry) created = AppendPathObjectContours(layer, prepared.Contours,
+                        0, fill.Paint.Color, Color.Transparent, (uint)Math.Max(3, prepared.Contours.Sum(contour => contour.Length)));
+                    break;
+                case ImportedSvgBreakStroke stroke:
+                    var exactStroke = stroke.BezierNodes.Select(MapNode).ToArray();
+                    created = stroke.Closed && exactStroke.Length >= 3
+                        ? AppendPathBezierObjectContours(layer, [exactStroke], stroke.Width * strokeScale,
+                            Color.Transparent, stroke.Paint.Color, (uint)Math.Max(3, exactStroke.Length))
+                        : AppendFreehandBezierStroke(layer,
+                            stroke.Closed ? [..exactStroke, exactStroke[0]] : exactStroke,
+                            stroke.Width * strokeScale, stroke.Paint.Color, (uint)Math.Max(3, exactStroke.Length));
+                    if (created < 0 && stroke.Closed)
+                        created = AppendFreehandBezierStroke(layer, [..exactStroke, exactStroke[0]],
+                            stroke.Width * strokeScale, stroke.Paint.Color, (uint)Math.Max(3, exactStroke.Length));
+                    if (created < 0 && !requireExactGeometry && stroke.Style.Cap != SvgNativeCap.Butt && exactStroke.Length > 0
+                        && exactStroke.All(node => node.Anchor == exactStroke[0].Anchor))
+                        created = AppendFreehandStroke(layer, [exactStroke[0].Anchor], stroke.Width * strokeScale,
+                            stroke.Paint.Color, (uint)Math.Max(3, exactStroke.Length));
+                    if (created >= 0)
+                    {
+                        // Freehand append applies the drawing tool's minimum width.
+                        // Imported strokes retain their source width, including
+                        // thin strokes below the drawing tool minimum.
+                        Stroke[created] = stroke.Width * strokeScale;
+                        SetSvgStrokeStyle(created, stroke.Style);
+                    }
+                    break;
+                default:
+                    throw new InvalidDataException("The SVG break-apart result contains an unknown geometry part.");
+            }
+
+            if (created < 0)
+            {
+                if (requireExactGeometry) throw new InvalidDataException("An SVG part cannot be preserved as editable native geometry.");
+                approximations |= ImportedSvgBreakApproximation.SkippedInvalidGeometry;
+                continue;
+            }
+            if (part is ImportedSvgBreakFill) FillAutoMergeProtected[created] = true;
+            if (ObjectKeyframeFrame[created] != keyframe)
+            {
+                throw new InvalidOperationException("SVG break-apart wrote geometry into the wrong keyframe.");
+            }
+            do
+            {
+                subOrder = Math.BitIncrement(subOrder);
+            }
+            while (occupiedSubOrders is not null && !occupiedSubOrders.Add(subOrder));
+            ObjectKeyframeFrame[created] = keyframe;
+            ObjectOrder[created] = order;
+            ObjectSubOrder[created] = subOrder;
+        }
+
+        if (ObjectCount == first)
+        {
+            throw new InvalidDataException("The SVG break-apart result contains no visible geometry at the current object size.");
+        }
+
+        PathBezierNode MapNode(PathBezierNode node) => new(ToWorld(node.Anchor), ToWorld(node.IncomingControl), ToWorld(node.OutgoingControl));
+
+        PointF ToWorld(PointF point)
+        {
+            var localX = point.X * scaleX - size.Width * 0.5f;
+            var localY = point.Y * scaleY - size.Height * 0.5f;
+            return VectorUnits.Quantize(new PointF(
+                center.X + localX * cos - localY * sin,
+                center.Y + localX * sin + localY * cos));
+        }
+        return approximations;
     }
 
     private void PrepareImportedSvgBreakLayerFrame(int layer, int keyframe)
@@ -1168,6 +1189,7 @@ internal sealed partial class VectorScene
         ObjectLocked[index] = false;
         ObjectImportedComponent[index] = 0;
         FillAutoMergeProtected[index] = IsCollisionTerrainLayer(targetLayer);
+        FillBoundaryLinkDetached[index] = false;
         LinearGradientEnabled[index] = false;
         GradientKinds[index] = GradientKind.Solid;
         GradientStartArgb[index] = colorArgb;

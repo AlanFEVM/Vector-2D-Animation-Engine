@@ -65,7 +65,11 @@
 
 修改前 217 份 ZIP 导入失败的首个阻断中，量化透明位图无原始 PNG 占 29 份，遮罩 18 份，按钮 17 份，开放填色边界 15 份，空时间轴和文本变换中心各 10 份，object/shape 补间 8 份，文本布局和非隔离实例滤镜各 7 份，本地精度塌缩 6 份，AdjustColorFilter 5 份。同一文件可能在修复首个阻断后暴露后续问题，不能把这些计数相加当成全部功能使用量。
 
-高级滤镜模型检查：`SymbolFlashColorTransform` 当前只有逐通道乘数/偏移，不能直接表达 hue/saturation 所需的跨通道颜色矩阵；导入滤镜有序链 `SymbolFlashFilterKind` 仅有 Blur、Glow、Shadow。AdjustColorFilter 完整支持需要扩展有序链、持久化、CPU/GPU 执行及补间，而非仅把亮度映射到实例 tint。现有原生 Bevel/GradientGlow 设置也不能直接证明其算法与 Flash 一致。
+早期检查时，`SymbolFlashColorTransform` 的逐通道乘数和偏移无法表达色相和饱和度的跨通道变换，`SymbolFlashFilterKind` 仅有 Blur、Glow、Shadow。下列单份样本验证更新了 AdjustColor 的支持情况。Bevel 和 GradientGlow 与 Flash 的视觉一致性仍待核对。
+
+2026-12-15 使用 `Effects/KostyaEffects_2.5.fla` 原始二进制文件验证。完整项目和仅动画模式均已导入、保存并重开，保留 150 个元件、297 张位图、1 个场景及 50 帧（30 fps）。`SKEffects/Effects/Flash1` 第 2 帧组合后的可见图层保留 Linear Dodge 和启用的 `AdjustColorFilter`，饱和度为 −18。自动扩展的静态文本框按附加行距分行，重开后仍可分别读取两行内容。
+
+对 96 × 80 预乘 BGRA 测试图，CPU 与 GTX 1660 Ti 的单独调色输出一致，发光后再调色的每通道最大差异为 1。尚未逐帧与 Adobe 输出对照，字体排版及径向渐变仍有近似处理。本次未重扫 454 份素材。
 
 可复用检查入口：先通过验证脚本构建，再运行 `pwsh -NoProfile -File scripts/test-fla-import.ps1 -Source <FLA或目录> -OutputDirectory <新的结果目录>`。每个文件在独立 STA PowerShell 进程中调用实际导入器，成功时保存重开并核对场景/元件 ID、帧数、时间轴和实例数据；记录程序集哈希及逐文件阶段。该工具不自动构建，不改写源 FLA，任一失败返回非零。已通过 PowerShell 语法检查、单文件实运行及完整 454 文件检查。结构比较不包含像素一致性或完整几何数据逐值比较。
 

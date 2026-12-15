@@ -1458,32 +1458,36 @@ internal static partial class Benchmark
         RunFirstDragMovePerformanceRegression();
         RunFillOverwriteRegression();
         RunFastSelectionProbeRegression();
-        RunCrossingFillTopologyRegression();
-        RunTerminatingLineTopologyRegression();
-        RunTerminatingStrokeContactRegression();
-        RunCommittedTerminatingCurveSplitRegression();
-        RunCrossingLinesTopologyRegression();
-        RunCollinearOverlapTopologyRegression();
-        RunOutlinedBoundaryTopologyRegression();
-        RunSmoothPathBoundaryGroupingRegression();
-        RunCrossLayerTopologyRegression();
-        RunMultipleCutterFillTopologyRegression();
-        RunCurvedCutterFillTopologyRegression();
-        RunScaledClosedCutterFillTopologyRegression();
-        RunCompoundFillTopologyRegression();
-        RunPencilStrokeTopologyRegression();
-        RunConnectedCutterNetworkTopologyRegression();
-        RunConnectedStrokeSelectionRegression();
-        RunConnectedLineRecolorRegression();
-        RunMaterializedOrderTopologyRegression();
+        RunIndependent("drawing-topology",
+            RunCrossingFillTopologyRegression,
+            RunTerminatingLineTopologyRegression,
+            RunTerminatingStrokeContactRegression,
+            RunCommittedTerminatingCurveSplitRegression,
+            RunCrossingLinesTopologyRegression,
+            RunCollinearOverlapTopologyRegression,
+            RunDrawingOverwriteRegression,
+            RunPointEraserBoundaryRegression,
+            RunOutlinedBoundaryTopologyRegression,
+            RunSmoothPathBoundaryGroupingRegression,
+            RunCrossLayerTopologyRegression,
+            RunMultipleCutterFillTopologyRegression,
+            RunCurvedCutterFillTopologyRegression,
+            RunScaledClosedCutterFillTopologyRegression,
+            RunCompoundFillTopologyRegression,
+            RunPencilStrokeTopologyRegression,
+            RunConnectedCutterNetworkTopologyRegression,
+            RunConnectedStrokeSelectionRegression,
+            RunConnectedLineRecolorRegression,
+            RunMaterializedOrderTopologyRegression);
         RunBatchElementMaterializationRegression();
-        RunTopologyCelOwnershipRegression();
-        RunOutlinedFillMergeRegression();
-        RunFillBoundaryOverlapNormalizationRegression();
-        RunMarqueeElementQueryRegression();
-        RunLassoPolygonQueryRegression();
-        RunLassoMaterializationRegression();
-        RunMarqueeLineMaterializationRegression();
+        RunIndependent("drawing-materialization",
+            RunTopologyCelOwnershipRegression,
+            RunOutlinedFillMergeRegression,
+            RunFillBoundaryOverlapNormalizationRegression,
+            RunMarqueeElementQueryRegression,
+            RunLassoPolygonQueryRegression,
+            RunLassoMaterializationRegression,
+            RunMarqueeLineMaterializationRegression);
         RunMarqueeFillMaterializationRegression();
         RunMovedFillIsolationRegression();
         RunMarqueeOutlinedBoundarySelectionRegression();

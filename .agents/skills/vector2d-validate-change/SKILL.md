@@ -20,6 +20,7 @@ Use the smallest suite set that covers every changed contract, then broaden when
 2. Select every suite whose contract changed; use `-Plan` to inspect resolution without locking, restore, build, or execution.
 3. In multi-Agent work, assign one validation owner. Other Agents recommend suites or run `-Plan` only.
 4. Run non-plan suites serially through `scripts/invoke-validation.ps1`; `Stress`, `Render`, and `Release` require uncontended exclusive resources.
+   The runner parallelizes independent cases inside `Timeline`, `Freehand` and `Pressure`. Use `-Workers 1` for serial reproduction or `-Workers 2` through `8` to set a limit. Keep one validation owner and the repository lock.
 5. Perform the visual/manual checks named by the owning UI/Stage/spatial skill for visible changes.
 6. Report the exact command, exit code, first meaningful failure, and whether a dirty baseline creates uncertainty.
 
@@ -28,7 +29,7 @@ Use the smallest suite set that covers every changed contract, then broaden when
 ```powershell
 .agents\skills\vector2d-validate-change\scripts\invoke-validation.ps1 -Suite Build
 .agents\skills\vector2d-validate-change\scripts\invoke-validation.ps1 -Suite Timeline,Render -Plan
-.agents\skills\vector2d-validate-change\scripts\invoke-validation.ps1 -Suite Freehand,Render
+.agents\skills\vector2d-validate-change\scripts\invoke-validation.ps1 -Suite Freehand,Render -Workers 4
 .agents\skills\vector2d-validate-change\scripts\invoke-validation.ps1 -Suite Stress -EnforcePerformanceBudget
 .agents\skills\vector2d-validate-change\scripts\invoke-validation.ps1 -Suite GpuOptics
 .agents\skills\vector2d-validate-change\scripts\invoke-validation.ps1 -Suite SelectionPerf
@@ -45,6 +46,6 @@ Use the smallest suite set that covers every changed contract, then broaden when
 - `All` includes hardware-required `GpuOptics`; `SelectionPerf` is a focused alternative to its coverage within `Render`. The external-fixture collision probe stays manual.
 - Inspect the final JSON `Results` on failure: `NotRun` is not a pass. `-ContinueOnFailure` continues suites, not individual cases, and never proceeds past a failed native build.
 - Benchmark output streams as each line arrives; the final JSON remains the only success-stream output and retains process exit codes and failed budget markers.
-- Repository regression-approval rules still apply. Runner-only checks use `scripts/test-validation-runner.ps1`, which mocks dotnet in a temporary workspace and does not build or run the product.
+- Repository regression-approval rules still apply. Runner-only checks use `scripts/test-validation-runner.ps1`, which mocks dotnet and FLA probes in a temporary workspace and checks the scheduler with synthetic actions. It does not build or run the product.
 - Shared regressions may fail before the named suite reaches its nominal target; follow the exception and call chain.
 - Keep generated launchers, runtimes, packages, screenshots, and validation artifacts out of the final diff.

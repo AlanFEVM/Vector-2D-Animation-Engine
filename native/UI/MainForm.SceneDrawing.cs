@@ -22,9 +22,13 @@ internal sealed partial class MainForm
         var layers = scene.CreateLayerSnapshot();
         var timeline = scene.Timeline.CreateSnapshot();
         var instanceSnapshot = scene.CreateInstanceSnapshot();
-        if (!TryPrepareSelectedDrawingObjectsForCommand(layers.DrawingScene!, out targets)
-            && instances.Length == 0) return false;
-        _scene.RemoveObjects(targets);
+        if (targets.Length > 0 && !TryDeleteSelectedDrawingGeometry(targets, out _))
+        {
+            _scene.RestoreSnapshot(layers.DrawingScene!);
+            _scene.EditFrame = _frame;
+            SyncSelectionToStage();
+            return false;
+        }
         foreach (var instance in instances)
         {
             if (_project.TryRemoveSceneInstance(scene.Id, instance.Id, out _)) continue;

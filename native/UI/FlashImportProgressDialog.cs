@@ -1,6 +1,6 @@
 namespace VectorAnimationEngine;
 
-internal sealed class FlashImportProgressDialog : ModernDialogForm, IProgress<ProjectSaveProgress>, IProgress<FlashParseProgress>, IProgress<ProjectLoadProgress>
+internal sealed class FlashImportProgressDialog : ModernDialogForm, IProgress<ProjectSaveProgress>, ICancelableFlashProgress, IProgress<ProjectLoadProgress>
 {
     private bool _completed;
     private readonly ProgressBar _progress = new()
@@ -44,9 +44,15 @@ internal sealed class FlashImportProgressDialog : ModernDialogForm, IProgress<Pr
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) _progressTimer.Dispose();
+        if (disposing)
+        {
+            _progressTimer.Dispose();
+            _cancellation.Dispose();
+        }
         base.Dispose(disposing);
     }
+    private readonly CancellationTokenSource _cancellation = new();
+    public CancellationToken Cancellation => _cancellation.Token;
     private readonly Button _cancel;
     private readonly Label _message;
     private bool _saving;
@@ -71,7 +77,7 @@ internal sealed class FlashImportProgressDialog : ModernDialogForm, IProgress<Pr
         {
             Text = UiLocalization.T(openingProject
                 ? "Reading and validating the project. Cancel keeps the current project after loading finishes."
-                : "Reading and validating the Flash project. Cancel discards the result after parsing finishes."),
+                : "Reading and validating the Flash project. Cancel stops conversion at the next checkpoint."),
             Dock = DockStyle.Fill, ForeColor = Theme.Text, UseMnemonic = false,
             TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true, Margin = Padding.Empty
         };
@@ -110,6 +116,7 @@ internal sealed class FlashImportProgressDialog : ModernDialogForm, IProgress<Pr
     {
         if (_completed || _saving) return;
         CancellationRequested = true;
+        _cancellation.Cancel();
         _cancel.Enabled = false;
         _cancel.Text = UiLocalization.T("Stopping...");
     }

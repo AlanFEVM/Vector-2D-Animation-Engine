@@ -154,7 +154,7 @@ internal sealed partial class MainForm
             return (Bitmap)output.Clone();
         }
 
-        try { return AnimationExport.Write(settings, destination, overwrite, Render, progress.Report, cancellation); }
+        try { return AnimationExport.Write(settings, destination, overwrite, Render, progress.Report, cancellation, scene?.Dubbing); }
         finally { heldCanvas?.Dispose(); }
     }
 

@@ -85,6 +85,26 @@ internal static partial class Benchmark
 
     private static void RunFlashFilterOrderPixelRegression()
     {
+        var adjustment = new SymbolFlashFilter { Enabled = true, Kind = SymbolFlashFilterKind.AdjustColor, Saturation = -18 };
+        var adjusted = new SymbolFilters { FlashFilters = new SymbolFlashFilterStack([adjustment]) };
+        using (var sample = Draw())
+        {
+            SymbolFilterRasterizer.Apply(sample, adjusted);
+            AssertTimeline(SymbolFilterRasterizer.GetPadding(adjusted) == default
+                && sample.GetPixel(80, 80).ToArgb() == Color.FromArgb(223, 14, 14).ToArgb()
+                && sample.GetPixel(0, 0).A == 0, "Flash saturation changed bounds, alpha or RGB.");
+        }
+        using (var sample = Draw())
+        {
+            var darken = adjustment with { Saturation = 0, Brightness = -30 };
+            var raiseContrast = adjustment with { Saturation = 0, Contrast = 50 };
+            SymbolFilterRasterizer.Apply(sample, new SymbolFilters
+                { FlashFilters = new SymbolFlashFilterStack([raiseContrast, darken]) });
+            AssertTimeline(sample.GetPixel(80, 80).ToArgb() == Color.FromArgb(225, 0, 0).ToArgb(),
+                "Adjust Color filters lost source order or clamped only after the entire stack.");
+        }
+        AssertTimeline(!(adjusted with { FlashFilters = new SymbolFlashFilterStack([adjustment with { Hue = float.NaN }]) }).IsValid,
+            "Nonfinite Flash adjustment accepted.");
         using (var white = Draw())
         {
             SymbolFilterRasterizer.Apply(white, new SymbolFilters { ColorTransform = new SymbolFlashColorTransform
@@ -763,6 +783,9 @@ internal static partial class Benchmark
                       RedOffset = 0.1f, GreenOffset = -0.2f, BlueOffset = 0.7f },
                     FlashFilters = new SymbolFlashFilterStack([RegressionFlashGlow]) },
                 new SymbolFilters { FlashFilters = new SymbolFlashFilterStack([RegressionFlashGlow]) },
+                new SymbolFilters { FlashFilters = new SymbolFlashFilterStack([RegressionFlashGlow,
+                    new() { Enabled = true, Kind = SymbolFlashFilterKind.AdjustColor,
+                        Saturation = -18, Hue = 75, Brightness = 20, Contrast = 45 }]) },
                 new SymbolFilters { FlashFilters = new SymbolFlashFilterStack([RegressionFlashGlow with { Inner = true }]) },
                 new SymbolFilters { FlashFilters = new SymbolFlashFilterStack([RegressionFlashGlow with { Knockout = true }]) },
                 new SymbolFilters { FlashFilters = new SymbolFlashFilterStack([RegressionFlashGlow with { Inner = true, Knockout = true }]) },

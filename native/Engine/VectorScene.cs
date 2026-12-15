@@ -290,34 +290,6 @@ internal sealed partial class VectorScene : ITimelineContext
     }
 
     /// <summary>
-    /// Maps a hit-test boundary part (whose PartIndex is a split-sequence number) back to
-    /// its global bezier contour segment index and reports whether that segment is hidden.
-    /// </summary>
-    private bool IsBoundaryPartHitHidden(int objectIndex, BoundaryStrokePart part)
-    {
-        if (!_hiddenBoundaryStrokeParts.TryGetValue(objectIndex, out var hidden) || hidden.Count == 0) return false;
-        if (!TryGetPathBezierWorldContours(objectIndex, out var contours)) return false;
-
-        var offset = 0;
-        for (var contourIndex = 0; contourIndex < contours.Length; contourIndex++)
-        {
-            var contourLength = contours[contourIndex].Length;
-            if (contourIndex == part.ContourIndex)
-            {
-                if (contourLength == 0) return false;
-                var segmentIndex = Math.Min(
-                    (int)MathF.Floor((part.StartT * contourLength) + 0.001f),
-                    contourLength - 1);
-                return hidden.Contains(offset + segmentIndex);
-            }
-
-            offset += contourLength;
-        }
-
-        return false;
-    }
-
-    /// <summary>
     /// Resolves a global bezier contour segment index back to a selectable BoundaryStroke
     /// hit (whose PartIndex is a split-sequence number) by matching the split parts that
     /// cover that segment's global parameter range.
@@ -612,7 +584,8 @@ internal sealed partial class VectorScene : ITimelineContext
         IReadOnlyList<double> ReplacementSubOrders,
         uint AtomsPerReplacement);
 
-    private sealed record FillOverwriteCutter(int ObjectIndex, RectangleF Bounds, Paths64 Paths);
+    private sealed record FillOverwriteCutter(int? SolidArgb, RectangleF Bounds, Paths64 Paths,
+        ReuseableDataContainer64? PreparedClip);
 
 
     public int TileColumnCount => TileColumns;

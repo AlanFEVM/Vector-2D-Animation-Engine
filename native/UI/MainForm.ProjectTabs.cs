@@ -35,6 +35,7 @@ internal sealed partial class MainForm
             string.IsNullOrEmpty(tab.State.ProjectPackagePath) ? tab.State.ProjectManifestPath : tab.State.ProjectPackagePath,
             tab.State.ProjectDirty)).ToArray();
         _projectTabStrip.SetTabs(tabs, _activeProjectTabIndex);
+        RefreshFlashImportReport();
     }
 
     private void FinishProjectTabInteraction()

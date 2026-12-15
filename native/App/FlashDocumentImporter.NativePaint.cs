@@ -6,13 +6,24 @@ namespace VectorAnimationEngine;
 
 internal static partial class FlashDocumentImporter
 {
-    private static void AppendNativeShapeSource(VectorScene scene, string source, RectangleF bounds,
-        string location, List<FlashImportDiagnostic> diagnostics)
+    private static int AppendNativeShapeSource(VectorScene scene, string source,
+        string location, List<FlashImportDiagnostic> diagnostics, bool animationOnly,
+        IProgress<FlashParseProgress>? progress, CancellationToken cancellation, int pathOffset, int pathCount)
     {
+        cancellation.ThrowIfCancellationRequested();
         var xml = XElement.Parse(source);
-        foreach (var path in xml.Elements().Where(node => node.Name.LocalName == "path"))
+        // The temporary path uses solid paint. Look up gradients once and
+        // apply them to the native parts, without cloning every definition.
+        var definitions = xml.Elements(xml.Name.Namespace + "defs").Elements()
+            .ToDictionary(element => Required(element, "id"), StringComparer.Ordinal);
+        var paths = xml.Elements().Where(node => node.Name.LocalName == "path").ToArray();
+        for (var i = 0; i < paths.Length; i++)
         {
-            var root = new XElement(xml.Name, xml.Attributes(), xml.Elements().Where(node => node.Name.LocalName == "defs"));
+            if (pathCount >= 128 && (pathOffset + i) % 64 == 0)
+                progress?.Report(new("Converting Flash paths", pathOffset + i, pathCount, location));
+            cancellation.ThrowIfCancellationRequested();
+            var path = paths[i];
+            var root = new XElement(xml.Name, xml.Attributes());
             var node = new XElement(path);
             var gradients = new List<(XElement Definition, float Opacity)>();
             float solidAlpha = 1;
@@ -24,7 +35,8 @@ internal static partial class FlashDocumentImporter
                 if (value.StartsWith("url(#", StringComparison.Ordinal))
                 {
                     var id = value[5..^1];
-                    var definition = xml.Descendants().Single(item => (string?)item.Attribute("id") == id);
+                    if (!definitions.TryGetValue(id, out var definition))
+                        throw Failure(location, "Missing native paint definition: " + id);
                     if (definition.Name.LocalName is not ("linearGradient" or "radialGradient"))
                         throw Failure(location, "Native bitmap pattern editing is not yet supported.");
                     gradients.Add((definition, alpha));
@@ -34,6 +46,7 @@ internal static partial class FlashDocumentImporter
                 node.SetAttributeValue(channel + "-opacity", "1");
             }
             root.Add(node);
+            RectangleF bounds;
             using (var stream = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(root.ToString(SaveOptions.DisableFormatting))))
             using (var bitmap = new Bitmap(1, 1))
             using (var renderer = Svg.SvgRenderer.FromImage(bitmap))
@@ -58,20 +71,20 @@ internal static partial class FlashDocumentImporter
             var height = Math.Max(2, VectorUnits.FromPixels(bounds.Height));
             var center = new PointF(VectorUnits.FromPixels(bounds.Left + bounds.Width / 2),
                 VectorUnits.FromPixels(bounds.Top + bounds.Height / 2));
-            var svg = scene.AddImportedSvgObject(0, center, new SizeF(width, height), root.ToString(SaveOptions.DisableFormatting));
-            (int[] ProducedObjects, ImportedSvgBreakApproximation Approximations) result;
-            try { result = scene.BreakApartImportedSvgObjects([svg], createDrawingLayers: false); }
-            catch (InvalidDataException exception) when (width <= 25 && height <= 25
+            var svg = root.ToString(SaveOptions.DisableFormatting);
+            // Preserve fractional placement until the geometry itself is quantized.
+            var first = scene.ObjectCount;
+            try { scene.AppendImportedSvgPath(svg, center, new SizeF(width, height)); }
+            catch (InvalidDataException exception) when (scene.ObjectCount == first && width <= 25 && height <= 25
                 && exception.Message.Contains("no visible geometry", StringComparison.Ordinal))
             {
-                scene.Width[svg] *= 2;
-                scene.Height[svg] *= 2;
-                width = scene.Width[svg]; height = scene.Height[svg];
-                result = scene.BreakApartImportedSvgObjects([svg], createDrawingLayers: false);
+                width *= 2;
+                height *= 2;
+                scene.AppendImportedSvgPath(svg, center, new SizeF(width, height));
                 diagnostics.Add(new("tiny-shape-native-precision", location,
                     "A sub-pixel contour was enlarged twofold to survive native coordinate quantization."));
             }
-            foreach (var index in result.ProducedObjects)
+            for (var index = first; index < scene.ObjectCount; index++)
             {
                 if (gradients.Count == 0)
                 {
@@ -94,11 +107,27 @@ internal static partial class FlashDocumentImporter
                 if (linear)
                 {
                     // Inverse-transpose keeps the gradient's isocolor lines correct under shear.
-                    if (!Matrix3x2.Invert(matrix, out var inverse)) throw Failure(location, "Singular gradient mapping.");
-                    var normal = new Vector2(inverse.M11, inverse.M21);
-                    var axis = normal * (1638.4f / normal.LengthSquared());
-                    var middle = new Vector2(matrix.M31, matrix.M32);
-                    start = middle - axis / 2; end = middle + axis / 2;
+                    if (Matrix3x2.Invert(matrix, out var inverse))
+                    {
+                        var normal = new Vector2(inverse.M11, inverse.M21);
+                        var axis = normal * (1638.4f / normal.LengthSquared());
+                        var middle = new Vector2(matrix.M31, matrix.M32);
+                        start = middle - axis / 2; end = middle + axis / 2;
+                    }
+                    else
+                    {
+                        if (!animationOnly) throw Failure(location, "Singular gradient mapping.");
+                        start = Vector2.Transform(new Vector2(-819.2f, 0), matrix);
+                        end = Vector2.Transform(new Vector2(819.2f, 0), matrix);
+                        if (start == end)
+                        {
+                            start = new(bounds.Left, bounds.Top);
+                            end = bounds.Width > 0 ? new(bounds.Right, bounds.Top) : new(bounds.Left, bounds.Bottom);
+                        }
+                        diagnostics.Add(new("gradient-axis-approximated", location, AnimationMessage(
+                            "The gradient matrix is singular. Color stops use the remaining axis or the path bounds.",
+                            "渐变矩阵不可逆，已保留色标并按剩余方向轴或路径边界重建渐变。")));
+                    }
                 }
                 else
                 {
@@ -119,6 +148,8 @@ internal static partial class FlashDocumentImporter
                 diagnostics.Add(new("tiny-shape-native-precision", location,
                     "Sub-unit artwork expanded to a minimum two-vector-unit editable extent."));
         }
+        return paths.Length;
+
         static int WithAlpha(int argb, float alpha) => Color.FromArgb(
             (int)MathF.Round(Color.FromArgb(argb).A * alpha), Color.FromArgb(argb)).ToArgb();
     }

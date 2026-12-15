@@ -365,7 +365,10 @@ internal static partial class SceneCompositionBuilder
                     Matrix3x2.Identity, Matrix4x4.Identity, true, Vector3.Zero,
                     1f, 1f, Color.White.ToArgb(), SpatialOpticalMaterial.Default,
                     LayerBlendMode.Normal, outlined, sceneLayer.ColorArgb,
-                    new SceneCompositionObjectOwner("", sceneDefinition.Id) { SceneLayerId = sceneLayer.Id }));
+                    new SceneCompositionObjectOwner("", sceneDefinition.Id) { SceneLayerId = sceneLayer.Id })
+                {
+                    Filters = sceneDefinition.DrawingScene.GetLayerSymbolFilters(hostLayer)
+                });
             }
             if (!compositeWithHostLayers && sceneLayer.BlendMode != LayerBlendMode.Normal && layers.Count > firstLayer)
             {
@@ -1012,6 +1015,9 @@ internal static partial class SceneCompositionBuilder
                     Distortions: compositionDistortions)
                 {
                     IsCollisionTerrain = source.IsCollisionTerrainLayer(sourceLayer),
+                    Filters = source.HasSymbolFilters && drawingObject.Timeline
+                        .EvaluateTargetExposure(source.LayerIds[sourceLayer], localFrame).HasContent
+                        ? source.GetLayerSymbolFilters(sourceLayer) : default,
                     SuppressSourceOpacity = hostGroupId.Length > 0,
                     OccurrenceId = occurrenceId,
                     InheritedMasks = layerMasks,

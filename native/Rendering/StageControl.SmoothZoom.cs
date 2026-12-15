@@ -3,7 +3,7 @@ using System.Diagnostics;
 namespace VectorAnimationEngine;
 
 /// <summary>
-/// 平面视图滚轮缩放的平滑层。
+/// 绘制与场景视图共用的滚轮缩放平滑层。
 /// 滚轮是离散输入：每个刻度只产生一次事件，直接按事件改视图会让画面"一格一跳"，
 /// 快速滚动时 WM_PAINT 还会被后续滚轮消息挤掉，表现为缩放与鼠标刻度同步的顿挫。
 /// 这里把离散输入累积成目标缩放，再由独立的高刷新率帧循环逼近目标：
@@ -21,6 +21,8 @@ internal sealed partial class StageControl
     internal const float MaximumZoom = 64f;
     private const float MinimumReferenceZoom = 0.25f;
     private const float MaximumReferenceZoom = 8f;
+    private const float MinimumReferenceDistance = 2000f;
+    private const float MaximumReferenceDistance = 80000f;
 
     // 40 ms 时间常数：单格滚轮约 150 ms 走完 97% 的剩余距离，既能跟住连续滚轮，又消除了单格跳变。
     private const double SmoothZoomTimeConstantMilliseconds = 40;
@@ -31,8 +33,10 @@ internal sealed partial class StageControl
     // 144 Hz 目标帧距；实际呈现仍受 Direct2D 呈现与合成器限制。
     private static readonly long SmoothZoomFrameInterval = Math.Max(1, Stopwatch.Frequency / 144);
 
+    private enum SmoothZoomMode { Canvas, ReferenceScale, ReferenceDistance }
+
     private bool _smoothZoomActive;
-    private bool _smoothReferenceZoom;
+    private SmoothZoomMode _smoothZoomMode;
     private float _smoothZoomTarget = 1;
     private Point _smoothZoomAnchor;
     private bool _smoothZoomInteractivePreview = true;
@@ -61,31 +65,39 @@ internal sealed partial class StageControl
 
         _smoothZoomAnchor = screen;
         _smoothZoomInteractivePreview = interactivePreview;
-        QueueSmoothZoom(factor, reference: false);
+        QueueSmoothZoom(factor, SmoothZoomMode.Canvas);
     }
 
-    internal void ZoomReferenceCameraSmooth(float factor)
+    internal void ScrollReferenceCamera(float wheelDelta, bool zoomOnly)
     {
+        if (!float.IsFinite(wheelDelta) || wheelDelta == 0 || ShotWorkspacePreviewActive) return;
+        var dolly = !zoomOnly && UsesPerspectiveDolly;
+        var factor = MathF.Pow(dolly ? ReferenceWheelDollyBase : 1f / ReferenceWheelDollyBase, wheelDelta / 120f);
         if (!float.IsFinite(factor) || factor <= 0) return;
         if (!IsHandleCreated || IsDisposed || Disposing || _disposingResources)
         {
-            ZoomReferenceCamera(factor);
+            if (dolly) DollyReferenceCamera(wheelDelta);
+            else ZoomReferenceCamera(factor);
             return;
         }
 
         CompleteReferenceCameraTransitionForDirectInput();
-        QueueSmoothZoom(factor, reference: true);
+        QueueSmoothZoom(factor, dolly ? SmoothZoomMode.ReferenceDistance : SmoothZoomMode.ReferenceScale);
     }
 
-    private void QueueSmoothZoom(float factor, bool reference)
+    private void QueueSmoothZoom(float factor, SmoothZoomMode mode)
     {
-        if (_smoothZoomActive && _smoothReferenceZoom != reference) CancelSmoothZoom();
-        _smoothReferenceZoom = reference;
-        var current = SmoothZoomScale;
-        var baseZoom = _smoothZoomActive ? _smoothZoomTarget : current;
-        var target = reference
-            ? (float)Math.Clamp((double)baseZoom * factor, MinimumReferenceZoom, MaximumReferenceZoom)
-            : (float)Math.Clamp((double)baseZoom * factor, MinimumZoom, MaximumZoom);
+        if (_smoothZoomActive && _smoothZoomMode != mode) CancelSmoothZoom();
+        _smoothZoomMode = mode;
+        var current = SmoothZoomValue;
+        var previousTarget = _smoothZoomActive ? _smoothZoomTarget : current;
+        var (minimum, maximum) = mode switch
+        {
+            SmoothZoomMode.ReferenceScale => (MinimumReferenceZoom, MaximumReferenceZoom),
+            SmoothZoomMode.ReferenceDistance => (MinimumReferenceDistance, MaximumReferenceDistance),
+            _ => (MinimumZoom, MaximumZoom)
+        };
+        var target = (float)Math.Clamp((double)previousTarget * factor, minimum, maximum);
         if (!_smoothZoomActive)
         {
             // 已在缩放上下限：视图不会变化，不必开启帧循环。
@@ -108,19 +120,26 @@ internal sealed partial class StageControl
     }
 
     /// <summary>取消平滑缩放并保留当前画面（程序化缩放与视图替换时调用）。</summary>
-    private void CancelSmoothZoom()
+    internal void CancelSmoothZoom()
     {
         if (_smoothZoomFrameTimer is null && !_smoothZoomActive) return;
         StopSmoothZoomFrames();
         _smoothZoomActive = false;
     }
 
-    private float SmoothZoomScale => _smoothReferenceZoom ? ReferenceZoomScale : Zoom;
-
-    private void ApplySmoothZoomScale(float scale)
+    private float SmoothZoomValue => _smoothZoomMode switch
     {
-        if (_smoothReferenceZoom) ApplyReferenceZoomScale(scale);
-        else ApplyZoomAt(_smoothZoomAnchor, scale, _smoothZoomInteractivePreview);
+        SmoothZoomMode.ReferenceScale => ReferenceZoomScale,
+        SmoothZoomMode.ReferenceDistance => ReferenceDistance,
+        _ => Zoom
+    };
+
+    private void ApplySmoothZoomValue(float value)
+    {
+        if (_smoothZoomMode == SmoothZoomMode.Canvas)
+            ApplyZoomAt(_smoothZoomAnchor, value, _smoothZoomInteractivePreview);
+        else
+            ApplyReferenceZoom(value, dolly: _smoothZoomMode == SmoothZoomMode.ReferenceDistance);
     }
 
     private void AdvanceSmoothZoomFrame(long now)
@@ -131,7 +150,7 @@ internal sealed partial class StageControl
         if (elapsed <= 0) elapsed = 1000d / 144d;
         else if (elapsed > 250) elapsed = 250;
 
-        var current = SmoothZoomScale;
+        var current = SmoothZoomValue;
         var target = _smoothZoomTarget;
         if (!(current > 0) || !float.IsFinite(target) || target <= 0)
         {
@@ -145,13 +164,13 @@ internal sealed partial class StageControl
         {
             StopSmoothZoomFrames();
             _smoothZoomActive = false;
-            ApplySmoothZoomScale(target);
+            ApplySmoothZoomValue(target);
             return;
         }
 
         var progress = 1d - Math.Exp(-elapsed / SmoothZoomTimeConstantMilliseconds);
         var next = (float)(target * Math.Exp(-remaining * (1d - progress)));
-        ApplySmoothZoomScale(next);
+        ApplySmoothZoomValue(next);
     }
 
     private void StartSmoothZoomFrames()
@@ -177,7 +196,8 @@ internal sealed partial class StageControl
         {
             if (_smoothZoomFrameTimer is null || _disposingResources || IsDisposed || Disposing
                 || !IsHandleCreated || !Visible || !_smoothZoomActive
-                || _smoothReferenceZoom && (!UsesReferenceProjection || ShotWorkspacePreviewActive))
+                || _smoothZoomMode != SmoothZoomMode.Canvas && (!UsesReferenceProjection || ShotWorkspacePreviewActive)
+                || _smoothZoomMode == SmoothZoomMode.ReferenceDistance && !UsesPerspectiveDolly)
             {
                 CancelSmoothZoom();
                 return;

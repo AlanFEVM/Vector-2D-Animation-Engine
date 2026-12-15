@@ -120,6 +120,8 @@ internal sealed partial class TimelineStrip
 
     private void BeginResizePreview()
     {
+        // The live audio viewport is bottom-aligned and resizes independently of the pinned header.
+        if (_showAudio && _sceneDefinition is not null && !_shotFilterActive) return;
         if (FindForm() is not { IsHandleCreated: true } owner || ClientSize.Width <= 0) return;
         if (!TryCaptureResizeHeader()) return;
         var previewHeight = Math.Max(ClientSize.Height, _resizeMaximumHeight + DockInset * 2);

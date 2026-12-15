@@ -7,21 +7,24 @@ internal static partial class Benchmark
 {
     internal static void RunBrushStrokeGeometryRegression()
     {
-        RunBrushGeometryCurvedTips();
-        RunBrushGeometrySmoothing();
-        RunBrushCurveSmoothnessRegression();
-        RunMouseBrushCornerRegression();
-        RunBrushOutlineJoinRegression();
-        RunBrushOutlineDetailRegression();
-        RunCompactBrushAndEraserRegression();
-        RunSmoothEraserCutoutRegression();
-        RunBrushGeometrySinglePoints();
-        RunBrushGeometryPressure();
-        RunBrushGeometryPreparedProfileAndTrajectory();
-        RunBrushGeometryStampFrequency();
-        RunBrushGeometryHolesAndSnapshots();
-        RunRepeatedBrushFillMergeRegression();
-        RunBrushGeometryInvalidInput();
+        RunIndependent("brush-geometry",
+            RunBrushGeometryCurvedTips,
+            RunBrushGeometrySmoothing,
+            RunBrushCurveSmoothnessRegression,
+            RunMouseBrushCornerRegression,
+            RunBrushOutlineJoinRegression,
+            RunBrushOutlineDetailRegression,
+            RunCompactBrushAndEraserRegression,
+            RunSmoothEraserCutoutRegression,
+            RunBrushGeometrySinglePoints,
+            RunBrushGeometryPressure,
+            RunBrushGeometryPreparedProfileAndTrajectory,
+            RunBrushGeometryStampFrequency,
+            RunBrushGeometryHolesAndSnapshots,
+            RunRepeatedBrushFillMergeRegression,
+            RunDenseBrushOverwriteRegression,
+            RunInterleavedBrushColorRegression,
+            RunBrushGeometryInvalidInput);
         RunBrushPreviewTrajectoryCacheRegression();
         RunBrushPreviewFrameHandoffRegression();
         RunBrushPreviewInputSchedulingRegression();
@@ -978,6 +981,129 @@ internal static partial class Benchmark
         AssertBrushGeometry(ring >= 0 && ringScene.ObjectCount == 2 && islandResult.SequenceEqual(island)
             && !ringScene.FillContainsPoint(ring, PointF.Empty),
             "An isolated brush stroke inside a compound fill's hole merged with its distant boundary.");
+    }
+
+    private static void RunDenseBrushOverwriteRegression()
+    {
+        var tip = BrushShape.CreateTraditionalBrush();
+        foreach (var (rows, atoms, distant) in new[] { (6, 12u, 0), (1, 600u, 0), (1, 12u, 512) })
+        foreach (var overwrite in new[] { true, false })
+        {
+            var scene = NewBrushGeometryScene();
+            for (var i = 0; i < distant; i++)
+                scene.AppendObject(0, new(2000 + i * 20, 0), new(10, 10), 0, 0, Color.Gold,
+                    Color.Transparent, 4, ShapeKind.Rectangle);
+            var centers = Enumerable.Range(0, rows).Select(i => new PointF(0, 120 * i)).ToArray();
+            foreach (var center in centers)
+                scene.AppendObject(0, center, new(800, 80), 0, 0, Color.Teal,
+                    Color.Transparent, atoms, ShapeKind.Rectangle);
+            scene.CompleteDeferredBuild();
+            var paint = BrushStrokeBuilder.AddStroke(scene, 0,
+                [new(0, -180), new(0, centers[^1].Y + 180)], 100, Color.Coral, tip, 70, 3);
+            AssertBrushGeometry(!scene.CanNormalizePaintInteractively(paint, 0),
+                "Dense paint fixture did not exceed the interactive budget.");
+            var top = scene.NormalizePaintForInteractiveCommit(paint,
+                enforceComplexityBudget: true, overwriteFills: overwrite).Single();
+            AssertBrushGeometry(centers.All(point => scene.FillContainsPoint(top, point))
+                && scene.Argb[top] == Color.Coral.ToArgb() && scene.RemoveObjectAt(top),
+                "The incoming brush was lost or incorrectly remapped during overwrite.");
+
+            // Moving/deleting the top stroke must reveal a real gap. Checking
+            // the topmost color before removal cannot distinguish stacked fills.
+            AssertBrushGeometry(scene.ObjectCount == distant + rows * (overwrite ? 2 : 1)
+                && centers.All(point => scene.HitTestElement(point, 0, 0).IsValid != overwrite
+                    && scene.HitTestElement(new(-240, point.Y), 0, 0).IsValid
+                    && scene.HitTestElement(new(240, point.Y), 0, 0).IsValid),
+                $"Brush overwrite left hidden paint or lost exterior fragments ({rows}, {atoms}, {distant}, {overwrite}).");
+        }
+    }
+
+    private static void RunInterleavedBrushColorRegression()
+    {
+        var tip = BrushShape.CreateTraditionalBrush();
+        var light = Color.FromArgb(96, 192, 176);
+        var dark = Color.FromArgb(25, 144, 125);
+        var crossing = new PointF(-100, 0);
+        PointF[] extension = [new(260, 0), new(425, -100)];
+
+        // After sampling the original color, extend only the right end. The
+        // crossing on the left is well outside the new brush's query bounds.
+        foreach (var gradient in new[] { false, true })
+        foreach (var overBudget in new[] { false, true })
+        {
+            var scene = NewBrushGeometryScene();
+            var first = scene.AddSoftBrushStroke(0, [new(-430, 0), new(260, 0)], 100, light, tip,
+                overBudget ? 600u : 12u).Single();
+            if (gradient) scene.SetShapeRadialGradient(first, light, Color.White);
+            var middle = BrushStrokeBuilder.AddStroke(scene, 0, [new(-100, -280), new(-100, 275)], 100,
+                dark, tip, 70, 3);
+            if (overBudget)
+                AssertBrushGeometry(!scene.CanNormalizePaintInteractively(middle, 0),
+                    "The crossing should exceed the interactive overwrite budget.");
+            // Deliberately retain the covered paint, then turn overwrite back on.
+            var crossingFill = scene.NormalizePaintForInteractiveCommit(middle,
+                enforceComplexityBudget: true, overwriteFills: false).Single();
+            var middleOrder = scene.ObjectOrder[crossingFill];
+            if (gradient)
+            {
+                var preview = NewBrushGeometryScene();
+                var brush = BrushStrokeBuilder.AddStroke(preview, 0, extension, 100, light, tip, 70, 3);
+                preview.SetShapeRadialGradient(brush.Single(), light, Color.White);
+                AssertBrushGeometry(scene.FindIntersectingMatchingShapeGradientFills(preview, brush, 0).Length == 0,
+                    "Shape-gradient preview raised a previously covered fill above a different color.");
+            }
+            var last = BrushStrokeBuilder.AddStroke(scene, 0, extension, 100, light, tip, 70, 3);
+            if (gradient) scene.SetShapeRadialGradient(last.Single(), light, Color.White);
+            var result = scene.NormalizePaintForInteractiveCommit(last, enforceComplexityBudget: true);
+            var hit = scene.HitTestElement(crossing, 0, 0);
+            AssertBrushGeometry(hit.IsValid && scene.ObjectOrder[hit.Key.ObjectIndex] == middleOrder
+                && scene.Argb[hit.Key.ObjectIndex] == dark.ToArgb()
+                && result.Length == 1 && scene.FillContainsPoint(result[0], extension[^1])
+                && !scene.FillContainsPoint(result[0], crossing),
+                $"Extending a sampled color repainted a distant crossing (gradient={gradient}, budget={overBudget}).");
+        }
+
+        // A previous cut can leave an exact shared edge. The relative order
+        // at that edge must stay stable when extending the opposite end.
+        var adjacent = NewBrushGeometryScene();
+        var baseFill = adjacent.AddObject(0, new(100, 0), new(400, 100), 0, 0,
+            light, Color.Transparent, 12, ShapeKind.Rectangle);
+        var oldOrder = adjacent.ObjectOrder[baseFill];
+        adjacent.AddObject(0, new(-150, 0), new(100, 400), 0, 0,
+            dark, Color.Transparent, 12, ShapeKind.Rectangle);
+        var extra = BrushStrokeBuilder.AddStroke(adjacent, 0, extension, 100, light, tip, 70, 3);
+        var extended = adjacent.NormalizePaintForInteractiveCommit(extra, enforceComplexityBudget: true).Single();
+        var edge = adjacent.HitTestElement(new(-95, 0), 0, 0);
+        AssertBrushGeometry(edge.IsValid && adjacent.ObjectOrder[edge.Key.ObjectIndex] == oldOrder
+            && edge.Key.ObjectIndex == extended && adjacent.ObjectCount == 2
+            && adjacent.FillContainsPoint(extended, extension[^1]),
+            "A distant extension failed to merge in place beside an antialiased shared edge.");
+
+        // A shape gradient can grow by union. Its older footprint was painted
+        // with overwrite off and must not become part of the new cutter.
+        var gradientScene = NewBrushGeometryScene();
+        gradientScene.AddObject(0, crossing, new(100, 400), 0, 0, dark, Color.Transparent, 12, ShapeKind.Rectangle);
+        var oldGradient = gradientScene.AddSoftBrushStroke(0, [new(-430, 0), new(260, 0)], 100, light, tip, 600).Single();
+        gradientScene.SetShapeRadialGradient(oldGradient, light, Color.White);
+        gradientScene.NormalizePaintForInteractiveCommit([oldGradient], overwriteFills: false);
+        var newGradient = BrushStrokeBuilder.AddStroke(gradientScene, 0, extension, 100, light, tip, 70, 3);
+        gradientScene.SetShapeRadialGradient(newGradient.Single(), light, Color.White);
+        var joined = gradientScene.NormalizePaintForInteractiveCommit(newGradient, enforceComplexityBudget: true).Single();
+        AssertBrushGeometry(gradientScene.ObjectCount == 2 && gradientScene.FillContainsPoint(joined, crossing)
+            && gradientScene.RemoveObjectAt(joined) && gradientScene.FillContainsPoint(0, crossing),
+            "Extending a shape gradient retroactively cut paint outside the new stroke.");
+
+        // A bounding-box overlap alone must not prevent safe same-color unions.
+        var ringScene = NewBrushGeometryScene();
+        PointF[] outer = [new(-500, -500), new(500, -500), new(500, 500), new(-500, 500)];
+        PointF[] hole = [new(-250, -250), new(-250, 250), new(250, 250), new(250, -250)];
+        ringScene.AddPathObjectContours(0, [outer, hole], 0, light, Color.Transparent, 600);
+        BrushStrokeBuilder.AddStroke(ringScene, 0, [PointF.Empty], 80, dark, tip, 70, 3);
+        var tail = BrushStrokeBuilder.AddStroke(ringScene, 0, [new(475, 0), new(700, 0)], 100, light, tip, 70, 3);
+        var merged = ringScene.NormalizePaintForInteractiveCommit(tail, enforceComplexityBudget: true).Single();
+        AssertBrushGeometry(ringScene.ObjectCount == 2 && ringScene.FillContainsPoint(merged, new(-400, 0))
+            && ringScene.FillContainsPoint(merged, new(700, 0)) && !ringScene.FillContainsPoint(merged, PointF.Empty),
+            "An unrelated color inside a hole blocked a safe brush union or filled in the hole.");
     }
 
     private static VectorScene NewBrushGeometryScene()

@@ -91,6 +91,7 @@ internal sealed class DrawingObjectSnapPointRestartSnapshot
 
 internal sealed class SceneRestartSnapshot
 {
+    public DubbingTimeline Dubbing { get; init; } = DubbingTimeline.Empty;
     public SceneBlockGridSnapshot? BlockGrid { get; init; }
     public RulerGuide[] RulerGuides { get; init; } = [];
     public string Id { get; init; } = "";

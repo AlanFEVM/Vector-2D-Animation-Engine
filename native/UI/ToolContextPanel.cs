@@ -2,7 +2,7 @@ namespace VectorAnimationEngine;
 
 internal enum ToolOptionKind
 {
-    StrokeWidth, EraseStroke, EraseFill, Snap, Grid, Objects, Angle, AngleStep
+    StrokeWidth, EraseStroke, EraseFill, Snap, Grid, Objects, Angle, AngleStep, OverwriteStrokes, OverwriteFills, PointEraser
 }
 
 internal sealed class ToolContextPanel : UserControl
@@ -74,8 +74,11 @@ internal sealed class ToolContextPanel : UserControl
         foreach (var (kind, caption) in new[]
         {
             (ToolOptionKind.StrokeWidth, "Width"),
-            (ToolOptionKind.EraseStroke, "Erase stroke geometry"),
-            (ToolOptionKind.EraseFill, "Erase fill geometry"),
+            (ToolOptionKind.OverwriteStrokes, "Overwrite lines"),
+            (ToolOptionKind.OverwriteFills, "Overwrite fills"),
+            (ToolOptionKind.PointEraser, "Point eraser"),
+            (ToolOptionKind.EraseStroke, "Erase Lines"),
+            (ToolOptionKind.EraseFill, "Erase Fills"),
             (ToolOptionKind.Snap, "Snapping"), (ToolOptionKind.Grid, "Snap to grid"),
             (ToolOptionKind.Objects, "Snap to objects"), (ToolOptionKind.Angle, "Angle snap"),
             (ToolOptionKind.AngleStep, "Angle step")
@@ -121,7 +124,16 @@ internal sealed class ToolContextPanel : UserControl
             }
             _options.Add(kind, (label, editor));
             label.Dock = DockStyle.None;
-            _toolTip.SetToolTip(label, UiLocalization.T(caption));
+            var hint = UiLocalization.T(kind switch
+            {
+                ToolOptionKind.OverwriteStrokes => "Replace retraced strokes and cut lines under new opaque fills on this layer.",
+                ToolOptionKind.OverwriteFills => "Merge matching fills and cut other fills under new paint on this layer.",
+                ToolOptionKind.PointEraser => "Click one segment or fill on the active layer. Tip size is ignored.",
+                _ => caption
+            });
+            _toolTip.SetToolTip(label, hint);
+            _toolTip.SetToolTip(editor, hint);
+            editor.AccessibleDescription = hint;
             var section = IsSnappingOption(kind) ? _snappingSection : _settingsSection;
             section.Body.Controls.AddRange([label, editor]);
         }
@@ -206,7 +218,7 @@ internal sealed class ToolContextPanel : UserControl
     }
 
     public void SetContext(ToolMode tool, string title, SvgIconKind icon, bool available, DrawSettings settings,
-        SelectionArrowBehavior? arrowBehavior = null, float strokeWidth = 0)
+        SelectionArrowBehavior? arrowBehavior = null, float strokeWidth = 0, bool objectDrawing = false)
     {
         var layoutChanged = _tool != tool || _available != available || Height == 0;
         _tool = tool;
@@ -237,6 +249,9 @@ internal sealed class ToolContextPanel : UserControl
                 {
                     var value = kind switch
                     {
+                        ToolOptionKind.OverwriteStrokes => settings.OverwriteStrokes,
+                        ToolOptionKind.OverwriteFills => settings.OverwriteFills,
+                        ToolOptionKind.PointEraser => settings.PointEraser,
                         ToolOptionKind.EraseStroke => settings.EraseLines,
                         ToolOptionKind.EraseFill => settings.EraseFills,
                         ToolOptionKind.Snap => settings.SnapEnabled,
@@ -256,6 +271,7 @@ internal sealed class ToolContextPanel : UserControl
                 }
                 row.Editor.Enabled = available && (kind switch
                 {
+                    ToolOptionKind.OverwriteStrokes or ToolOptionKind.OverwriteFills => !objectDrawing,
                     ToolOptionKind.Grid or ToolOptionKind.Objects or ToolOptionKind.Angle => settings.SnapEnabled,
                     ToolOptionKind.AngleStep => settings.SnapEnabled && settings.AngleSnapEnabled,
                     _ => true
@@ -270,7 +286,9 @@ internal sealed class ToolContextPanel : UserControl
     private bool Shows(ToolOptionKind kind) => kind switch
     {
         ToolOptionKind.StrokeWidth => MainForm.IsShapeTool(_tool) || _tool == ToolMode.Line,
-        ToolOptionKind.EraseStroke or ToolOptionKind.EraseFill => _tool == ToolMode.Eraser,
+        ToolOptionKind.OverwriteStrokes => ShowsStrokeSwatch(_tool) || _tool is ToolMode.Brush or ToolMode.PressureBrush,
+        ToolOptionKind.OverwriteFills => MainForm.IsShapeTool(_tool) || _tool is ToolMode.Brush or ToolMode.PressureBrush or ToolMode.Fill,
+        ToolOptionKind.EraseStroke or ToolOptionKind.EraseFill or ToolOptionKind.PointEraser => _tool == ToolMode.Eraser,
         ToolOptionKind.Angle or ToolOptionKind.AngleStep => _tool is ToolMode.Line or ToolMode.Pen or ToolMode.SimplePen,
         _ => UsesDrawingOptions(_tool)
     };
@@ -434,7 +452,7 @@ internal sealed class ToolContextPanel : UserControl
         ToolMode.Eyedropper => "Click the stage to sample a material into Appearance. There are no separate sampling parameters.",
         ToolMode.Gradient => "Edit gradient handles on the stage. Gradient type, colors and stops are in Appearance.",
         ToolMode.SnapPoint => "Click to add an attachment point, drag to move it, or right-click to remove it in editable drawing content.",
-        ToolMode.Eraser => "Choose stroke or fill targets here. Eraser size and tip settings are below.",
+        ToolMode.Eraser => "Point eraser removes one segment or fill per click. Turn it off to erase with the brush tip.",
         ToolMode.BlockPaint => "Click or drag across block cells to place the selected block. The active timeline depth decides which layer receives it.",
         ToolMode.BlockErase => "Click or drag across block cells to remove blocks. The active timeline depth decides which layer is cleared.",
         _ => throw new ArgumentOutOfRangeException(nameof(tool))

@@ -50,6 +50,12 @@ internal sealed class FlashImportErrorDialog : ModernDialogForm
         CancelButton = close;
     }
 
+    internal void OfferVisualBridge()
+    {
+        var bridge = AddDialogAction(UiLocalization.T("Create Flash Visual Bridge"), DialogResult.Retry);
+        bridge.Width = 216;
+    }
+
     internal static string BuildReport(Exception exception, string sourcePath, string? destinationPath, string stage)
     {
         var assembly = typeof(FlashDocumentImporter).Assembly;

@@ -95,7 +95,8 @@ internal static class AnimationExport
     }
 
     internal static string Write(AnimationExportSettings settings, string destination,
-        bool overwrite, Func<int, Bitmap> render, Action<int> progress, CancellationToken cancellation)
+        bool overwrite, Func<int, Bitmap> render, Action<int> progress, CancellationToken cancellation,
+        DubbingTimeline? dubbing = null)
     {
         destination = Path.GetFullPath(destination);
         var directory = Path.GetDirectoryName(destination)!;
@@ -121,7 +122,21 @@ internal static class AnimationExport
             }
 
             var encoded = Path.Combine(work, $"animation.{settings.Extension}");
-            Encode(settings, encoded, render, progress, cancellation);
+            string? audioPath = null;
+            if (dubbing is { Sources.Length: > 0 } && settings.Format is AnimationExportFormat.Mp4 or AnimationExportFormat.WebM)
+            {
+                var first = DubbingTimeline.FrameSample(settings.FirstFrame, settings.TimelineFps);
+                // Respect both the selected source window and the rounded output frame count.
+                var last = Math.Min(DubbingTimeline.FrameSample(settings.LastFrame + 1, settings.TimelineFps),
+                    first + DubbingTimeline.FrameSample(settings.FrameCount, settings.Fps));
+                if (dubbing.IsAudible(first, last))
+                {
+                    audioPath = Path.Combine(work, "mix.wav");
+                    using var stream = new FileStream(audioPath, FileMode.CreateNew, FileAccess.Write);
+                    DubbingAudioFile.Write(stream, dubbing.Mix(first, last, cancellation));
+                }
+            }
+            Encode(settings, encoded, render, progress, cancellation, audioPath);
             return PublishVideo(encoded, destination, overwrite, cancellation);
         }
         finally
@@ -162,7 +177,7 @@ internal static class AnimationExport
     }
 
     private static void Encode(AnimationExportSettings settings, string path,
-        Func<int, Bitmap> render, Action<int> progress, CancellationToken cancellation)
+        Func<int, Bitmap> render, Action<int> progress, CancellationToken cancellation, string? audioPath)
     {
         var startInfo = new ProcessStartInfo(settings.EncoderPath!)
         {
@@ -188,7 +203,9 @@ internal static class AnimationExport
             _ => ["-c:v", "libwebp_anim", "-quality", quality, "-loop", "0"]
         };
         string[] common = ["-hide_banner", "-loglevel", "error", "-nostdin"];
-        foreach (var arg in common.Concat(input).Concat(["-i", "pipe:0", "-an"]).Concat(output).Append(path))
+        string[] audio = audioPath is null ? ["-an"] :
+            ["-i", audioPath, "-map", "0:v:0", "-map", "1:a:0", "-c:a", rawFrames ? "aac" : "libopus", "-b:a", "128k"];
+        foreach (var arg in common.Concat(input).Concat(["-i", "pipe:0"]).Concat(audio).Concat(output).Append(path))
             startInfo.ArgumentList.Add(arg);
         cancellation.ThrowIfCancellationRequested();
         using var process = Process.Start(startInfo) ?? throw new IOException("Could not start FFmpeg.");

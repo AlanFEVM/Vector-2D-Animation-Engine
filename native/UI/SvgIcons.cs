@@ -121,7 +121,16 @@ internal enum SvgIconKind
     RatioUnlocked,
     Ruler,
     BlockSection,
-    MinecraftEnvironment
+    MinecraftEnvironment,
+    AudioWave,
+    AudioAdd,
+    AudioImport,
+    AudioMicrophone,
+    AudioSplit,
+    AudioDelete,
+    AudioSpeaker,
+    AudioMuted,
+    AudioSolo
 }
 
 internal static partial class SvgIcons
@@ -1018,6 +1027,88 @@ internal static partial class SvgIcons
                 DrawChevron(g, thinPen, P(r, 19, 7), 1);
                 DrawChevron(g, pen, P(r, 5, 18), 3);
                 break;
+            case SvgIconKind.AudioWave:
+            case SvgIconKind.AudioAdd:
+            case SvgIconKind.AudioImport:
+            case SvgIconKind.AudioMicrophone:
+            case SvgIconKind.AudioSplit:
+            case SvgIconKind.AudioDelete:
+            case SvgIconKind.AudioSpeaker:
+            case SvgIconKind.AudioMuted:
+            case SvgIconKind.AudioSolo:
+            {
+                using var line = new Pen(color, referenceSize / 12.5f)
+                { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+                PointF V(float x, float y) => P(referenceBounds, x, y);
+                RectangleF Box(float x, float y, float w, float h) => Rect(referenceBounds, x, y, w, h);
+                switch (kind)
+                {
+                    case SvgIconKind.AudioWave:
+                        g.DrawLine(line, V(2, 10), V(2, 14));
+                        g.DrawLine(line, V(7, 6), V(7, 18));
+                        g.DrawLine(line, V(12, 2), V(12, 22));
+                        g.DrawLine(line, V(17, 8), V(17, 16));
+                        g.DrawLine(line, V(22, 5), V(22, 19));
+                        break;
+                    case SvgIconKind.AudioAdd:
+                    case SvgIconKind.AudioImport:
+                        g.FillEllipse(solidFill, Box(1, 14, 8, 7));
+                        g.DrawLines(line, [V(8, 17), V(8, 5), V(15, 3)]);
+                        if (kind == SvgIconKind.AudioAdd)
+                        {
+                            g.DrawLine(line, V(13, 14), V(23, 14));
+                            g.DrawLine(line, V(18, 9), V(18, 19));
+                        }
+                        else
+                        {
+                            g.DrawLine(line, V(18, 7), V(18, 17));
+                            g.DrawLines(line, [V(14, 13), V(18, 17), V(22, 13)]);
+                            g.DrawLine(line, V(13, 21), V(23, 21));
+                        }
+                        break;
+                    case SvgIconKind.AudioMicrophone:
+                        g.DrawArc(line, Box(8, 2, 8, 8), 180, 180);
+                        g.DrawArc(line, Box(8, 6, 8, 8), 0, 180);
+                        g.DrawLine(line, V(8, 6), V(8, 10));
+                        g.DrawLine(line, V(16, 6), V(16, 10));
+                        g.DrawArc(line, Box(4, 2, 16, 16), 0, 180);
+                        g.DrawLine(line, V(12, 18), V(12, 22));
+                        g.DrawLine(line, V(8, 22), V(16, 22));
+                        break;
+                    case SvgIconKind.AudioSplit:
+                        g.DrawEllipse(line, Box(2, 3, 7, 7));
+                        g.DrawEllipse(line, Box(2, 14, 7, 7));
+                        g.DrawLine(line, V(8, 9), V(21, 20));
+                        g.DrawLine(line, V(8, 15), V(21, 4));
+                        break;
+                    case SvgIconKind.AudioDelete:
+                        g.DrawLines(line, [V(5, 6), V(7, 21), V(17, 21), V(19, 6)]);
+                        g.DrawLine(line, V(3, 6), V(21, 6));
+                        g.DrawLine(line, V(9, 2), V(15, 2));
+                        g.DrawLine(line, V(10, 10), V(10, 17));
+                        g.DrawLine(line, V(14, 10), V(14, 17));
+                        break;
+                    case SvgIconKind.AudioSolo:
+                        g.DrawArc(line, Box(3, 3, 18, 18), 180, 180);
+                        DrawRectangle(g, line, Box(3, 12, 5, 8));
+                        DrawRectangle(g, line, Box(16, 12, 5, 8));
+                        break;
+                    default:
+                        g.DrawPolygon(line, [V(2, 9), V(6, 9), V(12, 4), V(12, 20), V(6, 15), V(2, 15)]);
+                        if (kind == SvgIconKind.AudioMuted)
+                        {
+                            g.DrawLine(line, V(16, 9), V(22, 15));
+                            g.DrawLine(line, V(16, 15), V(22, 9));
+                        }
+                        else
+                        {
+                            g.DrawArc(line, Box(8, 7, 10, 10), -45, 90);
+                            g.DrawArc(line, Box(4, 3, 18, 18), -45, 90);
+                        }
+                        break;
+                }
+                break;
+            }
             case SvgIconKind.TimelinePlay:
             case SvgIconKind.TimelinePause:
             case SvgIconKind.TimelineLoop:

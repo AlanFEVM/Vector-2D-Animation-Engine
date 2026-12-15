@@ -1858,7 +1858,8 @@ internal sealed partial class MainForm : Form, IMessageFilter
         ]);
 
         var insert = Root("Insert");
-        insert.DropDownItems.AddRange([importFlash, flashVisualBridge, importSvg, importImage,
+        insert.DropDownItems.AddRange([Command("Import Flash Animation…", () => ImportFlashProjectFromDialog(animationOnly: true)),
+            importFlash, flashVisualBridge, importSvg, importImage,
             new ToolStripSeparator(), Command("Text Tool", () => ActivateTool(ToolMode.Text))]);
 
         edit.DropDownItems.AddRange([
@@ -1878,7 +1879,9 @@ internal sealed partial class MainForm : Form, IMessageFilter
         var control = Root("Control");
         control.DropDownItems.AddRange([
             Command("Play / Pause", TogglePlayback),
-            Command("Stop", StopPlayback)
+            Command("Stop playback", StopPlayback),
+            new ToolStripSeparator(),
+            Command("Dubbing and Audio Tracks…", ShowDubbingEditor)
         ]);
 
         var extensions = Root("Extensions");
@@ -2679,6 +2682,8 @@ internal sealed partial class MainForm : Form, IMessageFilter
             CancelRandomFracturePreview();
             ClearSymbolEditingSession();
             StopShotPreviewScheduler();
+            _dubbingPlayer.Dispose();
+            _dubbingWarning?.Dispose();
             StopPlaybackScheduler();
             EndPlaybackTimerResolution();
             StopPlaybackCompositionPreload();

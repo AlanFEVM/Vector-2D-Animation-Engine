@@ -124,6 +124,12 @@ internal sealed partial class MainForm : Form
         {
             return false;
         }
+        if (_drawSettings.OverwriteStrokes)
+        {
+            var select = _selectedObject == newObject;
+            newObject = _scene.OverwriteCoincidentStrokes(newObject, _frame);
+            if (select) SetSelection(newObject);
+        }
         var shape = _scene.ShapeKind[newObject];
         var changed = shape == ShapeKind.Line
             && MergeCompatibleLinesAfterDrawingOperation(LocalLineMergeScope([newObject]));
@@ -184,7 +190,9 @@ internal sealed partial class MainForm : Form
             objectIndices,
             connectNearby: true,
             frame: _frame,
-            enforceComplexityBudget: enforceComplexityBudget);
+            enforceComplexityBudget: enforceComplexityBudget,
+            overwriteFills: _drawSettings.OverwriteFills,
+            overwriteStrokes: _drawSettings.OverwriteStrokes && _tool != ToolMode.Fill);
     }
 
     private int[] LocalLineMergeScope(IReadOnlyCollection<int> seedObjects)
@@ -206,6 +214,7 @@ internal sealed partial class MainForm : Form
             foreach (var candidate in _scene.QueryObjects(bounds, _frame))
             {
                 if (_scene.ShapeKind[candidate] != ShapeKind.Line
+                    || !_scene.IsObjectSelectable(candidate, _frame)
                     || _scene.ObjectLayer[candidate] != _scene.ObjectLayer[seed]
                     || _scene.ObjectKeyframeFrame[candidate] != _scene.ObjectKeyframeFrame[seed])
                 {
@@ -507,6 +516,31 @@ internal sealed partial class MainForm : Form
         SetSelection(selected, primary);
     }
 
+    private bool TryDeleteSelectedDrawingGeometry(int[] targets, out bool mergeRemainingLines)
+    {
+        mergeRemainingLines = false;
+        if (_selectedElements.Count > 0)
+        {
+            var keys = _selectedElements.Select(hit => hit.Key).ToArray();
+            // Detaching a whole compound outline just to delete one edge turns
+            // every other contour into independent lines. Keep the surviving
+            // boundaries on their fill, just like a point-eraser gesture.
+            if (keys.Any(key => key.Kind == DrawingElementKind.BoundaryStroke)
+                && keys.All(key => (key.Kind is DrawingElementKind.BoundaryStroke or DrawingElementKind.Stroke)
+                    && !_scene.TryGetObjectDistortionsView(key.ObjectIndex, out _)))
+                return _scene.EraseDrawingParts(keys, _frame);
+
+            var materialized = _scene.MaterializeSelectedParts(keys, _frame);
+            if (!materialized.Success || materialized.Parts.Length == 0) return false;
+            targets = materialized.Parts.Select(part => part.Result.ObjectIndex).Distinct().ToArray();
+        }
+
+        if (targets.Length == 0) return true;
+        if (_scene.RemoveObjects(targets) != targets.Length) return false;
+        mergeRemainingLines = true;
+        return true;
+    }
+
     private bool DeleteSelectedObject()
     {
         if (IsShotDirectorContext()) return false;
@@ -521,19 +555,12 @@ internal sealed partial class MainForm : Form
         var snapshot = CreateCanvasMutationSnapshot(targets);
         var instanceSnapshot = selectedInstances.Length > 0 ? container?.CreateInstanceSnapshot() : null;
 
-        if (_selectedElements.Count > 0)
+        if (!TryDeleteSelectedDrawingGeometry(targets, out var mergeRemainingLines))
         {
-            var materialized = _scene.MaterializeSelectedParts(_selectedElements.Select(hit => hit.Key).ToArray(), _frame);
-            if (!materialized.Success)
-            {
-                RestoreCanvasMutationSnapshot(snapshot);
-                return false;
-            }
-
-            targets = materialized.Parts.Select(part => part.Result.ObjectIndex).Distinct().ToArray();
+            RestoreCanvasMutationSnapshot(snapshot);
+            return false;
         }
 
-        var removedObjects = targets.Length > 0 ? _scene.RemoveObjects(targets) : 0;
         var removedInstances = 0;
         if (container is not null)
         {
@@ -546,8 +573,7 @@ internal sealed partial class MainForm : Form
             }
         }
 
-        if (removedObjects != targets.Length
-            || removedInstances != selectedInstances.Length)
+        if (removedInstances != selectedInstances.Length)
         {
             if (container is not null && instanceSnapshot is not null)
             {
@@ -558,7 +584,8 @@ internal sealed partial class MainForm : Form
         }
 
         ClearSelection();
-        if (removedObjects > 0) MergeCompatibleLinesAfterDrawingOperation();
+        if (mergeRemainingLines) MergeCompatibleLinesAfterDrawingOperation();
+        if (targets.Length > 0) _scene.RefreshTimelineTweenMaterializationsAtEndpointFrame(_frame);
         PushUndoSnapshot(snapshot, container, instanceSnapshot);
         if (removedInstances > 0 || IsSceneMaskEditing()) RebuildDrawingObjectUnderlay();
 
@@ -843,6 +870,7 @@ internal sealed partial class MainForm : Form
         _viewNavigationIdleTimer.Stop();
         if (!_transientViewNavigationActive) return;
         _transientViewNavigationActive = false;
+        if (!restoreFeedback) _stage.CancelSmoothZoom();
         if (!IsDisposed && !Disposing) UpdateStatusBar();
         if (restoreFeedback) PostDeferredPresentationRefresh();
         if (!restoreFeedback || IsDisposed || Disposing || CanvasViewDragActive || _lastMouse is not null) return;
@@ -863,17 +891,7 @@ internal sealed partial class MainForm : Form
     {
         if (e.Delta == 0 || ReferenceCameraRightLookSessionActive || _lassoPointerActive) return;
         BeginTransientViewNavigation();
-        if (IsSceneReferenceView())
-        {
-            if (_stage.ReferenceDimension == SceneDimension.TwoD || IsControlPressed())
-            {
-                var factor = MathF.Pow(1f / StageControl.ReferenceWheelDollyBase, e.Delta / 120f);
-                if (IsShotDirectorContext() && IsScene2DFrontView()) _stage.ZoomReferenceCameraSmooth(factor);
-                else _stage.ZoomReferenceCamera(factor);
-            }
-            else _stage.DollyReferenceCamera(e.Delta);
-        }
-        // 滚轮是离散输入：交给平滑层累积目标并按帧率逼近，避免每个刻度一次可见跳变。
+        if (IsSceneReferenceView()) _stage.ScrollReferenceCamera(e.Delta, zoomOnly: IsControlPressed());
         else _stage.ZoomAtSmooth(e.Location, MathF.Pow(StageControl.WheelZoomStepBase, e.Delta / 120f));
         UpdateNavigationStatusThrottled();
     }

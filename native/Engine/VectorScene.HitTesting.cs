@@ -483,9 +483,6 @@ internal sealed partial class VectorScene
         var best = DrawingElementHit.None;
         foreach (var part in HitBoundaryStrokeParts(objectIndex, frame, candidates))
         {
-            // Pulled-out (detached) boundary segments are no longer part of the source's
-            // editable stroke: they must not be hit-testable again.
-            if (IsBoundaryPartHitHidden(objectIndex, part)) continue;
             var distance = DistanceToPolyline(world, part.Points);
             if (distance > hitRadius || (best.IsValid && distance >= best.Distance)) continue;
             best = new DrawingElementHit(
@@ -869,12 +866,15 @@ internal sealed partial class VectorScene
         var result = new List<BoundaryStrokePart>();
         var sourceLayer = ObjectLayer[objectIndex];
         var lineCurves = PrepareTopologyLineCurves(objectIndex, sourceLayer, candidates);
+        var hidden = GetHiddenBoundaryStrokeParts(objectIndex);
+        var originalSegment = 0;
+        var splitIndex = 0;
         for (var contourIndex = 0; contourIndex < contours.Count; contourIndex++)
         {
             var contour = contours[contourIndex];
             if (contour.Length == 0) continue;
 
-            for (var segmentIndex = 0; segmentIndex < contour.Length; segmentIndex++)
+            for (var segmentIndex = 0; segmentIndex < contour.Length; segmentIndex++, originalSegment++)
             {
                 var current = contour[segmentIndex];
                 var next = contour[(segmentIndex + 1) % contour.Length];
@@ -942,6 +942,10 @@ internal sealed partial class VectorScene
                              sourceCurve.End,
                              normalized))
                 {
+                    // Hidden edges still reserve their split indices. Hit testing,
+                    // connected selection and materialization share these keys.
+                    var partIndex = splitIndex++;
+                    if (hidden?.Contains(originalSegment) == true) continue;
                     var curve = new CubicBoundarySegment(
                         segment.Start,
                         segment.Control1,
@@ -950,7 +954,7 @@ internal sealed partial class VectorScene
                     var localStartT = normalized[segment.PartIndex].T;
                     var localEndT = normalized[segment.PartIndex + 1].T;
                     result.Add(new BoundaryStrokePart(
-                        result.Count,
+                        partIndex,
                         contourIndex,
                         (segmentIndex + localStartT) / contour.Length,
                         (segmentIndex + localEndT) / contour.Length,

@@ -1075,7 +1075,8 @@ internal sealed partial class MainForm : Form
         {
             _stage.ClearFillToolCursor();
             ClearFillHoverPreview();
-            _stage.SetBrushTipCursor(screen, ActiveBrushShape(), ActiveStrokeUnits(), _tool == ToolMode.Eraser);
+            if (_tool == ToolMode.Eraser && _drawSettings.PointEraser) _stage.ClearBrushTipCursor();
+            else _stage.SetBrushTipCursor(screen, ActiveBrushShape(), ActiveStrokeUnits(), _tool == ToolMode.Eraser);
             _stage.Cursor = EngineCursor(ArrowCursorFeedback.Crosshair);
             return;
         }
@@ -1544,6 +1545,9 @@ internal sealed partial class MainForm : Form
         _timeline.FrameWidthCommitted += (_, _) => PersistTimelineFrameWidth();
         _timeline.FrameHeightCommitted += (_, _) => PersistTimelineFrameHeight();
         _timeline.PlaybackRequested += (_, _) => TogglePlayback();
+        _timeline.AudioRequested += HandleAudioRequest;
+        _timeline.AudioClipEdited += MoveTimelineAudioClip;
+        _timeline.AudioFilesDropped += ImportDroppedAudio;
         _timeline.LoopPlaybackRequested += (_, _) => _playbackSettings.LoopPlayback = !_playbackSettings.LoopPlayback;
         _timeline.LoopRangeRequested += (_, range) => _playbackSettings.SetFrameRange(range.Start, range.End);
         _timeline.LoopPlayback = _playbackSettings.LoopPlayback;
@@ -1791,7 +1795,9 @@ internal sealed partial class MainForm : Form
                 if (selectedKind != DrawingElementKind.None)
                 {
                     var selectedElement = _selectedElement;
-                    var materialized = _scene.MaterializeSelectedParts(new[] { selectedElement.Key }, _frame);
+                    var materialized = IsWidthOnlyChange(e)
+                        ? _scene.MaterializeStrokeWidthTargets([selectedElement.Key], _frame)
+                        : _scene.MaterializeSelectedParts([selectedElement.Key], _frame);
                     if (!materialized.Success || materialized.Parts.Length != 1)
                     {
                         RestoreCanvasMutationSnapshot(snapshot);
@@ -1841,7 +1847,8 @@ internal sealed partial class MainForm : Form
                             else
                             {
                                 _scene.Stroke[editedObject] = targetStrokeUnits;
-                                _scene.Height[editedObject] = Math.Max(VectorUnits.FromPixels(3), targetStrokeUnits + VectorUnits.FromPixels(2));
+                                if (shape == ShapeKind.Line)
+                                    _scene.Height[editedObject] = Math.Max(VectorUnits.FromPixels(3), targetStrokeUnits + VectorUnits.FromPixels(2));
                             }
 
                             geometryChanged = true;
@@ -1858,7 +1865,7 @@ internal sealed partial class MainForm : Form
                 }
 
                 if (geometryChanged) _scene.RebuildGeometryIndex();
-                hierarchyChanged |= MergeCompatibleLinesAfterMaterialChange();
+                if (!IsWidthOnlyChange(e)) hierarchyChanged |= MergeCompatibleLinesAfterMaterialChange();
                 PushMaterialUndoSnapshot(snapshot);
                 RefreshHierarchyAfterMaterialChange(hierarchyChanged);
                 RefreshInspectorAfterMaterialChange();
@@ -2644,6 +2651,7 @@ internal sealed partial class MainForm : Form
         var processedUpdates = updateCount;
         _playbackAccumulator += updateCount * fixedDeltaSeconds;
         var framesToAdvance = (int)(_playbackAccumulator / frameStep);
+        SyncDubbingPlayback(start, end);
         if (framesToAdvance <= 0)
         {
             _shotPlaybackSecondsIntoFrame = Math.Max(_shotPlaybackSecondsIntoFrame, _playbackAccumulator);
@@ -2664,7 +2672,7 @@ internal sealed partial class MainForm : Form
         else
         {
             nextFrame = (int)Math.Min(end, (long)currentFrame + framesToAdvance);
-            stopAtEnd = nextFrame >= end;
+            stopAtEnd = nextFrame >= end && (_dubbingMix is null || (long)currentFrame + framesToAdvance > end);
         }
 
         if (nextFrame == _frame)
@@ -2672,6 +2680,7 @@ internal sealed partial class MainForm : Form
             if (stopAtEnd) StopPlayback();
             else
             {
+                if (_playbackSettings.LoopPlayback) SyncDubbingPlayback(start, end, restart: true);
                 _shotPlaybackSecondsIntoFrame = _playbackAccumulator;
                 UpdateShotPlaybackBetweenFrames();
             }
@@ -2686,6 +2695,10 @@ internal sealed partial class MainForm : Form
         TracePlaybackDiagnostic($"set_frame_end frame={_frame}");
         if (frameApplied)
         {
+            // A preloaded frame can land beyond the requested one. Follow the frame
+            // actually presented, including the first frame after a loop wrap.
+            if (_frame != nextFrame || _playbackSettings.LoopPlayback && (long)currentFrame + framesToAdvance > end)
+                SyncDubbingPlayback(start, end, restart: true);
             // Present both indicators for the applied frame before the next
             // posted shot-monitor capture can delay their paint messages.
             if (_shotPreviewOverlay.Visible)
@@ -2777,12 +2790,14 @@ internal sealed partial class MainForm : Form
         ResetPerformanceRateSample();
         if (_stage.DeferStagePaintForShotPreview) _shotPreviewDisplayClock?.Capture();
         _playbackWarmupPending = !_stage.DeferStagePaintForShotPreview;
+        if (!_playbackWarmupPending) SyncDubbingPlayback(start, end);
         _clock.Restart();
         StartPlaybackScheduler();
     }
 
     private void StopPlayback()
     {
+        StopDubbingPlayback();
         var hadPlaybackState = _playing
             || _stage.PlaybackActive
             || _stage.Reference3DPlaybackActive
@@ -3112,6 +3127,7 @@ internal sealed partial class MainForm : Form
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
+        if (_timeline?.HandleAudioKey(keyData) == true) return true;
         if (keyData == Keys.Escape && CancelTextDraftDrag()) return true;
         if (_textSettingsPanel.ContentFocused && HandleTextEditKey(keyData)) return true;
         if (keyData == Keys.Escape && _timeline?.EndHeightResize(canceled: true) == true) return true;

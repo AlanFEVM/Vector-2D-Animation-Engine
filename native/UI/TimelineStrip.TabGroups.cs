@@ -214,7 +214,8 @@ internal sealed partial class TimelineStrip
             TabGroupTop + Math.Max(1, (TabGroupRowHeight - ScaleTimelineMetric(24)) / 2),
             ScaleTimelineMetric(26),
             ScaleTimelineMetric(24));
-        var right = Math.Max(0, addBounds.Left - ScaleTimelineMetric(4));
+        var toolsLeft = addBounds.Left - AudioToolsWidth;
+        var right = Math.Max(0, toolsLeft - ScaleTimelineMetric(4));
         var left = DockContentBounds.Left + ScaleTimelineMetric(8);
         var items = TabGroupItems();
         var widths = items
@@ -292,7 +293,7 @@ internal sealed partial class TimelineStrip
         var overflowBounds = overflow.Count == 0
             ? Rectangle.Empty
             : new Rectangle(
-                Math.Max(left, addBounds.Left - overflowWidth - ScaleTimelineMetric(36)),
+                Math.Max(left, toolsLeft - overflowWidth - ScaleTimelineMetric(4)),
                 TabGroupTop + Math.Max(1, (TabGroupRowHeight - ScaleTimelineMetric(24)) / 2),
                 overflowWidth,
                 ScaleTimelineMetric(24));
@@ -315,8 +316,6 @@ internal sealed partial class TimelineStrip
             }
         }
 
-        // Keep creation and settings together; overflow stays to their left.
-        if (!overflowBounds.IsEmpty) overflowBounds.X = Math.Max(0, addBounds.Left - ScaleTimelineMetric(36));
         return new TabGroupLayoutSnapshot(visible, overflow, overflowBounds, addBounds);
     }
 
@@ -487,6 +486,7 @@ internal sealed partial class TimelineStrip
     private void LayoutTabGroupControls(TimelineLayout layout)
     {
         var snapshot = BuildTabGroupLayout();
+        LayoutAudio(layout, snapshot.AddBounds);
         var showAdd = !_shotFilterActive && _timeline is not null && !snapshot.AddBounds.IsEmpty;
         var showOverflow = !_shotFilterActive && _timeline is not null && !snapshot.OverflowBounds.IsEmpty;
         _tabGroupAddButton.Visible = showAdd;

@@ -4,15 +4,15 @@ internal static class Program
 {
     private static readonly TimeSpan EditorRestartInstanceWait = TimeSpan.FromSeconds(10);
 
-    private sealed record BenchmarkCommand(string LogMessage, Action Execute);
+    private sealed record BenchmarkCommand(string LogMessage, Action Execute, bool SupportsWorkers = false);
 
     private static readonly IReadOnlyDictionary<string, BenchmarkCommand> BenchmarkCommands =
         new Dictionary<string, BenchmarkCommand>(StringComparer.OrdinalIgnoreCase)
         {
             ["--bench"] = new("Running default benchmark", Benchmark.RunDefaultStress),
-            ["--bench-freehand"] = new("Running freehand benchmark", Benchmark.RunFreehandStress),
-            ["--bench-pressure"] = new("Running pressure brush benchmark", Benchmark.RunPressureBrushRegression),
-            ["--bench-timeline"] = new("Running timeline regression benchmark", Benchmark.RunTimelineRegression),
+            ["--bench-freehand"] = new("Running freehand benchmark", Benchmark.RunFreehandStress, SupportsWorkers: true),
+            ["--bench-pressure"] = new("Running pressure brush benchmark", Benchmark.RunPressureBrushRegression, SupportsWorkers: true),
+            ["--bench-timeline"] = new("Running timeline regression benchmark", Benchmark.RunTimelineRegression, SupportsWorkers: true),
             ["--bench-render"] = new("Running stage renderer regression benchmark", Benchmark.RunStageRendererRegression),
             ["--bench-minecraft"] = new("Running Minecraft scene performance regression", Benchmark.RunMinecraftPerformanceRegression),
             ["--bench-gpu-optics"] = new("Running GPU optical parity benchmark", Benchmark.RunGpuOpticsRegression),
@@ -230,14 +230,28 @@ internal static class Program
         var priorGpu = Environment.GetEnvironmentVariable("VECTOR_DISABLE_EXPLICIT_GPU");
         if (!string.Equals(args[0], "--bench-gpu-optics", StringComparison.OrdinalIgnoreCase))
             Environment.SetEnvironmentVariable("VECTOR_DISABLE_EXPLICIT_GPU", "1");
-        try { command.Execute(); }
+        try
+        {
+            if (args.Count > 1 && args[1] == "--workers")
+            {
+                if (!command.SupportsWorkers || args.Count != 3 ||
+                    !int.TryParse(args[2], out var workers) || workers is < 1 or > 8)
+                    throw new ArgumentException("--workers requires 1 to 8 for Timeline, Freehand or Pressure.");
+                Benchmark.RegressionWorkers = workers;
+            }
+            command.Execute();
+        }
         catch (Exception exception)
         {
             AppLog.Error($"Benchmark failed: {args[0]}", exception);
             Console.Error.WriteLine(exception);
             Environment.ExitCode = 1;
         }
-        finally { Environment.SetEnvironmentVariable("VECTOR_DISABLE_EXPLICIT_GPU", priorGpu); }
+        finally
+        {
+            Benchmark.RegressionWorkers = 1;
+            Environment.SetEnvironmentVariable("VECTOR_DISABLE_EXPLICIT_GPU", priorGpu);
+        }
         return true;
     }
 
