@@ -130,7 +130,21 @@ internal enum SvgIconKind
     AudioDelete,
     AudioSpeaker,
     AudioMuted,
-    AudioSolo
+    AudioSolo,
+    TrimLeft,
+    TrimRight,
+    SplitClip,
+    PasteClip,
+    Undo,
+    Redo,
+    ResetEdit,
+    AssetCube,
+    FullScreen,
+    ExitFullScreen,
+    MediaList,
+    MediaGrid,
+    MediaFilter,
+    MediaSort
 }
 
 internal static partial class SvgIcons
@@ -183,9 +197,9 @@ internal static partial class SvgIcons
         var scale = Math.Clamp(Math.Min(bounds.Width, bounds.Height) / (float)Theme.IconButtonSize, 0.72f, 3f);
         var inset = (primaryTool ? 4f : 5f) * scale;
         var r = new RectangleF(bounds.X + inset, bounds.Y + inset, bounds.Width - inset * 2, bounds.Height - inset * 2);
-        using var pen = new Pen(color, (primaryTool ? 2.15f : 1.8f) * scale) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+        using var pen = new Pen(color, (primaryTool ? 1.85f : 1.8f) * scale) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
         using var thinPen = new Pen(Color.FromArgb(primaryTool ? 205 : 170, color), (primaryTool ? 1.35f : 1.1f) * scale) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
-        using var fill = new SolidBrush(Color.FromArgb(primaryTool ? 72 : 42, color));
+        using var fill = new SolidBrush(Color.FromArgb(primaryTool ? 44 : 42, color));
         using var solidFill = new SolidBrush(color);
         var referenceSize = Math.Min(bounds.Width, bounds.Height) * 24f / Theme.ControlHeightCompact;
         var referenceBounds = new RectangleF(
@@ -197,6 +211,37 @@ internal static partial class SvgIcons
 
         switch (kind)
         {
+            case SvgIconKind.FullScreen:
+            case SvgIconKind.ExitFullScreen:
+                foreach (var x in new[] { 3, 21 })
+                foreach (var y in new[] { 3, 21 })
+                {
+                    var innerX = x == 3 ? 9 : 15;
+                    var innerY = y == 3 ? 9 : 15;
+                    var corner = kind == SvgIconKind.FullScreen ? P(r, x, y) : P(r, innerX, innerY);
+                    g.DrawLines(pen, [P(r, innerX, y), corner, P(r, x, innerY)]);
+                }
+                break;
+            case SvgIconKind.MediaList:
+                foreach (var y in new[] { 4, 12, 20 })
+                {
+                    g.FillEllipse(solidFill, Rect(r, 1, y - 1.5f, 3, 3));
+                    g.DrawLine(pen, P(r, 8, y), P(r, 22, y));
+                }
+                break;
+            case SvgIconKind.MediaGrid:
+                foreach (var x in new[] { 2, 14 })
+                foreach (var y in new[] { 2, 14 })
+                    g.DrawRectangle(pen, Rect(r, x, y, 8, 8));
+                break;
+            case SvgIconKind.MediaFilter:
+                g.DrawPolygon(pen, [P(r, 1, 3), P(r, 23, 3), P(r, 14, 13), P(r, 14, 19), P(r, 10, 22), P(r, 10, 13)]);
+                break;
+            case SvgIconKind.MediaSort:
+                g.DrawLine(pen, P(r, 18, 3), P(r, 18, 21));
+                g.DrawLines(pen, [P(r, 14, 17), P(r, 18, 21), P(r, 22, 17)]);
+                for (var i = 0; i < 3; i++) g.DrawLine(pen, P(r, 2, 5 + i * 6), P(r, 13 - i * 3, 5 + i * 6));
+                break;
             case SvgIconKind.SceneSlate:
             {
                 var body = Rect(referenceBounds, 4, 9, 16, 12);
@@ -209,7 +254,8 @@ internal static partial class SvgIcons
             }
             case SvgIconKind.MinecraftImportFile:
             {
-                PointF FilePoint(float x, float y) => P(referenceBounds, x, y);
+                PointF FilePoint(float x, float y) => P(r, x, y);
+                g.FillPolygon(fill, [FilePoint(5, 2), FilePoint(14, 2), FilePoint(20, 8), FilePoint(20, 22), FilePoint(5, 22)]);
                 g.DrawLines(pen, [FilePoint(5, 8), FilePoint(5, 2), FilePoint(14, 2), FilePoint(20, 8),
                     FilePoint(20, 22), FilePoint(5, 22), FilePoint(5, 18)]);
                 g.DrawLines(pen, [FilePoint(14, 2), FilePoint(14, 8), FilePoint(20, 8)]);
@@ -219,23 +265,31 @@ internal static partial class SvgIcons
             }
             case SvgIconKind.MinecraftEnvironment:
             {
-                const string moon = "M825.578667 606.464a231.146667 231.146667 0 0 0 109.802666-93.610667c-160.768-21.44-283.178667-158.293333-283.178666-321.045333 0-3.52 0.064-7.061333 0.170666-10.602667A229.077333 229.077333 0 0 0 512 341.098667a273.109333 273.109333 0 0 0-61.973333 1.173333c22.954667-123.946667 126.208-222.293333 258.133333-235.541333L709.312 106.666667h17.685333l-4.501333 16.213333a260.821333 260.821333 0 0 0-9.514667 68.906667 262.613333 262.613333 0 0 0 87.445334 195.413333 268.032 268.032 0 0 0 204.928 67.093333L1024 452.48l-4.906667 17.941333c-23.36 85.418667-84.010667 153.322667-161.856 188.16a175.509333 175.509333 0 0 0-31.658666-52.117333z";
-                const string cloud = "M771.392 555.882667c69.248 23.616 119.04 89.109333 119.04 166.208v10.325333c0 97.002667-78.805333 175.616-176 175.616H176C78.805333 908.032 0 829.44 0 732.416v-10.325333a175.722667 175.722667 0 0 1 104.469333-160.512 134.506667 134.506667 0 0 1 133.674667-118.4 134.592 134.592 0 0 1 49.834667 9.514666 269.312 269.312 0 0 1 219.370666-112.810666 269.141333 269.141333 0 0 1 264.042667 216z m0 0a176.149333 176.149333 0 0 0-56.96-9.386667v61.973333z m-509.589333-46.805334a71.893333 71.893333 0 0 1 5.418666 2.133334l24.96-56.746667a134.122667 134.122667 0 0 0-4.202666-1.770667z";
-                const string outline = "M286.613333 450.24a267.52 267.52 0 0 1 218.304-112.96c130.026667 0 238.4 92.970667 262.784 216.32a175.872 175.872 0 0 1 118.485334 166.421333v10.346667c0 97.130667-78.421333 175.850667-175.168 175.850667H175.146667C78.421333 906.24 0 827.52 0 730.368v-10.346667a176 176 0 0 1 103.978667-160.725333c7.829333-66.773333 64.405333-118.570667 133.034666-118.570667a133.226667 133.226667 0 0 1 49.6 9.514667z m-26.069333 56.490667a72.277333 72.277333 0 0 0-95.68 68.373333l2.218667 31.424a113.749333 113.749333 0 0 0-3.584 0.298667c-57.493333 5.888-101.674667 54.72-101.674667 113.194666v10.346667c0 62.848 50.752 113.792 113.344 113.792H711.04c62.592 0 113.344-50.944 113.344-113.792v-10.346667c0-62.848-50.752-113.792-113.344-113.792 0-114.261333-92.266667-206.890667-206.08-206.890666a206.101333 206.101333 0 0 0-189.397333 125.141333c-0.554667 1.28-1.301333 2.794667-1.92 4.032l-0.085334 0.128-52.992-21.909333z";
-                DrawSettingsSvg(g, referenceBounds, Color.FromArgb((int)(color.A * .15f), 64, 158, 255), cloud);
-                DrawSettingsSvg(g, referenceBounds, color, moon + outline);
+                using var moon = new GraphicsPath();
+                moon.AddBezier(P(r, 10, 6), P(r, 11, 4), P(r, 13, 2), P(r, 16, 2));
+                moon.AddBezier(P(r, 16, 2), P(r, 15, 6), P(r, 18, 10), P(r, 22, 10));
+                moon.AddBezier(P(r, 22, 10), P(r, 22, 12), P(r, 21, 13), P(r, 20, 14));
+                g.DrawPath(pen, moon);
+                using var cloud = new GraphicsPath();
+                cloud.AddBezier(P(r, 6, 21), P(r, 1, 21), P(r, 0, 14), P(r, 5, 13));
+                cloud.AddBezier(P(r, 5, 13), P(r, 6, 7), P(r, 14, 7), P(r, 15, 13));
+                cloud.AddBezier(P(r, 15, 13), P(r, 20, 14), P(r, 20, 21), P(r, 15, 21));
+                cloud.CloseFigure();
+                g.FillPath(fill, cloud);
+                g.DrawPath(pen, cloud);
                 break;
             }
             case SvgIconKind.MinecraftScene:
             {
                 const float cellHeight = 10f / 3;
                 var cellWidth = cellHeight * MathF.Sqrt(3f) / 2f;
-                PointF GridPoint(float column, float y) => P(referenceBounds, 12f + column * cellWidth, y);
+                PointF GridPoint(float column, float y) => P(r, 12f + column * cellWidth, y);
 
                 var leftTop = GridPoint(-3, 7);
                 var rightTop = GridPoint(3, 7);
                 var frontTop = GridPoint(0, 12);
                 var frontBottom = GridPoint(0, 22);
+                g.FillPolygon(fill, [leftTop, GridPoint(0, 2), rightTop, frontTop]);
                 g.DrawPolygon(pen, [GridPoint(0, 2), rightTop, GridPoint(3, 17),
                     frontBottom, GridPoint(-3, 17), leftTop]);
                 g.DrawLines(pen, [leftTop, frontTop, rightTop]);
@@ -292,7 +346,7 @@ internal static partial class SvgIcons
             case SvgIconKind.InspectorCamera:
             case SvgIconKind.InspectorScene:
             case SvgIconKind.InspectorColor:
-                DrawInspectorRailIcon(g, kind, r, color);
+                DrawInspectorRailIcon(g, kind, r, pen, fill, solidFill);
                 break;
             case SvgIconKind.Shortcuts:
             {
@@ -486,16 +540,14 @@ internal static partial class SvgIcons
             case SvgIconKind.Select:
             {
                 var pointer = SelectionArrowPointer(r);
-                g.FillPolygon(Brushes.Black, pointer);
+                g.FillPolygon(fill, pointer);
                 DrawPolygon(g, pen, pointer);
                 break;
             }
             case SvgIconKind.DirectSelect:
             {
                 var pointer = SelectionArrowPointer(r);
-                g.FillPolygon(Brushes.White, pointer);
-                using var outline = new Pen(Color.FromArgb(35, 39, 45), pen.Width);
-                DrawPolygon(g, outline, pointer);
+                DrawPolygon(g, pen, pointer);
                 break;
             }
             case SvgIconKind.PolygonLasso:
@@ -611,29 +663,21 @@ internal static partial class SvgIcons
                 break;
             }
             case SvgIconKind.Line:
-            {
-                const string data = "M68.754286 916.845714L876.690286 23.771429c12.288-13.531429 42.715429-4.096 67.949714 21.138285l3.072 3.218286 1.682286 1.828571c25.6 27.428571 35.474286 59.830857 22.528 74.093715L163.913143 1017.124571c-12.214857 13.531429-42.642286 4.096-67.876572-21.138285a129.024 129.024 0 0 1-3.072-3.218286l-1.755428-1.828571c-25.6-27.428571-35.401143-59.830857-22.528-74.093715z";
-                var opacity = (color.A / 255f).ToString(System.Globalization.CultureInfo.InvariantCulture);
-                var xml = $"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1024 1024'><path fill='#{color.R:X2}{color.G:X2}{color.B:X2}' opacity='{opacity}' d='{data}'/></svg>";
-                var document = Svg.SvgDocument.FromSvg<Svg.SvgDocument>(xml);
-                var side = Math.Max(1, (int)Math.Min(r.Width, r.Height));
-                using var bitmap = document.Draw(side, side);
-                g.DrawImage(bitmap, new RectangleF(r.X + (r.Width - side) / 2f,
-                    r.Y + (r.Height - side) / 2f, side, side));
+                g.DrawLine(pen, P(r, 5, 19), P(r, 19, 5));
+                FillHandle(g, solidFill, r, 5, 19);
+                FillHandle(g, solidFill, r, 19, 5);
                 break;
-            }
             case SvgIconKind.Pen:
             {
-                // Match the brush's diagonal handle, tint and outline, with a split nib.
-                var handle = new[] { P(r, 13, 3), P(r, 21, 7), P(r, 12, 16), P(r, 8, 13) };
-                g.FillPolygon(fill, handle);
-                DrawPolygon(g, pen, handle);
-                g.DrawLine(thinPen, P(r, 12, 13), P(r, 17, 8));
-                var nib = new[] { P(r, 8, 13), P(r, 12, 16), P(r, 11, 20), P(r, 3, 23), P(r, 5, 16) };
+                var nib = new[]
+                {
+                    P(r, 12, 2), P(r, 21, 13), P(r, 17, 18), P(r, 7, 18), P(r, 3, 13)
+                };
                 g.FillPolygon(fill, nib);
                 DrawPolygon(g, pen, nib);
-                g.DrawLine(thinPen, P(r, 3, 23), P(r, 8, 18));
-                g.FillEllipse(solidFill, Rect(r, 7, 17, 2, 2));
+                g.DrawLine(pen, P(r, 12, 2), P(r, 12, 10));
+                g.DrawEllipse(pen, Rect(r, 9.75f, 10, 4.5f, 4.5f));
+                g.DrawLine(pen, P(r, 7, 21.5f), P(r, 17, 21.5f));
                 break;
             }
             case SvgIconKind.SimplePen:
@@ -668,19 +712,10 @@ internal static partial class SvgIcons
                 g.DrawArc(pen, Rect(r, 2, 2, 10, 9), 205, 115);
                 break;
             case SvgIconKind.Text:
-            {
-                var textTool = new[]
-                {
-                    P(r, 4, 3), P(r, 20, 3), P(r, 20, 7), P(r, 17.5f, 7),
-                    P(r, 17.5f, 5.5f), P(r, 13.5f, 5.5f), P(r, 13.5f, 19.5f),
-                    P(r, 17, 19.5f), P(r, 17, 22), P(r, 7, 22), P(r, 7, 19.5f),
-                    P(r, 10.5f, 19.5f), P(r, 10.5f, 5.5f), P(r, 6.5f, 5.5f),
-                    P(r, 6.5f, 7), P(r, 4, 7)
-                };
-                g.FillPolygon(fill, textTool);
-                DrawPolygon(g, pen, textTool);
+                g.DrawLines(pen, [P(r, 4, 8), P(r, 4, 4), P(r, 20, 4), P(r, 20, 8)]);
+                g.DrawLine(pen, P(r, 12, 4), P(r, 12, 20));
+                g.DrawLine(pen, P(r, 8, 20), P(r, 16, 20));
                 break;
-            }
             case SvgIconKind.Fill:
             {
                 var bucket = new[]
@@ -711,17 +746,19 @@ internal static partial class SvgIcons
             }
             case SvgIconKind.Eyedropper:
             {
-                var eyedropper = new[]
+                var tube = new[]
                 {
-                    P(r, 2, 22), P(r, 6.5f, 22), P(r, 16.6f, 11.9f),
-                    P(r, 18.2f, 13.5f), P(r, 21.5f, 10.2f), P(r, 19.7f, 8.4f),
-                    P(r, 22, 6.1f), P(r, 18, 2.1f), P(r, 15.7f, 4.4f), P(r, 13.8f, 2.5f),
-                    P(r, 10.5f, 5.8f), P(r, 12.1f, 7.4f), P(r, 2, 17.5f)
+                    P(r, 12, 8), P(r, 3.5f, 16.5f), P(r, 3.5f, 18.5f),
+                    P(r, 2, 22), P(r, 5.5f, 20.5f), P(r, 7.5f, 20.5f), P(r, 16, 12)
                 };
-                g.FillPolygon(fill, eyedropper);
-                DrawPolygon(g, pen, eyedropper);
-                g.DrawLine(thinPen, P(r, 12.1f, 7.4f), P(r, 16.6f, 11.9f));
-                g.DrawLine(thinPen, P(r, 2, 19.5f), P(r, 6.5f, 19.5f));
+                g.DrawLines(pen, tube);
+                using var bulb = new GraphicsPath();
+                bulb.AddLine(P(r, 11.5f, 7.5f), P(r, 16, 3));
+                bulb.AddBezier(P(r, 16, 3), P(r, 19.3f, -0.3f), P(r, 24.3f, 4.7f), P(r, 21, 8));
+                bulb.AddLine(P(r, 21, 8), P(r, 16.5f, 12.5f));
+                g.FillPath(fill, bulb);
+                g.DrawPath(pen, bulb);
+                g.DrawLine(pen, P(r, 10, 6), P(r, 18, 14));
                 break;
             }
             case SvgIconKind.Gradient:
@@ -772,23 +809,12 @@ internal static partial class SvgIcons
             }
             case SvgIconKind.Vault:
             {
-                var outer = new[]
-                {
-                    P(r, 3, 21), P(r, 21, 21), P(r, 21, 9.5f),
-                    P(r, 16.5f, 3), P(r, 7.5f, 3), P(r, 3, 9.5f)
-                };
-                var opening = new[]
-                {
-                    P(r, 8.8f, 5.2f), P(r, 15.2f, 5.2f),
-                    P(r, 17.6f, 9.5f), P(r, 6.4f, 9.5f)
-                };
-                using var vault = new GraphicsPath(FillMode.Alternate);
-                vault.AddPolygon(outer);
-                vault.AddPolygon(opening);
-                g.FillPath(fill, vault);
-                DrawPolygon(g, pen, outer);
-                DrawPolygon(g, thinPen, opening);
-                g.DrawLine(pen, P(r, 3, 9.5f), P(r, 21, 9.5f));
+                var tray = new[] { P(r, 3, 9), P(r, 21, 9), P(r, 20, 21), P(r, 4, 21) };
+                g.FillPolygon(fill, tray);
+                DrawPolygon(g, pen, tray);
+                g.DrawLine(pen, P(r, 5, 6), P(r, 19, 6));
+                g.DrawLine(pen, P(r, 7, 3), P(r, 17, 3));
+                g.DrawLine(pen, P(r, 10, 13), P(r, 14, 13));
                 break;
             }
             case SvgIconKind.Folder:
@@ -1027,6 +1053,13 @@ internal static partial class SvgIcons
                 DrawChevron(g, thinPen, P(r, 19, 7), 1);
                 DrawChevron(g, pen, P(r, 5, 18), 3);
                 break;
+            case SvgIconKind.TrimLeft:
+            case SvgIconKind.TrimRight:
+            case SvgIconKind.SplitClip:
+            case SvgIconKind.PasteClip:
+            case SvgIconKind.Undo:
+            case SvgIconKind.Redo:
+            case SvgIconKind.ResetEdit:
             case SvgIconKind.AudioWave:
             case SvgIconKind.AudioAdd:
             case SvgIconKind.AudioImport:
@@ -1043,6 +1076,40 @@ internal static partial class SvgIcons
                 RectangleF Box(float x, float y, float w, float h) => Rect(referenceBounds, x, y, w, h);
                 switch (kind)
                 {
+                    case SvgIconKind.TrimLeft:
+                    case SvgIconKind.TrimRight:
+                    {
+                        var left = kind == SvgIconKind.TrimLeft;
+                        PointF Side(float x, float y) => V(left ? x : 24 - x, y);
+                        g.DrawLine(line, Side(12, 2), Side(12, 22));
+                        g.DrawLines(line, [Side(15, 6), Side(22, 6), Side(22, 18), Side(15, 18)]);
+                        g.DrawLine(line, Side(2, 12), Side(9, 12));
+                        g.DrawLines(line, [Side(6, 8), Side(2, 12), Side(6, 16)]);
+                        break;
+                    }
+                    case SvgIconKind.SplitClip:
+                        g.DrawLine(line, V(12, 2), V(12, 22));
+                        g.DrawLines(line, [V(8, 6), V(2, 6), V(2, 18), V(8, 18)]);
+                        g.DrawLines(line, [V(16, 6), V(22, 6), V(22, 18), V(16, 18)]);
+                        break;
+                    case SvgIconKind.PasteClip:
+                        g.DrawLines(line, [V(7, 5), V(4, 5), V(4, 21), V(20, 21), V(20, 5), V(17, 5)]);
+                        DrawRectangle(g, line, Box(8, 2, 8, 5));
+                        g.DrawLine(line, V(9, 12), V(15, 12));
+                        g.DrawLine(line, V(9, 16), V(13, 16));
+                        break;
+                    case SvgIconKind.Undo:
+                    case SvgIconKind.Redo:
+                    {
+                        PointF Turn(float x, float y) => V(kind == SvgIconKind.Undo ? x : 24 - x, y);
+                        g.DrawLines(line, [Turn(8, 4), Turn(3, 9), Turn(8, 14)]);
+                        g.DrawBezier(line, Turn(3, 9), Turn(14, 9), Turn(21, 7), Turn(21, 19));
+                        break;
+                    }
+                    case SvgIconKind.ResetEdit:
+                        g.DrawArc(line, Box(3, 3, 18, 18), 210, 290);
+                        g.DrawLines(line, [V(3, 3), V(3, 9), V(9, 9)]);
+                        break;
                     case SvgIconKind.AudioWave:
                         g.DrawLine(line, V(2, 10), V(2, 14));
                         g.DrawLine(line, V(7, 6), V(7, 18));
@@ -1208,6 +1275,7 @@ internal static partial class SvgIcons
             case SvgIconKind.AssetAdd:
             case SvgIconKind.AssetTags:
             case SvgIconKind.AssetSymbol:
+            case SvgIconKind.AssetCube:
             case SvgIconKind.AssetImage:
             case SvgIconKind.AssetSvg:
             {
@@ -1246,6 +1314,7 @@ internal static partial class SvgIcons
                         path.AddLine(A(18, 21), A(6, 21));
                         path.AddBezier(A(6, 21), A(4, 21), A(3, 21), A(3, 19));
                         path.CloseFigure();
+                        g.FillPath(fill, path);
                         g.DrawPath(assetPen, path);
                         if (kind == SvgIconKind.AssetFolderPlus)
                         { Line(12, 10, 12, 17); Line(8.5f, 13.5f, 15.5f, 13.5f); }
@@ -1272,17 +1341,35 @@ internal static partial class SvgIcons
                         g.FillEllipse(solidFill, Rect(referenceBounds, 6, 6, 2.5f, 2.5f));
                         break;
                     case SvgIconKind.AssetSymbol:
-                        RoundedFrame(3, 3, 12, 12); RoundedFrame(9, 9, 12, 12);
+                    {
+                        var layer = new[] { A(2, 8), A(12, 3), A(22, 8), A(12, 13) };
+                        g.FillPolygon(fill, layer);
+                        g.DrawPolygon(assetPen, layer);
+                        g.DrawLines(assetPen, [A(2, 12), A(12, 17), A(22, 12)]);
+                        g.DrawLines(assetPen, [A(2, 16), A(12, 21), A(22, 16)]);
+                        break;
+                    }
+                    case SvgIconKind.AssetCube:
+                        g.FillPolygon(fill, new[] { A(12, 12), A(21, 7), A(21, 17), A(12, 22) });
+                        g.DrawPolygon(assetPen, [A(12, 2), A(21, 7), A(21, 17), A(12, 22), A(3, 17), A(3, 7)]);
+                        g.DrawLines(assetPen, [A(3, 7), A(12, 12), A(21, 7)]);
+                        Line(12, 12, 12, 22);
                         break;
                     case SvgIconKind.AssetImage:
-                        RoundedFrame(3, 3, 18, 18);
-                        g.FillEllipse(solidFill, Rect(referenceBounds, 6.5f, 6.5f, 3.5f, 3.5f));
-                        g.DrawLines(assetPen, [A(3, 17), A(9, 11), A(14, 16), A(17, 13), A(21, 17)]);
+                        RoundedFrame(2, 4, 20, 16);
+                        g.FillEllipse(solidFill, Rect(referenceBounds, 5, 7, 3.5f, 3.5f));
+                        g.FillPolygon(fill, new[] { A(3, 18), A(9, 12), A(12, 15), A(17, 10), A(22, 15), A(21, 20), A(4, 20) });
+                        g.DrawLines(assetPen, [A(3, 18), A(9, 12), A(12, 15), A(17, 10), A(22, 15)]);
                         break;
                     case SvgIconKind.AssetSvg:
-                        RoundedFrame(3, 3, 18, 18);
-                        g.DrawLines(assetPen, [A(9, 8), A(5.5f, 12), A(9, 16)]);
-                        g.DrawLines(assetPen, [A(15, 8), A(18.5f, 12), A(15, 16)]);
+                        Line(4, 5, 20, 5);
+                        g.DrawBezier(assetPen, A(3, 18), A(3, 1), A(21, 1), A(21, 18));
+                        foreach (var x in new[] { 3, 21 })
+                        {
+                            g.FillEllipse(solidFill, Rect(referenceBounds, x - 1.6f, 3.4f, 3.2f, 3.2f));
+                            g.FillRectangle(solidFill, Rect(referenceBounds, x - 2, 16, 4, 4));
+                        }
+                        g.FillRectangle(solidFill, Rect(referenceBounds, 10, 3, 4, 4));
                         break;
                 }
                 break;
@@ -1377,6 +1464,11 @@ internal static partial class SvgIcons
     private static bool IsPrimaryToolIcon(SvgIconKind kind)
     {
         return kind is SvgIconKind.Select
+            or SvgIconKind.InspectorSettings or SvgIconKind.InspectorObject
+            or SvgIconKind.InspectorTools or SvgIconKind.InspectorProperties
+            or SvgIconKind.InspectorPhysics or SvgIconKind.InspectorCamera
+            or SvgIconKind.InspectorScene or SvgIconKind.InspectorColor
+            or SvgIconKind.MinecraftScene or SvgIconKind.MinecraftImportFile or SvgIconKind.MinecraftEnvironment
             or SvgIconKind.DirectSelect
             or SvgIconKind.PolygonLasso
             or SvgIconKind.FreehandLasso
@@ -1401,6 +1493,7 @@ internal static partial class SvgIcons
             or SvgIconKind.InkBottle
             or SvgIconKind.Eyedropper
             or SvgIconKind.Gradient
+            or SvgIconKind.Vault
             or SvgIconKind.Eraser;
     }
 

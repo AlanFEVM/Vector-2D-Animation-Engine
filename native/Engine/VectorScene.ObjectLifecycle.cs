@@ -1084,7 +1084,8 @@ internal sealed partial class VectorScene
         string? importedSvgSource = null,
         string? importedSvgName = null,
         TextObjectData? textObjectData = null,
-        BitmapObjectData? bitmapObjectData = null)
+        BitmapObjectData? bitmapObjectData = null,
+        bool preserveTileBounds = false)
     {
         TextObjectData? normalizedTextData = null;
         BitmapObjectData? normalizedBitmapData = null;
@@ -1157,10 +1158,12 @@ internal sealed partial class VectorScene
         ObjectKeyframeFrame[index] = keyframeFrame;
         ObjectOrder[index] = ++_nextObjectOrder;
         ObjectSubOrder[index] = 0;
-        X[index] = VectorUnits.Quantize(center.X);
-        Y[index] = VectorUnits.Quantize(center.Y);
-        Width[index] = Math.Max(1, VectorUnits.Quantize(size.Width));
-        Height[index] = Math.Max(1, VectorUnits.Quantize(size.Height));
+        // Composition has already aligned the edges. Rounding the derived center and
+        // extent independently here would separate neighboring tiles again.
+        X[index] = preserveTileBounds ? center.X : VectorUnits.Quantize(center.X);
+        Y[index] = preserveTileBounds ? center.Y : VectorUnits.Quantize(center.Y);
+        Width[index] = preserveTileBounds ? size.Width : Math.Max(1, VectorUnits.Quantize(size.Width));
+        Height[index] = preserveTileBounds ? size.Height : Math.Max(1, VectorUnits.Quantize(size.Height));
         Angle[index] = angle;
         Stroke[index] = Math.Max(0, stroke);
         ShapeKind[index] = shapeKind;

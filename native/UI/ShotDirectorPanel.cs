@@ -222,7 +222,7 @@ internal sealed partial class ShotDirectorPanel : UserControl
         ShowSuffix = true,
         AccessibleDescription = "Camera frame size in scene units; aspect ratio is preserved."
     };
-    private readonly Button _resetCameraButton = new SvgIconButton(SvgIconKind.RestoreSize) { Text = "Reset", AccessibleName = "Reset camera transform", AutoSize = false, Height = 26 };
+    private readonly Button _resetCameraButton = new SvgIconButton(SvgIconKind.RestoreSize) { IsHeaderAction = true, Text = "Reset", AccessibleName = "Reset camera transform", AutoSize = false, Height = 26 };
     private readonly ModernNumericUpDown _zoomEditor = new()
     {
         Minimum = 0.01m,
@@ -532,7 +532,7 @@ internal sealed partial class ShotDirectorPanel : UserControl
             Theme.StyleNumeric(editor);
             editor.Font = Theme.UiFont(11f);
         }
-        Theme.StyleStandardButton(_resetCameraButton);
+        Theme.StyleToolbarButton(_resetCameraButton);
         _help.SetToolTip(_resetCameraButton, UiLocalization.T("Reset position and rotation. Lens, aspect ratio and parallax settings are preserved."));
         _nameEditor.AccessibleName = "Camera name";
         _detailEditor.AccessibleName = "Camera description";
@@ -673,14 +673,14 @@ internal sealed partial class ShotDirectorPanel : UserControl
             axisLabel.Paint += (_, e) =>
             {
                 var highContrast = SystemInformation.HighContrast;
-                var background = highContrast ? SystemColors.Window : Theme.Mix(Theme.Field, Theme.AccentSurface, 0.65f);
+                var background = highContrast ? SystemColors.Window
+                    : axisEditor.Enabled ? Theme.Mix(Theme.Field, axisColor, 0.16f) : Theme.DisabledSurface;
                 var bounds = new Rectangle(ScaleMetric(2), ScaleMetric(6), Math.Max(1, axisLabel.Width - ScaleMetric(4)), ScaleMetric(20));
                 using var fill = new SolidBrush(background);
-                using var border = new Pen(highContrast ? SystemColors.WindowText : Theme.Mix(Theme.ControlOutline, Theme.AccentSurface, 0.5f));
+                using var border = highContrast ? new Pen(SystemColors.WindowText) : null;
                 Theme.PaintUiSurface(e.Graphics, fill, border, bounds);
-                using var marker = new SolidBrush(highContrast ? SystemColors.WindowText : Theme.ReadableUiColor(background, axisColor));
-                e.Graphics.FillRectangle(marker, bounds.Left, bounds.Top + ScaleMetric(4), ScaleMetric(2), Math.Max(1, bounds.Height - ScaleMetric(8)));
-                var foreground = highContrast ? SystemColors.WindowText : Theme.ReadableText(background, axisEditor.Enabled ? Theme.Text : Theme.DisabledText);
+                var foreground = highContrast ? SystemColors.WindowText
+                    : Theme.ReadableText(background, axisEditor.Enabled ? axisColor : Theme.DisabledText);
                 TextRenderer.DrawText(e.Graphics, axisName, axisLabel.Font, bounds, foreground,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
             };

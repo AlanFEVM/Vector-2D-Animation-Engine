@@ -39,7 +39,7 @@ internal sealed class SelectionSummaryPanel : UserControl
         PerformLayout();
     }
 
-    public int PreferredHeight => _hasImagePreview ? 210 : 222;
+    public int PreferredHeight => _hasImagePreview ? 210 : 186;
 
     public void SetImagePreview(bool hasImage, BitmapImageRaster? raster, BitmapSampling sampling)
     {
@@ -82,7 +82,7 @@ internal sealed class SelectionSummaryPanel : UserControl
         _title.SetBounds(inset + ScaleMetric(24), ScaleMetric(16), Math.Max(1, width - ScaleMetric(24)), ScaleMetric(28));
         var previewWidth = _hasImagePreview ? Math.Min(ScaleMetric(150), (int)Math.Round(width * 0.46)) : 0;
         var summaryWidth = _hasImagePreview ? Math.Max(1, width - previewWidth - ScaleMetric(12)) : width;
-        _selection.SetBounds(inset, ScaleMetric(58), summaryWidth, ScaleMetric(32));
+        _selection.SetBounds(inset, ScaleMetric(54), summaryWidth, ScaleMetric(32));
         _preview.Visible = _hasSelection && _hasImagePreview;
         _preview.SetBounds(inset + width - previewWidth, ScaleMetric(58), Math.Max(1, previewWidth), ScaleMetric(140));
         _layerCaption.Visible = _layer.Visible = _hasSelection;
@@ -92,12 +92,12 @@ internal sealed class SelectionSummaryPanel : UserControl
         {
             caption.Dock = DockStyle.None;
             var labelWidth = (int)Math.Floor(width * 0.48f);
-            caption.SetBounds(inset, ScaleMetric(top), Math.Max(1, labelWidth - ScaleMetric(8)), ScaleMetric(32));
-            value.SetBounds(inset + labelWidth, ScaleMetric(top), Math.Max(1, width - labelWidth), ScaleMetric(32));
+            caption.SetBounds(inset, ScaleMetric(top), Math.Max(1, labelWidth - ScaleMetric(8)), ScaleMetric(30));
+            value.SetBounds(inset + labelWidth, ScaleMetric(top), Math.Max(1, width - labelWidth), ScaleMetric(30));
         }
-        Row(_layerCaption, _layer, 98);
-        Row(_detailCaption, _detail, 138);
-        Row(_totalCaption, _total, 178);
+        Row(_layerCaption, _layer, 86);
+        Row(_detailCaption, _detail, 116);
+        Row(_totalCaption, _total, _hasSelection ? 146 : 86);
         if (_hasImagePreview)
         {
             _layerCaption.SetBounds(inset, ScaleMetric(98), summaryWidth, ScaleMetric(20));
@@ -109,7 +109,7 @@ internal sealed class SelectionSummaryPanel : UserControl
     {
         base.OnPaint(eventArgs);
         SvgIcons.Draw(eventArgs.Graphics, SvgIconKind.InspectorObject,
-            new Rectangle(ScaleMetric(16), ScaleMetric(21), ScaleMetric(18), ScaleMetric(18)), Theme.PanelSecondaryText);
+            new Rectangle(ScaleMetric(16), ScaleMetric(21), ScaleMetric(18), ScaleMetric(18)), Theme.ReadableUiColor(BackColor, Theme.AccentLabel));
         InspectorModuleStyle.DrawDivider(this, eventArgs.Graphics, ScaleMetric(54));
         InspectorModuleStyle.DrawBottomDivider(this, eventArgs.Graphics);
     }

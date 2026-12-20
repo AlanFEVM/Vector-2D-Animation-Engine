@@ -10,7 +10,6 @@ internal readonly record struct ProjectTabCaption(string Name, string Path, bool
 internal sealed class ProjectTabs : Panel
 {
     private const int TopGap = 3;
-    private const int BottomGap = 3;
     internal const int LogicalHeight = 36;
     private const int MinimumTabWidth = 128;
     private const int MaximumTabWidth = 224;
@@ -19,6 +18,8 @@ internal sealed class ProjectTabs : Panel
     private const int ActionWidth = 28;
     private const int TabGap = 4;
     private const int DirtyMarkerWidth = 12;
+    private const int IconSize = 16;
+    private const int CaptionInset = 10 + IconSize + 6;
     private Color StripSurface => SystemInformation.HighContrast
         ? SystemColors.Control : Theme.App;
 
@@ -32,7 +33,7 @@ internal sealed class ProjectTabs : Panel
 
     public ProjectTabs()
     {
-        BackColor = Theme.Top;
+        BackColor = StripSurface;
         Height = LogicalHeight;
         SetStyle(ControlStyles.ResizeRedraw, true);
         AccessibleRole = AccessibleRole.PageTabList;
@@ -57,6 +58,9 @@ internal sealed class ProjectTabs : Panel
         {
             var tab = _tabs[_activeIndex];
             var bounds = tab.Caption.Bounds;
+            var inset = Scale(CaptionInset);
+            bounds.X += inset;
+            bounds.Width = Math.Max(0, bounds.Width - inset);
             bounds.Offset(Left + tab.Left, Top + tab.Top);
             return bounds;
         }
@@ -144,8 +148,8 @@ internal sealed class ProjectTabs : Panel
     {
         e.Graphics.Clear(StripSurface);
         using var border = new Pen(SystemInformation.HighContrast ? SystemColors.ControlText : Theme.Border);
-        e.Graphics.DrawLine(border, 0, 0, Width, 0);
-        e.Graphics.DrawLine(border, 0, Height - 1, Width, Height - 1);
+        if (SystemInformation.HighContrast)
+            e.Graphics.DrawLine(border, 0, Height - 1, Width, Height - 1);
         var inset = Scale(10);
         foreach (var tab in _tabs)
         {
@@ -161,7 +165,7 @@ internal sealed class ProjectTabs : Panel
     {
         var actionWidth = Math.Min(Scale(ActionWidth), Width);
         var top = Scale(TopGap);
-        var itemHeight = Math.Max(0, Height - top - Scale(BottomGap));
+        var itemHeight = Math.Max(0, Height - top);
         var gap = Scale(TabGap);
         var minimumTab = Scale(MinimumTabWidth) + gap;
         var x = Math.Min(Scale(LeadingInset), Math.Max(0, Width - actionWidth * 2));
@@ -169,7 +173,7 @@ internal sealed class ProjectTabs : Panel
         var showOverflow = _tabs.Count > 1 && _tabs.Count * minimumTab > room && room >= actionWidth;
         if (showOverflow) room -= actionWidth;
         var count = Math.Min(_tabs.Count, Math.Max(1, room / minimumTab));
-        if (room < Scale(CloseWidth + 28)) count = 0;
+        if (room < Scale(CloseWidth + CaptionInset + 28)) count = 0;
         if (count == 0 && _tabs.Count > 0) showOverflow = room >= actionWidth;
         var first = Math.Clamp(_activeIndex - count + 1, 0, _tabs.Count - count);
         var widths = _tabs.Skip(first).Take(count).Select(tab => tab.PreferredWidth).ToArray();
@@ -227,7 +231,7 @@ internal sealed class ProjectTabs : Panel
             {
                 var scale = DeviceDpi / 96d;
                 var textWidth = TextRenderer.MeasureText(Caption.Text, Caption.Font).Width;
-                var padding = (int)Math.Round((CloseWidth + 18 + DirtyMarkerWidth) * scale);
+                var padding = (int)Math.Round((CloseWidth + CaptionInset + 7 + DirtyMarkerWidth) * scale);
                 return Math.Clamp(textWidth + padding,
                     (int)Math.Round(MinimumTabWidth * scale), (int)Math.Round(MaximumTabWidth * scale));
             }
@@ -244,17 +248,8 @@ internal sealed class ProjectTabs : Panel
         {
             base.OnLayout(e);
             var closeWidth = Math.Min(Width, (int)Math.Round(CloseWidth * DeviceDpi / 96d));
-            var indicator = Math.Max(1, (int)Math.Round(2 * DeviceDpi / 96d));
-            Caption.SetBounds(0, 0, Width - closeWidth, Math.Max(0, Height - indicator));
+            Caption.SetBounds(0, 0, Width - closeWidth, Height);
             Close.SetBounds(Caption.Right, 0, closeWidth, Caption.Height);
-        }
-
-        protected override void OnPaintBackground(PaintEventArgs e)
-        {
-            e.Graphics.Clear((Parent as ProjectTabs)?.StripSurface ?? Theme.Top);
-            if (!Selected) return;
-            using var accent = new SolidBrush(SystemInformation.HighContrast ? SystemColors.Highlight : Theme.Accent);
-            e.Graphics.FillRectangle(accent, 0, Caption.Bottom, Width, Height - Caption.Bottom);
         }
     }
 
@@ -270,7 +265,7 @@ internal sealed class ProjectTabs : Panel
         public TabButton(SvgIconKind? icon = null)
         {
             _icon = icon;
-            Font = Theme.UiFont(9f);
+            Font = Theme.UiFont(9.5f, FontStyle.Bold);
             FlatStyle = FlatStyle.Flat;
             FlatAppearance.BorderSize = 0;
             UseMnemonic = false;
@@ -309,13 +304,20 @@ internal sealed class ProjectTabs : Panel
             var highContrast = SystemInformation.HighContrast;
             var stripSurface = ((tab?.Parent ?? Parent) as ProjectTabs)?.StripSurface ?? Theme.Top;
             var surface = highContrast && (selected || hovered) ? SystemColors.Highlight
-                : selected ? Theme.Mix(Theme.Panel, Theme.Accent, hovered ? 0.14f : 0.07f)
+                : selected ? Theme.Top
                 : hovered ? Theme.Mix(stripSurface, Theme.Text, _pressed ? 0.10f : 0.06f) : stripSurface;
-            e.Graphics.Clear(surface);
+            e.Graphics.Clear(stripSurface);
+            if (tab is not null && (selected || hovered))
+            {
+                // Both child buttons paint the same tab outline, clipped to their own bounds.
+                using var fill = new SolidBrush(surface);
+                Theme.FillUiRectangle(e.Graphics, fill, new Rectangle(-Left, 0, tab.Width, Height + Scale(8)));
+            }
+            else if (highContrast && hovered) e.Graphics.Clear(surface);
 
             var foreground = highContrast
                 ? !Enabled ? SystemColors.GrayText : selected || hovered ? SystemColors.HighlightText : SystemColors.ControlText
-                : !Enabled ? Theme.DisabledText : hovered ? Theme.Text : selected && _icon is null ? Theme.PanelValueText : Theme.SecondaryText;
+                : !Enabled ? Theme.DisabledText : hovered ? Theme.Text : selected && _icon is null ? Theme.Accent : Theme.SecondaryText;
             if (_icon is { } icon)
             {
                 var size = Math.Min(Math.Min(Width, Height), Scale(icon == SvgIconKind.Close ? 16 : 20));
@@ -329,7 +331,11 @@ internal sealed class ProjectTabs : Panel
             }
             else
             {
-                var inset = Scale(11);
+                var size = Scale(IconSize);
+                var iconBounds = new Rectangle(Scale(10), (Height - size) / 2, size, size);
+                SvgIcons.Draw(e.Graphics, selected ? SvgIconKind.FilledFolder : SvgIconKind.Folder,
+                    iconBounds, Theme.ReadableUiColor(surface, foreground));
+                var inset = Scale(CaptionInset);
                 var markerWidth = Scale(DirtyMarkerWidth);
                 var bounds = new Rectangle(inset, 0, Math.Max(0, Width - inset - markerWidth - Scale(2)), Height);
                 var textColor = Theme.ReadableText(surface, foreground);

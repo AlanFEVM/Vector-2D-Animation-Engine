@@ -14,12 +14,13 @@ internal sealed partial class DubbingTrackView
         if (_drag is not null || _seeking || p.X >= RightEdge || p.Y >= BottomEdge
             || _rows.Visible && _rows.Bounds.Contains(p)) return null;
 
+        if (PostScene != null && p.Y < AudioTop) return null;
         var row = RowAt(p.Y);
         var track = (uint)row < _timeline.Tracks.Length ? _timeline.Tracks[row] : null;
         var sample = Embedded ? FrameSample(p.X < Header ? _frame : FrameAtX(p.X), _fps)
             : p.X < Header ? _cursor : Snap((int)((p.X - Header + _time.Value) / Pixels));
-        var top = row < 0 ? 0 : Math.Max(Ruler, Ruler + row * Row - _rows.Value);
-        var bottom = row < 0 ? Ruler : Math.Min(BottomEdge, Ruler + (row + 1) * Row - _rows.Value);
+        var top = row < 0 ? 0 : Math.Max(Ruler, AudioTop + row * Row);
+        var bottom = row < 0 ? Ruler : Math.Min(BottomEdge, AudioTop + (row + 1) * Row);
         var x = X(sample);
         // An occupied start always creates a new track. Later overlap is checked after decoding.
         if (track?.Clips.Any(clip => clip.Start <= sample && sample < clip.End) == true) track = null;
@@ -61,7 +62,7 @@ internal sealed partial class DubbingTrackView
             };
         }
 
-        private static string[] Files(IDataObject? data)
+        internal static string[] Files(IDataObject? data)
         {
             // No disk access or decoding while the pointer is moving, including on network shares.
             try

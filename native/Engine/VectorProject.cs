@@ -1122,6 +1122,7 @@ internal sealed partial class VectorProject
             Scenes = _scenes
                 .Select(scene => new SceneRestartSnapshot
                 {
+                    EditList = scene.EditList,
                     Dubbing = scene.Dubbing,
                     Id = scene.Id,
                     Name = scene.Name,
@@ -1229,6 +1230,7 @@ internal sealed partial class VectorProject
                 BlockGrid = item.BlockGrid is { } grid ? new SceneBlockGrid(grid) : null,
                 CreatedAt = item.CreatedAt
             };
+            scene.SetEditList(item.EditList ?? throw new InvalidDataException("Invalid post tracks."));
             scene.SetDubbing(item.Dubbing);
             scene.RestoreLights(CreateRestartLights(item), item.Lights is not null);
             scene.RestoreCanvas(item.Canvas, item.CanvasWelcomeDismissed);

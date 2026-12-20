@@ -9,7 +9,8 @@ internal enum WorkspaceView
     Animation,
 
     /// <summary>Camera list, independent camera tracks and continuous scene timeline presentation.</summary>
-    ShotDirector
+    ShotDirector,
+    PostProduction
 }
 
 internal enum WorkspaceTabPlacement
@@ -158,6 +159,7 @@ internal sealed class WorkspaceTabs : UserControl
 
         AddWorkspaceButton(WorkspaceView.BasicDrawing, "Basic Drawing", "Start here: draw and edit a reusable symbol.");
         AddWorkspaceButton(WorkspaceView.SceneEditor, "Scene & Animation", "Arrange symbols in a scene, then animate them with keyframes.");
+        AddWorkspaceButton(WorkspaceView.PostProduction, "Post", "Review camera tracks and edit scene audio.");
 
         RefreshGridTypePresentation();
         ApplyPlacement();
@@ -166,6 +168,7 @@ internal sealed class WorkspaceTabs : UserControl
     }
 
     public event EventHandler<WorkspaceViewChangedEventArgs>? SelectedViewChanged;
+    internal event Action<bool>? PostModeChanged;
     public event EventHandler? ShotPageRequested;
     public event EventHandler? WorldGridOpacityChanged;
     public event EventHandler? RulerMenuRequested;
@@ -174,7 +177,8 @@ internal sealed class WorkspaceTabs : UserControl
     [DefaultValue(WorkspaceView.BasicDrawing)]
     public WorkspaceView SelectedView
     {
-        get => _selectedView;
+        // Post shares the scene editing context, including its stage and playhead.
+        get => _selectedView == WorkspaceView.PostProduction ? WorkspaceView.SceneEditor : _selectedView;
         set => SelectView(value, raiseEvent: true);
     }
 
@@ -197,6 +201,26 @@ internal sealed class WorkspaceTabs : UserControl
     internal int PreferredNavigationWidth => _tabStrip.Padding.Horizontal
         + _buttons.Count * MeasureWorkspaceButtonWidth()
         + Math.Max(0, _buttons.Count - 1) * ScaleLogical(Theme.GapSm);
+
+    internal bool NavigationInTitle => _tabStrip.Parent != this;
+
+    internal bool PositionNavigation(Control? title, Rectangle bounds)
+    {
+        var host = title ?? this;
+        var moved = _tabStrip.Parent != host;
+        if (moved)
+        {
+            var focused = _buttons.Values.FirstOrDefault(button => button.Focused);
+            _tabStrip.Dock = title is null ? DockStyle.Fill : DockStyle.None;
+            _tabStrip.BackColor = host.BackColor;
+            host.Controls.Add(_tabStrip);
+            // Dock the grid controls before the returning strip fills the remaining space.
+            if (title is null) _tabStrip.BringToFront();
+            focused?.Focus();
+        }
+        if (title is not null) _tabStrip.Bounds = bounds;
+        return moved;
+    }
 
     internal int GridControlsWidth => _gridControls.Width;
 
@@ -307,6 +331,7 @@ internal sealed class WorkspaceTabs : UserControl
     {
         var button = new SegmentedButton
         {
+            BoldText = true,
             Text = text,
             Height = Theme.ControlHeightCompact,
             Width = PreferredWorkspaceButtonWidth,
@@ -323,6 +348,11 @@ internal sealed class WorkspaceTabs : UserControl
         };
         Theme.StyleSegmentedButton(button);
         button.Click += (_, _) => SelectView(view, raiseEvent: true);
+        button.PreviewKeyDown += (_, e) =>
+        {
+            if (NavigationInTitle && e.Modifiers == Keys.None && e.KeyCode is Keys.Left or Keys.Right or Keys.Home or Keys.End)
+                e.IsInputKey = true;
+        };
         button.KeyDown += HandleWorkspaceButtonKeyDown;
         button.MouseEnter += (_, _) => EnsureLocalizedAccessibility();
         _toolTip.SetToolTip(button, tip);
@@ -346,8 +376,13 @@ internal sealed class WorkspaceTabs : UserControl
 
         var previous = _selectedView;
         _selectedView = view;
+        _gridControls.Visible = view != WorkspaceView.PostProduction;
         RefreshButtons();
-        if (raiseEvent) SelectedViewChanged?.Invoke(this, new WorkspaceViewChangedEventArgs(previous, _selectedView));
+        var previousContext = previous == WorkspaceView.PostProduction ? WorkspaceView.SceneEditor : previous;
+        if (raiseEvent && previous == WorkspaceView.PostProduction) PostModeChanged?.Invoke(false);
+        if (raiseEvent && previousContext != SelectedView)
+            SelectedViewChanged?.Invoke(this, new WorkspaceViewChangedEventArgs(previousContext, SelectedView));
+        if (raiseEvent && view == WorkspaceView.PostProduction) PostModeChanged?.Invoke(true);
         if (openShots && raiseEvent) ShotPageRequested?.Invoke(this, EventArgs.Empty);
     }
 
@@ -387,9 +422,9 @@ internal sealed class WorkspaceTabs : UserControl
                 var availableWidth = Math.Max(1, _tabStrip.ClientSize.Width - _tabStrip.Padding.Horizontal - totalGap);
                 var preferredWidth = MeasureWorkspaceButtonWidth();
                 var buttonWidth = Math.Max(1, Math.Min(preferredWidth, availableWidth / buttons.Length));
-                var buttonHeight = Math.Clamp(ClientSize.Height - _tabStrip.Padding.Vertical,
+                var buttonHeight = Math.Clamp(_tabStrip.ClientSize.Height - _tabStrip.Padding.Vertical,
                     0, ScaleLogical(Theme.ControlHeightCompact));
-                var top = Math.Max(0, (ClientSize.Height - buttonHeight) / 2 - _tabStrip.Padding.Top);
+                var top = Math.Max(0, (_tabStrip.ClientSize.Height - buttonHeight) / 2 - _tabStrip.Padding.Top);
                 for (var index = 0; index < buttons.Length; index++)
                 {
                     var button = buttons[index];
@@ -424,7 +459,7 @@ internal sealed class WorkspaceTabs : UserControl
     /// </summary>
     private int MeasureWorkspaceButtonWidth()
     {
-        using var font = Theme.UiFont(9.5f);
+        using var font = Theme.UiFont(9.5f, FontStyle.Bold);
         var widest = 0;
         foreach (var label in _buttonLabels.Values)
         {
@@ -597,8 +632,8 @@ internal sealed class WorkspaceTabs : UserControl
         foreach (var (view, button) in _buttons)
         {
             button.AccessibleName = UiLocalization.T(_buttonLabels[view]);
-            var description = UiLocalization.T(_buttonDescriptions[view])
-                + Environment.NewLine + "Ctrl+" + shortcutIndex++;
+            var description = UiLocalization.T(_buttonDescriptions[view]);
+            if (view != WorkspaceView.PostProduction) description += Environment.NewLine + "Ctrl+" + shortcutIndex++;
             button.AccessibleDescription = view == _selectedView
                 ? $"{UiLocalization.T("Selected: ")}{description}"
                 : description;

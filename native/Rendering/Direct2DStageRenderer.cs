@@ -1196,7 +1196,10 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
             || stage.SceneCompositionResult is not { } composition || scene.RequiresSoftwareDistortion) return false;
         foreach (var index in scene.DistortedObjectIndices)
         {
-            if (!composition.TryGetPose(index, out var pose) || pose.ExtrusionVector != Vector3.Zero
+            // A symbol's default Z thickness projects onto the same XY footprint
+            // in an orthographic front view. Its bitmap still has an affine mapping.
+            if (!composition.TryGetPose(index, out var pose)
+                || pose.ExtrusionVector != Vector3.Zero && !stage.UsesBitmapFrontOnly(pose.ExtrusionVector)
                 || pose.FlatToScene.M13 != 0 || pose.FlatToScene.M23 != 0
                 || !scene.TryGetBitmapObjectData(index, out var bitmap)
                 || bitmap.IsBrokenApart || bitmap.VisibleContours is not null) return false;
@@ -2688,7 +2691,7 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
     /// Returns 0 when the bitmap is drawn at (or above) half its source resolution, where a
     /// bilinear pass is already adequate and shrinking would only lose detail.
     /// </summary>
-    private static int MinificationLevel(BitmapImageRaster raster, float screenWidth, float screenHeight)
+    internal static int MinificationLevel(BitmapImageRaster raster, float screenWidth, float screenHeight)
         => MinificationLevel(raster.PixelWidth, raster.PixelHeight, screenWidth, screenHeight);
 
     private static int MinificationLevel(int pixelWidth, int pixelHeight, float screenWidth, float screenHeight)

@@ -1545,6 +1545,22 @@ internal sealed partial class MainForm : Form
         _timeline.FrameWidthCommitted += (_, _) => PersistTimelineFrameWidth();
         _timeline.FrameHeightCommitted += (_, _) => PersistTimelineFrameHeight();
         _timeline.PlaybackRequested += (_, _) => TogglePlayback();
+        _workspaceTabs.PostModeChanged += enabled =>
+        {
+            if (enabled && (_timeline.Context is not SceneDefinition || IsSymbolEditing))
+            {
+                _workspaceTabs.SelectedView = WorkspaceView.SceneEditor;
+                ShowDubbingEditorContextHint();
+                return;
+            }
+            SetPostWorkspace(enabled);
+        };
+        _timeline.PostCamera = () =>
+        {
+            var scene = ActiveScene();
+            if (scene?.FindShot(_activeShotId) is { } active && IsSceneShotAllowed(active)) return active;
+            return scene?.Shots.FirstOrDefault(IsSceneShotAllowed);
+        };
         _timeline.AudioRequested += HandleAudioRequest;
         _timeline.AudioClipEdited += MoveTimelineAudioClip;
         _timeline.AudioFilesDropped += ImportDroppedAudio;
@@ -2661,7 +2677,7 @@ internal sealed partial class MainForm : Form
 
         // Keep only the subframe remainder so a composition miss can retry the same next frame.
         _playbackAccumulator -= framesToAdvance * frameStep;
-        var currentFrame = Math.Clamp(_frame, start, end);
+        var currentFrame = Math.Clamp(TransportFrame, start, end);
         var nextFrame = currentFrame;
         var stopAtEnd = false;
         if (_playbackSettings.LoopPlayback)
@@ -2675,7 +2691,7 @@ internal sealed partial class MainForm : Form
             stopAtEnd = nextFrame >= end && (_dubbingMix is null || (long)currentFrame + framesToAdvance > end);
         }
 
-        if (nextFrame == _frame)
+        if (nextFrame == TransportFrame)
         {
             if (stopAtEnd) StopPlayback();
             else
@@ -2697,7 +2713,7 @@ internal sealed partial class MainForm : Form
         {
             // A preloaded frame can land beyond the requested one. Follow the frame
             // actually presented, including the first frame after a loop wrap.
-            if (_frame != nextFrame || _playbackSettings.LoopPlayback && (long)currentFrame + framesToAdvance > end)
+            if (TransportFrame != nextFrame || _playbackSettings.LoopPlayback && (long)currentFrame + framesToAdvance > end)
                 SyncDubbingPlayback(start, end, restart: true);
             // Present both indicators for the applied frame before the next
             // posted shot-monitor capture can delay their paint messages.
@@ -2763,7 +2779,7 @@ internal sealed partial class MainForm : Form
         }
 
         var (start, end) = GetActivePlaybackRange();
-        if (_frame < start || _frame >= end)
+        if (TransportFrame < start || TransportFrame >= end)
             SetFrame(start);
         // A drag that still holds the mouse would commit into the document after playback starts.
         _timeline.CancelDragForPlayback();
@@ -2789,7 +2805,7 @@ internal sealed partial class MainForm : Form
         UpdateSpatialTransformPanelState();
         ResetPerformanceRateSample();
         if (_stage.DeferStagePaintForShotPreview) _shotPreviewDisplayClock?.Capture();
-        _playbackWarmupPending = !_stage.DeferStagePaintForShotPreview;
+        _playbackWarmupPending = !_postWorkspace && !_stage.DeferStagePaintForShotPreview;
         if (!_playbackWarmupPending) SyncDubbingPlayback(start, end);
         _clock.Restart();
         StartPlaybackScheduler();
@@ -2937,7 +2953,9 @@ internal sealed partial class MainForm : Form
         bool reuseCachedSceneComposition = false)
     {
         var timelineLastFrame = Math.Max(0, _timeline.Context.FrameCount - 1);
-        var next = Math.Clamp(frame, 0, timelineLastFrame);
+        var post = _postWorkspace ? _timeline.Context as SceneDefinition : null;
+        var output = Math.Clamp(frame, 0, post == null ? timelineLastFrame : _timeline.EndFrame);
+        var next = post == null ? output : post.SourceFrame(output) ?? 0;
         var frameChanged = next != _frame;
         if (frameChanged)
         {
@@ -3027,7 +3045,7 @@ internal sealed partial class MainForm : Form
                 _scene.EditFrame = next;
                 RebuildDrawingObjectUnderlay();
             }
-            _timeline.CurrentFrame = next;
+            _timeline.CurrentFrame = post == null || playbackCompositionApplied ? next : output;
             TracePlaybackDiagnostic($"set_frame_timeline frame={next}");
             if (playbackCompositionApplied && _stage.Reference3DPlaybackActive
                 && _playbackCompositionPreloader?.LayersUnderHost != true)
@@ -3088,6 +3106,7 @@ internal sealed partial class MainForm : Form
             else _stage.Invalidate();
         }
         if (!_playing && IsSceneCompositionContext()) ApplyPreparedWorkspaceBitmap();
+        if (post != null) ShowPostFrame(post, _timeline.CurrentFrame);
         return true;
     }
 

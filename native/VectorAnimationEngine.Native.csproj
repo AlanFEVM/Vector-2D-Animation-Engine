@@ -12,9 +12,16 @@
     <TieredCompilation>false</TieredCompilation>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="..\extensions\MinecraftScene\publisher.pub" LogicalName="MinecraftScene.Publisher" />
+    <ProjectReference Include="..\extensions\Contracts\Vector2D.ExtensionContracts.csproj"
+                      GlobalPropertiesToRemove="Version;AssemblyVersion;FileVersion;InformationalVersion" />
     <InternalsVisibleTo Include="VectorAnimationEngine.ReleaseManager" />
   </ItemGroup>
+  <PropertyGroup Condition="'$(IncludeMinecraftSceneExtension)' != 'false' and '$(BundleMinecraftSceneExtension)' != 'false'">
+    <DefineConstants>$(DefineConstants);BUNDLED_MC_EFFECT</DefineConstants>
+  </PropertyGroup>
   <ItemGroup Condition="'$(IncludeMinecraftSceneExtension)' != 'false' and '$(BundleMinecraftSceneExtension)' != 'false'">
+    <ProjectReference Include="..\extensions\MinecraftScene\MinecraftScene.csproj" />
     <None Update="Extensions\MinecraftScene\minecraft-scene.v2dextension"
           CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <!-- Keep the complete local texture library out of the size-limited single-EXE payload. -->

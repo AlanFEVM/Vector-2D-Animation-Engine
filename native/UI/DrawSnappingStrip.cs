@@ -23,7 +23,6 @@ internal sealed class DrawSnappingStrip : UserControl
         Width = 76,
         Suffix = "vu",
         UseSecondaryText = true,
-        GroupedAppearance = true,
         AccessibleName = "Grid vu"
     };
     private readonly ModernNumericUpDown _angleStep = new()
@@ -34,7 +33,6 @@ internal sealed class DrawSnappingStrip : UserControl
         Increment = 1,
         Width = 68,
         Suffix = "°",
-        GroupedAppearance = true,
         UseSecondaryText = true,
         AccessibleName = "Angle snap degrees"
     };
@@ -150,13 +148,13 @@ internal sealed class DrawSnappingStrip : UserControl
     public int LayoutHeaderControls(int availableWidth)
     {
         var side = ScaleLogical(ToggleWidth);
-        var gap = ScaleLogical(4);
-        var inset = ScaleLogical(6);
+        var gap = ScaleLogical(3);
+        var inset = ScaleLogical(5);
         var controlHeight = ScaleLogical(26);
         var top = Math.Max(0, (ClientSize.Height - controlHeight) / 2);
         var toggleWidth = 6 * (side + gap) + 2 * inset;
         var expandedWidth = toggleWidth + ScaleLogical(GridSizeWidth) + ScaleLogical(AngleStepWidth)
-            + ScaleLogical(1) + 3 * gap;
+            + ScaleLogical(1) + 5 * gap;
         var expanded = availableWidth >= expandedWidth;
         var overflow = availableWidth < toggleWidth;
         var width = expanded ? expandedWidth : overflow ? side + 2 * inset : toggleWidth;
@@ -172,7 +170,7 @@ internal sealed class DrawSnappingStrip : UserControl
             }
             _gridSize.MinimumSize = new Size(0, controlHeight);
             _gridSize.Size = new Size(ScaleLogical(GridSizeWidth), controlHeight);
-            _gridSize.Margin = new Padding(0, 0, gap, 0);
+            _gridSize.Margin = new Padding(0, 0, gap * 3, 0);
             _angleStep.MinimumSize = new Size(0, controlHeight);
             _angleStep.Size = new Size(ScaleLogical(AngleStepWidth), controlHeight);
             _separator.Size = new Size(ScaleLogical(1), ScaleLogical(16));
@@ -189,7 +187,7 @@ internal sealed class DrawSnappingStrip : UserControl
     }
 
     private static Color GroupSurface => SystemInformation.HighContrast
-        ? SystemColors.Control : Theme.Mix(Theme.Top, Theme.Text, 0.065f);
+        ? SystemColors.Control : Theme.Mix(Theme.Top, Theme.Text, 0.045f);
 
     private void BuildUi()
     {
@@ -205,7 +203,7 @@ internal sealed class DrawSnappingStrip : UserControl
         AddToggle(strip, _snapObjects);
         AddToggle(strip, _adhesion);
         AddToggle(strip, _alignment);
-        _separator.BackColor = Theme.Border;
+        _separator.BackColor = SystemInformation.HighContrast ? SystemColors.ControlText : GroupSurface;
         strip.Controls.Add(_separator);
 
         Theme.StyleNumeric(_gridSize);
@@ -285,7 +283,7 @@ internal sealed class DrawSnappingStrip : UserControl
         var surface = GroupSurface;
         if (_strip.BackColor != surface) _strip.BackColor = surface;
         using var fill = new SolidBrush(surface);
-        using var border = new Pen(SystemInformation.HighContrast ? SystemColors.ControlText : Theme.ControlOutline);
+        using var border = SystemInformation.HighContrast ? new Pen(SystemColors.ControlText) : null;
         Theme.PaintUiSurface(e.Graphics, fill, border, ClientRectangle);
         if (_helpLanguage != UiLocalization.CurrentLanguage) RefreshHelp();
     }

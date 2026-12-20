@@ -138,6 +138,13 @@ internal sealed class AnimationExportDialog : ModernDialogForm
     }
 
     public string? EncoderPath { get; private set; }
+    internal void SelectCamera(SceneShotDefinition? camera)
+    {
+        if (camera == null) return;
+        for (var i = 1; i < _camera.Items.Count; i++)
+            if (_camera.Items[i] is CameraChoice choice && choice.Shot == camera) _camera.SelectedIndex = i;
+    }
+
     private SceneShotDefinition? SelectedShot => (_camera.SelectedItem as CameraChoice)?.Shot;
 
     private AnimationExportSettings ReadSettings() => new(_format, new Size((int)_width.Value, (int)_height.Value),

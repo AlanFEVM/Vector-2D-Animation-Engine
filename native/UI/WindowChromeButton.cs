@@ -172,6 +172,6 @@ internal sealed class WindowChromeButton : Control
         }
 
         if (_pressed) return Kind == WindowChromeButtonKind.Settings ? Theme.AccentPressedSurface : Theme.Accent;
-        return _hovered ? Theme.PanelStrong : Theme.Top;
+        return _hovered ? Theme.PanelStrong : BackColor;
     }
 }

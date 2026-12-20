@@ -29,6 +29,7 @@ internal sealed partial class StageControl
             BeginScenePassOrder();
             DrawCanvasBackgroundGdi(graphics, canvasBounds);
             DrawGdiBase2D(graphics, backgroundAlreadyDrawn: true);
+            DrawSurfaceGdi(graphics, canvasBounds);
             return bitmap;
         }
         catch

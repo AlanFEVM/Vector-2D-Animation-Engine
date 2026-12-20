@@ -3,7 +3,7 @@ using System.Text.Json;
 
 namespace VectorAnimationEngine;
 
-internal static class MinecraftSectionImport
+internal static partial class MinecraftSectionImport
 {
     private const int MaxBlocks = 1_000_000;
     private const int MaxSectionJsonBytes = 256 * 1024 * 1024;
@@ -149,7 +149,7 @@ internal static class MinecraftSectionImport
             var path = Path.Combine(directory, Descriptor);
             using var document = ReadJson(path, 4096);
             var root = document.RootElement;
-            return root.GetProperty("formatVersion").GetInt32() == 1
+            return root.GetProperty("formatVersion").GetInt32() is 1 or 2
                 && root.GetProperty("id").GetString() == "minecraft-scene"
                 && root.GetProperty("workflow").GetString() == "minecraft-scene";
         }
@@ -160,10 +160,11 @@ internal static class MinecraftSectionImport
         }
     }
 
-    internal static void InstallExtensionPackage(string archivePath)
+    internal static void InstallExtensionPackage(string archivePath) => InstallPackage(archivePath, InstalledExtensionDirectory);
+
+    private static void InstallPackage(string archivePath, string destination)
     {
         const long maximumBytes = 128L * 1024 * 1024;
-        var destination = InstalledExtensionDirectory;
         Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
         var staging = destination + ".install-" + Guid.NewGuid().ToString("N");
         var backup = staging + ".backup";
@@ -182,7 +183,8 @@ internal static class MinecraftSectionImport
                 var parts = name.TrimEnd('/').Split('/');
                 var isDirectory = name.EndsWith('/');
                 var isDescriptor = name == Descriptor;
-                if ((!isDescriptor && (parts[0] != "Textures" || (!isDirectory && parts.Length < 2)))
+                var isModule = name == ModuleFile;
+                if ((!isDescriptor && !isModule && (parts[0] != "Textures" || (!isDirectory && parts.Length < 2)))
                     || parts.Any(part => part.Length == 0 || part.EndsWith('.') || part.EndsWith(' ')
                         || part.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0
                         || System.Text.RegularExpressions.Regex.IsMatch(part.Split('.')[0],
@@ -190,7 +192,7 @@ internal static class MinecraftSectionImport
                             System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant)))
                     throw new InvalidDataException("Unsupported path in the extension ZIP.");
                 if (isDirectory) continue;
-                if ((!isDescriptor && Path.GetExtension(name).ToLowerInvariant() is not (".png" or ".mcmeta"))
+                if ((!isDescriptor && !isModule && Path.GetExtension(name).ToLowerInvariant() is not (".png" or ".mcmeta"))
                     || !files.Add(name) || entry.Length > remaining || entry.Length > (isDescriptor ? 4096 : MaxTextureBytes))
                     throw new InvalidDataException("Unsupported file or size in the extension ZIP.");
 
@@ -209,6 +211,7 @@ internal static class MinecraftSectionImport
                 remaining -= written;
             }
             if (!HasValidDescriptor(staging)) throw new InvalidDataException("Missing or unsupported extension descriptor.");
+            VerifyModule(staging, installing: true);
 
             if (Directory.Exists(destination)) Directory.Move(destination, backup);
             try { Directory.Move(staging, destination); }

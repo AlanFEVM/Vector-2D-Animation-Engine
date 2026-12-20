@@ -1872,7 +1872,13 @@ internal static partial class SceneCompositionBuilder
             var bitmapAngle = source.Angle[sourceObject];
             if (!identityTransform)
             {
-                if (determinant > 0 && TryPrepareImportedSvgTransform(
+                if (bitmapObjectData.UsesAlignedTileEdges && bitmapAngle == 0 && distortions is not { Length: > 0 }
+                    && TryTransformTileBounds(bitmapCenter, bitmapSize, transform, out var tileCenter, out var tileSize))
+                {
+                    bitmapCenter = tileCenter;
+                    bitmapSize = tileSize;
+                }
+                else if (determinant > 0 && TryPrepareImportedSvgTransform(
                         bitmapCenter,
                         bitmapSize,
                         bitmapAngle,
@@ -2293,6 +2299,30 @@ internal static partial class SceneCompositionBuilder
             """);
     }
 
+    private static bool TryTransformTileBounds(PointF center, SizeF size, Matrix3x2 transform,
+        out PointF transformedCenter, out SizeF transformedSize)
+    {
+        transformedCenter = default;
+        transformedSize = default;
+        if (transform.M12 != 0 || transform.M21 != 0 || transform.M11 <= 0 || transform.M22 <= 0
+            || !IsFinite(transform)) return false;
+
+        // Adjacent tiles must transform the same source edge identically. Native odd-sized
+        // bitmaps already have half-unit edges. Keep that precision in the composed bounds.
+        static float Edge(double value, float scale, float offset) =>
+            (float)(Math.Floor((value * scale + offset) * 2 + .5) * .5);
+        var left = Edge(center.X - size.Width * .5, transform.M11, transform.M31);
+        var right = Edge(center.X + size.Width * .5, transform.M11, transform.M31);
+        var top = Edge(center.Y - size.Height * .5, transform.M22, transform.M32);
+        var bottom = Edge(center.Y + size.Height * .5, transform.M22, transform.M32);
+        var width = right - left;
+        var height = bottom - top;
+        if (!float.IsFinite(width) || !float.IsFinite(height) || width < 1 || height < 1) return false;
+        transformedCenter = new(left + width * .5f, top + height * .5f);
+        transformedSize = new(width, height);
+        return true;
+    }
+
     private static bool TryPrepareImportedSvgTransform(
         PointF center,
         SizeF size,
@@ -2473,7 +2503,8 @@ internal static partial class SceneCompositionBuilder
                 item.DestinationLayer, item.Center, item.Size, item.Angle, 0, Color.White.ToArgb(),
                 Color.Transparent.ToArgb(), VectorScene.BitmapObjectAtomCount, ShapeKind.Bitmap, item.Center,
                 bitmapObjectData: (item.BitmapObjectData
-                    ?? throw new InvalidOperationException("Prepared bitmap composition is missing its image payload.")).WithPlacedSize(item.Size)),
+                    ?? throw new InvalidOperationException("Prepared bitmap composition is missing its image payload.")).WithPlacedSize(item.Size),
+                preserveTileBounds: item.BitmapObjectData.UsesAlignedTileEdges),
             PreparedCompositionKind.Text => destination.AppendTextObject(
                 item.DestinationLayer,
                 item.Center,

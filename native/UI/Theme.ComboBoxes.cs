@@ -159,13 +159,16 @@ internal static partial class Theme
             var x = rtl ? arrowWidth / 2f : _box.ClientSize.Width - arrowWidth / 2f;
             var y = _box.ClientSize.Height / 2f;
             var arrowColor = highContrast ? foreground
-                : ReadableText(background, !_box.Enabled ? DisabledText : active ? AccentLabel : Muted);
-            using var arrow = new SolidBrush(arrowColor);
+                : ReadableUiColor(background, !_box.Enabled ? DisabledText : active || _hovered ? AccentLabel : Muted);
+            using var arrow = new Pen(arrowColor, Math.Max(1f, 1.35f * scale))
+            {
+                LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round
+            };
             graphics.SmoothingMode = SmoothingMode.AntiAlias;
             var direction = _box.DroppedDown ? -1f : 1f;
-            graphics.FillPolygon(arrow, [new PointF(x - 3 * scale, y - direction * 1.5f * scale),
-                new PointF(x + 3 * scale, y - direction * 1.5f * scale),
-                new PointF(x, y + direction * 2 * scale)]);
+            var rise = direction * 1.6f * scale;
+            graphics.DrawLines(arrow, [new PointF(x - 3.3f * scale, y - rise),
+                new PointF(x, y + rise), new PointF(x + 3.3f * scale, y - rise)]);
         }
 
         [StructLayout(LayoutKind.Sequential)]

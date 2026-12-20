@@ -7,21 +7,35 @@ namespace VectorAnimationEngine;
 // including precipitation and flashes, so scrubbing and out-of-order export are repeatable.
 internal static class SceneEnvironmentPainter
 {
+    // Preserve the original 16:9 composition at every resolution.
+    private const float ReferenceWidth = 1200f;
+    private const float ReferenceHeight = 675f;
+    internal static SurfaceEffect? SurfaceEffect { get; set; }
+
+    internal static SizeF ReferenceSize(SizeF bounds)
+    {
+        var shortEdge = Math.Min(bounds.Width, bounds.Height);
+        var longEdge = Math.Max(bounds.Width, bounds.Height);
+        var scale = Math.Max(shortEdge, longEdge / 8f) / ReferenceHeight;
+        return new(bounds.Width / scale, bounds.Height / scale);
+    }
+
     internal static void Draw(Graphics graphics, RectangleF bounds, SceneEnvironmentSettings settings,
-        double minutes, double seconds, PointF cameraOffset, BitmapImageRaster? moonTexture = null)
+        double minutes, double seconds, PointF cameraOffset, BitmapImageRaster? moonTexture = null, SurfaceProjection? surface = null)
     {
         if (bounds.Width <= 0 || bounds.Height <= 0) return;
         var state = graphics.Save();
         try
         {
-            // Keep geometry and work bounded independently of the canvas resolution and zoom.
-            var scale = Math.Max(bounds.Width, bounds.Height) / 1200f;
+            // Anchor detail to the short edge. Bound the cloud grid for strip canvases up to 32768 x 1.
+            var size = ReferenceSize(bounds.Size);
+            var width = size.Width;
+            var height = size.Height;
+            var scale = bounds.Width / width;
             graphics.TranslateTransform(bounds.Left, bounds.Top);
             graphics.ScaleTransform(scale, scale);
             graphics.SmoothingMode = SmoothingMode.None;
             graphics.CompositingMode = CompositingMode.SourceOver;
-            var width = bounds.Width / scale;
-            var height = bounds.Height / scale;
             var horizon = height * settings.Horizon / 100f;
             var angle = (float)((minutes - 360) * Math.Tau / 1440);
             var altitude = MathF.Sin(angle);
@@ -57,7 +71,7 @@ internal static class SceneEnvironmentPainter
             if (settings.Clouds && settings.CloudOpacity > 0)
                 DrawClouds(graphics, width, height, settings, clouds, seconds, cameraOffset);
             if (settings.Weather != EnvironmentWeather.Clear)
-                DrawWeather(graphics, width, height, settings.Weather, seconds);
+                DrawWeather(graphics, width, height, settings.Weather, seconds, surface);
         }
         finally
         {
@@ -87,11 +101,15 @@ internal static class SceneEnvironmentPainter
         g.FillRectangle(gradient, 0, 0, width, height);
     }
 
+    private static int ParticleCount(int referenceCount, float width, float height) =>
+        (int)MathF.Round(referenceCount * (width * height / (ReferenceWidth * ReferenceHeight)));
+
     private static void DrawStars(Graphics g, float width, float height, float strength, float angle)
     {
         if (strength <= 0) return;
         using var star = new SolidBrush(Color.FromArgb((int)(210 * strength), 227, 239, 255));
-        for (var i = 0; i < 290; i++)
+        var count = ParticleCount(290, width, height);
+        for (var i = 0; i < count; i++)
         {
             var x = Fraction(RandomUnit(i, 1) + angle / Math.Tau) * width;
             var y = RandomUnit(i, 2) * height;
@@ -302,18 +320,20 @@ internal static class SceneEnvironmentPainter
         }
     }
 
-    private static void DrawWeather(Graphics g, float width, float height, EnvironmentWeather weather, double seconds)
+    private static void DrawWeather(Graphics g, float width, float height, EnvironmentWeather weather, double seconds,
+        SurfaceProjection? surface)
     {
-        var snow = weather == EnvironmentWeather.Snow;
-        using var flake = new SolidBrush(Color.FromArgb(180, Color.White));
-        using var drop = new Pen(Color.FromArgb(117, 161, 202, 255), 1.7f);
-        for (var i = 0; i < 320; i++)
+        if (SurfaceEffect is { } effect && (surface is null || !effect.UsesTextures))
         {
-            var speed = 0.8 + RandomUnit(i, 33) * 0.6;
-            var x = Fraction(RandomUnit(i, 31) - seconds * speed * (snow ? 0.02 : 0.13)) * width;
-            var y = Fraction(RandomUnit(i, 32) + seconds * speed * (snow ? 0.13 : 1.1)) * height;
-            if (snow) g.FillRectangle(flake, x, y, (float)speed * 3, (float)speed * 3);
-            else g.DrawLine(drop, x, y, x - 3, y + 16);
+            try
+            {
+                effect.Draw(g, new(weather == EnvironmentWeather.Snow ? 2 : 1, width, height, seconds), surface?.Heights);
+            }
+            catch (Exception error)
+            {
+                SurfaceEffect = null;
+                AppLog.Error("Surface effect stopped", error);
+            }
         }
         if (weather != EnvironmentWeather.Thunder) return;
         var elapsed = (seconds + 2) % 7;
@@ -322,10 +342,11 @@ internal static class SceneEnvironmentPainter
         using var flash = new SolidBrush(Color.FromArgb(elapsed < 0.1 ? 160 : 88, Color.White));
         g.FillRectangle(flash, 0, 0, width, height);
         using var bolt = new Pen(Color.White, 3);
+        var spread = Math.Min(width, ReferenceWidth) * 0.06f;
         var start = new PointF((0.2f + RandomUnit(strike, 50) * 0.6f) * width, 0);
         for (var i = 1; i <= 14; i++)
         {
-            var next = new PointF(start.X + (RandomUnit(strike, 50 + i) - 0.5f) * width * 0.06f, i * height * 0.056f);
+            var next = new PointF(start.X + (RandomUnit(strike, 50 + i) - 0.5f) * spread, i * height * 0.056f);
             g.DrawLine(bolt, start, next);
             start = next;
         }

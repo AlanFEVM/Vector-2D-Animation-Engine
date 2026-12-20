@@ -270,6 +270,7 @@ internal sealed class ShortcutProfileEditorPanel : UserControl
         private int _hoverIndex = -1;
         private int _scrollOffset;
         private bool _draggingThumb;
+        private bool _scrollHovered;
         private int _dragAnchor;
         private int _columnCount = 1;
         private readonly ToolTip _fullText = new();
@@ -477,6 +478,12 @@ internal sealed class ShortcutProfileEditorPanel : UserControl
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
+            var overScroll = HasScrollbar && TrackBounds().Contains(e.Location);
+            if (overScroll != _scrollHovered)
+            {
+                _scrollHovered = overScroll;
+                Invalidate(TrackBounds());
+            }
             if (_draggingThumb)
             {
                 var track = TrackBounds();
@@ -522,7 +529,8 @@ internal sealed class ShortcutProfileEditorPanel : UserControl
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
-            if (_hoverIndex == -1) return;
+            if (_hoverIndex == -1 && !_scrollHovered) return;
+            _scrollHovered = false;
             _hoverIndex = -1;
             Invalidate();
         }
@@ -652,10 +660,8 @@ internal sealed class ShortcutProfileEditorPanel : UserControl
             }
 
             if (!HasScrollbar) return;
-            using (var trackFill = new SolidBrush(Theme.Mix(Theme.Panel, Theme.PanelStrong, 0.5f)))
-                graphics.FillRectangle(trackFill, TrackBounds());
-            using var thumbFill = new SolidBrush(_draggingThumb ? Theme.Accent : Theme.Border);
-            Theme.FillUiRectangle(graphics, thumbFill, ThumbBounds());
+            Theme.PaintScrollBar(graphics, TrackBounds(), ThumbBounds(), Theme.Panel,
+                horizontal: false, _scrollHovered, _draggingThumb);
         }
     }
 

@@ -4210,6 +4210,7 @@ internal sealed partial class MainForm : Form
 
     private (int Start, int End) GetActivePlaybackRange()
     {
+        if (_postWorkspace) return (0, _timeline.EndFrame);
         var lastFrame = Math.Max(0, _timeline.Context.FrameCount - 1);
         if (!_playbackSettings.LoopPlayback) return (0, lastFrame);
 
@@ -4973,7 +4974,8 @@ internal sealed partial class MainForm : Form
                     instance.StateKeyframes.ToArray()));
             }
             var clipboardGeometry = targets.Length > 0 ? _scene.CreateClipboardScene(targets) : null;
-            var blockGrid = IsSceneDrawingContext() ? ActiveScene()?.BlockGrid : null;
+            var sourceScene = IsSceneDrawingContext() ? ActiveScene() : null;
+            var blockGrid = sourceScene?.BlockGrid;
             var clipboardIndex = 0;
             foreach (var index in targets)
             {
@@ -5017,6 +5019,7 @@ internal sealed partial class MainForm : Form
                     QuadraticLineEditing = _scene.IsQuadraticLine(index),
                     Geometry = clipboardGeometry,
                     GeometryIndex = clipboardIndex++,
+                    TerrainSceneId = bitmapData?.UsesAlignedTileEdges == true ? sourceScene?.Id : null,
                     BlockChunk = blockGrid is not null && SceneBlockChunk.TryFromArtwork(blockGrid, _scene, index, out var chunk)
                         ? chunk : null
                 });
@@ -5043,7 +5046,7 @@ internal sealed partial class MainForm : Form
     private bool PasteCopiedObjectsWithOffset(PointF offset, bool preserveOverlap = false)
     {
         if (IsShotDirectorContext()) return false;
-        if (_stageClipboardProject is { } source && !ReferenceEquals(source, _project))
+        if (_stageClipboardProject is { } source && (!ReferenceEquals(source, _project) || HasCrossSceneTerrain))
             return PasteFromProjectClipboard(source, offset, preserveOverlap);
         return PasteStageClipboard(_clipboardObjects, _clipboardDrawingObjectInstances, offset, preserveOverlap);
     }

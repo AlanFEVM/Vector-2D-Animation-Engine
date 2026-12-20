@@ -15,7 +15,7 @@
   <ItemGroup>
     <EmbeddedResource Include="$(EmbeddedPayloadPath)"
                       Condition="'$(EmbeddedPayloadPath)' != '' and Exists('$(EmbeddedPayloadPath)')"
-                      LogicalName="VectorAnimationEngine.EmbeddedPayload.zip" />
+                      LogicalName="VectorAnimationEngine.EmbeddedPayload.zip.lzms" />
     <Reference Include="System.IO.Compression" />
     <Reference Include="System.IO.Compression.FileSystem" />
     <Reference Include="System.Net.Http" />

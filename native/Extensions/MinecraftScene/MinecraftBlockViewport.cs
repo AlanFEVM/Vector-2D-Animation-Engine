@@ -48,6 +48,7 @@ internal sealed class MinecraftBlockViewport : Control
     private MinecraftBlockModels? _models;
     private MouseButtons _button;
     private Point _anchor;
+    private Point? _pendingHover;
     private bool _panning;
     private float _yaw, _pitch, _zoom;
     private Vector2 _pan;
@@ -129,23 +130,30 @@ internal sealed class MinecraftBlockViewport : Control
                 _mesh.Build();
                 _mesh.Upload(_gpu);
                 PreviewReady?.Invoke(_mesh.FallbackCount);
+                if (_pendingHover is { } pointer)
+                {
+                    _pendingHover = null;
+                    UpdateHover(pointer, redraw: false);
+                }
             }
             var camera = Camera();
             var lines = _lines;
             lines.Clear();
             if (camera.Eye.Y > 0) lines.AddRange(_floor);
             var floorCount = lines.Count;
-            if (_stroke.Count > 0)
+            var multiple = _stroke.Count > 1;
+            if (multiple)
             {
+                var color = _button == MouseButtons.Right ? new Vector4(1, .1f, .05f, 1) : new Vector4(.12f, 1, .45f, 1);
                 foreach (var cell in _stroke)
-                    Box(lines, _space.Position(cell), _button == MouseButtons.Right ? new(1, .1f, .05f, 1) : new(.12f, 1, .45f, 1));
+                    Box(lines, _space.Position(cell), color);
             }
-            else
+            else if ((_hover ?? _destination) is { } target)
             {
-                if (_hover is { } hit) Box(lines, _space.Position(hit), new(1, .65f, .08f, 1));
-                if (_destination is { } next) Box(lines, _space.Position(next), new(.05f, .7f, 1, 1));
+                // Lift the outline just clear of coplanar faces while keeping hidden edges occluded.
+                Box(lines, _space.Position(target), new(0, 0, 0, .82f), padding: .002f);
             }
-            _gpu.Draw(ClientSize, camera.ViewProjection, BackColor, CollectionsMarshal.AsSpan(lines), floorCount);
+            _gpu.Draw(ClientSize, camera.ViewProjection, BackColor, CollectionsMarshal.AsSpan(lines), floorCount, multiple);
             _lastPresent = Stopwatch.GetTimestamp();
         }
         catch (Exception error)
@@ -172,14 +180,17 @@ internal sealed class MinecraftBlockViewport : Control
         lines.Add(new(b, default, color));
     }
 
-    private static void Box(List<MinecraftBlockVertex> lines, Vector3 p, Vector4 color)
+    private static void Box(List<MinecraftBlockVertex> lines, Vector3 p, Vector4 color, float padding = 0)
     {
+        p -= new Vector3(padding);
+        var side = 1 + 2 * padding;
         for (var i = 0; i < 4; i++)
         {
-            int a = i & 1, b = i >> 1;
-            Line(lines, p + new Vector3(0, a, b), p + new Vector3(1, a, b), color);
-            Line(lines, p + new Vector3(a, 0, b), p + new Vector3(a, 1, b), color);
-            Line(lines, p + new Vector3(a, b, 0), p + new Vector3(a, b, 1), color);
+            var a = (i & 1) * side;
+            var b = (i >> 1) * side;
+            Line(lines, p + new Vector3(0, a, b), p + new Vector3(side, a, b), color);
+            Line(lines, p + new Vector3(a, 0, b), p + new Vector3(a, side, b), color);
+            Line(lines, p + new Vector3(a, b, 0), p + new Vector3(a, b, side), color);
         }
     }
 
@@ -241,7 +252,12 @@ internal sealed class MinecraftBlockViewport : Control
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
-        if (_mesh is null || _failed) return;
+        if (_failed) return;
+        if (_mesh is null)
+        {
+            _pendingHover = e.Location;
+            return;
+        }
         if (_button == MouseButtons.Middle)
         {
             if (_anchor == e.Location) return;
@@ -290,7 +306,9 @@ internal sealed class MinecraftBlockViewport : Control
         var cells = _stroke.ToArray();
         CancelGesture();
         if (cells.Length > 0) Stroke?.Invoke(cells, e.Button == MouseButtons.Right);
-        if (_mesh is not null) UpdateHover(e.Location);
+        if (!ClientRectangle.Contains(e.Location)) return;
+        if (_mesh is null) _pendingHover = e.Location;
+        else UpdateHover(e.Location);
     }
 
     protected override void OnMouseWheel(MouseEventArgs e)
@@ -308,6 +326,7 @@ internal sealed class MinecraftBlockViewport : Control
     {
         _button = MouseButtons.None;
         _stroke.Clear();
+        _pendingHover = null;
         _last = _hover = _destination = null;
         Cursor = Cursors.Cross;
         if (Capture) Capture = false;

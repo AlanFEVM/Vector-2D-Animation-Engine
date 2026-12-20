@@ -246,6 +246,7 @@ internal static class HotReloadModuleResolver
 
         if (typeName is nameof(TimelineStrip) or nameof(TimelineParentRequestedEventArgs)
             or nameof(DubbingTrackView) or nameof(DubbingEditorDialog) or nameof(DubbingTimeline)
+            or nameof(PostClip) or nameof(PostEdit)
             or nameof(DubbingTrack) or nameof(DubbingClip) or nameof(DubbingSource)
             or nameof(TimelineMotionParentLink) or nameof(TimelineTabGroupOrderDialog)
             or nameof(LayerColorDialog) or nameof(PlaybackSettingsPanel) or nameof(AnimationTimeline))

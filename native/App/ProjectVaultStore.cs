@@ -31,6 +31,8 @@ internal static class ProjectVaultStore
     private const int TimelineFormatVersion = 1;
     // Older readers must reject audio scenes instead of silently discarding their sources on save.
     private const int AudioTimelineFormatVersion = 2;
+    private const int PostTimelineFormatVersion = 3;
+    private const int MediaTimelineFormatVersion = 4;
     private const string VaultDirectoryName = ".Vault";
     private const string VaultImageDirectoryName = "Images";
     private const string TimelineDirectoryName = ".TimeLine";
@@ -465,6 +467,7 @@ internal static class ProjectVaultStore
             ValidateSceneTimeline(timeline, entry.Id, manifest.DrawingObjects, manifest.ImageAssets);
             scenes[index] = new SceneRestartSnapshot
             {
+                EditList = timeline.EditList.Validate(),
                 Dubbing = ReadDubbing(projectRoot, timeline, ref projectBytes),
                 Id = entry.Id,
                 Name = entry.Name,
@@ -1407,6 +1410,7 @@ internal static class ProjectVaultStore
             {
                 throw new InvalidDataException("A scene snapshot is invalid.");
             }
+            scene.EditList.Validate();
             DubbingTimeline.Validate(scene.Dubbing);
             ValidateInstances(scene.Instances, drawingIds, $"scene '{scene.Id}'");
             ValidateSceneCanvas(scene.Canvas, imageAssetIds, scene.Id);
@@ -1631,7 +1635,9 @@ internal static class ProjectVaultStore
         IReadOnlyList<ImageAssetDescriptor> imageAssets)
     {
         if (document is null || document.AudioTracks.IsDefault || document.AudioSources is null
-            || document.FormatVersion != (document.AudioTracks.Length == 0 ? TimelineFormatVersion : AudioTimelineFormatVersion)
+            || document.EditList is null || document.FormatVersion != (document.AudioSources.Any(s => s?.InLibrary == true)
+                ? MediaTimelineFormatVersion : document.EditList != PostEdit.Original
+                ? PostTimelineFormatVersion : document.AudioTracks.Length == 0 ? TimelineFormatVersion : AudioTimelineFormatVersion)
             || document.AudioTracks.Length > DubbingTimeline.MaxTracks || document.AudioSources.Length > DubbingTimeline.MaxClips
             || !string.Equals(document.SceneId, expectedSceneId, StringComparison.Ordinal)
             || document.Layers is null || document.Layers.Layers is null
@@ -3084,7 +3090,7 @@ internal static class ProjectVaultStore
         }
     }
 
-    private sealed record AudioSourceEntry(Guid Id, string Name, string Sha256);
+    private sealed record AudioSourceEntry(Guid Id, string Name, string Sha256, bool InLibrary = false);
 
     private static string AudioSourcePath(string root, string sceneId, Guid id)
     {
@@ -3111,13 +3117,14 @@ internal static class ProjectVaultStore
             file.ReadExactly(bytes);
             if (!string.Equals(Convert.ToHexString(SHA256.HashData(bytes)), entry.Sha256, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException($"Audio checksum mismatch for {entry.Id:N}.");
-            sources.Add(new(entry.Id, entry.Name, bytes));
+            sources.Add(new(entry.Id, entry.Name, bytes, entry.InLibrary));
         }
         return DubbingTimeline.Validate(new(document.AudioTracks, sources.MoveToImmutable()));
     }
 
     private sealed class SceneTimelineDocument
     {
+        public PostEdit EditList { get; init; } = PostEdit.Original;
         public ImmutableArray<DubbingTrack> AudioTracks { get; init; } = [];
         public AudioSourceEntry[] AudioSources { get; init; } = [];
         public SceneBlockGridSnapshot? BlockGrid { get; init; }
@@ -3137,13 +3144,16 @@ internal static class ProjectVaultStore
 
         public static SceneTimelineDocument From(SceneRestartSnapshot scene, string stagingRoot) => new()
         {
-            FormatVersion = scene.Dubbing.Tracks.IsEmpty ? TimelineFormatVersion : AudioTimelineFormatVersion,
+            EditList = scene.EditList,
+            FormatVersion = scene.Dubbing.Sources.Any(s => s.InLibrary) ? MediaTimelineFormatVersion
+                : scene.EditList != PostEdit.Original ? PostTimelineFormatVersion
+                : scene.Dubbing.Tracks.IsEmpty ? TimelineFormatVersion : AudioTimelineFormatVersion,
             AudioTracks = scene.Dubbing.Tracks,
             AudioSources = scene.Dubbing.Sources.Select(source =>
             {
                 var path = AudioSourcePath(stagingRoot, scene.Id, source.Id);
                 WriteDurableBytes(path, source.Pcm.Span);
-                return new AudioSourceEntry(source.Id, source.Name, ComputeSha256(path));
+                return new AudioSourceEntry(source.Id, source.Name, ComputeSha256(path), source.InLibrary);
             }).ToArray(),
             SceneId = scene.Id,
             Canvas = scene.Canvas,

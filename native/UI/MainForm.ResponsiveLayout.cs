@@ -132,7 +132,7 @@ internal sealed partial class MainForm
             if (!_workspacePanelAnimationTimer.Enabled && !_vaultDrawerTimer.Enabled
                 && _inspectorPanelExpandedWidth == metrics.InspectorWidth
                 && _vaultDrawerExpandedWidth == metrics.VaultWidth
-                && _timelinePanelExpandedHeight == metrics.TimelineHeight)
+                && _timelinePanelExpandedHeight == ResolveTimelineHeight(metrics))
             {
                 RefreshWorkspaceNavigationLayout();
                 return;
@@ -241,6 +241,7 @@ internal sealed partial class MainForm
     private void ApplyResponsiveWorkbenchLayoutCore(ResponsiveWindowMetrics metrics)
     {
         if (_topBar is null) return;
+        metrics = metrics with { TimelineHeight = ResolveTimelineHeight(metrics) };
         SuspendLayout();
         _inspectorHost.Parent?.SuspendLayout();
         try
@@ -348,6 +349,21 @@ internal sealed partial class MainForm
             var dragSpace = ScaleResponsive(80, scale);
             var fpsFits = _menuBar.Right + gap + dragSpace <= _topPlaybackFpsLabel.Left;
             _topPlaybackFps.Visible = _topPlaybackFpsLabel.Visible = fpsFits;
+            var navigationWidth = _workspaceTabs.PreferredNavigationWidth;
+            var leftLimit = _menuBar.Right + gap;
+            var rightLimit = (fpsFits ? _topPlaybackFpsLabel.Left : contentRight) - gap - navigationWidth;
+            // Post hides the stage toolbar. Reserve the same inspector width used before switching.
+            var titleEligible = _postWorkspace
+                ? DisplayRectangle.Width - (_beforePost.Inspector ? _inspectorPanelExpandedWidth : 0) >= ScaleDrawingObjectTabMetric(1280)
+                : _workspaceNavigationMerged;
+            var inTitle = titleEligible && rightLimit - leftLimit >= dragSpace;
+            _workspaceHeader.Visible = !_postWorkspace || !inTitle;
+            var navigationLeft = inTitle
+                ? Math.Clamp((_topBar.ClientSize.Width - navigationWidth) / 2, leftLimit, rightLimit) : 0;
+            if (_workspaceTabs.PositionNavigation(inTitle ? _topBar : null,
+                new Rectangle(navigationLeft, 0, navigationWidth, rowHeight)))
+                _stageMetrics.PerformLayout();
+
             var tabsHeight = ScaleResponsive(ProjectTabs.LogicalHeight, scale);
             _topBar.Height = rowHeight + tabsHeight;
             _projectTabStrip.SetBounds(0, rowHeight, _topBar.ClientSize.Width, tabsHeight);

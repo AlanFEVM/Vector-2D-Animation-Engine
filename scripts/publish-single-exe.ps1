@@ -6,6 +6,7 @@ param(
     [string]$CancellationPath,
     [string]$ExpectedManifestSha256,
     [string]$ExpectedPropsSha256,
+    [string]$ExpectedExtensionSha256,
     [ValidateSet('Engine', 'MinecraftScene')][string]$Package = 'Engine'
 )
 
@@ -15,6 +16,7 @@ $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
 $nativeProject = Join-Path $repoRoot "native\VectorAnimationEngine.Native.csproj"
 $bootstrapProject = Join-Path $repoRoot "distribution-launcher\VectorAnimationEngine.DistributionLauncher.csproj"
 $propsPath = Join-Path $repoRoot "Directory.Build.props"
+$extensionProject = Join-Path $repoRoot 'extensions\MinecraftScene\MinecraftScene.csproj'
 $releaseNotesPath = Join-Path $repoRoot "release\release-notes.json"
 $rid = "win-x64"
 $maximumExeBytes = 5L * 1024 * 1024
@@ -77,6 +79,12 @@ function Get-NormalizedDirectoryPath {
 }
 
 function Assert-ReleaseSourcesUnchanged {
+    if ($Package -eq 'MinecraftScene') {
+        if ((Get-FileHash -LiteralPath $extensionProject -Algorithm SHA256).Hash -ne $ExpectedExtensionSha256) {
+            throw 'The extension project changed. Reload its version before publishing.'
+        }
+        return
+    }
     if ([string]::IsNullOrWhiteSpace($ExpectedManifestSha256) `
             -and [string]::IsNullOrWhiteSpace($ExpectedPropsSha256)) {
         return
@@ -125,12 +133,14 @@ function New-DeterministicZip {
     try {
         $archive = [IO.Compression.ZipArchive]::new($stream, [IO.Compression.ZipArchiveMode]::Create, $false)
         try {
+            # Engine files share one LZMS dictionary. Extension ZIPs are read directly by the editor.
+            $compression = if ($MinecraftScene) { [IO.Compression.CompressionLevel]::Optimal } else { [IO.Compression.CompressionLevel]::NoCompression }
             $fixedTimestamp = [DateTimeOffset]::new(2000, 1, 1, 0, 0, 0, [TimeSpan]::Zero)
             foreach ($file in @(Get-ChildItem -LiteralPath $sourceRoot -File -Recurse | Sort-Object FullName)) {
                 $entryName = $file.FullName.Substring($sourceRoot.Length + 1).Replace([char]92, [char]47)
-                if ($MinecraftScene -and $entryName -ne 'minecraft-scene.v2dextension' `
+                if ($MinecraftScene -and $entryName -notin @('minecraft-scene.v2dextension', 'MinecraftScene.dll') `
                         -and ($entryName -notlike 'Textures/*' -or $file.Extension -notin @('.png', '.mcmeta'))) { continue }
-                $entry = $archive.CreateEntry($entryName, [IO.Compression.CompressionLevel]::Optimal)
+                $entry = $archive.CreateEntry($entryName, $compression)
                 $entry.LastWriteTime = $fixedTimestamp
                 $entryStream = $entry.Open()
                 try {
@@ -149,7 +159,14 @@ function New-DeterministicZip {
     }
 }
 
-[xml]$props = Get-Content -LiteralPath $propsPath -Raw
+if ($Package -eq 'MinecraftScene') {
+    if (-not $ExpectedExtensionSha256) {
+        $ExpectedExtensionSha256 = (Get-FileHash -LiteralPath $extensionProject -Algorithm SHA256).Hash
+    }
+    [xml]$props = Get-Content -LiteralPath $extensionProject -Raw
+} else {
+    [xml]$props = Get-Content -LiteralPath $propsPath -Raw
+}
 $sourceVersion = [string]$props.Project.PropertyGroup.Version
 if ([string]::IsNullOrWhiteSpace($Version)) {
     $Version = $sourceVersion
@@ -158,36 +175,38 @@ if ($Version -notmatch '^\d+\.\d+\.\d+$') {
     throw "Invalid release version: $Version"
 }
 if ($Version -ne $sourceVersion) {
-    throw "Release version $Version does not match Directory.Build.props version $sourceVersion. Save or select the source version before publishing."
+    throw "Requested $Package version $Version does not match its source version $sourceVersion."
 }
-$assemblyVersion = "$Version.0"
-$versionPropertiesMatch = ([string]$props.Project.PropertyGroup.AssemblyVersion) -eq $assemblyVersion `
-    -and ([string]$props.Project.PropertyGroup.FileVersion) -eq $assemblyVersion `
-    -and ([string]$props.Project.PropertyGroup.InformationalVersion) -eq $Version
-if (-not $versionPropertiesMatch) {
-    throw "Directory.Build.props version properties are not synchronized for $Version."
-}
-if (-not (Test-Path -LiteralPath $releaseNotesPath -PathType Leaf)) {
-    throw "Release notes manifest is missing: $releaseNotesPath"
-}
-$releaseNotes = Get-Content -LiteralPath $releaseNotesPath -Raw -Encoding UTF8 | ConvertFrom-Json
-$matchingNotes = @($releaseNotes.releases | Where-Object { [string]$_.version -eq $Version })
-if ($matchingNotes.Count -ne 1) {
-    throw "Release notes manifest must contain exactly one entry for version $Version."
-}
-$placeholderTexts = @(
-    "New section",
-    "新分区",
-    "Describe the release highlight.",
-    "描述本版本的主要变化。",
-    "Describe this change.",
-    "描述本项改动。")
-$selectedNote = $matchingNotes[0]
-$selectedNoteText = @(
-    $selectedNote.locales.en.sections | ForEach-Object { @([string]$_.heading) + @($_.items | ForEach-Object { [string]$_ }) }
-    $selectedNote.locales.'zh-CN'.sections | ForEach-Object { @([string]$_.heading) + @($_.items | ForEach-Object { [string]$_ }) })
-if (@($selectedNoteText | Where-Object { $placeholderTexts -contains $_ }).Count -gt 0) {
-    throw "Release notes for version $Version still contain placeholder content."
+if ($Package -eq 'Engine') {
+    $assemblyVersion = "$Version.0"
+    $versionPropertiesMatch = ([string]$props.Project.PropertyGroup.AssemblyVersion) -eq $assemblyVersion `
+        -and ([string]$props.Project.PropertyGroup.FileVersion) -eq $assemblyVersion `
+        -and ([string]$props.Project.PropertyGroup.InformationalVersion) -eq $Version
+    if (-not $versionPropertiesMatch) {
+        throw "Directory.Build.props version properties are not synchronized for $Version."
+    }
+    if (-not (Test-Path -LiteralPath $releaseNotesPath -PathType Leaf)) {
+        throw "Release notes manifest is missing: $releaseNotesPath"
+    }
+    $releaseNotes = Get-Content -LiteralPath $releaseNotesPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $matchingNotes = @($releaseNotes.releases | Where-Object { [string]$_.version -eq $Version })
+    if ($matchingNotes.Count -ne 1) {
+        throw "Release notes manifest must contain exactly one entry for version $Version."
+    }
+    $placeholderTexts = @(
+        "New section",
+        "新分区",
+        "Describe the release highlight.",
+        "描述本版本的主要变化。",
+        "Describe this change.",
+        "描述本项改动。")
+    $selectedNote = $matchingNotes[0]
+    $selectedNoteText = @(
+        $selectedNote.locales.en.sections | ForEach-Object { @([string]$_.heading) + @($_.items | ForEach-Object { [string]$_ }) }
+        $selectedNote.locales.'zh-CN'.sections | ForEach-Object { @([string]$_.heading) + @($_.items | ForEach-Object { [string]$_ }) })
+    if (@($selectedNoteText | Where-Object { $placeholderTexts -contains $_ }).Count -gt 0) {
+        throw "Release notes for version $Version still contain placeholder content."
+    }
 }
 $engineOutput = Get-NormalizedDirectoryPath (Join-Path $repoRoot 'artifacts\release')
 $extensionOutput = Get-NormalizedDirectoryPath (Join-Path $repoRoot 'artifacts\extensions')
@@ -261,11 +280,42 @@ try {
     Assert-PublishNotCancelled
 
     if ($Package -eq 'MinecraftScene') {
-        $extensionSource = Join-Path $repoRoot 'native\Extensions\MinecraftScene'
-        $descriptor = Get-Content -LiteralPath (Join-Path $extensionSource 'minecraft-scene.v2dextension') -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($descriptor.formatVersion -ne 1 -or $descriptor.id -ne 'minecraft-scene' -or $descriptor.workflow -ne 'minecraft-scene') {
-            throw 'Invalid Minecraft Scene extension descriptor.'
+        $extensionSource = Join-Path $stagingRoot 'extension'
+        $extensionBuild = Join-Path $stagingRoot 'module'
+        $signingKey = Join-Path $env:LOCALAPPDATA 'Vector2DAnimationEngine\Publishing\minecraft-scene-v1.dpapi'
+        if (-not [IO.File]::Exists($signingKey)) { throw 'The MC publisher signing key is missing for this Windows account.' }
+        Invoke-DotnetChecked @('build', $extensionProject, '-c', 'Release', '-o', $extensionBuild)
+        Assert-PublishNotCancelled
+        New-Item -ItemType Directory -Path $extensionSource | Out-Null
+        $modulePath = Join-Path $extensionSource 'MinecraftScene.dll'
+        Copy-Item -LiteralPath (Join-Path $extensionBuild 'MinecraftScene.dll') -Destination $modulePath
+        Assert-FileVersion $modulePath $Version "$Version.0"
+        $moduleHash = (Get-FileHash -LiteralPath $modulePath -Algorithm SHA256).Hash
+        Add-Type -AssemblyName System.Security
+        $privateBlob = [Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($signingKey), $null, 'CurrentUser')
+        try {
+            $key = [Security.Cryptography.CngKey]::Import($privateBlob, [Security.Cryptography.CngKeyBlobFormat]::EccPrivateBlob)
+        } finally { [Array]::Clear($privateBlob, 0, $privateBlob.Length) }
+        try {
+            $publishedKey = [Convert]::ToBase64String($key.Export([Security.Cryptography.CngKeyBlobFormat]::EccPublicBlob))
+            $publicKeyPath = Join-Path $repoRoot 'extensions\MinecraftScene\publisher.pub'
+            if ($publishedKey -cne [IO.File]::ReadAllText($publicKeyPath).Trim()) { throw 'Wrong extension publisher key.' }
+            $signer = [Security.Cryptography.ECDsaCng]::new($key)
+            try {
+                $payload = [Text.Encoding]::UTF8.GetBytes("minecraft-scene/2/surface-effect/2/$Version/$moduleHash")
+                $signature = $signer.SignData($payload, [Security.Cryptography.HashAlgorithmName]::SHA256)
+            } finally { $signer.Dispose() }
+        } finally { $key.Dispose() }
+        $descriptor = [ordered]@{
+            formatVersion = 2
+            id = 'minecraft-scene'
+            workflow = 'minecraft-scene'
+            version = $Version
+            requires = @{ 'surface-effect' = 2 }
+            signature = [Convert]::ToBase64String($signature)
         }
+        Write-Utf8NoBom (Join-Path $extensionSource 'minecraft-scene.v2dextension') ($descriptor | ConvertTo-Json)
+        Copy-Item -LiteralPath (Join-Path $repoRoot 'native\Extensions\MinecraftScene\Textures') -Destination $extensionSource -Recurse
         $zipName = "MinecraftScene-$Version.zip"
         New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
         $finalZip = Join-Path $OutputDirectory $zipName
@@ -336,12 +386,17 @@ try {
     Write-Utf8NoBom -Path (Join-Path $applicationDirectory "release.json") -Content ($releaseMetadata + [Environment]::NewLine)
 
     New-DeterministicZip -SourceDirectory $applicationDirectory -ArchivePath $payloadArchive
+    if (-not ('VectorAnimationEngine.DistributionLauncher.PayloadCompression' -as [type])) {
+        Add-Type -Path (Join-Path $repoRoot 'distribution-launcher\PayloadCompression.cs')
+    }
+    $payloadBytes = [VectorAnimationEngine.DistributionLauncher.PayloadCompression]::CompressArchive([IO.File]::ReadAllBytes($payloadArchive))
+    [IO.File]::WriteAllBytes("$payloadArchive.lzms", $payloadBytes)
     Assert-PublishNotCancelled
 
     Invoke-DotnetChecked @(
         "publish", $bootstrapProject,
         "-c", "Release",
-        "-p:EmbeddedPayloadPath=$payloadArchive",
+        "-p:EmbeddedPayloadPath=$payloadArchive.lzms",
         "-p:Version=$Version",
         "-p:AssemblyVersion=$assemblyVersion",
         "-p:FileVersion=$assemblyVersion",
@@ -364,7 +419,7 @@ try {
         -ExpectedProductVersion $Version `
         -ExpectedFileVersion $assemblyVersion
 
-    $validation = Start-Process -FilePath $builtExe -ArgumentList "--validate-single-exe" -Wait -PassThru
+    $validation = Start-Process -FilePath $builtExe -ArgumentList "--validate-single-exe" -WindowStyle Hidden -Wait -PassThru
     if ($validation.ExitCode -ne 0) {
         throw "Embedded payload validation failed with exit code $($validation.ExitCode)."
     }

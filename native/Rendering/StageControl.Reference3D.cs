@@ -351,7 +351,7 @@ internal sealed partial class StageControl
     private const float SpatialGizmoTargetPixels = 72f;
     private const float SpatialGizmoHitRadiusPixels = 8f;
     private const int SpatialRotationRingSegments = 48;
-    private const float ReferenceExtrusionEpsilon = 0.0001f;
+    internal const float ReferenceExtrusionEpsilon = 0.0001f;
     private const float Reference3DLineEndpointToleranceUnits = 1.5f;
     private const float Reference3DLinePoseTolerance = 0.0001f;
     private const float ReferenceExtrusionCornerCosine = 0.94f;
@@ -470,6 +470,12 @@ internal sealed partial class StageControl
         && !RequiresReference3DOffscreenOpticalSurfaces && !UsesSceneOpticsProjection
         && EffectiveReferenceProjection == CameraProjection.Orthographic
         && EffectiveReferenceYaw == 0 && EffectiveReferencePitch == 0;
+
+    // In a 2D front view the back projects onto the same pixels as the bitmap.
+    // Its solid fill would show through transparent and partially transparent texels.
+    internal bool UsesBitmapFrontOnly(Vector3 extrusion) =>
+        extrusion.X == 0 && extrusion.Y == 0 && extrusion.Z > ReferenceExtrusionEpsilon
+        && UsesSpatialFrontProjection && CanRetainReferenceNavigation && ReferenceProjectionBlend == 0;
 
     private readonly record struct Reference3DActiveLayerObjectCacheKey(
         VectorScene Scene,
@@ -1505,8 +1511,15 @@ internal sealed partial class StageControl
         {
             Array.Resize(ref _reference3DObjectDepths, Scene.ObjectCount);
         }
+        var ordered = true;
+        var previous = -1;
         foreach (var objectIndex in sorted)
+        {
             _reference3DObjectDepths[objectIndex] = GetReference3DObjectCenterDepth(objectIndex);
+            if (ordered && previous >= 0 && CompareReference3DObjectDepth(previous, objectIndex) > 0) ordered = false;
+            previous = objectIndex;
+        }
+        if (ordered) return;
         _reference3DObjectDepthComparison ??= CompareReference3DObjectDepth;
         Array.Sort(sorted, _reference3DObjectDepthComparison);
     }
@@ -1718,6 +1731,7 @@ internal sealed partial class StageControl
             }
             if (emitExtrusion
                 && extrusionSolid.HasExtrusion
+                && !(shape == ShapeKind.Bitmap && UsesBitmapFrontOnly(extrusion) && solid.FrontContours.Length > 0)
                 && GetReference3DExtrusionColor(objectIndex).A > 0)
             {
                 var backContours = extrusionSolid.BackContours
@@ -4442,6 +4456,16 @@ internal sealed partial class StageControl
             .ToArray();
     }
 
+    // Keep the projection arithmetic identical for full contours and rectangular bitmap faces.
+    internal readonly record struct FrontProjection(float CenterX, float CenterY, float TargetX, float TargetY, float Scale)
+    {
+        internal PointF Project(float x, float y) => new(
+            CenterX + (x - TargetX) * Scale, CenterY - (-y - TargetY) * Scale);
+    }
+
+    internal FrontProjection CaptureFrontProjection() => new(Width * .5f, Height * .58f,
+        _referenceTargetX, _referenceTargetY, .035f * _referenceZoomScale);
+
     private bool TryProjectClosedContour(
         int objectIndex,
         IReadOnlyList<PointF> source,
@@ -4465,19 +4489,16 @@ internal sealed partial class StageControl
             if (!float.IsFinite(cameraDepth) || cameraDepth < ReferenceNearPlane) return false;
 
             var points = new PointF[count];
-            var screenCenterX = Width * 0.5f;
-            var screenCenterY = Height * 0.58f;
-            var scale = 0.035f * _referenceZoomScale;
+            var projection = CaptureFrontProjection();
             var depthSum = 0f;
             for (var index = 0; index < count; index++)
             {
                 var flat = source[index];
                 var scene = Vector3.Transform(new Vector3(flat.X, flat.Y, 0), transform) + sceneOffset;
                 if (!Finite(scene)) return false;
-                var x = screenCenterX + (scene.X - _referenceTargetX) * scale;
-                var y = screenCenterY - (-scene.Y - _referenceTargetY) * scale;
-                if (!float.IsFinite(x) || !float.IsFinite(y)) return false;
-                points[index] = new PointF(x, y);
+                var point = projection.Project(scene.X, scene.Y);
+                if (!float.IsFinite(point.X) || !float.IsFinite(point.Y)) return false;
+                points[index] = point;
                 depthSum += cameraDepth;
             }
 

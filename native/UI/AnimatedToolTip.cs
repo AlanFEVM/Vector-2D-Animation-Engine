@@ -11,6 +11,9 @@ internal sealed class AnimatedToolTip : Control
     private bool _targetVisible;
     private Point _targetLocation;
     private string _message = "";
+    private readonly Font _hintFont = Theme.UiFont(9);
+    private readonly Font _compactFont = Theme.UiFont(8.5f, FontStyle.Bold);
+    private bool _anchored;
     private bool _compact;
     private bool _frameLabel;
 
@@ -20,7 +23,7 @@ internal sealed class AnimatedToolTip : Control
         BackColor = Color.Transparent;
         Visible = false;
         Enabled = false;
-        Font = Theme.UiFont(9.5f, FontStyle.Bold);
+        Font = _hintFont;
         _timer.Tick += (_, _) => TickAnimation();
         _hoverTimer.Tick += (_, _) => ShowPendingHover();
     }
@@ -62,16 +65,20 @@ internal sealed class AnimatedToolTip : Control
     {
         _frameLabel = false;
         _compact = false;
-        Font = Theme.UiFont(9.5f, FontStyle.Bold);
+        Font = _hintFont;
         if (Parent != form) Parent = form;
 
         _message = UiLocalization.T(message);
-        using var g = CreateGraphics();
-        var textSize = TextRenderer.MeasureText(g, _message, Font, Size.Empty, TextFormatFlags.NoPadding);
-        Size = new Size(Math.Max(92, textSize.Width + 28), 34);
+        _anchored = true;
+        AccessibleName = _message;
+        Size = Theme.MeasureHint(_message, Font, anchor.DeviceDpi, form.ClientSize.Width - 16);
         var screen = anchor.PointToScreen(new Point(anchor.Width + 12, (anchor.Height - Height) / 2));
         var location = form.PointToClient(screen);
-        if (anchor.Parent is FlowLayoutPanel { AccessibleRole: AccessibleRole.ToolBar })
+        if (anchor is DrawingScopeButton)
+        {
+            location = form.PointToClient(anchor.PointToScreen(new Point(0, anchor.Height + anchor.LogicalToDeviceUnits(6))));
+        }
+        else if (anchor.Parent is FlowLayoutPanel { AccessibleRole: AccessibleRole.ToolBar })
         {
             location = form.PointToClient(anchor.PointToScreen(new Point((anchor.Width - Width) / 2, -Height - 8)));
         }
@@ -105,7 +112,8 @@ internal sealed class AnimatedToolTip : Control
         CancelPendingHover();
         _frameLabel = false;
         _compact = false;
-        Font = Theme.UiFont(9.5f, FontStyle.Bold);
+        _anchored = false;
+        Font = _hintFont;
         if (anchor.FindForm() is not { } form) return;
         if (Parent != form) Parent = form;
         var scale = Math.Max(1f, anchor.DeviceDpi / 96f);
@@ -139,9 +147,10 @@ internal sealed class AnimatedToolTip : Control
         if (Parent != form) Parent = form;
         _frameLabel = false;
         _compact = true;
+        _anchored = false;
 
         var scale = Math.Max(1f, anchor.DeviceDpi / 96f);
-        var textFont = Theme.UiFont(8.5f, FontStyle.Bold);
+        var textFont = _compactFont;
         var textSize = TextRenderer.MeasureText(message, textFont, Size.Empty, TextFormatFlags.NoPadding);
         Font = textFont;
         Size = new Size(textSize.Width + (int)(12 * scale) + 6, Math.Max((int)(22 * scale), textSize.Height + (int)(6 * scale)));
@@ -180,8 +189,8 @@ internal sealed class AnimatedToolTip : Control
         base.OnResize(eventargs);
         // Clip the control to the rounded shape so the square corners of the
         // underlying control never leak out around the painted rounded fill.
-        Region?.Dispose();
-        Region = new Region(RoundedRect(new RectangleF(0, 0, Width, Height), _compact ? 3 : 7));
+        using var outline = Theme.CreateUiOutline(ClientRectangle, DeviceDpi);
+        Region = new Region(outline);
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -190,13 +199,16 @@ internal sealed class AnimatedToolTip : Control
 
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        var alpha = (int)Math.Clamp(235 * EaseOut(_progress), 0, 235);
-        var parentBackground = Theme.EffectiveBackground(this);
-        var tooltipBackground = Theme.Mix(parentBackground, Theme.PanelStrong, alpha / 255f);
+        var tooltipBackground = Theme.Mix(Theme.EffectiveBackground(this), Theme.PopupSurface, EaseOut(_progress));
+        using var bg = new SolidBrush(tooltipBackground);
+        using var border = new Pen(Theme.PopupOutline);
+        Theme.PaintUiSurface(g, bg, border, ClientRectangle);
+        if (_anchored)
+        {
+            Theme.DrawHint(g, ClientRectangle, _message, Font, tooltipBackground);
+            return;
+        }
         var textAlpha = (int)Math.Clamp(255 * _progress, 0, 255);
-        using var bg = new SolidBrush(Color.FromArgb(alpha, Theme.PanelStrong));
-        using var path = RoundedRect(new RectangleF(0, 0, Width, Height), _compact ? 3 : 7);
-        g.FillPath(bg, path);
         // TextRenderer matches the MeasureText sizing calls exactly; DrawString
         // renders CJK text wider and wraps short labels like "文本工具".
         var padding = _compact ? 6 : 12;
@@ -232,6 +244,8 @@ internal sealed class AnimatedToolTip : Control
             CancelPendingHover();
             _hoverTimer.Dispose();
             _timer.Dispose();
+            _hintFont.Dispose();
+            _compactFont.Dispose();
         }
         base.Dispose(disposing);
     }
@@ -261,17 +275,5 @@ internal sealed class AnimatedToolTip : Control
     {
         value = Math.Clamp(value, 0f, 1f);
         return 1f - MathF.Pow(1f - value, 3f);
-    }
-
-    private static GraphicsPath RoundedRect(RectangleF rect, float radius)
-    {
-        var diameter = radius * 2;
-        var path = new GraphicsPath();
-        path.AddArc(rect.Left, rect.Top, diameter, diameter, 180, 90);
-        path.AddArc(rect.Right - diameter, rect.Top, diameter, diameter, 270, 90);
-        path.AddArc(rect.Right - diameter, rect.Bottom - diameter, diameter, diameter, 0, 90);
-        path.AddArc(rect.Left, rect.Bottom - diameter, diameter, diameter, 90, 90);
-        path.CloseFigure();
-        return path;
     }
 }

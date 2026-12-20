@@ -48,7 +48,7 @@ internal sealed class DrawingScopeButton : Button
         FlatStyle = FlatStyle.Flat;
         FlatAppearance.BorderSize = 0;
         Font = Theme.UiFont(8.5f, FontStyle.Bold);
-        _nameFont = Theme.UiFont(9.5f);
+        _nameFont = Theme.UiFont(9f, FontStyle.Bold);
         AccessibleRole = AccessibleRole.ButtonDropDown;
         RestartCycle();
         MouseEnter += (_, _) => { _hover = true; Invalidate(); };
@@ -135,23 +135,26 @@ internal sealed class DrawingScopeButton : Button
     protected override void OnPaint(PaintEventArgs e)
     {
         var scale = DeviceDpi / 96f;
-        e.Graphics.Clear(Parent?.BackColor ?? Theme.Top);
+        var background = Parent?.BackColor ?? Theme.Top;
+        e.Graphics.Clear(background);
         var bounds = Rectangle.Inflate(ClientRectangle, -1, -1);
         if (bounds.Width <= 0 || bounds.Height <= 0) return;
         var surface = SystemInformation.HighContrast ? SystemColors.Control
-            : _pressed ? Theme.AccentSurface : _hover ? Theme.PanelHover : Theme.Field;
+            : _pressed ? Theme.AccentSurface : _hover && Enabled ? Theme.PanelHover : background;
         var foreground = !Enabled ? Theme.DisabledText
-            : SystemInformation.HighContrast ? SystemColors.ControlText : Theme.PanelValueText;
+            : SystemInformation.HighContrast ? SystemColors.ControlText
+            : Theme.ReadableText(surface, _hover ? Theme.Text : Theme.SecondaryText);
         using (var fill = new SolidBrush(surface))
             Theme.FillUiRectangle(e.Graphics, fill, bounds);
-        if (SystemInformation.HighContrast || _hover && Enabled)
+        if (SystemInformation.HighContrast)
         {
-            using var border = new Pen(SystemInformation.HighContrast ? SystemColors.ControlText : Theme.ControlOutline, Math.Max(1, scale));
+            using var border = new Pen(SystemColors.ControlText, Math.Max(1, scale));
             Theme.DrawUiRectangle(e.Graphics, border, bounds);
         }
-        var iconSize = (int)Math.Round(16 * scale);
+        var iconSize = (int)Math.Round(20 * scale);
+        var iconColor = Enabled && !SystemInformation.HighContrast ? Theme.ReadableUiColor(surface, Theme.Accent) : foreground;
         SvgIcons.Draw(e.Graphics, _current ? SvgIconKind.Objects : SvgIconKind.Pencil,
-            new Rectangle((int)(8 * scale), (Height - iconSize) / 2, iconSize, iconSize), foreground);
+            new Rectangle((int)(5 * scale), (Height - iconSize) / 2, iconSize, iconSize), iconColor);
 
         var now = Environment.TickCount64;
         ResolveFrame(now, out var nameAlpha, out var scopeAlpha, out var nameLift, out var scopeLift);

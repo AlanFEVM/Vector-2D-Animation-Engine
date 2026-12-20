@@ -35,3 +35,12 @@ Desktop.ini
 
 # Local Flash import fixtures
 /V2dImportTest/
+
+# Benchmark outputs, editor-local state, generated share packages
+/.bench-logs/
+/.trae/
+/.trae-html-share-packages/
+
+# Old-version reference snapshot (local only)
+/Vector-2D-Animation-Engine-17d9f8348e246c49b7c3a6bdc23f4be99d89b183/
+/Vector-2D-Animation-Engine-17d9f8348e246c49b7c3a6bdc23f4be99d89b183 旧版参考.zip

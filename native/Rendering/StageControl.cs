@@ -2318,7 +2318,7 @@ internal sealed partial class StageControl : Control
         WorldGridOpacity = state.WorldGridOpacity;
         WorldGridType = state.WorldGridType;
         RefreshBrushTipCursorScale();
-        RequestStageFrame(basePresentationChanged: true, preserveReferenceNavigation: true);
+        RequestStageFrame(basePresentationChanged: true, preserveReferenceNavigation: true, editorNavigationOnly: CanPreviewPlanarShot);
         RaiseViewChanged();
     }
 
@@ -5912,6 +5912,7 @@ internal sealed partial class StageControl : Control
     private void EndZoomLodPreview(bool invalidate)
     {
         _zoomLodPreviewTimer.Stop();
+        if (!_smoothZoomActive) ReleaseSmoothZoomResolution();
         var planarHighlightPreview = _planarHighlightPreviewActive;
         _planarHighlightPreviewActive = false;
         if (planarHighlightPreview && invalidate) InvalidateOverlay();

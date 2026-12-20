@@ -21,17 +21,35 @@ internal sealed class ReleasePublishRunner
         _repositoryRoot = RepositoryLocator.Validate(repositoryRoot);
     }
 
+    internal (Version Version, string Hash)? ReadExtensionVersion()
+    {
+        var path = Path.Combine(_repositoryRoot, "extensions", "MinecraftScene", "MinecraftScene.csproj");
+        try
+        {
+            var bytes = File.ReadAllBytes(path);
+            using var stream = new MemoryStream(bytes, writable: false);
+            var project = System.Xml.Linq.XDocument.Load(stream);
+            var text = project.Root?.Element("PropertyGroup")?.Element("Version")?.Value;
+            return ReleaseDocumentStore.TryParseStrictVersion(text, out var version)
+                ? (version, Convert.ToHexString(SHA256.HashData(bytes))) : null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Xml.XmlException)
+        {
+            return null;
+        }
+    }
+
     public async Task<ReleasePublishResult> PublishAsync(
         Version version,
         string outputDirectory,
-        ReleaseSourceFingerprints sourceFingerprints,
+        ReleaseSourceFingerprints? sourceFingerprints,
         Action<string> log,
         CancellationToken cancellationToken,
-        bool extensionPackage = false)
+        string? extensionHash = null)
     {
         ArgumentNullException.ThrowIfNull(version);
         ArgumentException.ThrowIfNullOrWhiteSpace(outputDirectory);
-        ArgumentNullException.ThrowIfNull(sourceFingerprints);
+        var extensionPackage = extensionHash is not null;
         ArgumentNullException.ThrowIfNull(log);
 
         var scriptPath = Path.Combine(_repositoryRoot, "scripts", "publish-single-exe.ps1");
@@ -64,10 +82,19 @@ internal sealed class ReleasePublishRunner
         startInfo.ArgumentList.Add(resultPath);
         startInfo.ArgumentList.Add("-CancellationPath");
         startInfo.ArgumentList.Add(cancellationPath);
-        startInfo.ArgumentList.Add("-ExpectedManifestSha256");
-        startInfo.ArgumentList.Add(sourceFingerprints.ManifestSha256);
-        startInfo.ArgumentList.Add("-ExpectedPropsSha256");
-        startInfo.ArgumentList.Add(sourceFingerprints.PropsSha256);
+        if (extensionHash is not null)
+        {
+            startInfo.ArgumentList.Add("-ExpectedExtensionSha256");
+            startInfo.ArgumentList.Add(extensionHash);
+        }
+        else
+        {
+            ArgumentNullException.ThrowIfNull(sourceFingerprints);
+            startInfo.ArgumentList.Add("-ExpectedManifestSha256");
+            startInfo.ArgumentList.Add(sourceFingerprints.ManifestSha256);
+            startInfo.ArgumentList.Add("-ExpectedPropsSha256");
+            startInfo.ArgumentList.Add(sourceFingerprints.PropsSha256);
+        }
         startInfo.ArgumentList.Add("-Package");
         startInfo.ArgumentList.Add(extensionPackage ? "MinecraftScene" : "Engine");
 

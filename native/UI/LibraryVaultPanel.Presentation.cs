@@ -4,7 +4,7 @@ namespace VectorAnimationEngine;
 
 internal sealed partial class LibraryVaultPanel
 {
-    private const int ProjectAssetRowHeight = 26;
+    private const int ProjectAssetRowHeight = 46;
     private readonly Label _assetFooter = new();
     private readonly Font _assetNameFont = Theme.UiFont(9f);
     private readonly Font _assetDetailFont = Theme.UiFont(8f);
@@ -118,10 +118,10 @@ internal sealed partial class LibraryVaultPanel
         return new Label
         {
             Text = "Project Assets", Dock = DockStyle.Fill,
-            Margin = Padding.Empty, Padding = new Padding(0, 0, 0, 8),
+            Margin = new Padding(0, 0, 0, 8),
             BackColor = Theme.Panel,
-            Font = Theme.UiFont(Theme.InspectorLabelFontSize),
-            ForeColor = Theme.PanelSecondaryText,
+            Font = Theme.UiFont(9.5f, FontStyle.Bold),
+            ForeColor = Theme.Text,
             TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true,
             UseMnemonic = false
         };
@@ -132,12 +132,12 @@ internal sealed partial class LibraryVaultPanel
         _assetFooter.Dock = DockStyle.Fill;
         _assetFooter.Margin = Padding.Empty;
         _assetFooter.Font = Theme.UiFont(8f);
-        _assetFooter.ForeColor = Theme.SecondaryText;
+        _assetFooter.ForeColor = Theme.PanelSecondaryText;
         _assetFooter.TextAlign = ContentAlignment.MiddleLeft;
         _assetFooter.AutoEllipsis = true;
         _assetFooter.Paint += (_, e) =>
         {
-            using var line = new Pen(Theme.ControlOutline);
+            using var line = new Pen(Theme.Mix(Theme.Panel, Theme.Text, 0.13f));
             e.Graphics.DrawLine(line, 0, 0, _assetFooter.Width, 0);
         };
         return _assetFooter;
@@ -159,7 +159,7 @@ internal sealed partial class LibraryVaultPanel
         int S(int value) => Math.Max(1, (int)Math.Round(value * scale));
         var rowBounds = new Rectangle(0, e.Bounds.Top, _projectObjects.ClientSize.Width, e.Bounds.Height);
         if (!_projectObjects.ClientRectangle.IntersectsWith(rowBounds) || !g.IsVisible(rowBounds)) return;
-        using (var background = new SolidBrush(Theme.Panel)) g.FillRectangle(background, rowBounds);
+        using (var background = new SolidBrush(_projectObjects.BackColor)) g.FillRectangle(background, rowBounds);
         var flags = TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix
             | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter;
         if (node.Tag is not VaultRow row)
@@ -174,16 +174,26 @@ internal sealed partial class LibraryVaultPanel
 
         var selected = _multiSelectedNodes.Contains(node) || _projectObjects.SelectedNode == node;
         var hovered = rowBounds.Contains(_projectObjects.PointToClient(Control.MousePosition));
-        // Selection stays a soft tint so the row does not read as a solid filled card.
-        var surface = !Enabled ? Theme.DisabledSurface : selected ? Theme.Mix(Theme.Panel, Theme.Accent, 0.16f)
-            : hovered ? Theme.PanelHover : Theme.Mix(Theme.Panel, Theme.PanelStrong, 0.46f);
-        var foreground = !Enabled ? Theme.DisabledText : Theme.ReadableText(surface, Theme.Text);
-        var muted = Theme.ReadableText(surface, Theme.SecondaryText);
-        var card = new Rectangle(S(1), e.Bounds.Top + S(1), Math.Max(1, rowBounds.Width - S(3)), e.Bounds.Height - S(2));
+        var highlighted = selected && Enabled && SystemInformation.HighContrast;
+        var surface = !Enabled ? Theme.DisabledSurface : highlighted ? SystemColors.Highlight
+            : selected ? hovered ? Theme.AccentHoverSurface : Theme.AccentSurface
+            : hovered ? Theme.PanelHover : _projectObjects.BackColor;
+        var foreground = highlighted ? SystemColors.HighlightText : !Enabled ? Theme.DisabledText
+            : Theme.ReadableText(surface, selected ? Theme.AccentLabel : Theme.Text);
+        var muted = highlighted || !Enabled ? foreground : Theme.ReadableText(surface, Theme.PanelSecondaryText);
+        var card = Rectangle.Inflate(rowBounds, -S(1), -S(2));
+        if (card.Width <= 0 || card.Height <= 0) return;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        using (var fill = new SolidBrush(surface))
-        using (var border = new Pen(Theme.Mix(Theme.Panel, Theme.ControlOutline, 0.35f)))
-            Theme.PaintUiSurface(g, fill, border, card);
+        if (surface != _projectObjects.BackColor)
+        {
+            using var fill = new SolidBrush(surface);
+            Theme.FillUiRectangle(g, fill, card);
+        }
+        if (selected)
+        {
+            using var marker = new SolidBrush(foreground);
+            Theme.FillUiRectangle(g, marker, new Rectangle(card.Left, card.Top + card.Height / 4, S(2), card.Height / 2));
+        }
 
         var left = S(8) + node.Level * _projectObjects.Indent;
         if (node.Nodes.Count > 0)
@@ -194,9 +204,9 @@ internal sealed partial class LibraryVaultPanel
             SvgIcons.Draw(g, node.IsExpanded ? SvgIconKind.ChevronDown : SvgIconKind.ChevronRight, expand, muted);
             left = Math.Max(left, expand.Right + S(6));
         }
-        var tile = new Rectangle(left, card.Top + (card.Height - S(20)) / 2, S(20), S(20));
+        var tile = new Rectangle(left, card.Top + (card.Height - S(32)) / 2, S(32), S(32));
         var missing = row.ImageAssetMissing || row.ExternalSvgMissing;
-        var tint = missing ? Theme.Warning : row.Folder is not null ? Theme.SecondaryText : Theme.Accent;
+        var tint = highlighted ? foreground : missing ? Theme.Warning : row.Folder is not null ? muted : Theme.AccentLabel;
         using (var tileFill = new SolidBrush(Theme.Mix(surface, tint, 0.12f)))
             Theme.PaintUiSurface(g, tileFill, null, tile);
         // The native tree can dispatch owner draw during a bind, even for hidden
@@ -204,14 +214,14 @@ internal sealed partial class LibraryVaultPanel
         if (_projectObjects.Visible && _projectObjects.ClientRectangle.IntersectsWith(tile)
             && AssetThumbnail(row, tile.Width) is { } thumbnail)
             g.DrawImageUnscaled(thumbnail, tile.Location);
-        else SvgIcons.Draw(g, row.LeadingIcon, Rectangle.Inflate(tile, -S(2), -S(2)), tint);
-        var textLeft = tile.Right + S(6);
+        else SvgIcons.Draw(g, row.LeadingIcon, Rectangle.Inflate(tile, -S(3), -S(3)), tint);
+        var textLeft = tile.Right + S(8);
         var markerCount = Math.Min(row.TrailingColors.Count, 4);
         var textRight = card.Right - S(12) - markerCount * S(9);
         var textWidth = Math.Max(0, textRight - textLeft);
-        var detailWidth = Math.Min(S(120), textWidth / 2);
+        var split = card.Top + (card.Height + _assetNameFont.Height - _assetDetailFont.Height) / 2;
         TextRenderer.DrawText(g, row.Item.Name, _assetNameFont,
-            new Rectangle(textLeft, card.Top, Math.Max(0, textWidth - detailWidth - S(8)), card.Height), foreground, flags);
+            new Rectangle(textLeft, card.Top + S(2), textWidth, split - card.Top - S(2)), foreground, flags);
         var detail = row.Folder is not null
             ? string.Format(UiLocalization.T("Folder · Items: {0}"), node.Nodes.Count)
             : missing ? UiLocalization.T(row.ImageAssetMissing ? "Missing image" : "Missing link")
@@ -220,8 +230,8 @@ internal sealed partial class LibraryVaultPanel
             : row.DrawingObject is { } symbol
                 ? string.Format(UiLocalization.T("Symbol · Frames: {0}"), symbol.FrameCount) : row.Item.Kind;
         TextRenderer.DrawText(g, detail, _assetDetailFont,
-            new Rectangle(textRight - detailWidth, card.Top, detailWidth, card.Height),
-            missing ? Theme.Warning : muted, flags | TextFormatFlags.Right);
+            new Rectangle(textLeft, split, textWidth, card.Bottom - split - S(2)),
+            missing && !highlighted ? Theme.ReadableText(surface, Theme.Warning) : muted, flags);
         for (var index = 0; index < markerCount; index++)
         {
             using var marker = new SolidBrush(row.TrailingColors[index]);

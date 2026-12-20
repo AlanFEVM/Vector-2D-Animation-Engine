@@ -52,6 +52,7 @@ internal sealed class ReleaseManagerForm : Form
     private readonly Button _browseOutputButton = new();
     private readonly ComboBox _packageKind = new();
     private bool IsExtensionPackage => _packageKind.SelectedIndex == 1;
+    private (Version Version, string Hash)? _extensionSource;
     private readonly Button _publishButton = new();
     private readonly Button _cancelPublishButton = new();
     private readonly Label _publishVersionLabel = new();
@@ -1489,10 +1490,21 @@ internal sealed class ReleaseManagerForm : Form
 
     private void RefreshPublishState()
     {
+        if (IsExtensionPackage)
+        {
+            _extensionSource = _publisher.ReadExtensionVersion();
+            _publishVersionLabel.Text = _extensionSource is { } source
+                ? string.Format(T("MC Scene extension {0}", "MC 场景扩展 {0}"), source.Version)
+                : T("Invalid MC extension version", "MC 扩展版本号无效");
+            _publishButton.Enabled = !_publishing && _extensionSource.HasValue;
+            _publishButton.AccessibleDescription = T("Build the MC extension ZIP.", "构建 MC 扩展 ZIP。");
+            _toolTip.SetToolTip(_publishButton, _publishButton.AccessibleDescription);
+            return;
+        }
         var selectedVersion = _selectedRelease?.Version ?? T("No version selected", "未选择版本");
         _publishVersionLabel.Text = string.Format(
             CultureInfo.CurrentCulture,
-            IsExtensionPackage ? T("MC Scene extension {0}", "MC 场景扩展 {0}") : T("Formal engine release {0}", "引擎正式版 {0}"),
+            T("Formal engine release {0}", "引擎正式版 {0}"),
             selectedVersion);
         var selectedIsSavedSource = !_dirty
             && _selectedRelease is not null
@@ -1534,8 +1546,10 @@ internal sealed class ReleaseManagerForm : Form
 
     private async Task PublishAsync()
     {
-        if (_publishing || _selectedRelease is null) return;
-        if (_dirty || !string.Equals(_selectedRelease.Version, _sourceVersion.ToString(3), StringComparison.Ordinal))
+        if (_publishing || (IsExtensionPackage ? !_extensionSource.HasValue : _selectedRelease is null)) return;
+        var extension = IsExtensionPackage ? _extensionSource : null;
+        var version = extension?.Version ?? _sourceVersion;
+        if (!IsExtensionPackage && (_dirty || !string.Equals(_selectedRelease?.Version, _sourceVersion.ToString(3), StringComparison.Ordinal)))
         {
             ModernMessageDialog.Show(
                 this,
@@ -1546,10 +1560,10 @@ internal sealed class ReleaseManagerForm : Form
             return;
         }
         if (string.IsNullOrWhiteSpace(_outputDirectoryBox.Text)) return;
-        ReleaseSourceFingerprints sourceFingerprints;
+        ReleaseSourceFingerprints? sourceFingerprints;
         try
         {
-            sourceFingerprints = _store.GetLoadedFingerprints();
+            sourceFingerprints = IsExtensionPackage ? null : _store.GetLoadedFingerprints();
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
@@ -1562,7 +1576,7 @@ internal sealed class ReleaseManagerForm : Form
             RefreshPublishState();
             return;
         }
-        var publishErrors = _store.ValidateForPublish(_document, _sourceVersion);
+        var publishErrors = IsExtensionPackage ? [] : _store.ValidateForPublish(_document, _sourceVersion);
         if (publishErrors.Count > 0)
         {
             ShowValidationErrors(publishErrors);
@@ -1576,17 +1590,17 @@ internal sealed class ReleaseManagerForm : Form
         AppendPublishLog(string.Format(
             CultureInfo.CurrentCulture,
             T("Publishing version {0}...", "正在发布版本 {0}..."),
-            _sourceVersion.ToString(3)));
+            version.ToString(3)));
 
         try
         {
             var result = await _publisher.PublishAsync(
-                _sourceVersion,
+                version,
                 _outputDirectoryBox.Text,
                 sourceFingerprints,
                 AppendPublishLog,
                 _publishCancellation.Token,
-                IsExtensionPackage);
+                extension?.Hash);
             _resultPathBox.Text = result.Path;
             _resultHashBox.Text = result.Sha256;
             _resultSizeLabel.Text = $"{FormatBytes(result.SizeBytes)} / {FormatBytes(result.MaximumBytes)}";

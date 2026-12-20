@@ -295,13 +295,24 @@ internal sealed partial class Direct2DStageRenderer
             ? bitmaps : DrawReference3DCurrentScene(stage, layers);
     }
 
+    internal bool DisableAxialBitmapPassForRegression { get; set; }
+    internal long AxialBitmapPasses { get; private set; }
+    private readonly List<ReferenceBitmap> _referenceBitmaps = [];
+
     private bool TryDrawReferenceBitmapLayers(StageControl stage, IReadOnlyList<int> layers, out RenderStats stats)
+    {
+        try { return TryDrawReferenceBitmapLayers(stage, layers, _referenceBitmaps, out stats); }
+        finally { _referenceBitmaps.Clear(); }
+    }
+
+    private bool TryDrawReferenceBitmapLayers(StageControl stage, IReadOnlyList<int> layers,
+        List<ReferenceBitmap> objects, out RenderStats stats)
     {
         stats = default;
         if (stage.PlanarCanvasRotation != 0 || stage.SceneCompositionResult is not { } composition) return false;
         var scene = stage.Scene;
         var allowOrdinaryBitmaps = stage.UsesSpatialFrontProjection && stage.CanRetainReferenceNavigation;
-        var objects = new List<(int Index, float Depth, BitmapObjectData Data, BitmapSampling Sampling, bool Affine)>();
+        var thickness = 0f;
         foreach (var layer in layers)
         {
             if (!scene.ShouldRenderLayerContent(layer)) continue;
@@ -321,12 +332,23 @@ internal sealed partial class Direct2DStageRenderer
                     // axis-aligned and its depth ordering intact.
                     var matrix = pose.FlatToScene;
                     z = matrix.M43;
-                    if (pose.ExtrusionVector != Vector3.Zero || !(matrix.M11 > 0 && matrix.M22 > 0)
+                    if (pose.ExtrusionVector != Vector3.Zero)
+                    {
+                        var axis = pose.ExtrusionVector;
+                        if (DisableAxialBitmapPassForRegression || !stage.UsesBitmapFrontOnly(axis)
+                            || affine && !stage.TryGetBitmapAffineWorldCorners(scene, index, out _, out _, out _, out _)
+                            || scene.HasGradient(index) || (uint)scene.Argb[index] >> 24 == 0
+                            || objects.Count > 0 && (axis.Z != thickness || z != objects[0].Depth)) return false;
+                        thickness = axis.Z;
+                    }
+                    else if (thickness != 0) return false;
+                    if (!(matrix.M11 > 0 && matrix.M22 > 0)
                         || !stage.RenderingPlanarShot && (matrix.M11 != 1 || matrix.M22 != 1 || matrix.M41 != 0 || matrix.M42 != 0)
                         || matrix != Matrix4x4.CreateScale(matrix.M11, matrix.M22, 1f)
                             * Matrix4x4.CreateTranslation(matrix.M41, matrix.M42, z)) return false;
                 }
-                objects.Add((index, z, data, sampling, affine));
+                else if (thickness != 0) return false;
+                objects.Add(new(index, z, data, sampling, affine));
             }
         }
         if (layers.Count > 1) objects.Sort((left, right) =>
@@ -337,55 +359,16 @@ internal sealed partial class Direct2DStageRenderer
             return result != 0 ? result : SceneRenderOrderBuffer.CompareObjects(scene, left.Index, right.Index);
         });
 
-        // Submit in reference painter order. Affine shots use the original source
-        // corners, while axis-aligned quads need only the two opposite corners.
-        var target = _target!;
-        var antialias = target.AntialiasMode;
-        var drawn = 0;
-        long atoms = 0;
-        target.AntialiasMode = AntialiasMode.Aliased;
-        try
+        if (thickness != 0)
         {
-            foreach (var (index, _, data, sampling, affine) in objects)
-            {
-                if (stage.IsObjectHiddenForRendering(scene, index)) continue;
-                if (affine)
-                {
-                    DrawReference3DBitmap(stage, index);
-                    drawn++;
-                    atoms += scene.AtomCount[index];
-                    continue;
-                }
-                var halfWidth = scene.Width[index] * .5f;
-                var halfHeight = scene.Height[index] * .5f;
-                if (!stage.TryProjectScenePoint(index, new(scene.X[index] - halfWidth, scene.Y[index] - halfHeight), out var from, out _)
-                    || !stage.TryProjectScenePoint(index, new(scene.X[index] + halfWidth, scene.Y[index] + halfHeight), out var to, out _)
-                    || to.X <= 0 || to.Y <= 0 || from.X >= stage.Width || from.Y >= stage.Height) continue;
-                ID2D1Bitmap bitmap;
-                if (stage.TryGetBitmapImageKey(data, out var key)
-                    && _bitmapObjectCache.TryGetValue((key, 0), out var cached))
-                {
-                    cached.LastUse = ++_bitmapObjectCacheSequence;
-                    bitmap = cached.Bitmap;
-                }
-                else
-                {
-                    if (!stage.TryDecodeBitmapImage(data, out var raster)) continue;
-                    bitmap = BitmapObjectBitmap(raster);
-                }
-                var frame = new TransformOverlayFrame(from, new(to.X - from.X, 0), new(0, to.Y - from.Y));
-                if (data.UsesAlignedTileEdges) stage.TrySnapBlockBitmapFrame(data, frame, sampling, out frame);
-                if (frame.AxisX.X <= 0 || frame.AxisY.Y <= 0) continue;
-                target.DrawBitmap(bitmap, Rect(frame.Origin.X, frame.Origin.Y, frame.AxisX.X, frame.AxisY.Y),
-                    ((uint)scene.Argb[index] >> 24) / 255f,
-                    sampling == BitmapSampling.Point ? BitmapInterpolationMode.NearestNeighbor : BitmapInterpolationMode.Linear,
-                    Rect(0, 0, bitmap.PixelSize.Width, bitmap.PixelSize.Height));
-                drawn++;
-                atoms += scene.AtomCount[index];
-            }
+            var depth = objects[0].Depth;
+            if (!stage.TryProjectScenePosition(new Vector3(0, 0, depth - thickness / 2), out _, out var front)
+                || !stage.TryProjectScenePosition(new Vector3(0, 0, depth + thickness / 2), out _, out var back)
+                || front >= back) return false;
+            AxialBitmapPasses++;
         }
-        finally { target.AntialiasMode = antialias; }
-        stats = new RenderStats(objects.Count, drawn, atoms, 0, objects.Count, false);
+
+        stats = DrawReferenceBitmapFaces(stage, objects, thickness != 0 && !stage.RenderingPlanarShot);
         return true;
     }
 }

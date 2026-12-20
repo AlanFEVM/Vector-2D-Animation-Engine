@@ -69,14 +69,18 @@ scripts\publish-release-manager.ps1
 
 ## 发布版本
 
-进入 `Publish` 页选择输出目录。只有所选版本已经保存并等于当前源码版本时，`Publish selected version` 才可用。
+进入 `Publish` 页选择输出目录。发布引擎时，只有所选版本已经保存并等于当前源码版本，`Publish selected version` 才可用。
+
+选择 MC 场景扩展时，版本来自 `extensions/MinecraftScene/MinecraftScene.csproj` 的 `Version`。单独更新此值后重新选择打包类型即可刷新。发布管理器会核对扩展项目文件指纹。命令行使用 `scripts/publish-single-exe.ps1 -Package MinecraftScene`，只构建扩展及其契约。ZIP 携带描述、贴图和 `MinecraftScene.dll`。引擎提供 `Vector2D.ExtensionContracts.dll`。
+
+正式扩展使用 ECDSA P-256 签名。发布账号的密钥位于 `%LOCALAPPDATA%\Vector2DAnimationEngine\Publishing\minecraft-scene-v1.dpapi`，由当前 Windows 用户的 DPAPI 保护。发布前请备份发布身份，迁移时需由原账号解密并在新账号下重新保护。核对 `extensions/MinecraftScene/publisher.pub` 后再签名，私钥缺失或不匹配会中止发布。更换公钥会影响已发布引擎对新包的信任。
 
 发布流程会：
 
 1. 校验源码版本、公告版本和四个程序集版本属性一致。
 2. 构建编辑器并实际加载嵌入的 Release Notes 清单。
 3. 构建引导程序，校验应用 DLL 与引导 EXE 的产品版本和文件版本。
-4. 执行内嵌载荷自检并强制检查 EXE 小于 5 MiB。
+4. 引擎使用 Windows LZMS 整体压缩内嵌的 ZIP。启动器自检会解压并检查完整的应用目录，包括 `Vector2D.ExtensionContracts.dll`。发布脚本强制检查 EXE 小于 5 MiB。扩展包仍使用普通 ZIP。
 5. 生成唯一的 `VectorAnimationEngine-<version>-win-x64.exe`，再校验路径、大小和 SHA-256。
 
 默认输出为 `artifacts\release`。自定义输出目录必须为空；仓库根目录始终被拒绝，因为根目录 `VectorAnimationEngine.exe` 只属于源码开发启动器。

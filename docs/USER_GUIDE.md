@@ -90,7 +90,7 @@ On a hardware-accelerated 2D Stage, Distort prepares the texture and curved mesh
 
 Bitmap picking applies the image mapping's inverse after skew, mirroring or free deformation, keeping the clickable region aligned with the visible image.
 
-上方秒行每五帧划一格，未添加帧的区域也会显示秒数。开启循环后，秒行会单独标出当前播放范围，时间轴的滚动位置和播放头可拖动的范围保持不变。拖动高亮条左、右端的箭头可调整起始帧和结束帧，松手保存，按 `Esc` 取消。图层组标签位于时间轴顶部。滚轮每一格上下移动一行可见图层。高精度滚轮的细小输入会累计到一格后再移动。按住 `Shift` 滚轮可横向移动帧区。秒行与帧行省略零点数字，帧行的零点格不加高亮。播放头的尖头和当前帧数字贴齐上方秒数标尺的顶边。时间轴局部刷新会限制分组栏的绘制边界，避免拖动播放头时边框污染相邻像素。状态栏帧数读数在连续拖动时保持布局稳定，字体或 DPI 改变时重新测量首选尺寸，避免文字被固定高度裁切。
+上方秒行每五帧划一格，未添加帧的区域也会显示秒数。开启循环后，秒行会单独标出当前播放范围，时间轴的滚动位置和播放头可拖动的范围保持不变。拖动高亮条左、右端的箭头可调整起始帧和结束帧，松手保存，按 `Esc` 取消。时间轴顶部的分组标签用色点标识分组颜色，当前标签与工具栏相连。循环与播放按钮优先居中，窗口较窄时会避开两侧控件。滚轮每一格上下移动一行可见图层。高精度滚轮的细小输入会累计到一格后再移动。按住 `Shift` 滚轮可横向移动帧区。秒行与帧行省略零点数字，帧行的零点格不加高亮。播放头的尖头和当前帧数字贴齐上方秒数标尺的顶边。时间轴局部刷新会限制分组栏的绘制边界，避免拖动播放头时边框污染相邻像素。状态栏帧数读数在连续拖动时保持布局稳定，字体或 DPI 改变时重新测量首选尺寸，避免文字被固定高度裁切。
 
 The upper ruler has divisions every five frames and displays seconds even where no frames have been added. Enabling looping highlights the current playback range without changing the scroll position or the range in which the playhead can be dragged. Drag either arrow to adjust the start or end frame, release to save, or press `Esc` to cancel. Layer group tabs sit at the top of the timeline. Each wheel notch scrolls by one visible layer row. High-resolution wheel input accumulates until it reaches one notch. Hold `Shift` to scroll through frames. Both rulers omit zero labels, and the zero cell on the frame ruler has no highlight. The playhead pointer and current-frame badge align with the top edge of the seconds ruler. Timeline partial repaints clip the group bar to its own bounds so its border cannot bleed into adjacent pixels during scrubbing. The status-bar frame readout keeps its layout stable while scrubbing and remeasures its preferred size when the font or DPI changes to avoid clipping text.
 
@@ -111,6 +111,16 @@ Ordinary timeline tracks display continuous exposure bands. A solid vertical tab
 Merged outlines for large selections retain world coordinates and reuse drawing commands while panning, applying projection consistently during rendering instead of translating already-rounded screen vertices. Selection colors, stroke widths, contour simplification and full-detail rendering after zoom are unchanged.
 
 界面刷新会复用当前元件标签和添加按钮；灯光参数变化采用列表增量更新，保持当前选择与滚动位置。主动选择其他灯光时，列表仍会定位到所选项。此优化不改变元件切换、拖放或灯光编辑命令。
+
+所有外观预设和自定义配色共用一套规则。面板底色决定边框和悬停层次，高亮色用于选中、按下和输入焦点。时间轴标尺和图层行随主题切换。
+
+输入框和下拉框获得焦点时显示主题色细边。面板和时间轴的滚动条在悬停时提亮，拖动时显示主题色。检查器右侧用主题色底板标出当前分类，相机参数的 X、Y、Z 分别用红、绿、蓝色区分。
+
+检查器的分组标题支持悬停高亮，展开时标题下方显示细分隔线。时间轴图层行和表头使用相同的眼睛和锁图标，斜线表示隐藏，已锁定的图层常显闭锁图标，未锁定图层仅在鼠标悬停于左侧图层栏的对应行时显示开锁图标。表头的锁定总开关常显。
+
+底部状态栏左侧显示性能数据，中间显示预渲染进度，右侧显示画布缩放比例和帧数。
+
+悬停提示会自动换行，短提示中的快捷键以主题色显示。右键菜单中的快捷键靠右排列，悬停命令时同步高亮。
 
 初次使用时，可悬停顶部工作区标签查看用途与快捷键：在“基础绘制”独立制作可复用元件（Ctrl+1），或直接在“场景与动画”的二维正面视图绘制、装配并制作逐帧动画（Ctrl+2）；相机构图在场景时间轴的“镜头”分组中完成（Ctrl+3）。吸附栏的网格、对象、对齐和角度按钮提供用途与开关状态提示；总吸附关闭时会说明前置条件，数值框会解释单位和步长。提示随中英文语言与当前设置更新，不改变已选的吸附选项。
 
@@ -265,9 +275,9 @@ VectorAnimationEngine-<version>-win-x64.exe
 
 主界面分为五个区域：
 
-- 顶部栏：主菜单、工程名称、FPS 和窗口控制。属性、时间轴布局按钮位于画布工具栏右侧、缩放按钮左侧；工作区颜色位于“编辑 → 设置 → 外观”。
+- 顶部栏：宽屏下，“基础绘制”、“场景与动画”和“后期”位于主菜单与 FPS 之间。窗口变窄或进入元件内部编辑时，工作区按钮回到画布上方。工作区和工程标签使用粗体。当前工程以实心文件夹图标标识，标签与下方工具栏连成一片。属性、时间轴布局按钮位于画布工具栏右侧、缩放按钮左侧；工作区颜色位于“编辑 → 设置 → 外观”。
 - 横向主菜单为右上角设置（齿轮）、最小化、最大化／还原和关闭按钮预留独立空间。齿轮按钮直接打开设置窗口，替代原来的刷新／重启按钮；原有菜单设置入口仍可使用。窗口变窄时菜单可通过溢出入口访问其余分类，工程标题和 FPS 按可用空间收紧，避免互相遮挡。悬停各按钮显示对应操作提示，最大化按钮的提示随窗口状态切换。The top-right gear opens Settings instead of restarting the editor; the existing Settings menu remains available. The horizontal menu reserves space for the window controls, keeps overflow access in narrow windows, and adjusts the title/FPS presentation to prevent overlap. Hover tips identify each action, with Maximize/Restore following the window state.
-- 普通窗口下，绘图工具栏在舞台底部居中横排。最大化后，工具栏在舞台左侧靠上竖排。末尾的 Vault 按钮从舞台左侧打开素材库。
+- 普通窗口下，绘图工具栏在舞台底部居中横排。最大化后，工具栏悬浮在舞台左上方，工具组之间留有间距，空间充足时显示短分隔线，当前工具以主题色底板和左侧短条突出显示。画布上方的吸附栏将网格和角度数值分开排列，标尺通过刻度的长短和明暗区分主次。点击末尾的 Vault 按钮，素材库从舞台左缘展开，竖排工具栏同步向右移动。收起素材库时工具栏随之归位。素材库与左侧工具栏使用相同的悬停底色，当前分类下方有主题色短线。素材名称下方显示尺寸、帧数或文件夹项目数，选中行左侧显示短条。
 - 中央舞台：绘制、选择、预览和场景装配。
 - 右侧检查器：基础着色、对象、图层混合、场景和动画参数。在场景与动画的“镜头”分组或“全部”中选中相机时，显示相机管理面板和取景预览；选回普通图层恢复原检查器。
 - 底部时间轴：图层、帧、关键帧、洋葱皮和播放头。
@@ -276,9 +286,9 @@ VectorAnimationEngine-<version>-win-x64.exe
 
 Toolbar, inspector and timeline icons grow slightly on hover, compress on a left click or Space press, and spring back on release. Text buttons change color. The hit area stays fixed and you can click again immediately. Buttons switch states instantly in Windows high contrast mode or when menu animations are off.
 
-绘图工具栏的吸管、文本、填充、橡皮擦和 Vault 分别使用滴管、衬线 T、倾斜颜料桶与液滴、斜切橡皮和素材盒图标，采用与矩形等形状工具一致的半透明均匀填色和描边，随当前主题和按钮状态调整；工具操作与快捷键不变。
+绘图工具栏的吸管、文本、填充、橡皮擦和 Vault 分别使用滴管、衬线 T、倾斜颜料桶与液滴、斜切橡皮和分层素材盒图标，采用细描边和局部浅色填充，随当前主题和按钮状态调整；工具操作与快捷键不变。
 
-工作区标签和元件标签会随 Windows 显示缩放比例同步调整按钮尺寸；顶部工程标题按实际字体高度居中。在高 DPI 或大屏幕缩放环境中，图标放大时文字仍会保留足够显示空间；工作区标签过长时使用省略号，元件名过长时在元件入口内来回滚动。
+画布工具栏左侧的元件入口以主题色图标和粗体名称显示，悬停时在下方显示提示。工作区标签和元件标签会随 Windows 显示缩放比例同步调整按钮尺寸；顶部工程标题按实际字体高度居中。在高 DPI 或大屏幕缩放环境中，图标放大时文字仍会保留足够显示空间；工作区标签过长时使用省略号，元件名过长时在元件入口内来回滚动。
 
 工程页签固定在主菜单下方，独占一行。相邻的非活动页签之间用细线分隔。当前工程的页签下方有一条高亮线，单击当前工程名即可重命名，按 Enter 确认或 Esc 取消。点击「+」或用「文件 → 新建工程」添加空白工程。「文件 → 打开工程」在新标签页中打开文件，已打开的文件会切换到现有标签。点击标签可切换工程，点击「×」或按鼠标中键可关闭。星号表示有未保存的更改，关闭这类工程时会询问是否保存。空间不足时可用下拉箭头访问其余标签。切换工程会恢复各自的工作区、播放头、视图和撤销历史。关闭最后一个工程时会显示新的空白工程。编辑器热重载重启会恢复打开的工程和未保存的内容。
 The drawing toolbar sits along the bottom of the Stage in a restored window and vertically on the left when maximized. Wide windows combine workspace switching and canvas tools on one row. The workspace buttons keep their background when idle. In Basic Drawing, click **+** beside the canvas selector to open **New Symbol**. The snapping controls share an outlined panel near the center with about 4 logical pixels of space above and below. Zoom and view options stay near the grid controls on the right. In narrower windows the workspace switcher and grid controls use a separate row. The snapping menu provides grid spacing and angle step when the numeric fields are folded away.
@@ -398,6 +408,10 @@ Large scenes containing only regular blocks can reuse Direct2D pixel chunks in t
 
 In Release Manager, choose **Engine (EXE)** or **MC Scene Extension (ZIP)**. In the editor, open **Extensions → Import Extension…**, then drop the ZIP or browse for it. Restart after installation. The package is installed for the current Windows user and persists across engine updates. Scene generation, block painting and moon phases share the `Textures` directory in the extension. Development builds prefer the installed extension and fall back to the bundled extension.
 
+MC 扩展 ZIP 使用独立版本号。新版包包含签名的天气模块，安装时编辑器会先检查接口版本和模块签名，检查通过后才替换已安装的包。旧版资源包仍可安装。正式版使用贴图降水时需安装支持 `surface-effect` v2 的引擎和天气模块。
+
+MC extension ZIPs have their own version numbers. The editor checks the required interface and weather module signature before replacing an installed package. Older resource packages still install. Textured precipitation in a release build requires an engine and weather module that support `surface-effect` v2.
+
 选择 **视图 → 关闭扩展** 可隐藏顶栏入口。要停用 MC 场景扩展，在 **扩展 → MC 场景生成** 子菜单选择 **关闭扩展**。停用后可在同一位置选择 **启用扩展**。选择 **从引擎中移除** 可卸载当前 Windows 用户通过 ZIP 安装的扩展包。开发构建自带的扩展可以停用。启用、停用和移除都在重启编辑器后生效。
 
 Use **View → Hide Extensions** to hide the menu. Under **Extensions → Minecraft Scene**, use **Close Extension** to disable it, **Enable Extension** to re-enable it, or **Remove from Engine** to uninstall the ZIP package for the current Windows user. Bundled development extensions can be disabled. Restart the editor to apply these changes.
@@ -443,7 +457,7 @@ Pink petals, wildflowers, and leaf litter sit along the bottom of their cells an
 - 中键拖动旋转，Shift + 中键平移，滚轮围绕光标缩放。从区块底面下方观察时，底部网格自动隐藏。点击 **适应区块** 恢复默认俯视角度。
 - 放大时，贴图按原像素显示。缩小时，预览自动选用较低分辨率的贴图来减少闪烁。方块轮廓、网格和选框会根据显卡支持情况启用 4× 或 2× 多重采样抗锯齿。
 - 左下角的小区块随视角旋转。**二维正面** 指朝向二维镜头的一面，可见时用主题色填充，转到背后时用虚线勾出。
-- 在右侧选择材质或按 Alt 单击方块吸取。左键在方块表面或底部网格上放置，右键擦除。橙框标出命中的方块，蓝框标出放置位置。拖动可在起笔平面上连续编辑。
+- 在右侧选择材质或按 Alt 单击方块吸取。左键在方块表面或底部网格上放置，右键擦除。黑框跟随鼠标标出指向的方块或空地上的放置格，缩放时线宽保持不变。在起笔平面上拖动选中多格后，绿框表示放置，红框表示擦除。
 - 松手即提交一笔，沿用时间轴当前曝光和自动关键帧设置。每笔需位于同一个可编辑场景层，避开已锁定、隐藏的深度。Ctrl + Z / Ctrl + Y 撤销或重做本次窗口中的修改。Esc 取消进行中的笔画，空闲时按 Esc 或点击 **返回二维** 保留已提交的编辑并关闭窗口。
 
 默认使用工程贴图简化显示。点击 **模型资源…** 选择与场景版本匹配的 Java 版客户端 JAR 或包含 `assets/<命名空间>/blockstates`、`models/block` 和 `textures/block` 的 ZIP。路径仅在本次应用会话中记忆，点击 **模型资源… → 工程贴图** 可切回默认显示。新导入的可编辑工程保存剖面朝向和源文件提供的方块状态 `props`。旧工程缺失状态时选用兼容变体，缺少模型时使用简化形状。草呈十字交叉，花簇和枯叶堆贴地。动态方块实体、流体流动和邻接变化采用静态预览。
@@ -453,7 +467,7 @@ Stop playback in the front view of an editable chunk. Click **3D block building*
 - Middle-drag to orbit, Shift + middle-drag to pan, and scroll to zoom around the pointer. The floor grid hides when viewed from below. Click **Fit chunk** to restore the default view from above.
 - Zooming in preserves individual texture pixels. Zooming out uses lower-resolution texture levels to reduce shimmer. Block edges, grid lines and selection outlines use 4× or 2× multisample anti-aliasing when the GPU supports it.
 - The miniature chunk at the bottom left rotates with the view. **2D front** marks the face toward the 2D camera. A solid fill shows the visible face and a dashed outline shows its position when hidden.
-- Pick a material on the right or Alt-click a block to sample it. Left-click a surface or the floor grid to place a block. Right-click to erase. Orange outlines the hit block and blue marks the destination. Drag to edit along the starting plane.
+- Pick a material on the right or Alt-click a block to sample it. Left-click a surface or the floor grid to place a block. Right-click to erase. A black outline follows the pointer over a block or an empty floor cell and keeps the same line width as you zoom. When you drag across multiple cells on the starting plane, green outlines show blocks to place and red outlines show blocks to erase.
 - Releasing the button commits one stroke using the current exposure and Auto Key setting. Keep each stroke on one editable scene layer and avoid locked or hidden depths. Ctrl + Z / Ctrl + Y undo and redo edits from this session. Esc cancels a stroke. When idle, press Esc or click **Back to 2D** to close the window and keep committed edits.
 
 The default preview uses simplified shapes with project textures. Under **Model resources…**, choose a matching Java Edition client JAR or a ZIP containing `assets/<namespace>/blockstates`, `models/block`, and `textures/block`. The application remembers the path for the current session. Choose **Model resources… → Project textures** to return to the default view. New editable imports keep the section orientation and supplied block states (`props`). Older projects use compatible variants when states are missing. Missing models use simplified shapes. Grass uses crossed planes and ground cover lies flat. Block entities, fluids and connections are static approximations.
@@ -476,7 +490,11 @@ In the 2D front view of a Minecraft scene, open **Document → Current layer →
 
 普通位图覆盖在区块轮廓内时，点击位图可选中并拖动它。已选中多个区块时，从选区内拖动可一起移动这些区块。
 
-选中区块后按 `Ctrl+C`，切到另一个工程标签，在目标场景的二维正视图选中普通内容图层，再按 `Ctrl+V`。粘贴保留群系染色、四角光照、树叶采样偏移和相邻贴图的像素对齐。一次复制多个区块时，各个区块粘贴后仍可分别选中和拖动。目标场景原有的方块网格继续独立编辑。
+选中区块后按 `Ctrl+C`，切到同一工程或另一工程的其他场景，在二维正视图选中可见、未锁定的普通内容图层，按 `Ctrl+V`。弹窗默认选择 **保留区块**，粘贴后仍可逐块选中和拖动。区块保留群系染色、四角光照、树叶采样偏移和相邻贴图的像素对齐。目标场景原有的方块网格继续独立编辑。
+
+远景可以选择 **烘焙为无损位图**。引擎按源贴图分辨率把当前区块的颜色、光照和透明度写入 PNG，放到目标图层。超过单边 8192 像素或穿插其他图稿时会分成多张。每张图片可整体移动、变形和做动画。将图片转成元件、翻转或调色后，在二维正视相机的观察和取景模式下，仍可透过图片的透明区域看到下方图层。
+
+需要逐块修改时可撤销本次粘贴，重新粘贴并选 **保留区块**。含旋转、变形或隐藏贴图的区块请用 **保留区块**。按 `Esc` 可取消粘贴。在同一场景内粘贴或只复制普通图片、元件时直接粘贴。
 
 选中装有已粘贴区块的图层时，每块地形只显示一个外框。用选择箭头从框内按下并拖动即可移动该区块，框内没有贴图的位置也可以起拖。早期版本粘贴并保存的区块重新打开后会恢复贴图接边的像素对齐。 / Selecting a layer with pasted terrain shows one outline per piece. Use a selection arrow to drag a piece from anywhere inside its outline. Reopening a project restores shared pixel alignment for terrain pasted by earlier versions.
 
@@ -484,7 +502,9 @@ When you switch timeline layers, the Stage outlines each chunk on the active lay
 
 In Layer editing, clicking a block tile selects its entire chunk. Once a selection exists, only the selection outline is shown, and the inspector shows the chunk name. Drag a chunk directly with a selection arrow. Hold Shift to add or remove chunks from the selection.
 
-After selecting chunks, press `Ctrl+C`, switch project tabs, select a content layer in the destination scene's 2D front view, and press `Ctrl+V`. Paste preserves biome tints, corner lighting, leaf texture offsets, and shared pixel edges. Select and move each pasted chunk independently. The destination block grid remains independently editable.
+Select chunks and press `Ctrl+C`. Switch to another scene in the same project or another project. In the 2D front view select a visible, unlocked content layer and press `Ctrl+V`. The default **Keep chunks** choice preserves biome tints, corner lighting, leaf texture offsets and shared pixel edges. Select and move each pasted chunk independently. The destination block grid remains independently editable.
+
+For a distant background choose **Bake lossless PNG**. The engine captures the tiles' current colors, lighting and transparency at source texture resolution and places the PNG on the destination layer. Images split at 8192 pixels per side or where other artwork intervenes. Move, transform or animate each image as a whole. To edit individual chunks, undo the paste and paste again with **Keep chunks**. Use **Keep chunks** for rotated, distorted or hidden tiles. Press `Esc` to cancel. Pasting within the same scene or copying only ordinary images or symbols skips this prompt.
 
 在二维正视图中拖动地形前方的普通图层对象时，支持区块批量绘制的地形在拖动和松手时使用相同的像素对齐方式。
 
@@ -631,7 +651,13 @@ Parameter rows use 48% label / 52% input columns, with the same muted secondary 
 
 在 **世界** 中选择主世界、下界或末地。主世界支持晴天、雨天、雪天和雷暴。**时刻** 可选日出、正午、日落或午夜，也可直接输入小时和分钟。含 `dayTime` 的新导入场景会预填对应时刻。开启自动昼夜后，1 倍速下播放 20 分钟经过一天。在两个不同帧打开 **时刻关键帧** 并分别设置时间，天空就会按时间向前过渡，例如从 23 点经过午夜到次日 1 点。关键帧优先，首尾以外保持最近的时刻。清除关键帧后可再次开启自动昼夜。
 
-**天空** 可调地平线高度、星空和晨昏霞光。展开 **天体** 可分别开关太阳和月亮、调整大小和选择月相。**云层** 可调云的厚度、移动速度和镜头视差。天气绘制在场景内容后方，方块保留原有光照。拖动数值可预览，松开后可一次撤销。导出动画时勾选画布背景即可包含天空。
+**天空** 可调地平线高度、星空和晨昏霞光。展开 **天体** 可分别开关太阳和月亮、调整大小和选择月相。**云层** 可调云的厚度、移动速度和镜头视差。天空绘制在场景内容后方，方块保留原有光照。拖动数值可预览，松开后可一次撤销。导出动画时勾选画布背景即可包含天空。
+
+太阳、月亮和云朵的大小以画布短边为基准。**100%** 表示当前画布的默认大小，调整画布尺寸后会保留你设置的倍率。加宽画布时，云层向两侧延伸，星星的数量随画面面积调整。长边超过短边的 8 倍时，云朵和星星改用长边的八分之一作为缩放基准。
+
+在 **扩展 → Minecraft Scene → 天气贴图目录…** 选择本地资源包的 `assets/minecraft/textures` 或结构相同的 `textures` 目录。目录下应有 `environment/rain.png`、`environment/snow.png` 和 `particle/splash_0.png` 至 `splash_3.png`。重启生效。目录按 Windows 用户保存，换机后需重新选择。选择 **使用扩展自带天气贴图** 可恢复到扩展的 `Textures` 目录。缺图时对应效果会缺失，阴天色调仍可见。
+
+使用支持方块采样的天气模块时，相机画面中的雨雪叠加在普通图层和烘焙远景上方。二维正面画布和未旋转的二维镜头按方块尺寸缩放雨雪，贴图横向每格重复一次，纵向每四格重复一次。开启视差后，雨雪的落点跟随各层地形移动和缩放。每个深度独立计算露天顶面，远处的树冠和近处的台阶都可以接雨。同一深度的屋顶遮住下方的地面。地平线滑块只调整天空。下雨和雷暴时，露天表面的水花随机选用四张粒子贴图之一，向上弹起后回落。雪在表面截止。旋转镜头、三维镜头和没有方块网格的镜头使用覆盖整个取景画面的雨雪，不计算方块遮挡和水花。
 
 将时刻设为午夜，在 **天体 → 月相** 预览八种月相。舞台、镜头和导出自动读取插件 `Textures/environment/celestial/moon` 下的独立 PNG 或旧版 `Textures/environment/moon_phases.png`（四列两行）。缺少某一相时使用内置月面，新月缺图时隐去。
 
@@ -639,7 +665,13 @@ After enabling **Minecraft Scene** and restarting, select **Document → Canvas 
 
 Choose a dimension under **World**. The Overworld supports clear skies, rain, snow and thunderstorms. **Time of day** accepts presets or hours and minutes. Newly imported scenes with `dayTime` start with that time as a preset. A 1× day cycle takes 20 minutes of playback. Set **Time keyframe** at two frames to interpolate forward through midnight when needed. Keys override the cycle and hold their first and last values outside the keyed range. Clear the keys to enable the cycle again.
 
-Use **Sky** to adjust the horizon, stars and twilight glow. Expand **Celestial Bodies** to toggle and resize the sun and moon independently and select a moon phase. Use **Clouds** to adjust cloud thickness, speed and camera parallax. Weather appears behind the artwork. Blocks keep their existing lighting. Drag a value to preview and release to commit one undoable change. Include the canvas background in animation exports to render the sky.
+Use **Sky** to adjust the horizon, stars and twilight glow. Expand **Celestial Bodies** to toggle and resize the sun and moon independently and select a moon phase. Use **Clouds** to adjust cloud thickness, speed and camera parallax. The sky appears behind the artwork. Blocks keep their existing lighting. Drag a value to preview and release to commit one undoable change. Include the canvas background in animation exports to render the sky.
+
+The sun, moon and clouds scale with the shorter canvas edge. **100%** uses the default size for the current canvas. Resizing the canvas preserves your percentages. Wider canvases reveal more clouds on either side, and star counts adjust to the area in view. For aspect ratios beyond 8:1 in either orientation, clouds and stars use one eighth of the longer edge as their scale reference.
+
+Choose **Extensions → Minecraft Scene → Weather texture folder…** and select your local resource pack’s `assets/minecraft/textures` directory or an equivalent `textures` folder. It must contain `environment/rain.png`, `environment/snow.png` and `particle/splash_0.png` through `splash_3.png`. Restart the editor to apply the change. Each Windows account stores its own path. Choose **Use extension weather textures** to return to the extension’s `Textures` directory. Missing images leave the corresponding effects hidden while the sky remains overcast.
+
+With a grid-aware weather module, cameras draw rain and snow over ordinary layers and baked backdrops. The front 2D canvas and unrotated 2D cameras repeat textures once per block horizontally and every four blocks vertically. With parallax enabled, precipitation follows each terrain layer as it moves and scales. Each depth has its own exposed surfaces. Distant treetops and nearby steps can both receive rain. A roof shelters the ground at the same depth. The horizon setting adjusts the sky only. During rain and thunderstorms, splashes on exposed surfaces use one of four randomly selected particle textures and rise before falling back. Snow stops at the surface. Rotated cameras, 3D cameras and cameras in scenes without a block grid show precipitation across the frame without block occlusion or splashes.
 
 Set the time to midnight and use **Celestial Bodies → Moon phase** to preview the eight phases. The Stage, camera and exports automatically use the PNGs under `Textures/environment/celestial/moon` in the extension or the legacy four-column, two-row `Textures/environment/moon_phases.png` sheet. Missing phases use the built-in moon, with the new moon hidden when its texture is missing.
 
@@ -1065,10 +1097,10 @@ In development mode, toolbar group structure changes use the existing state-pres
 
   Drawing and Scene canvas context menus expose Convert to Symbol, sharing the F8 command. Contiguous instances from one scene content layer become a reusable 2D or 3D symbol without changing their placement, animation or stacking, with one-step undo. Mixed local/instance selections, cross-layer selections and noncontiguous instance selections are rejected; the open drawing canvas keeps its existing non-destructive Add Symbol workflow.
 
-- 方块地形转为元件后，完整贴图和薄地被贴图仍沿共享边缘对齐。选中元件时显示实例选框，图层的地形高亮框会在取消选择后恢复。
+- 方块地形转为元件后，沿原轴缩放时，完整贴图和薄地被贴图沿共享边缘对齐。二维正视时，透明轮廓透出下方图层。进入元件仍可逐张编辑贴图。选中元件时显示实例选框，图层的地形高亮框会在取消选择后恢复。
 - 在二维正视图中，使用调色和排除混合（Exclusion）的地形元件可在 Direct2D 上按图层顺序合成，包括复制到其他图层后相互重叠的元件。拖动元件、缩放、平移和播放二维元件动画时，未变化的方块地形可以继续复用区块绘制缓存。
 
-  After terrain is converted to a symbol, intact tiles stay aligned at shared edges. Layer and selection highlights show one terrain outline per instance.
+  After terrain is converted to a symbol, full tiles and thin ground cover share aligned edges during axis-aligned scaling. In the 2D front view, transparent outlines reveal the layers underneath. Open the symbol to edit individual tiles. Layer and selection highlights show one terrain outline per instance.
 
   The 2D front view can composite tinted terrain symbols with Exclusion in Direct2D, including overlapping copies on separate layers. Unchanged terrain chunks can stay cached during symbol dragging, zooming, panning, and 2D symbol playback.
 - `Ctrl+Z`：撤销。
@@ -1802,7 +1834,7 @@ The director's 2D front view, monitor, Locked mode and Camera view batch eligibl
 
 New content layers store a name in the current interface language, starting at “Layer 1” in English and “图层 1” in Chinese. Existing layers keep their stored names when the interface language changes. The compact frame-height slider snaps to Low, Medium and High at 22, 28 and 34 logical pixels respectively. Medium is the default, and layer label text scales with the preset. In a small window, an expanded timeline has room for at least one full High row after reload.
 
-时间轴的独显按钮使用居中的单图层，右下角带眼睛图标，全部按钮使用叠层右下角带眼睛图标，悬停显示原有操作提示。独显按钮左侧新增“仅解锁选中的图层”按钮，图标为单图层加打开的锁；点击后选中图层及其父文件夹保持解锁，其余图层全部锁定，按压反馈与图标共用固定位置，松开按钮后结束按压高亮。文件夹、新增、父子关系和自动关键帧采用线性图标，按钮命中区域保持原有大小。界面自绘控件统一移除虚线焦点框，键盘焦点改为短实线提示；时间轴图标保持线性轮廓，不添加内部半透明填色，按钮仅在悬停与选中时显示胶囊底色，键盘操作保持可用。时间轴操作图标的线条粗度和选中圆角底色统一对齐洋葱皮；独显／全部高亮互斥，单图层时按最近一次独显／全部操作区分；其他情况反映实际可见状态，父子关系高亮反映开关状态，新增／文件夹仅在交互时显示底色。左侧操作图标缩为统一紧凑尺寸，独显／全部按钮宽度和组间距同步收紧，保留悬停提示。顶部动画帧率标签完整显示 FPS，数值显示一位小数，采用辅助文字颜色；时间轴新增、独显及帧格控件的中文说明补齐。时间轴工具栏采用 48 逻辑像素高度，图标、输入框和文字垂直居中。中间集中显示自动关键帧、运动轨、洋葱皮与前后范围输入，整组随窗口宽度居中；图层操作保留在左侧，播放时间保留在右侧可用空间。动画开关与范围输入之间、整组两侧使用较短、柔和的细竖分割线，线与控件之间保留留白；图标之间和前后范围之间保持适度间距。
+时间轴的独显按钮使用居中的单图层，右下角带眼睛图标，全部按钮使用叠层右下角带眼睛图标，悬停显示原有操作提示。独显按钮左侧新增“仅解锁选中的图层”按钮，图标为单图层加打开的锁；点击后选中图层及其父文件夹保持解锁，其余图层全部锁定，按压反馈与图标共用固定位置，松开按钮后结束按压高亮。文件夹、新增、父子关系和自动关键帧采用线性图标，按钮命中区域保持原有大小。界面自绘控件统一移除虚线焦点框，键盘焦点改为短实线提示；时间轴图标保持线性轮廓，不添加内部半透明填色，播放和暂停按钮常显主题色底板，其他按钮在悬停与选中时显示底色，键盘操作保持可用。时间轴操作图标的线条粗度和选中圆角底色统一对齐洋葱皮；独显／全部高亮互斥，单图层时按最近一次独显／全部操作区分；其他情况反映实际可见状态，父子关系高亮反映开关状态，新增／文件夹仅在交互时显示底色。左侧操作图标缩为统一紧凑尺寸，独显／全部按钮宽度和组间距同步收紧，保留悬停提示。顶部动画帧率标签完整显示 FPS，数值显示一位小数，采用辅助文字颜色；时间轴新增、独显及帧格控件的中文说明补齐。时间轴工具栏采用 48 逻辑像素高度，图标、输入框和文字垂直居中。循环与播放优先居中，自动关键帧、运动轨、洋葱皮与前后范围输入位于播放控件左侧；图层操作保留在左侧，播放时间保留在右侧可用空间。动画开关与范围输入之间使用短竖线，线与控件之间保留留白；图标之间和前后范围之间保持适度间距。
 
 洋葱皮与运动轨使用加粗的统一矢量线稿，图标保持居中；洋葱皮双层方框逆时针旋转 45° 呈菱形，避免与复制图标混淆。运动轨不再经过位图缩放与横向压缩。两个图标紧凑排列，开启时图标背后显示中性灰色圆角方块底色，图标保持清晰的前景色；关闭时底色消失，不显示下划线或额外边框。保留原有点击区域和图标位置，顶部高度调整条不穿过图标区域。
 
@@ -2260,6 +2292,42 @@ Nested 2D symbols are exported at the selected frame in their authored coordinat
 - 导入的元件一律分配新的 ID，不与现有元件或实例发生绑定；同一文件重复导入会得到相互独立的副本。重名元件会自动追加序号区分。
 - 导入前会完整校验并预先解析包内容：不支持的版本、重复或悬空的元件引用、递归嵌套、非法目录路径、以及越界的图层/时间轴元数据都会被拒绝，此时工程不会被修改。
 - 若在写入元件过程中失败，本次导入已创建的元件会被移除，不会留下部分导入的元件；目录与标签为新增型元数据，可能保留但不会错误关联到其它元件。
+
+### 后期 / Post
+
+左上角按 **场景、镜头、媒体、文本、音频** 分类。点击场景或镜头即可切换。媒体包含工程图片和本次打开工程期间添加的视频引用，点击图片可预览，视频使用系统播放器打开，仅供参考。文本列出当前场景直接绘制的文字，可跳转到成片中对应的起始帧。导入按钮右侧可切换列表和网格、按分类筛选、按名称排序。
+
+**音频** 支持多选导入或拖入 WAV、MP3、FLAC、OGG、M4A、AAC 文件。压缩音频需 FFmpeg。素材卡片显示波形、时长和文件名。点击卡片将完整音频添加到播放头，遇到重叠会新建音轨。通过素材区导入的音频随工程保存，即使删掉最后一个片段也能再次使用。右键可移除闲置素材。直接拖入音轨或用时间轴的导入按钮可立即放置片段。切到 **镜头** 可选相机。
+
+中间显示场景名和时间码，点击预览区右下角的播放图标可播放或暂停，点击全屏图标可进入全屏，按 `Esc` 返回。右侧检查器可以折叠场景参数和音轨参数，选择音轨后可输入 0–200% 的音量，切换静音或独奏。下方时间轴横跨窗口，拖动上边缘调整高度。切回场景时恢复原面板布局。
+
+在顶部选择 **后期**，拖动秒标尺浏览成片。编辑嵌套元件或区块时先返回场景。V1 引用原场景的画面，含有补间的区间显示“补间动画”。选中片段后，检查器显示原始帧范围和成片帧范围。后期剪辑随工程保存。切回 **场景与动画** 时恢复原播放头，原关键帧和补间仍可编辑。音频由两个工作区共用，调整音频会在两边生效。
+
+后期播放时，同一曝光内的静态地形可复用已组合的画面内容，镜头按自己的时间轨更新。支持 GPU 直接显示的二维镜头会在预览区直接输出画面。 / During Post playback, static terrain can reuse its composition across a held exposure while the camera follows its own track. Supported 2D shots render directly to the preview on the GPU.
+
+点击选中场景、镜头或音频片段，拖中间移动，拖两端裁切。把播放头移到片段内部，用分割按钮或 `Ctrl+B` 分割。`Q` 删除播放头左侧，`W` 删除右侧，其他片段保留原位置。用 `Ctrl+C` 复制或 `Ctrl+X` 剪切，定位到空白处后按 `Ctrl+V` 粘贴，`Delete` 删除。单轨片段需避开重叠，移动或删除可以留下空隙。可撤销或重做。**还原画面与镜头** 恢复整段原场景和跟随画面的镜头。
+
+镜头默认跟随 V1，首次单独剪辑镜头后独立计时。左侧可切换当前相机，整条镜头轨共用所选相机。展开的微动、2D 视差行随镜头一起剪辑，视差显示播放头处或片段起点的状态。画面空隙预览为黑色，镜头空隙使用场景画布。从后期导出使用成片时间，时长取画面与音频结束位置的较大值。从场景导出使用原始动画时间。
+
+V1 是场景轨，A1、A2 等是音轨。片段上方显示源文件名，下方显示波形。点击轨头的扬声器切换静音，点击耳机切换独奏。工具栏可以切换帧网格、添加音轨、导入、打开配音编辑器、切分和删除片段。帧网格仅控制显示，放大可看清逐帧分隔。音频可拖入下方音轨区，拖动片段中间移动或换轨，拖动两端裁切。选中音轨后可静音、独奏，或用音量 **− / +** 每次调整 5 个百分点。
+
+后期时间轴工具栏左侧集中撤销与剪辑操作，右侧是音轨操作和缩放控件。拖动最右侧的滑杆、点击两端的放大镜，或使用 `Ctrl + 滚轮`，可调整每秒在轨道上占用的宽度。缩放时优先以播放头为中心，播放头在屏幕外时以可见区域中心为准。滚轮上下浏览轨道，`Shift + 滚轮` 横向滚动。
+
+Select **Post** and scrub the seconds ruler. Return from nested symbol or chunk editing first. V1 references the source scene. Clips covering a tween show a Tween label. Select a clip to compare source and output frame ranges in the inspector. The project stores the edits. Returning to **Scene & Animation** restores the original playhead and keeps the original keys and tweens editable. Both workspaces share audio edits.
+
+Select a scene, camera or audio clip. Drag the middle to move it or either edge to trim. Position the playhead inside the clip and use the split button or `Ctrl+B` to split. Press `Q` to trim away the left side or `W` to trim away the right side. Other clips stay in place. Use `Ctrl+C` to copy, `Ctrl+X` to cut, `Ctrl+V` to paste into a free range, and `Delete` to remove. Clips on a track can have gaps. Undo and redo are available. **Restore picture and camera** restores the full source and links camera timing to V1.
+
+Camera timing follows V1 until you edit the camera track separately. The entire track uses the camera selected on the left. Expand the camera for micro motion and 2D parallax. These rows move with the camera and show parallax at the playhead or clip start. Picture gaps preview as black. Camera gaps use the scene canvas. Export from Post to use the edited sequence through the end of the picture or audio, whichever is later. Export from Scene & Animation for the original animation timing.
+
+Use **Scene**, **Camera**, **Media**, **Text** and **Audio** to browse the bin. Switch between list and grid, filter by category-specific criteria or sort by name. Media previews project images and opens session-only video references in the system player. Text jumps to the first matching start frame in the edit for text drawn directly in the scene.
+
+In **Audio**, import or drop one or more WAV, MP3, FLAC, OGG, M4A or AAC files. Compressed formats require FFmpeg. Cards show waveform, duration and filename. Click a card to add the full source at the playhead. Overlap creates a new track. Media imports stay in the project after the last clip is removed. Right-click to remove unused media. Drop files directly onto a track for immediate placement. Switch to **Camera** to select a camera.
+
+The center shows the scene name, timecode and playback controls. Use the full-screen button beside Play and press `Esc` to return. The inspector on the right has collapsible scene and track sections. Set the selected track's volume from 0–200% or toggle mute and solo. Drag the top edge of the full-width timeline to resize it. Returning to the scene restores the previous panel layout.
+
+V1 shows the scene. Audio tracks A1, A2 and so on show filenames above waveforms. Click the speaker in a track header to mute or the headphones to solo. Drop audio into the audio area, move clips between tracks, trim their edges or split at the playhead. Use the toolbar to open the dubbing editor, mute, solo or adjust the selected track volume in five-point steps.
+
+The Post timeline groups history and editing tools on the left, with audio and zoom controls on the right. Drag the slider at the far right, click either magnifier or use `Ctrl + wheel` to adjust the width of each second. Zoom centers on the playhead when visible and on the middle of the view otherwise. Scroll vertically with the wheel or horizontally with `Shift + wheel`.
 
 ### 多轨配音 / Multitrack dubbing
 

@@ -98,7 +98,7 @@ internal sealed partial class StageControl
         _rulerMenuButton = new Button
         {
             FlatStyle = FlatStyle.Flat, TabStop = false, Cursor = Cursors.Hand,
-            AccessibleName = "Rulers", BackColor = Color.FromArgb(128, 128, 128)
+            AccessibleName = "Rulers", BackColor = SystemInformation.HighContrast ? SystemColors.Control : Theme.Top
         };
         _rulerMenuButton.FlatAppearance.BorderSize = 0;
         _rulerMenuButton.Paint += (_, e) =>
@@ -108,8 +108,9 @@ internal sealed partial class StageControl
             var offset = (size - diameter) / 2f;
             e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
             e.Graphics.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half;
+            using var dots = new SolidBrush(SystemInformation.HighContrast ? SystemColors.ControlText : Theme.SecondaryText);
             for (var i = -1; i <= 1; i++)
-                e.Graphics.FillEllipse(Brushes.White, offset + i * size / 4f, offset, diameter, diameter);
+                e.Graphics.FillEllipse(dots, offset + i * size / 4f, offset, diameter, diameter);
         };
         _rulerMenuButton.Click += (_, _) => ShowRulerMenu(_rulerMenuButton);
         _rulerMenuButton.Disposed += (_, _) => menu.Dispose();
@@ -275,7 +276,9 @@ internal sealed partial class StageControl
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            e.Graphics.Clear(Color.FromArgb(37, 37, 37));
+            var background = SystemInformation.HighContrast ? SystemColors.Control : Theme.Top;
+            var ink = SystemInformation.HighContrast ? SystemColors.ControlText : Theme.SecondaryText;
+            e.Graphics.Clear(background);
             var pixelsPerUnit = _stage._rulerUnit switch { "mm" => 96d / 25.4, "cm" => 96d / 2.54, "in" => 96d, _ => 1d };
             var worldPerUnit = pixelsPerUnit * VectorUnits.UnitsPerPixel;
             var rotated = _stage.PlanarCanvasRotation != 0;
@@ -315,14 +318,15 @@ internal sealed partial class StageControl
             var step = major / 10;
             var minimum = ((_horizontal ? Left : Top) - originPosition) / pixelsPerWorld / worldPerUnit;
             var maximum = ((_horizontal ? Right : Bottom) - originPosition) / pixelsPerWorld / worldPerUnit;
-            using var pen = new Pen(Color.FromArgb(120, 120, 120));
-            using var brush = new SolidBrush(Color.Gainsboro);
+            using var majorPen = new Pen(ink);
+            using var minorPen = new Pen(SystemInformation.HighContrast ? ink : Theme.Mix(background, ink, 0.42f));
+            using var brush = new SolidBrush(Theme.ReadableText(background, ink));
             using var labelFont = new Font("Segoe UI", LogicalToDeviceUnits(11), GraphicsUnit.Pixel);
             using var labelFormat = StringFormat.GenericTypographic;
             var edge = _horizontal ? Height : Width;
             var inset = LogicalToDeviceUnits(2);
             var minorLength = LogicalToDeviceUnits(5);
-            var middleLength = LogicalToDeviceUnits(11);
+            var middleLength = LogicalToDeviceUnits(8);
             e.Graphics.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
             var first = Math.Floor(Math.Min(minimum, maximum) / step);
             var last = Math.Ceiling(Math.Max(minimum, maximum) / step);
@@ -339,7 +343,8 @@ internal sealed partial class StageControl
                     position = _horizontal ? projected.X - Left : projected.Y - Top;
                 }
                 var primary = index % 10 == 0;
-                var length = primary ? edge : index % 5 == 0 ? middleLength : minorLength;
+                var pen = primary ? majorPen : minorPen;
+                var length = primary ? edge - inset : index % 5 == 0 ? middleLength : minorLength;
                 position = MathF.Round(position);
                 if (_horizontal) e.Graphics.DrawLine(pen, position, edge - length, position, edge - 1);
                 else e.Graphics.DrawLine(pen, 0, position, length - 1, position);

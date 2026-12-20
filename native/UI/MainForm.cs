@@ -79,7 +79,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
 
         protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e)
         {
-            using var background = new SolidBrush(Theme.Top);
+            using var background = new SolidBrush(Theme.App);
             e.Graphics.FillRectangle(background, e.AffectedBounds);
         }
 
@@ -91,7 +91,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
             var bounds = new Rectangle(Point.Empty, e.Item.Size);
             bounds.Inflate(-2, -4);
             using var background = new SolidBrush(SystemInformation.HighContrast
-                ? SystemColors.Highlight : Theme.Mix(Theme.Top, Theme.Text, e.Item.Pressed ? 0.09f : 0.055f));
+                ? SystemColors.Highlight : Theme.Mix(Theme.App, Theme.Text, e.Item.Pressed ? 0.09f : 0.055f));
             Theme.FillUiRectangle(e.Graphics, background, bounds);
         }
 
@@ -100,7 +100,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
             e.TextColor = SystemInformation.HighContrast
                 ? !e.Item.Enabled ? SystemColors.GrayText
                     : e.Item.Selected || e.Item.Pressed ? SystemColors.HighlightText : SystemColors.MenuText
-                : !e.Item.Enabled ? Theme.DisabledText : Theme.ReadableText(Theme.Top,
+                : !e.Item.Enabled ? Theme.DisabledText : Theme.ReadableText(Theme.App,
                     e.Item.Selected || e.Item.Pressed ? Theme.Text : Theme.SecondaryText);
             base.OnRenderItemText(e);
         }
@@ -915,6 +915,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         public VectorScene? Geometry { get; init; }
         public int GeometryIndex { get; init; }
         public SceneBlockChunk? BlockChunk { get; init; }
+        public string? TerrainSceneId { get; init; }
     }
 
     private sealed record ClipboardDrawingObjectInstance(
@@ -1255,9 +1256,8 @@ internal sealed partial class MainForm : Form, IMessageFilter
 
     private void BuildUi()
     {
-        var top = new Panel { Dock = DockStyle.Top, Height = TitleRowHeight, BackColor = Theme.Top };
+        var top = new Panel { Dock = DockStyle.Top, Height = TitleRowHeight, BackColor = Theme.App };
         _topBar = top;
-        PaintBottomBorder(top);
         Controls.Add(top);
         RegisterWindowDrag(top);
         _menuBar.Dock = DockStyle.None;
@@ -1268,7 +1268,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         _menuBar.Width = 720;
         _menuBar.Height = 32;
         _menuBar.AutoSize = false;
-        _menuBar.BackColor = Theme.Top;
+        _menuBar.BackColor = Theme.App;
         _menuBar.ForeColor = Theme.SecondaryText;
         _menuBar.Font = Theme.UiFont(9f);
         _menuBar.RenderMode = ToolStripRenderMode.Professional;
@@ -1280,7 +1280,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         var mark = new Label
         {
             Text = "V2", Width = 36, Height = 30,
-            ForeColor = Theme.Accent, BackColor = Theme.Top,
+            ForeColor = Theme.Accent, BackColor = Theme.App,
             Font = Theme.UiFont(10f, FontStyle.Bold), TextAlign = ContentAlignment.MiddleCenter
         };
         _applicationMark = mark;
@@ -1296,7 +1296,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
             BorderStyle = BorderStyle.None,
             BackColor = Theme.Top,
             ForeColor = Theme.Text,
-            Font = Theme.UiFont(9f)
+            Font = Theme.UiFont(9.5f, FontStyle.Bold)
         };
         _projectTitleEditor.KeyDown += (_, e) =>
         {
@@ -1416,9 +1416,8 @@ internal sealed partial class MainForm : Form, IMessageFilter
             Left = 0,
             Top = _workspaceHeader.Height,
             Width = _vaultDrawerExpandedWidth,
-            // The drawer shares the Stage surface instead of painting a second frame inside it.
-            BackColor = Theme.Panel,
-            Padding = Padding.Empty,
+            BackColor = Theme.ControlOutline,
+            Padding = new Padding(0, 0, 1, 0),
             Visible = false
         };
         _vaultDrawer = vaultDrawer;
@@ -1560,7 +1559,8 @@ internal sealed partial class MainForm : Form, IMessageFilter
             }
             var inlineSymbol = ReferenceEquals(_drawingObjectTabs.Parent, metrics);
             var rowHeight = Math.Max(0, contentHeight - 1);
-            var symbolLeft = _workspaceNavigationMerged ? _workspaceTabs.PreferredNavigationWidth + actionGap : 0;
+            var symbolLeft = _workspaceNavigationMerged && !_workspaceTabs.NavigationInTitle
+                ? _workspaceTabs.PreferredNavigationWidth + actionGap : 0;
             if (_drawSnappingStrip.Visible)
             {
                 var symbolWidth = inlineSymbol ? InlineSymbolWidth() : 0;
@@ -1679,7 +1679,8 @@ internal sealed partial class MainForm : Form, IMessageFilter
         {
             if (changed)
             {
-                _timelinePanelPreferredHeight = _timeline.ContentHeight;
+                if (_postWorkspace) _postTimelineRatio = _timeline.ContentHeight / (double)Math.Max(1, ClientSize.Height);
+                else _timelinePanelPreferredHeight = _timeline.ContentHeight;
                 _timelinePanelExpandedHeight = _timeline.ContentHeight;
             }
             try
@@ -1691,6 +1692,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
             {
                 _stage.DeferResizePaint = false;
             }
+            if (_postWorkspace) ResizePostPreview();
             _stage.Invalidate();
             RefreshShotPreview();
         };
@@ -2269,6 +2271,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         return new WindowChromeButton(kind)
         {
             Top = 12,
+            BackColor = Theme.App,
             AccessibleName = name
         };
     }
@@ -2307,12 +2310,14 @@ internal sealed partial class MainForm : Form, IMessageFilter
 
     private void ToggleInspectorPanel()
     {
+        if (_postWorkspace) return;
         _inspectorPanelOpen = !_inspectorPanelOpen;
         BeginWorkspacePanelAnimation();
     }
 
     private void ToggleTimelinePanel()
     {
+        if (_postWorkspace) return;
         _timelinePanelOpen = !_timelinePanelOpen;
         BeginWorkspacePanelAnimation();
     }
@@ -2429,6 +2434,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
 
     private void ToggleVaultDrawer()
     {
+        if (_postWorkspace) return;
         if (_vaultDrawer is null) return;
         _vaultDrawerOpen = !_vaultDrawerOpen;
         HideToolFlyouts();
@@ -2495,8 +2501,8 @@ internal sealed partial class MainForm : Form, IMessageFilter
     {
         if (_vaultDrawer is null) return;
         _vaultDrawerVisibleWidth = _vaultDrawerOpen ? _vaultDrawerExpandedWidth : 0;
-        if (_vaultDrawerOpen) ApplyVaultDrawerClip();
-        else
+        ApplyVaultDrawerClip();
+        if (!_vaultDrawerOpen)
         {
             _vaultDrawer.Visible = false;
             var previousRegion = _vaultDrawer.Region;
@@ -2545,7 +2551,10 @@ internal sealed partial class MainForm : Form, IMessageFilter
         var width = Math.Max(1, _vaultDrawerExpandedWidth - stagePanel.Padding.Left);
         var bottom = stagePanel.ClientSize.Height - stagePanel.Padding.Bottom;
         if (_toolPalette.Visible && ToolPaletteOnLeft)
-            left = stagePanel.Left + _toolPalette.Right;
+        {
+            var reserved = _toolPalette.Width + ScaleResponsive(16, _toolPalette.DeviceDpi / 96d);
+            width = Math.Clamp(stagePanel.ClientSize.Width - stagePanel.Padding.Horizontal - reserved, 1, width);
+        }
         else if (_toolPalette.Visible && _toolPalette.Left < stagePanel.Padding.Left + width)
             bottom = Math.Min(bottom, _toolPalette.Top);
         var height = Math.Max(0, bottom - _stage.Top);
@@ -2558,6 +2567,15 @@ internal sealed partial class MainForm : Form, IMessageFilter
     private void ApplyVaultDrawerClip()
     {
         if (_vaultDrawer is null) return;
+        if (ToolPaletteOnLeft && _toolPalette.Visible && _toolPalette.Parent is Control host)
+        {
+            var left = VerticalPaletteLeft(host);
+            if (_toolPalette.Left != left)
+            {
+                _toolPalette.Left = left;
+                LayoutVisibleToolFlyouts();
+            }
+        }
         var visibleWidth = Math.Clamp(_vaultDrawerVisibleWidth, 0, _vaultDrawerExpandedWidth);
         Rectangle? clip = visibleWidth < _vaultDrawerExpandedWidth
             ? new Rectangle(0, 0, Math.Min(visibleWidth, _vaultDrawer.ClientSize.Width),
@@ -2839,7 +2857,10 @@ internal sealed partial class MainForm : Form, IMessageFilter
         _statusBar.Dock = DockStyle.Bottom;
         _statusBar.SizingGrip = false;
         Theme.StyleStatusStrip(_statusBar);
-        _statusBar.Padding = new Padding(8, 2, 8, 2);
+        _statusBar.Padding = new Padding(12, 4, 12, 4);
+        _preparedFramesStatus.Spring = true;
+        _preparedFramesStatus.Margin = Padding.Empty;
+        _preparedFramesStatus.TextAlign = ContentAlignment.MiddleCenter;
         _statusBar.Items.Add(_renderFpsStatus);
         _statusBar.Items.Add(StatusSeparator());
         _statusBar.Items.Add(_animationFpsStatus);
@@ -2848,22 +2869,10 @@ internal sealed partial class MainForm : Form, IMessageFilter
             _statusBar.Items.Add(StatusSeparator());
             _statusBar.Items.Add(_drawStatus);
         }
-        _statusBar.Items.Add(StatusSeparator());
-        _statusBar.Items.Add(_zoomStatus);
-        _statusBar.Items.Add(StatusSeparator());
-        _statusBar.Items.Add(_timelineFrameStatus);
         _statusBar.Items.Add(_preparedFramesStatus);
+        _statusBar.Items.Add(_zoomStatus);
+        _statusBar.Items.Add(_timelineFrameStatus);
         UpdateTimelineFrameStatus();
-    }
-
-    private static void PaintBottomBorder(Control control)
-    {
-        control.Paint += (_, e) =>
-        {
-            using var pen = new Pen(SystemInformation.HighContrast ? SystemColors.ControlText
-                : Theme.Mix(control.BackColor, Theme.Border, 0.55f));
-            e.Graphics.DrawLine(pen, 0, control.Height - 1, control.Width, control.Height - 1);
-        };
     }
 
     private static void PaintLeftBorder(Control control)
@@ -3057,7 +3066,8 @@ internal sealed partial class MainForm : Form, IMessageFilter
         && !IsShotDirectorContext() && IsScene2DFrontView();
 
     private bool ShouldUseSceneDrawingSurface(SceneDefinition? scene) => scene is not null
-        && (!IsShotDirectorContext() || CanPreviewCameraOnBlockDrawingSurface(scene))
+        && (!(IsShotDirectorContext() || _postWorkspace && scene.BlockGrid is not null && scene.Shots.Any(IsSceneShotAllowed))
+            || CanPreviewCameraOnBlockDrawingSurface(scene))
         && scene.ActiveMaskScene() is null
         && ActiveSceneViewDimension() == SceneDimension.TwoD
         && _stage.Reference2DViewDirection == ReferenceViewDirection.Front

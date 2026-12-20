@@ -204,7 +204,8 @@ internal sealed class MinecraftBlockGpu : IDisposable
         _size = size;
     }
 
-    internal void Draw(Size size, Matrix4x4 viewProjection, Color background, ReadOnlySpan<MinecraftBlockVertex> lines, int floorCount = 0)
+    internal void Draw(Size size, Matrix4x4 viewProjection, Color background, ReadOnlySpan<MinecraftBlockVertex> lines,
+        int floorCount, bool multiCellStroke)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if ((uint)floorCount > lines.Length || floorCount % 2 != 0 || lines.Length % 2 != 0)
@@ -233,20 +234,23 @@ internal sealed class MinecraftBlockGpu : IDisposable
             context.Draw((uint)_solidCount, 0);
         }
         context.OMSetBlendState(_blend);
-        if (lines.Length > 0)
+        var hover = !multiCellStroke && lines.Length > floorCount;
+        var requiredVertices = hover ? Math.Max(floorCount, (lines.Length - floorCount) * 3) : lines.Length;
+        if (requiredVertices > _lineCapacity)
         {
-            if (lines.Length > _lineCapacity)
-            {
-                var capacity = BitOperations.RoundUpToPowerOf2((uint)lines.Length);
-                var replacement = _host.Device.CreateBuffer(capacity * Stride, BindFlags.VertexBuffer);
-                _lines?.Dispose();
-                _lines = replacement;
-                _lineCapacity = (int)capacity;
-            }
-            var region = new Vortice.Mathematics.Box(0, 0, 0, lines.Length * (int)Stride, 1, 1);
-            context.UpdateSubresource(lines, _lines!, 0, 0, 0, region);
+            var capacity = BitOperations.RoundUpToPowerOf2((uint)requiredVertices);
+            var replacement = _host.Device.CreateBuffer(capacity * Stride, BindFlags.VertexBuffer);
+            _lines?.Dispose();
+            _lines = replacement;
+            _lineCapacity = (int)capacity;
         }
-        // The floor can show through water, while the selection stays visible over every material.
+        var thinLines = hover ? lines[..floorCount] : lines;
+        if (!thinLines.IsEmpty)
+        {
+            var region = new Vortice.Mathematics.Box(0, 0, 0, thinLines.Length * (int)Stride, 1, 1);
+            context.UpdateSubresource(thinLines, _lines!, 0, 0, 0, region);
+        }
+        // Draw the floor below translucent materials and the outline above them.
         if (floorCount != 0) DrawLines(0, floorCount, _depthRead);
         if (_transparent is not null)
         {
@@ -256,7 +260,10 @@ internal sealed class MinecraftBlockGpu : IDisposable
             context.PSSetShader(_transparentShader);
             _transparent.Draw(context, viewProjection, _solidCount);
         }
-        if (floorCount < lines.Length) DrawLines(floorCount, lines.Length - floorCount, _depthOff);
+        if (hover)
+            DrawHoverOutline(lines[floorCount..], viewProjection, size);
+        else if (floorCount < lines.Length)
+            DrawLines(floorCount, lines.Length - floorCount, _depthOff);
         if (_multisample is not null)
         {
             context.OMSetRenderTargets((ID3D11RenderTargetView)null!);
@@ -273,6 +280,58 @@ internal sealed class MinecraftBlockGpu : IDisposable
             context.OMSetDepthStencilState(depthState);
             context.Draw((uint)count, (uint)first);
         }
+    }
+
+    private void DrawHoverOutline(ReadOnlySpan<MinecraftBlockVertex> edges, Matrix4x4 camera, Size size)
+    {
+        // Expand the 12 edges in screen space so zooming doesn't change the stroke width.
+        const float halfWidth = 1.25f;
+        var pixels = new Vector2(size.Width, size.Height) * .5f;
+        // Allow for the change in surface depth across the stroke on inclined faces.
+        // The perspective camera's W axis is unit length. Remove pan from the focal length.
+        var forward = new Vector3(camera.M14, camera.M24, camera.M34);
+        var horizontal = new Vector3(camera.M11, camera.M21, camera.M31);
+        var depth = new Vector3(camera.M13, camera.M23, camera.M33);
+        var focalPixels = Vector3.Cross(horizontal, forward).Length() * pixels.X;
+        var depthScale = MathF.Abs(camera.M43 - camera.M44 * Vector3.Dot(depth, forward));
+        var bias = 2 * halfWidth * depthScale / focalPixels;
+        Span<MinecraftBlockVertex> triangles = stackalloc MinecraftBlockVertex[12 * 6];
+        var count = 0;
+        for (var i = 0; i < edges.Length; i += 2)
+        {
+            var start = Vector4.Transform(new Vector4(edges[i].Position, 1), camera);
+            var end = Vector4.Transform(new Vector4(edges[i + 1].Position, 1), camera);
+            if (start.W <= 0 || end.W <= 0) continue;
+            var a = new Vector3(start.X, start.Y, start.Z) / start.W;
+            var b = new Vector3(end.X, end.Y, end.Z) / end.W;
+            a.Z -= Math.Min(bias / start.W, .0015f);
+            b.Z -= Math.Min(bias / end.W, .0015f);
+            var delta = new Vector2(b.X - a.X, b.Y - a.Y) * pixels;
+            if (delta.LengthSquared() < .0001f) continue;
+            var tangent = Vector2.Normalize(delta) * halfWidth;
+            var normal = new Vector3(new Vector2(-tangent.Y, tangent.X) / pixels, 0);
+            var cap = new Vector3(tangent / pixels, 0);
+            a -= cap;
+            b += cap;
+            var color = edges[i].Color;
+            triangles[count++] = new(a - normal, default, color);
+            triangles[count++] = new(a + normal, default, color);
+            triangles[count++] = new(b - normal, default, color);
+            triangles[count++] = new(b - normal, default, color);
+            triangles[count++] = new(a + normal, default, color);
+            triangles[count++] = new(b + normal, default, color);
+        }
+        if (count == 0) return;
+        var context = _host.ImmediateContext;
+        var identity = Matrix4x4.Identity;
+        context.UpdateSubresource(in identity, _camera);
+        var region = new Vortice.Mathematics.Box(0, 0, 0, count * (int)Stride, 1, 1);
+        context.UpdateSubresource((ReadOnlySpan<MinecraftBlockVertex>)triangles[..count], _lines!, 0, 0, 0, region);
+        context.IASetVertexBuffer(0, _lines!, Stride);
+        context.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
+        context.PSSetShader(_lineShader);
+        context.OMSetDepthStencilState(_depthRead);
+        context.Draw((uint)count, 0);
     }
 
     private static float Linear(byte value)

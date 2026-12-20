@@ -108,9 +108,9 @@ internal static partial class Benchmark
         var mouseUp = RequireMethod(formType, "StageMouseUp");
         var activate = RequireMethod(formType, "ActivateTool", [typeof(ToolMode)]);
 
-        void Open(VectorProject document, SceneDefinition target)
+        void Open(VectorProject document, SceneDefinition target, string manifest = "")
         {
-            RequireMethod(formType, "LoadProjectDocument").Invoke(form, [document, ""]);
+            RequireMethod(formType, "LoadProjectDocument").Invoke(form, [document, manifest]);
             tabs.SelectedView = WorkspaceView.SceneEditor;
             RequireMethod(formType, "SelectScenePreservingHistory", [typeof(int)])
                 .Invoke(form, [document.Scenes.ToList().IndexOf(target)]);
@@ -122,6 +122,260 @@ internal static partial class Benchmark
             PaintStage(stage);
             Require(ReferenceEquals(stage.Scene, target.DrawingScene) && stage.LastStats.DrawnObjects > 1_000,
                 "The fixture did not present its Minecraft terrain in the editable viewport.");
+        }
+
+        var switchProject = Environment.GetEnvironmentVariable("VECTOR_BENCH_MINECRAFT_SWITCH_PROJECT");
+        if (!string.IsNullOrWhiteSpace(switchProject))
+        {
+            RunMinecraftPerformanceCase(failures, () =>
+            {
+                var (document, manifest) = ProjectPackageStore.OpenPackage(switchProject);
+                var target = document.Scenes.Single(s => s.BlockGrid != null && s.Shots.Count > 0);
+                var camera = target.Shots[0];
+                var panel = (ShotDirectorPanel)RequireField(formType, "_shotDirectorPanel").GetValue(form)!;
+                var modes = (ComboBox)RequireField(typeof(ShotDirectorPanel), "_previewModeEditor").GetValue(panel)!;
+                foreach (var visible in new[] { true, false })
+                {
+                    foreach (var layer in target.Instances.Select(i => i.SceneLayerId).Distinct())
+                        target.SetLayerVisible(layer, visible);
+                    Open(document, target, manifest);
+                    var label = visible ? "switch_visible" : "switch_hidden";
+                    var captures = stage.ShotPreviewCaptureCount;
+                    var selectionStart = Stopwatch.GetTimestamp();
+                    var tabChanged = selectionStart;
+                    var layerSelected = selectionStart;
+                    Measure(label + "_select", _ =>
+                    {
+                        selectionStart = Stopwatch.GetTimestamp();
+                        timeline.SetActiveTabGroup(AnimationTimeline.ShotTabGroupId);
+                        tabChanged = Stopwatch.GetTimestamp();
+                        Require(timeline.SelectSingleLayerTarget(camera.Id), "Could not select the saved camera.");
+                        layerSelected = Stopwatch.GetTimestamp();
+                    }, count: 1);
+                    Console.WriteLine($"minecraft_camera_selection case={label} tab_ms={Stopwatch.GetElapsedTime(selectionStart, tabChanged).TotalMilliseconds:F2} layer_ms={Stopwatch.GetElapsedTime(tabChanged, layerSelected).TotalMilliseconds:F2} captures={stage.ShotPreviewCaptureCount - captures} monitor={stage.LastShotPreviewCaptureBackend} monitor_ms={stage.LastShotPreviewCaptureMilliseconds:F2}");
+                    Application.DoEvents();
+                    var enter = new List<double>();
+                    for (var step = 0; step < 17; step++)
+                    {
+                        var mode = step % 2 == 0 ? ShotWorkspacePreviewMode.CameraView : ShotWorkspacePreviewMode.ObserveCamera;
+                        var builds = renderer.BlockTileCacheBuilds;
+                        var uploads = renderer.BlockTileBitmapUploads;
+                        var draws = renderer.BlockTileCacheDraws;
+                        var start = Stopwatch.GetTimestamp();
+                        modes.SelectedIndex = (int)mode;
+                        var changed = Stopwatch.GetTimestamp();
+                        PaintStage(stage);
+                        var elapsed = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                        if (mode == ShotWorkspacePreviewMode.CameraView) enter.Add(elapsed);
+                        Console.WriteLine($"minecraft_switch case={label} step={step} mode={stage.ShotPreviewMode} ui_ms={Stopwatch.GetElapsedTime(start, changed).TotalMilliseconds:F2} total_ms={elapsed:F2} commands={renderer.LastCommandMilliseconds:F2} present={renderer.LastPresentMilliseconds:F2} gpu={stage.GpuAccelerationActive} d2d={stage.LastFrameUsedDirect2D} drawn={stage.LastStats.DrawnObjects} builds={renderer.BlockTileCacheBuilds-builds} uploads={renderer.BlockTileBitmapUploads-uploads} draws={renderer.BlockTileCacheDraws-draws}");
+                        Require(stage.ShotPreviewMode == mode && stage.LastFrameUsedDirect2D && stage.LastStats.DrawnObjects > 1000,
+                            "Camera switch lost its mode, direct rendering or visible terrain.");
+                        Application.DoEvents();
+                    }
+                    ReportMinecraftBudget(label + "_enter", enter, MinecraftInteractiveBudget, 100);
+                    Measure(label + "_camera_scrub", frame => timeline.CurrentFrame = frame + 1,
+                        count: Math.Min(camera.DurationFrames, target.FrameCount) - 1);
+                    modes.SelectedIndex = (int)ShotWorkspacePreviewMode.ObserveCamera;
+                    timeline.CurrentFrame = 0;
+                    timeline.SetActiveTabGroup(AnimationTimeline.AllTabGroupId);
+                    PaintStage(stage);
+                    Application.DoEvents();
+                    Measure(label + "_reselect", _ =>
+                    {
+                        timeline.SetActiveTabGroup(AnimationTimeline.ShotTabGroupId);
+                        Require(timeline.SelectSingleLayerTarget(camera.Id), "Could not reselect the saved camera.");
+                    }, count: 1);
+                    if (visible && stage.Scene.HasObjectDistortions)
+                    {
+                        VerifySavedBackdrop(target);
+                        modes.SelectedIndex = (int)ShotWorkspacePreviewMode.CameraView;
+                        VerifySavedBackdrop(target);
+                        modes.SelectedIndex = (int)ShotWorkspacePreviewMode.ObserveCamera;
+                    }
+                }
+            });
+        }
+
+        void VerifySavedBackdrop(SceneDefinition target)
+        {
+            var instance = target.Instances.Single();
+            var state = instance.EvaluateState(0);
+            var index = stage.Scene.DistortedObjectIndices.Single();
+            Require(stage.Scene.TryGetBitmapObjectData(index, out var data), "Missing baked bitmap.");
+            Require(stage.TryDecodeBitmapImage(data, out var source), "Missing baked image.");
+            Require(stage.TryGetBitmapAffineWorldCorners(stage.Scene, index, out var corners), "Missing affine corners.");
+            void Project()
+            {
+                for (var i = 0; i < corners.Length; i++)
+                    Require(stage.TryProjectScenePoint(index, corners[i], out corners[i], out _), "Could not project the baked image.");
+            }
+            if (stage.ShotWorkspacePreviewActive)
+                stage.RenderShotWorkspaceScene((transform, layers, _) =>
+                {
+                    using var parallax = stage.BeginShotParallax(layers);
+                    Project();
+                    transform.TransformPoints(corners);
+                    return default;
+                });
+            else Project();
+            using var mapping = new System.Drawing.Drawing2D.Matrix(new RectangleF(0, 0, source.PixelWidth, source.PixelHeight), corners[..3]);
+            var samples = new List<PointF>();
+            for (var y = 8; y < source.PixelHeight; y += 16)
+            for (var x = 8; x < source.PixelWidth; x += 16)
+            {
+                var transparent = true;
+                for (var row = y - 8; row < y + 8 && transparent; row++)
+                    for (var column = x - 8; column < x + 8; column++)
+                        if (source.Pixels[row * source.Stride + column * 4 + 3] != 0) { transparent = false; break; }
+                if (transparent) samples.Add(new PointF(x, y));
+            }
+            var points = samples.ToArray();
+            mapping.TransformPoints(points);
+            var visible = CaptureStageGpuPixels(stage);
+            instance.SetStateAtFrame(0, state with { Visible = false });
+            rebuild.Invoke(form, [false, false]);
+            var hidden = CaptureStageGpuPixels(stage);
+            instance.SetStateAtFrame(0, state);
+            rebuild.Invoke(form, [false, false]);
+            var checkedPoints = 0;
+            foreach (var point in points.Select(Point.Round).Where(stage.ClientRectangle.Contains))
+            {
+                var offset = (point.Y * stage.Width + point.X) * 4;
+                Require(visible.AsSpan(offset, 4).SequenceEqual(hidden.AsSpan(offset, 4)), $"Baked transparency changed the background at {point}.");
+                checkedPoints++;
+            }
+            Console.WriteLine($"minecraft_saved_alpha mode={stage.ShotPreviewMode} transparent={checkedPoints} size={source.PixelWidth}x{source.PixelHeight}");
+            Require(checkedPoints > 0 && !visible.AsSpan().SequenceEqual(hidden), "The baked background did not exercise both alpha and visible content.");
+            CompareCameraPixels();
+        }
+
+        var backdropProject = Environment.GetEnvironmentVariable("VECTOR_BENCH_MINECRAFT_BACKDROP_PROJECT");
+        if (!string.IsNullOrWhiteSpace(backdropProject))
+        {
+            RunMinecraftPerformanceCase(failures, () =>
+            {
+                var (document, manifest) = ProjectPackageStore.OpenPackage(backdropProject);
+                var target = document.Scenes.Single(s => s.BlockGrid != null && s.Shots.Count > 0 && s.Instances.Count > 0);
+                var camera = target.Shots[0];
+                var layers = target.Instances.Select(i => i.SceneLayerId).Distinct().ToArray();
+                foreach (var label in new[] { "backdrop_visible", "backdrop_hidden", "backdrop_baked" })
+                {
+                    if (label == "backdrop_baked") BakeBackdropFixture(document, target, manifest);
+                    foreach (var layer in layers) target.SetLayerVisible(layer, label != "backdrop_hidden");
+                    Open(document, target, manifest);
+                    timeline.SetActiveTabGroup(AnimationTimeline.ShotTabGroupId);
+                    Require(timeline.SelectSingleLayerTarget(camera.Id), "Could not select the saved camera.");
+                    stage.SetShotWorkspacePreviewMode(ShotWorkspacePreviewMode.ObserveCamera);
+                    Application.DoEvents();
+                    stage.Fit();
+                    PaintStage(stage);
+                    Console.WriteLine($"minecraft_backdrop case={label} layers={layers.Length} camera={camera.Name} objects={stage.Scene.ObjectCount} drawn={stage.LastStats.DrawnObjects} gpu={stage.GpuAccelerationActive}");
+                    RunMinecraftPerformanceCase(failures, () => VerifyMinecraftCameraNavigation(stage, label));
+                    Measure(label + "_scrub", frame => timeline.CurrentFrame = frame + 1,
+                        count: Math.Min(camera.DurationFrames, target.FrameCount) - 1);
+                }
+            });
+        }
+
+        // Exercise the real paste dialog in two scratch scenes, then put the PNGs inside
+        // the in-memory symbol so both instances keep their original poses and filters.
+        void BakeBackdropFixture(VectorProject document, SceneDefinition target, string manifest)
+        {
+            var id = target.Instances.Select(item => item.DrawingObjectId).Distinct().Single();
+            var symbol = document.DrawingObjects.Single(item => item.Id == id).Scene;
+            var indices = symbol.GetActiveObjectIndices(0).ToArray().OrderBy(i => symbol.ObjectOrder[i]).ToArray();
+            Require(symbol.LayerCount == 1 && indices.Length == symbol.ObjectCount && indices.All(i =>
+                symbol.TryGetBitmapObjectData(i, out var tile) && tile.UsesAlignedTileEdges),
+                "Backdrop comparison needs one static terrain symbol.");
+            var source = document.AddScene();
+            var destination = document.AddScene();
+            using (source.DrawingScene.BeginBulkObjectAppend(indices.Length, [0]))
+                foreach (var i in indices) source.DrawingScene.AppendClipboardObject(symbol, i, 0, PointF.Empty);
+            Open(document, source, manifest);
+            select.Invoke(form, [Enumerable.Range(0, indices.Length).ToArray(), false, false, false]);
+            Require(RequireMethod(formType, "CopySelectedObjects").Invoke(form, null) is true, "Could not copy the backdrop.");
+            RequireMethod(formType, "SelectScenePreservingHistory", [typeof(int)])
+                .Invoke(form, [document.Scenes.ToList().IndexOf(destination)]);
+            Require(PasteTerrain(PointF.Empty, DialogResult.Yes), "Could not bake the backdrop.");
+            var result = destination.DrawingScene;
+            Require(result.ObjectCount > 0 && result.ObjectCount < indices.Length, "The backdrop was not combined.");
+            symbol.RemoveObjects(indices);
+            for (var i = 0; i < result.ObjectCount; i++)
+            {
+                Require(result.TryGetBitmapObjectData(i, out var data) && !data.UsesAlignedTileEdges, "Missing backdrop PNG.");
+                var asset = document.FindImageAsset(data.ImageAssetId)!;
+                Console.WriteLine($"minecraft_backdrop_png faces={indices.Length} pixels={asset.PixelWidth}x{asset.PixelHeight}");
+                symbol.AppendClipboardObject(result, i, 0, PointF.Empty);
+            }
+        }
+
+        var cameraProject = Environment.GetEnvironmentVariable("VECTOR_BENCH_MINECRAFT_CAMERA_PROJECT");
+        if (!string.IsNullOrWhiteSpace(cameraProject))
+        {
+            RunMinecraftPerformanceCase(failures, () =>
+            {
+                var (document, manifest) = ProjectPackageStore.OpenPackage(cameraProject);
+                var target = document.Scenes.Single(candidate => candidate.BlockGrid is not null && candidate.Instances.Count > 0);
+                Open(document, target, manifest);
+                var start = Stopwatch.GetTimestamp();
+                RequireMethod(formType, "AddSceneShot").Invoke(form, null);
+                stage.SetShotWorkspacePreviewMode(ShotWorkspacePreviewMode.ObserveCamera);
+                var selected = Stopwatch.GetTimestamp();
+                PaintStage(stage);
+                Console.WriteLine(FormattableString.Invariant($"minecraft_camera_open select_ms={Stopwatch.GetElapsedTime(start, selected).TotalMilliseconds:0.###} paint_ms={Stopwatch.GetElapsedTime(selected).TotalMilliseconds:0.###} objects={stage.Scene.ObjectCount} drawn={stage.LastStats.DrawnObjects} gpu={stage.GpuAccelerationActive} reference={stage.RendersReferenceProjection}"));
+                Application.DoEvents();
+                VerifyMinecraftCameraNavigation(stage, "package_symbol");
+                stage.Fit();
+                PaintStage(stage);
+                VerifyMinecraftCameraNavigation(stage, "package_fit");
+                CompareCameraPixels();
+                stage.ZoomReferenceCamera(1.13f);
+                stage.PanReferenceCamera(18.25f, -6.75f);
+                CompareCameraPixels();
+                stage.SetShotWorkspacePreviewMode(ShotWorkspacePreviewMode.CameraView);
+                try { CompareCameraPixels(); }
+                finally { stage.SetShotWorkspacePreviewMode(ShotWorkspacePreviewMode.ObserveCamera); }
+                VerifyPostPlayback(document, target, "package", manifest);
+            });
+        }
+
+        byte[] CompareCameraPixels()
+        {
+            stage.ClearLayerContentHighlight();
+            void Clear()
+            {
+                RequireMethod(typeof(Direct2DStageRenderer), "ClearBaseFrameCache").Invoke(renderer, null);
+                RequireMethod(typeof(Direct2DStageRenderer), "ClearReference3DWorkspaceFrameCache").Invoke(renderer, null);
+                RequireMethod(typeof(Direct2DStageRenderer), "ClearShotWorkspaceFrames").Invoke(renderer, null);
+            }
+            var before = renderer.AxialBitmapPasses;
+            Clear();
+            var optimized = CaptureStageGpuPixels(stage);
+            var after = renderer.AxialBitmapPasses;
+            Require(after > before, "The camera did not draw the converted symbol directly.");
+            byte[] original;
+            renderer.DisableAxialBitmapPassForRegression = true;
+            try
+            {
+                Clear();
+                original = CaptureStageGpuPixels(stage);
+            }
+            finally
+            {
+                renderer.DisableAxialBitmapPassForRegression = false;
+                Clear();
+            }
+            Console.WriteLine($"minecraft_compare mode={stage.ShotPreviewMode} objects={stage.Scene.ObjectCount} diff={original.Zip(optimized).Count(pair => pair.First != pair.Second)}");
+            if (!original.AsSpan().SequenceEqual(optimized))
+            {
+                var differences = Enumerable.Range(0, original.Length / 4).Where(i =>
+                    BitConverter.ToInt32(original, i * 4) != BitConverter.ToInt32(optimized, i * 4)).ToArray();
+                foreach (var i in differences.Take(8))
+                    Console.WriteLine($"minecraft_diff pixels={differences.Length} x={i % stage.Width} y={i / stage.Width} full={BitConverter.ToInt32(original, i * 4):X8} direct={BitConverter.ToInt32(optimized, i * 4):X8}");
+            }
+            Require(renderer.AxialBitmapPasses == after && original.AsSpan().SequenceEqual(optimized),
+                "The converted symbol changed pixels compared with full 3D projection.");
+            return optimized;
         }
 
         void Measure(string name, Action<int> action, int count = 24,
@@ -142,8 +396,11 @@ internal static partial class Benchmark
                 var actionCompletedAt = Stopwatch.GetTimestamp();
                 if (forceStagePaint) PaintStage(stage);
                 else stage.Update();
+                var paintedAt = Stopwatch.GetTimestamp();
                 timeline.Update();
                 samples[index] = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                if (index == 0 && name.StartsWith("switch_", StringComparison.Ordinal))
+                    Console.WriteLine($"minecraft_switch_first case={name} paint_ms={Stopwatch.GetElapsedTime(actionCompletedAt, paintedAt).TotalMilliseconds:F2} timeline_ms={Stopwatch.GetElapsedTime(paintedAt).TotalMilliseconds:F2} commands_ms={renderer.LastCommandMilliseconds:F2} present_ms={renderer.LastPresentMilliseconds:F2}");
                 if (index == 0 && (name.StartsWith("reorder_", StringComparison.Ordinal) || name == "move_instance"
                     || name.StartsWith("set_color_mode_", StringComparison.Ordinal)))
                     Console.WriteLine(FormattableString.Invariant(
@@ -181,7 +438,9 @@ internal static partial class Benchmark
         selectLayerMode.Invoke(form, [true]);
         Require(timeline.SelectSingleLayerTarget(editLayer.Id), "Could not select the destination art layer.");
         var objectCount = drawing.ObjectCount;
-        Measure("cross_document_paste", _ => Require(paste.Invoke(form, [PointF.Empty, true]) is true,
+        bool PasteTerrain(PointF offset, DialogResult? choice) =>
+            PasteTerrainForRegression(() => paste.Invoke(form, [offset, true]) is true, choice);
+        Measure("cross_document_paste", _ => Require(PasteTerrain(PointF.Empty, DialogResult.No),
             "The destination document rejected the copied blocks."), count: 1, p95: 250, maximum: 250);
         Require(drawing.ObjectCount == objectCount + copiedCount,
             $"The paste added {drawing.ObjectCount - objectCount} of {copiedCount} copied block faces.");
@@ -190,7 +449,7 @@ internal static partial class Benchmark
         var duplicateCount = clipboard.Count;
         var assetCount = project.ImageAssets.Count;
         var beforeDuplicate = drawing.ObjectCount;
-        Measure("duplicate_terrain", _ => Require(paste.Invoke(form, [new PointF(300, 450), true]) is true,
+        Measure("duplicate_terrain", _ => Require(PasteTerrain(new PointF(300, 450), null),
             "The pasted terrain could not be duplicated."), count: 1, p95: 250, maximum: 250);
         Require(drawing.ObjectCount == beforeDuplicate + duplicateCount && project.ImageAssets.Count == assetCount,
             "The duplicate changed the number of shared bitmap resources or lost artwork.");
@@ -376,6 +635,361 @@ internal static partial class Benchmark
         Require(stage.HasSelectedShotFrame && stage.Scene.ObjectCount >= LargeTerrainFaces + 1, "The large camera fixture lost terrain.");
         VerifyMinecraftCameraNavigation(stage, "large");
         VerifyLargeBitmapComposition(largeProject, large, largeShot, directory);
+
+        void VerifyPostPlayback(VectorProject document, SceneDefinition source, string fixture, string manifest = "")
+        {
+            const int span = 12;
+            var camera = source.Shots.Last();
+            var settings = camera.Settings with { OrthographicSize = 108 * source.BlockGrid!.CellSize };
+            foreach (var track in source.Timeline.Tracks.ToArray())
+                if (track.Duration < span * 2) source.Timeline.SetTrackDuration(track.Id, span * 2);
+            for (var frame = 0; frame < span * 2; frame++)
+            {
+                if (!source.FindShotTrack(camera.Id)!.EvaluateExposure(frame).IsKeyframe)
+                    Require(source.InsertShotTimelineKeyframe(camera.Id, frame), "Could not key the Post camera.");
+                source.UpdateShotAtFrame(camera.Id, frame, settings with { X = frame * 125 });
+            }
+            document.TrySetPlaybackSettings(30, false, 0, span * 2 - 1);
+            Open(document, source, manifest);
+            var original = source.EditList;
+            source.SetEditList(new PostEdit([new(Guid.NewGuid(), 0, span, span), new(Guid.NewGuid(), span, 0, span)],
+                [new(Guid.NewGuid(), 0, 0, span * 2)]));
+            tabs.SelectedView = WorkspaceView.PostProduction;
+            Application.DoEvents();
+            var paints = stage.RenderedFrameCount;
+            var captures = stage.ShotPreviewCaptureCount;
+            var samples = new List<double>();
+            var frames = new HashSet<int>();
+            var minDrawn = int.MaxValue;
+            var mapped = true;
+            var toggle = RequireMethod(formType, "TogglePlayback");
+            var last = Stopwatch.GetTimestamp();
+            void Presented(int output, int cameraFrame)
+            {
+                var now = Stopwatch.GetTimestamp();
+                mapped &= stage.Frame == source.SourceFrame(output) && cameraFrame == source.SourceFrame(output, true);
+                minDrawn = Math.Min(minDrawn, renderer.LastPlanarShotStats.DrawnObjects);
+                if (!frames.Add(output)) return;
+                samples.Add(Stopwatch.GetElapsedTime(last, now).TotalMilliseconds);
+                last = now;
+            }
+            form.PostGpuFramePresented += Presented;
+            var elapsed = Stopwatch.StartNew();
+            try
+            {
+                toggle.Invoke(form, null);
+                var startup = elapsed.ElapsedMilliseconds;
+                Require(timeline.IsPlaying, "Post playback did not start.");
+                var mode = form.PlaybackCompositionPreloadStatus;
+                while (timeline.CurrentFrame < span * 2 - 1 && elapsed.Elapsed < TimeSpan.FromSeconds(5))
+                {
+                    Application.DoEvents();
+                    var output = timeline.CurrentFrame;
+                    Require(stage.Frame == source.SourceFrame(output) && stage.PostPreviewVisible,
+                        $"Post displayed source frame {stage.Frame} at output {output}.");
+                    Thread.Sleep(1);
+                }
+                Console.WriteLine($"minecraft_post case={fixture} mode={mode} viewport={stage.Width}x{stage.Height} backend={stage.LastShotPreviewCaptureBackend} min_drawn={minDrawn} updates={frames.Count}/{span * 2 - 1} captures={stage.ShotPreviewCaptureCount - captures} background_paints={stage.RenderedFrameCount - paints} startup_ms={startup} wall_ms={elapsed.ElapsedMilliseconds}");
+                Require(mapped && frames.Contains(span * 2 - 1) && frames.Count >= span * 1.5 && stage.RenderedFrameCount == paints
+                    && stage.LastShotPreviewCaptureBackend == "planar-gpu" && minDrawn > 1_000,
+                    "Post lost frames, painted the covered Stage or missed direct camera presentation.");
+                ReportMinecraftBudget(fixture + "_post_playback_gap", samples, 2 * MinecraftInteractiveBudget, 130);
+                RequireMethod(formType, "StopPlayback").Invoke(form, null);
+                source.SetEditList(new PostEdit([new(Guid.NewGuid(), 1, 0, 3)], [new(Guid.NewGuid(), 2, 0, 2)]));
+                timeline.RefreshPostEdit();
+                timeline.CurrentFrame = 0;
+                Require(stage.PostPreviewVisible && ((PictureBox)RequireField(formType, "_postImage").GetValue(form)!)
+                    is { Visible: true, Image: null }, "A picture gap retained the previous shot.");
+                timeline.CurrentFrame = 1;
+                Require(!stage.PostPreviewVisible, "A camera gap did not restore the scene canvas.");
+                timeline.CurrentFrame = 2;
+                Require(stage.PostPreviewVisible && stage.LastShotPreviewCaptureBackend == "planar-gpu",
+                    "The camera did not resume after the gap.");
+            }
+            finally
+            {
+                form.PostGpuFramePresented -= Presented;
+                RequireMethod(formType, "StopPlayback").Invoke(form, null);
+                source.SetEditList(original);
+                tabs.SelectedView = WorkspaceView.SceneEditor;
+            }
+            Require(!stage.PostPreviewVisible, "Leaving Post did not restore the editable Stage.");
+        }
+
+        var convertedProject = new VectorProject();
+        var (converted, _) = MinecraftSectionImport.CreateScene(convertedProject, largePlan);
+        var host = converted.AddLayer(convertedProject, "Converted blocks");
+        var terrain = converted.DrawingScene;
+        var hostIndex = Array.IndexOf(terrain.LayerIds, host.Id);
+        const int count = 128 * 80;
+        var cell = converted.BlockGrid!.CellSize;
+        var firstCopied = terrain.ObjectCount;
+        using (terrain.BeginBulkObjectAppend(count, [hostIndex]))
+        {
+            for (var i = 0; i < count; i++)
+            {
+                Require(terrain.TryGetBitmapObjectData(i, out var tile), "Missing source tile for symbol conversion.");
+                var art = tile.AsIndependentArtwork(tile.ImageAssetId, alignTileEdges: true);
+                terrain.AddBitmapObject(hostIndex, new((i % 128 - 64) * cell, (i / 128 - 40) * cell), art);
+            }
+        }
+        Require(convertedProject.TryConvertDrawingObjectsToSymbol(converted.Id, Enumerable.Range(firstCopied, count).ToArray(),
+            0, out var definition, out var convertedItem), "Unable to convert pasted blocks into a symbol.");
+        var placed = convertedItem!;
+        var symbolState = placed.EvaluateState(0) with
+        {
+            X = -45 * cell, ScaleX = .6953882f, ScaleY = .6953882f,
+            Filters = new SymbolFilters { ColorTransform = SymbolFlashColorTransform.FromTint(Color.White.ToArgb(), .11f) }
+        };
+        var isolated = symbolState with { X = -150 * cell };
+        placed.SetStateAtFrame(0, isolated);
+        if (converted.Layers[^1].Id != host.Id)
+            Require(convertedProject.TryMoveSceneLayer(converted.Id, host.Id, converted.Layers.Count - 1),
+                "Could not move the symbol behind the terrain.");
+        Open(convertedProject, converted);
+        selectLayerMode.Invoke(form, [true]);
+        stage.ClearLayerContentHighlight();
+        VerifyConvertedTileSeams(stage, camera: false);
+        placed.SetStateAtFrame(0, symbolState);
+        rebuild.Invoke(form, [false, false]);
+        RequireMethod(formType, "AddSceneShot").Invoke(form, null);
+        stage.SetShotWorkspacePreviewMode(ShotWorkspacePreviewMode.ObserveCamera);
+        Application.DoEvents();
+        stage.Fit();
+        PaintStage(stage);
+        Require(stage.Scene.ObjectCount == LargeTerrainFaces + count, "The camera lost converted block artwork.");
+        VerifyMinecraftCameraNavigation(stage, "converted");
+        var initialPixels = CompareCameraPixels();
+        PaintStage(stage);
+        placed.SetStateAtFrame(0, placed.EvaluateState(0) with
+        {
+            X = -57 * cell,
+            Filters = new SymbolFilters { ColorTransform = SymbolFlashColorTransform.FromTint(Color.Orange.ToArgb(), .55f) }
+        });
+        rebuild.Invoke(form, [false, false]);
+        var editedPixels = CaptureStageGpuPixels(stage);
+        Require(!initialPixels.AsSpan().SequenceEqual(editedPixels) && editedPixels.AsSpan().SequenceEqual(CompareCameraPixels()),
+            "Moving and tinting the converted symbol did not refresh the camera artwork correctly.");
+        stage.SetShotWorkspacePreviewMode(ShotWorkspacePreviewMode.CameraView);
+        CompareCameraPixels();
+        var manifestPath = ProjectVaultStore.Save(convertedProject, Path.Combine(directory, "Converted", "Converted.v2dProject"));
+        var reopened = ProjectVaultStore.Load(manifestPath);
+        var editable = reopened.DrawingObjects.Single(item => item.Id == definition!.Id).Scene;
+        Require(editable.ObjectCount == count && editable.TryGetBitmapObjectData(0, out var independent)
+            && independent.BlockGridKey is null && independent.UsesAlignedTileEdges, "Converted bitmap lost editability after reopening.");
+        var snapshot = editable.CreateSnapshot();
+        editable.RemoveObjects([0]);
+        Require(editable.ObjectCount == count - 1, "Could not edit a single converted bitmap.");
+        editable.RestoreSnapshot(snapshot);
+        Require(editable.ObjectCount == count, "Could not undo a converted bitmap edit.");
+
+        stage.SetShotWorkspacePreviewMode(ShotWorkspacePreviewMode.ObserveCamera);
+        placed.SetStateAtFrame(0, isolated);
+        rebuild.Invoke(form, [false, false]);
+        VerifyConvertedTileSeams(stage, camera: true);
+        var withDepth = CompareCameraPixels();
+        placed.SetStateAtFrame(0, isolated with { ScaleZ = 0 });
+        rebuild.Invoke(form, [false, false]);
+        Require(withDepth.AsSpan().SequenceEqual(CaptureStageGpuPixels(stage)),
+            "A coincident block backing changed the silhouette in the orthographic camera.");
+        placed.SetStateAtFrame(0, symbolState);
+        VerifyPostPlayback(convertedProject, converted, "converted");
+
+        Open(sourceProject, sourceScene);
+        selectLayerMode.Invoke(form, [true]);
+        var corners = sourceDrawing.GetActiveObjectIndices(0).ToArray().Where(i =>
+            sourceDrawing.X[i] < 0 && sourceDrawing.Y[i] < 0 || sourceDrawing.X[i] > 0 && sourceDrawing.Y[i] > 0).ToArray();
+        select.Invoke(form, [corners, false, false, false]);
+        Require(RequireMethod(formType, "CopySelectedObjects").Invoke(form, null) is true, "Could not copy terrain for baking.");
+        var destination = new VectorProject();
+        var (background, _) = MinecraftSectionImport.CreateScene(destination, plan);
+        var backdrop = background.AddLayer(destination, "Backdrop");
+        Open(destination, background);
+        selectLayerMode.Invoke(form, [true]);
+        Require(timeline.SelectSingleLayerTarget(backdrop.Id), "Could not select the backdrop layer.");
+        var canvas = background.DrawingScene;
+        var beforeBake = canvas.ObjectCount;
+        var originalAssets = destination.ImageAssets.Count;
+        Require(!PasteTerrain(PointF.Empty, DialogResult.Cancel) && canvas.ObjectCount == beforeBake
+            && destination.ImageAssets.Count == originalAssets, "Cancel changed the destination.");
+        Require(PasteTerrain(new PointF(125, -250), DialogResult.Yes)
+            && canvas.ObjectCount == beforeBake + 1 && destination.ImageAssets.Count == originalAssets + 1,
+            "Baking did not create one transparent PNG.");
+        Require(canvas.TryGetBitmapObjectData(beforeBake, out var baked) && !baked.UsesAlignedTileEdges
+            && canvas.LayerIds[canvas.ObjectLayer[beforeBake]] == backdrop.Id
+            && canvas.X[beforeBake] == 125 && canvas.Y[beforeBake] == -250, "Baked artwork placement changed.");
+        var image = destination.FindImageAsset(baked.ImageAssetId)!;
+        using (var png = new Bitmap(image.SourcePath))
+            Require(png.Width == 48 * 16 && png.Height == 32 * 16 && png.GetPixel(8, 8).A == 255
+                && png.GetPixel(png.Width - 8, 8).A == 0 && png.GetPixel(png.Width - 8, png.Height - 8).A == 255,
+                "Baked pixels lost resolution, coverage or transparency.");
+        Require(RequireMethod(formType, "UndoLastEdit").Invoke(form, null) is true && canvas.ObjectCount == beforeBake
+            && RequireMethod(formType, "RedoLastEdit").Invoke(form, null) is true && canvas.ObjectCount == beforeBake + 1,
+            "Terrain bake undo/redo lost its placement.");
+        Require(PasteTerrain(PointF.Empty, DialogResult.Yes) && canvas.ObjectCount == beforeBake + 2
+            && destination.ImageAssets.Count == originalAssets + 1, "Repeated bake did not reuse its PNG.");
+        var saved = ProjectVaultStore.Save(destination, Path.Combine(directory, "Baked", "Baked.v2dProject"));
+        var loaded = ProjectVaultStore.Load(saved);
+        Require(loaded.Scenes.Single(s => s.Id == background.Id).DrawingScene.TryGetBitmapObjectData(beforeBake, out var reopenedPng)
+            && loaded.FindImageAsset(reopenedPng.ImageAssetId)?.Sha256 == image.Sha256, "Baked PNG was lost on reopen.");
+        var (sibling, _) = MinecraftSectionImport.CreateScene(sourceProject, plan);
+        var siblingLayer = sibling.AddLayer(sourceProject, "Pasted terrain");
+        Open(sourceProject, sibling);
+        selectLayerMode.Invoke(form, [true]);
+        Require(timeline.SelectSingleLayerTarget(siblingLayer.Id), "Could not select the other scene's layer.");
+        var siblingCount = sibling.DrawingScene.ObjectCount;
+        Require(PasteTerrain(PointF.Empty, DialogResult.Yes) && sibling.DrawingScene.ObjectCount == siblingCount + 1
+            && sibling.DrawingScene.TryGetBitmapObjectData(siblingCount, out var siblingPng)
+            && sourceProject.FindImageAsset(siblingPng.ImageAssetId)?.Sha256 == image.Sha256,
+            "Pasting between scenes in the same project changed the baked pixels.");
+        Console.WriteLine($"minecraft_terrain_paste=ok faces={corners.Length} pixels={image.PixelWidth}x{image.PixelHeight} cancel=ok editable=ok alpha=ok undo_redo=ok reuse=ok reopen=ok same_project=ok");
+
+        Require(sibling.DrawingScene.FlipObjects([siblingCount], horizontal: true), "Could not flip the baked PNG.");
+        Require(sourceProject.TryConvertDrawingObjectsToSymbol(sibling.Id, [siblingCount], 0, out _, out var flipped),
+            "Could not convert the flipped PNG to a symbol.");
+        // The fixture terrain fills the entire bitmap footprint with opaque stone.
+        Require(sourceProject.TryMoveSceneLayer(sibling.Id, siblingLayer.Id, 0), "Could not expose the flipped PNG.");
+        var flippedState = flipped!.EvaluateState(0) with
+        {
+            Filters = new SymbolFilters { ColorTransform = SymbolFlashColorTransform.FromTint(Color.White.ToArgb(), .17f) }
+        };
+        Require(flippedState.ScaleZ > 0, "Expected a symbol with default depth.");
+        flipped.SetStateAtFrame(0, flippedState);
+        rebuild.Invoke(form, [false, false]);
+        RequireMethod(formType, "AddSceneShot").Invoke(form, null);
+        stage.Fit();
+        foreach (var mode in new[] { ShotWorkspacePreviewMode.ObserveCamera, ShotWorkspacePreviewMode.CameraView })
+        {
+            stage.SetShotWorkspacePreviewMode(mode);
+            stage.ClearLayerContentHighlight();
+            var draws = renderer.BlockTileCacheDraws;
+            var pixels = CompareCameraPixels();
+            Require(stage.ShotPreviewMode == mode && stage.Scene.DistortedObjectIndices.Any()
+                && renderer.BlockTileCacheDraws > draws, "Flipped PNG disabled direct camera terrain drawing.");
+            var index = stage.Scene.DistortedObjectIndices.Single();
+            var samples = new PointF[4];
+            void ProjectCorners()
+            {
+                for (var i = 0; i < samples.Length; i++)
+                {
+                    // Sample cell interiors, away from the middle band and grid boundaries.
+                    var x = stage.Scene.X[index] + (i % 2 == 0 ? -12.5f : 12.5f) * stage.Scene.Width[index] / 48;
+                    var y = stage.Scene.Y[index] + (i < 2 ? -8.5f : 8.5f) * stage.Scene.Height[index] / 32;
+                    Require(stage.TryProjectScenePoint(index, new PointF(x, y), out samples[i], out _),
+                        "Could not project the baked PNG sample.");
+                }
+            }
+            if (stage.ShotWorkspacePreviewActive)
+                stage.RenderShotWorkspaceScene((transform, _, _) =>
+                {
+                    ProjectCorners();
+                    transform.TransformPoints(samples);
+                    return default;
+                });
+            else ProjectCorners();
+            using var software = new Bitmap(stage.Width, stage.Height, PixelFormat.Format32bppPArgb);
+            using (var graphics = Graphics.FromImage(software))
+                RequireMethod(typeof(StageControl), "DrawGdiFrame").Invoke(stage, [graphics]);
+            flipped.SetStateAtFrame(0, flippedState with { Visible = false });
+            rebuild.Invoke(form, [false, false]);
+            var terrainOnly = CaptureStageGpuPixels(stage);
+            for (var i = 0; i < samples.Length; i++)
+            {
+                var point = Point.Round(samples[i]);
+                Require(stage.ClientRectangle.Contains(point), $"PNG sample outside {mode} at {point}.");
+                var offset = (point.Y * stage.Width + point.X) * 4;
+                var gpu = Color.FromArgb(pixels[offset + 2], pixels[offset + 1], pixels[offset]);
+                var gdi = software.GetPixel(point.X, point.Y);
+                var below = Color.FromArgb(terrainOnly[offset + 2], terrainOnly[offset + 1], terrainOnly[offset]);
+                Console.WriteLine($"minecraft_bake_pixel mode={mode} quadrant={i} gpu={gpu} gdi={gdi} below={below}");
+                // At these four points only the top-right and bottom-left contain stone.
+                Require(i is 0 or 3 ? gpu == below : gpu.R > below.R && gpu.G > below.G && gpu.B > below.B,
+                    $"The flipped PNG lost transparency or tint in {mode}, quadrant {i}.");
+                Require(gpu.ToArgb() == gdi.ToArgb(), $"Software and GPU camera pixels differ in {mode}, quadrant {i}.");
+            }
+            flipped.SetStateAtFrame(0, flippedState);
+            rebuild.Invoke(form, [false, false]);
+            Require(!pixels.AsSpan().SequenceEqual(terrainOnly), $"Hiding the flipped PNG had no effect in {mode}.");
+            Require(pixels.AsSpan().SequenceEqual(CaptureStageGpuPixels(stage)), $"Restoring the flipped PNG changed pixels in {mode}.");
+            Console.WriteLine($"minecraft_flipped_bake mode={mode} direct2d=ok terrain=ok visibility=ok");
+        }
+    }
+
+    private static void VerifyConvertedTileSeams(StageControl stage, bool camera)
+    {
+        Require(stage.RendersReferenceProjection == camera, "Unexpected converted tile projection.");
+        var scene = camera ? stage.Scene : stage.UnderlayScene!;
+        var tiles = Enumerable.Range(0, scene.ObjectCount).Where(i =>
+            scene.TryGetBitmapObjectData(i, out var data) && data.BlockGridKey is null && data.UsesAlignedTileEdges).ToArray();
+        Require(tiles.Length == 128 * 80, "Missing converted tile placements.");
+        var ordered = tiles.OrderBy(i => scene.Y[i]).ThenBy(i => scene.X[i]).ToArray();
+        for (var slot = 0; slot < ordered.Length; slot++)
+        {
+            var tile = ordered[slot];
+            if (slot % 128 != 0)
+            {
+                var previous = ordered[slot - 1];
+                Require(scene.X[previous] + scene.Width[previous] * .5f == scene.X[tile] - scene.Width[tile] * .5f,
+                    "Horizontally adjacent tiles lost their shared edge.");
+            }
+            if (slot >= 128)
+            {
+                var above = ordered[slot - 128];
+                Require(scene.Y[above] + scene.Height[above] * .5f == scene.Y[tile] - scene.Height[tile] * .5f,
+                    "Vertically adjacent tiles lost their shared edge.");
+            }
+        }
+        var left = tiles.Min(i => scene.X[i] - scene.Width[i] * .5f);
+        var right = tiles.Max(i => scene.X[i] + scene.Width[i] * .5f);
+        var top = tiles.Min(i => scene.Y[i] - scene.Height[i] * .5f);
+        var bottom = tiles.Max(i => scene.Y[i] + scene.Height[i] * .5f);
+        var cx = (left + right) * .5f;
+        var cy = (top + bottom) * .5f;
+        var original = stage.CaptureViewState();
+        var samples = 0;
+        var gaps = 0;
+        foreach (var (zoom, offset) in new[] { (.25f, 0f), (.31f, .23f), (.42f, .46f), (.42f, .56f) })
+        {
+            var scale = .035f * zoom;
+            var x = cx + offset / scale;
+            stage.RestoreViewState(original with
+            {
+                ReferenceZoomScale = zoom, ReferenceTargetX = x, ReferenceTargetY = -cy,
+                Zoom = VectorUnits.UnitsPerPixel * scale, CameraX = x, CameraY = cy
+            });
+            var pixels = CaptureStageGpuPixels(stage);
+            var projection = stage.CaptureFrontProjection();
+            var from = camera ? projection.Project(left, top) : stage.WorldToScreen(left, top);
+            var to = camera ? projection.Project(right, bottom) : stage.WorldToScreen(right, bottom);
+            var interior = Rectangle.FromLTRB((int)Math.Ceiling(from.X), (int)Math.Ceiling(from.Y),
+                (int)Math.Floor(to.X), (int)Math.Floor(to.Y));
+            Require(stage.ClientRectangle.Contains(interior) && interior.Width > 250 && interior.Height > 150,
+                "Converted tile interior is outside the viewport.");
+            if (offset == .46f)
+            {
+                using var software = new Bitmap(stage.Width, stage.Height, PixelFormat.Format32bppPArgb);
+                using (var graphics = Graphics.FromImage(software))
+                    RequireMethod(typeof(StageControl), "DrawGdiFrame").Invoke(stage, [graphics]);
+                var expected = software.GetPixel(interior.Left + 2, interior.Top + 2);
+                Require(expected.B > expected.G && expected.B > expected.R, "Software rendering lost the converted tiles.");
+                for (var y = interior.Top; y < interior.Bottom; y++)
+                for (var column = interior.Left; column < interior.Right; column++)
+                    if (software.GetPixel(column, y) != expected)
+                        throw new InvalidOperationException($"Software tile seam at ({column}, {y}), camera={camera}.");
+            }
+            for (var row = interior.Top; row < interior.Bottom; row++)
+            for (var column = interior.Left; column < interior.Right; column++)
+            {
+                var index = (row * stage.Width + column) * 4;
+                // DarkSlateBlue is solid. Both the checkerboard and an exposed back face are lighter.
+                if (pixels[index] <= pixels[index + 1] || pixels[index] <= pixels[index + 2]
+                    || pixels[index] is < 70 or >= 160) gaps++;
+                samples++;
+            }
+        }
+        Console.WriteLine($"minecraft_converted_seams camera={camera} samples={samples} gaps={gaps}");
+        Require(gaps == 0, "Converted bitmap tiles leaked background pixels under fractional zoom.");
+        if (!camera) stage.RestoreViewState(original);
     }
 
     private static void DragMinecraftTimelineLayer(SceneDefinition scene, TimelineStrip timeline,
@@ -503,6 +1117,7 @@ internal static partial class Benchmark
         var up = RequireMethod(typeof(StageControl), "OnMouseUp");
         var view = stage.CaptureViewState();
         var center = new Point(stage.Width / 2, stage.Height / 2);
+        var captures = stage.ShotPreviewCaptureCount;
         MouseEventArgs Middle(int step) => new(MouseButtons.Middle, 1, center.X + step * 3, center.Y + step, 0);
         foreach (var operation in new[] { "wheel", "pan" })
         {
@@ -563,12 +1178,14 @@ internal static partial class Benchmark
             var name = $"{fixture}_camera_{operation}";
             Console.WriteLine($"minecraft_navigation case={name} viewport={stage.Width}x{stage.Height} objects={stage.Scene.ObjectCount} reference={stage.RendersReferenceProjection} min_drawn={minimumDrawn} gpu={stage.GpuAccelerationActive} tile_draws={renderer.BlockTileCacheDraws - draws} tile_builds={renderer.BlockTileCacheBuilds - builds} tile_uploads={renderer.BlockTileBitmapUploads - uploads}");
             ReportMinecraftBudget(name, samples, MinecraftInteractiveBudget, 100);
-            Require(samples.Count >= 8 && minimumDrawn >= (fixture == "large" ? stage.Scene.ObjectCount : 1_001)
+            Require(samples.Count >= 8 && minimumDrawn >= (fixture is "large" or "converted" or "package_fit" ? stage.Scene.ObjectCount : 1_001)
                 && stage.GpuAccelerationActive && (fixture == "base" || stage.RendersReferenceProjection)
                 && stage.HasSelectedShotFrame && stage.LastFrameUsedDirect2D && renderer.BlockTileCacheDraws > draws
                 && renderer.BlockTileCacheBuilds == builds && renderer.BlockTileBitmapUploads == uploads,
                 $"{name} failed to navigate the populated camera workspace with warm terrain.");
             PaintStage(stage);
+            if (fixture is "converted" or "package_fit" && captures > 0)
+                Require(stage.ShotPreviewCaptureCount == captures, $"{name} regenerated the fixed camera monitor during editor navigation.");
         }
     }
 
@@ -646,7 +1263,7 @@ internal static partial class Benchmark
             clock = now;
         });
         var task = AnimationExport.RunOnStaAsync(() => (string)export.Invoke(null,
-            [settings, destination, false, snapshot, scene.Id, null, canvas, null, assets, false, false, progress, timeout.Token])!, timeout.Token);
+            [settings, destination, false, snapshot, scene.Id, null, canvas, null, assets, false, false, progress, timeout.Token, false])!, timeout.Token);
         Require(task.GetAwaiter().GetResult() == destination && samples.Count == settings.FrameCount,
             "The export returned an unexpected destination or lost progress updates.");
         Console.WriteLine($"minecraft_export case={fixture} format={format} size={size.Width}x{size.Height} frames={samples.Count} seam_scan={checkSeams}");

@@ -4,6 +4,10 @@ internal sealed partial class MainForm
 {
     private bool ToolPaletteOnLeft => _toolPalette.FlowDirection == FlowDirection.TopDown;
 
+    private int VerticalPaletteLeft(Control host) => host.Padding.Left
+        + ScaleResponsive(8, _toolPalette.DeviceDpi / 96d)
+        + Math.Min(_vaultDrawerVisibleWidth, _vaultDrawer?.Width ?? 0);
+
     private void LayoutToolPalette()
     {
         var tools = _toolPalette;
@@ -22,14 +26,18 @@ internal sealed partial class MainForm
         if (buttons.Length == 0) return;
         var separators = buttons.Count(EndsToolCategory);
         var available = Math.Max(1, vertical ? bottom - _stage.Top : host.ClientSize.Width - host.Padding.Horizontal);
-        var padding = vertical ? new Padding(Scale(4), Scale(8), Scale(4), Scale(8))
+        var spareHeight = Math.Max(0, available - buttons.Length * Scale(Theme.IconButtonSize));
+        var verticalPad = Math.Min(Scale(7), spareHeight / 2);
+        var floatInset = vertical ? Math.Min(Scale(10), spareHeight / 2 - verticalPad) : 0;
+        available -= floatInset * 2;
+        var padding = vertical ? new Padding(Scale(6), verticalPad, Scale(6), verticalPad)
             : new Padding(Scale(8), Scale(4), Scale(8), Scale(4));
         var innerLength = Math.Max(1, available - (vertical ? padding.Vertical : padding.Horizontal));
         var thickness = Scale(Theme.IconButtonSize);
         // Reduce spacing before shrinking buttons along the row or column.
         var extra = Math.Max(0, innerLength - buttons.Length * thickness);
         var categoryGap = separators == 0 ? 0 : Math.Min(Scale(10), extra / separators);
-        var gap = Math.Min(Scale(8), (extra - categoryGap * separators) / Math.Max(1, buttons.Length - 1));
+        var gap = Math.Min(Scale(vertical ? 4 : 8), (extra - categoryGap * separators) / Math.Max(1, buttons.Length - 1));
         var spacing = categoryGap * separators + gap * (buttons.Length - 1);
         var buttonLength = Math.Clamp((innerLength - spacing) / buttons.Length, 1, vertical ? thickness : Scale(60));
         var length = buttonLength * buttons.Length + spacing;
@@ -37,7 +45,7 @@ internal sealed partial class MainForm
         var width = padding.Horizontal + (vertical ? thickness : length);
         var height = padding.Vertical + (vertical ? length : thickness);
         var bounds = vertical
-            ? new Rectangle(host.Padding.Left, _stage.Top + (available - height) / 4, width, height)
+            ? new Rectangle(VerticalPaletteLeft(host), _stage.Top + floatInset, width, height)
             : new Rectangle(host.Padding.Left + (available - width) / 2, Math.Max(0, bottom - height), width, height);
         var previous = tools.Bounds;
         tools.SuspendLayout();
@@ -50,9 +58,23 @@ internal sealed partial class MainForm
                 var after = button == buttons[^1] ? 0 : gap;
                 if (EndsToolCategory(button)) after += categoryGap;
                 button.Margin = vertical ? new Padding(0, 0, 0, after) : new Padding(0, 0, after, 0);
+                if (button is SvgIconButton icon && icon.IsHeaderAction != vertical)
+                {
+                    icon.IsHeaderAction = vertical;
+                    icon.Invalidate();
+                }
                 button.Size = size;
             }
             tools.Bounds = bounds;
+            if (vertical && Theme.UsesRoundedCorners)
+            {
+                if (previous.Size != bounds.Size || tools.Region is null)
+                {
+                    using var outline = Theme.CreateUiOutline(tools.ClientRectangle, tools.DeviceDpi);
+                    tools.Region = new Region(outline);
+                }
+            }
+            else if (tools.Region is not null) tools.Region = null;
         }
         finally { tools.ResumeLayout(true); }
 
@@ -74,20 +96,30 @@ internal sealed partial class MainForm
     private void PaintToolPalette(object? sender, PaintEventArgs e)
     {
         var tools = _toolPalette;
+        if (ToolPaletteOnLeft)
+        {
+            var contrast = SystemInformation.HighContrast;
+            var ink = contrast ? SystemColors.ControlText : Theme.Mix(tools.BackColor, Theme.Text, 0.16f);
+            using var edge = new Pen(ink);
+            e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            Theme.DrawUiRectangle(e.Graphics, edge, new Rectangle(0, 0, tools.Width - 1, tools.Height - 1));
+            var center = tools.Width / 2;
+            var halfWidth = tools.Width / 4;
+            using var divider = new Pen(contrast ? SystemColors.ControlText : Theme.Mix(tools.BackColor, Theme.Text, 0.13f));
+            foreach (Control button in tools.Controls)
+            {
+                if (!button.Visible || !EndsToolCategory(button) || button.Margin.Bottom < ScaleResponsive(6, tools.DeviceDpi / 96d)) continue;
+                var y = button.Bottom + button.Margin.Bottom / 2;
+                e.Graphics.DrawLine(divider, center - halfWidth, y, center + halfWidth, y);
+            }
+            return;
+        }
         using var pen = new Pen(Theme.Border);
         e.Graphics.DrawRectangle(pen, 0, 0, tools.Width - 1, tools.Height - 1);
         var inset = ScaleResponsive(10, tools.DeviceDpi / 96d);
         foreach (Control button in tools.Controls)
         {
-            if (!button.Visible || !EndsToolCategory(button)) continue;
-            if (ToolPaletteOnLeft)
-            {
-                if (button.Margin.Bottom < 4) continue;
-                var y = button.Bottom + button.Margin.Bottom / 2;
-                e.Graphics.DrawLine(pen, inset, y, tools.Width - inset, y);
-                continue;
-            }
-            if (button.Margin.Right < 4) continue;
+            if (!button.Visible || !EndsToolCategory(button) || button.Margin.Right < 4) continue;
             var x = button.Right + button.Margin.Right / 2;
             e.Graphics.DrawLine(pen, x, inset, x, tools.Height - inset);
         }

@@ -5,8 +5,12 @@ internal sealed partial class MainForm
     private VectorProject? _stageClipboardProject;
     private bool _stageClipboardWasLastCopied;
 
+    private bool HasCrossSceneTerrain => IsSceneCompositionContext() && _timeline.Context is not SceneBlockChunkTimeline
+        && ActiveScene() is { } target && _clipboardObjects.Any(item => item.TerrainSceneId is { } id
+            && (!ReferenceEquals(_stageClipboardProject, _project) || id != target.Id));
+
     private bool HasForeignStageClipboard => _stageClipboardWasLastCopied
-        && _stageClipboardProject is not null && !ReferenceEquals(_stageClipboardProject, _project);
+        && _stageClipboardProject is not null && (!ReferenceEquals(_stageClipboardProject, _project) || HasCrossSceneTerrain);
 
     private void ClearStageClipboard()
     {
@@ -35,6 +39,18 @@ internal sealed partial class MainForm
             return false;
         }
 
+        var bake = false;
+        if (HasCrossSceneTerrain)
+        {
+            using var dialog = new TerrainPasteDialog();
+            var choice = dialog.ShowDialog(this);
+            if (choice is not (DialogResult.Yes or DialogResult.No)) return false;
+            bake = choice == DialogResult.Yes;
+        }
+        var sameProject = ReferenceEquals(source, _project);
+        if (sameProject && !bake)
+            return PasteStageClipboard(_clipboardObjects, _clipboardDrawingObjectInstances, offset, preserveOverlap);
+
         // File metadata is needed for rolling back a symbol import. Artwork alone only adds resources.
         VectorProject.LibraryHistoryState? previousLibrary = null;
         var addedImages = new List<string>();
@@ -44,8 +60,8 @@ internal sealed partial class MainForm
         Exception? failure = null;
         try
         {
-            ClipboardDrawingObjectInstance[] instances = [];
-            if (_clipboardDrawingObjectInstances.Count > 0)
+            IReadOnlyList<ClipboardDrawingObjectInstance> instances = _clipboardDrawingObjectInstances;
+            if (!sameProject && instances.Count > 0)
             {
                 var ids = _clipboardDrawingObjectInstances.Select(item => item.DrawingObjectId)
                     .Distinct(StringComparer.Ordinal).ToArray();
@@ -56,11 +72,13 @@ internal sealed partial class MainForm
                     item with { DrawingObjectId = symbols[item.DrawingObjectId].Id }).ToArray();
             }
 
-            var assetIds = ImportClipboardAssets(source, addedImages, addedSvgs);
-            pasted = PasteStageClipboard(_clipboardObjects, instances, offset, preserveOverlap, layer, assetIds);
+            var objects = bake ? BakeClipboardTerrain(source, addedImages) : _clipboardObjects;
+            var assetIds = sameProject ? null : ImportClipboardAssets(source, objects, addedImages, addedSvgs);
+            pasted = PasteStageClipboard(objects, instances, offset, preserveOverlap, layer, assetIds);
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException
-            or InvalidOperationException or ArgumentException or NotSupportedException)
+            or InvalidOperationException or ArgumentException or NotSupportedException or OverflowException
+            or System.Runtime.InteropServices.ExternalException or OutOfMemoryException)
         {
             failure = error;
         }
@@ -84,13 +102,15 @@ internal sealed partial class MainForm
         return pasted;
     }
 
-    private Dictionary<string, string> ImportClipboardAssets(VectorProject source,
+    private Dictionary<string, string> ImportClipboardAssets(VectorProject source, IReadOnlyList<ClipboardObject> objects,
         List<string> addedImages, List<string> addedSvgs)
     {
         var imageIds = new HashSet<string>(StringComparer.Ordinal);
         var svgIds = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var item in _clipboardObjects)
+        foreach (var item in objects)
         {
+            // Generated PNGs are already owned by the destination project.
+            if (item.Geometry is null) continue;
             if (item.BitmapData is { } bitmap) imageIds.Add(bitmap.ImageAssetId);
             if (item.Geometry is { } geometry && geometry.TryGetImportedSvgAssetId(item.GeometryIndex, out var svgId))
                 svgIds.Add(svgId);

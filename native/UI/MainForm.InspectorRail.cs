@@ -5,7 +5,7 @@ internal sealed partial class MainForm
     private const int InspectorRailWidth = 38;
     private const int InspectorRailButtonHeight = 34;
     private const int InspectorRailButtonInset = 3;
-    private const int InspectorRailButtonGap = 2;
+    private const int InspectorRailButtonGap = 4;
     private const int InspectorRailMinHostWidth = 324;
     private const int InspectorPropertyButtonHeight = 30;
 
@@ -90,10 +90,11 @@ internal sealed partial class MainForm
                 AutoEllipsis = true,
                 TextAlign = ContentAlignment.MiddleCenter,
                 Cursor = Cursors.Hand,
+                IsHeaderAction = true,
                 Tag = category,
                 Enabled = category != InspectorCategory.Physics
             };
-            Theme.StyleStandardButton(button);
+            Theme.StyleToolbarButton(button);
             button.Click += (_, _) => ToggleInspectorCategory((InspectorCategory)button.Tag!);
             BindInspectorWorkspaceHint(button, category, label);
             _inspectorCategoryButtons[category] = button;
@@ -341,14 +342,14 @@ internal sealed partial class MainForm
                 button.AccessibleName = UiLocalization.T(label);
                 button.AccessibleDescription = UiLocalization.T(hint ?? (active ? "Visible" : "Hidden"));
                 button.IsContextUnavailable = hint is not null;
-                Theme.StyleStandardButton(button, active && hint is null);
+                Theme.StyleToolbarButton(button, active && hint is null);
             }
             void LayoutGroup(Panel group, InspectorCategory[] order, string title, int offset, int compactWidth)
             {
                 var parent = compact ? host : _inspectorRail;
                 if (!ReferenceEquals(group.Parent, parent)) parent.Controls.Add(group);
                 group.BackColor = SystemInformation.HighContrast
-                    ? SystemColors.Control : Theme.Mix(Theme.PanelStrong, Theme.Accent, 0.06f);
+                    ? SystemColors.Control : Theme.Mix(Theme.Panel, Theme.Accent, 0.045f);
                 group.Visible = _inspectorPanelOpen;
                 group.AccessibleName = UiLocalization.T(title);
                 if (compact)
@@ -404,7 +405,7 @@ internal sealed partial class MainForm
         if (sender is not Panel group) return;
         var inset = ScaleResponsive(3, group.DeviceDpi / 96d);
         using var guide = new Pen(SystemInformation.HighContrast ? SystemColors.ControlText
-            : Theme.Mix(group.BackColor, Theme.Accent, 0.38f), Math.Max(1, group.DeviceDpi / 96f));
+            : Theme.Mix(group.BackColor, Theme.Accent, 0.24f), Math.Max(1, group.DeviceDpi / 96f));
         if (ReferenceEquals(group.Parent, _inspectorRail))
             args.Graphics.DrawLine(guide, inset, inset, inset, Math.Max(inset, group.Height - inset));
         else

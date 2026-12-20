@@ -703,10 +703,11 @@ internal sealed partial class StageControl
                 graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
                 graphics.Clear(CanvasPresentation is null ? BackColor : Color.Transparent);
                 var renderingOutput = _renderingCanvasOutput;
+                var surface = EnvironmentSurface(settings);
                 try
                 {
                     _renderingCanvasOutput = true;
-                    DrawCanvasBackgroundGdi(graphics, new RectangleF(0, 0, width, height), settings);
+                    DrawCanvasBackgroundGdi(graphics, new RectangleF(0, 0, width, height), settings, surface);
                 }
                 finally
                 {
@@ -715,6 +716,8 @@ internal sealed partial class StageControl
                 graphics.SetClip(new Rectangle(0, 0, width, height));
                 graphics.Transform = transform;
                 graphics.DrawImage(_shotPreviewSourceBitmap, 0, 0, surfaceWidth, surfaceHeight);
+                graphics.ResetTransform();
+                DrawSurfaceGdi(graphics, new RectangleF(0, 0, width, height), surface);
             }
 
             bitmap = result;

@@ -14,6 +14,10 @@ internal sealed partial class MainForm
     private int _dubbingFirst, _dubbingEnd, _dubbingAnchor;
     private bool _dubbingUnavailable;
 
+    private void ShowDubbingEditorContextHint() => ModernMessageDialog.Show(this,
+        T("Return to the scene timeline to edit audio."), T("Dubbing and Audio Tracks…"),
+        MessageBoxButtons.OK, MessageBoxIcon.Information);
+
     private void ShowDubbingEditor()
     {
         if (!CommitTextEdit()) return;
@@ -21,23 +25,23 @@ internal sealed partial class MainForm
         if (!IsSceneWorkspaceSelected && !IsSymbolEditing) _workspaceTabs.SelectedView = WorkspaceView.SceneEditor;
         if (_timeline.Context is not SceneDefinition scene || !ReferenceEquals(ActiveScene(), scene))
         {
-            ModernMessageDialog.Show(this, UiLocalization.T("Return to the scene timeline to edit audio."),
-                UiLocalization.T("Dubbing and Audio Tracks…"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+            ShowDubbingEditorContextHint();
             return;
         }
         var previous = scene.Dubbing;
-        var previousFrame = _frame;
+        var previousFrame = TransportFrame;
+        var duration = _postWorkspace ? scene.PostDuration(_playbackSettings.Fps) : scene.FrameCount;
         using var dialog = new DubbingEditorDialog(scene.Name, previous, _playbackSettings.Fps,
-            scene.FrameCount, _frame, frame =>
+            duration, previousFrame, frame =>
             {
-                if (frame != _frame) SetFrame(frame, refreshScenePanels: false);
+                if (frame != TransportFrame) SetFrame(frame, refreshScenePanels: false);
             }, _timeline.AudioTrackId, _timeline.AudioClipId);
         dialog.EncoderPath = _animationEncoderPath;
         dialog.RenameTrack = name => DrawingObjectNameDialog.TryAsk(dialog, "Rename track", "Track name", name,
             out var changed) ? changed : null;
         var apply = dialog.ShowDialog(this) == DialogResult.OK;
         _animationEncoderPath = dialog.EncoderPath;
-        SetFrame(apply ? Math.Min(scene.FrameCount - 1, dialog.PlayheadFrame) : previousFrame);
+        SetFrame(apply ? Math.Min(duration - 1, dialog.PlayheadFrame) : previousFrame);
         if (apply) CommitDubbing(scene, dialog.Timeline, dialog.SelectedTrack, dialog.SelectedClip);
     }
 
@@ -51,6 +55,7 @@ internal sealed partial class MainForm
             StopPlayback();
             scene.SetDubbing(state);
             _timeline.RefreshAudio(scene, trackId, clipId, reveal: false);
+            ClampPostPlayhead();
             MarkProjectDirty();
         }
         if (!ReferenceEquals(previous, next))
@@ -60,6 +65,7 @@ internal sealed partial class MainForm
             PushPanelHistory(new(_project, () => Restore(previous, oldTrack, oldClip), () => Restore(next, track, clip), retained));
         }
         _timeline.RefreshAudio(scene, track, clip, reveal: true);
+        ClampPostPlayhead();
     }
 
     private void MoveTimelineAudioClip(Guid from, DubbingClip clip, Guid to)
@@ -81,7 +87,7 @@ internal sealed partial class MainForm
         var audio = scene.Dubbing;
         var track = audio.Tracks.FirstOrDefault(t => t.Id == _timeline.AudioTrackId);
         var clip = track?.Clips.FirstOrDefault(c => c.Id == _timeline.AudioClipId);
-        var at = DubbingTimeline.FrameSample(_frame, _playbackSettings.Fps);
+        var at = DubbingTimeline.FrameSample(TransportFrame, _playbackSettings.Fps);
         try
         {
             switch (action)
@@ -93,10 +99,23 @@ internal sealed partial class MainForm
                     var added = DubbingTrack.Create(T("Track") + " " + (audio.Tracks.Length + 1));
                     CommitDubbing(scene, audio.WithTracks(audio.Tracks.Add(added)), added.Id, null);
                     break;
+                case AudioAction.Quieter when track is not null:
+                case AudioAction.Louder when track is not null:
+                    var volume = Math.Clamp(track.Volume + (action == AudioAction.Louder ? 5 : -5), 0, 200);
+                    if (volume != track.Volume)
+                        CommitDubbing(scene, audio.Replace(track with { Volume = volume }), track.Id, clip?.Id);
+                    break;
                 case AudioAction.Mute when track is not null:
                 case AudioAction.Solo when track is not null:
                     var edited = action == AudioAction.Mute ? track with { Muted = !track.Muted } : track with { Solo = !track.Solo };
                     CommitDubbing(scene, audio.Replace(edited), track.Id, clip?.Id);
+                    break;
+                case AudioAction.TrimLeft or AudioAction.TrimRight when track != null && clip != null:
+                    if (at <= clip.Start || at >= clip.End) return;
+                    var trimmed = action == AudioAction.TrimLeft
+                        ? clip with { Start = at, Offset = clip.Offset + at - clip.Start, Length = clip.End - at }
+                        : clip with { Length = at - clip.Start };
+                    CommitDubbing(scene, audio.EditClip(track.Id, trimmed, track.Id), track.Id, clip.Id);
                     break;
                 case AudioAction.Split when track is not null && clip is not null:
                     CommitDubbing(scene, audio.Split(track, clip, at), track.Id, clip.Id);
@@ -123,7 +142,7 @@ internal sealed partial class MainForm
         });
     }
 
-    private void ImportTimelineAudio(SceneDefinition scene, Guid? track, int at, string[]? dropped = null)
+    private void ImportTimelineAudio(SceneDefinition scene, Guid? track, int at, string[]? dropped = null, bool libraryOnly = false)
     {
         var original = scene.Dubbing;
         var files = DubbingEditorDialog.ResolveAudioFiles(this, ref _animationEncoderPath, dropped);
@@ -135,7 +154,7 @@ internal sealed partial class MainForm
         Exception? error = null;
         progress.Shown += async (_, _) =>
         {
-            try { result = await DubbingEditorDialog.ReadAudio(files, _animationEncoderPath, original, track, at, token); }
+            try { result = await DubbingEditorDialog.ReadAudio(files, _animationEncoderPath, original, track, at, token, libraryOnly); }
             catch (Exception ex) { error = ex; }
             finally { if (!token.IsCancellationRequested) progress.DialogResult = DialogResult.OK; }
         };
@@ -147,7 +166,7 @@ internal sealed partial class MainForm
         if (error is not null) ReportAudioError(error);
         else if (result is { } imported && ReferenceEquals(_timeline.Context, scene)
             && ReferenceEquals(ActiveScene(), scene) && ReferenceEquals(original, scene.Dubbing))
-            CommitDubbing(scene, imported.Timeline, imported.Track, imported.Clip);
+            CommitDubbing(scene, imported.Timeline, imported.Track, libraryOnly ? _timeline.AudioClipId : imported.Clip);
     }
 
     private sealed class AudioImportProgress : ModernDialogForm
@@ -193,7 +212,7 @@ internal sealed partial class MainForm
             restart = true;
         }
         if (_dubbingMix is null) return;
-        var position = Math.Clamp(DubbingTimeline.FrameSample(_frame, fps)
+        var position = Math.Clamp(DubbingTimeline.FrameSample(TransportFrame, fps)
             + (int)(Math.Min(_playbackAccumulator, 1d / (double)fps) * DubbingTimeline.Rate), first, last);
         if (position - first >= _dubbingMix.Length / 2)
         {

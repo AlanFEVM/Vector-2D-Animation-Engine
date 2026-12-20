@@ -63,6 +63,7 @@ internal sealed partial class Direct2DStageRenderer
     private void DrawCanvasFrame(StageControl stage)
     {
         if (_target is null || stage.CanvasPresentation is not { } canvas) return;
+        DrawSurface(stage);
         var bounds = stage.CanvasScreenBounds();
         if (bounds.Width <= 0 || bounds.Height <= 0) return;
         if (stage.PlanarCanvasRotation != 0)

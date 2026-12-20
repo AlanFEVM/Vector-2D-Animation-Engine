@@ -319,7 +319,7 @@ internal sealed class DubbingEditorDialog : ModernDialogForm
     }
 
     internal static async Task<(DubbingTimeline Timeline, Guid? Track, Guid? Clip)> ReadAudio(
-        string[] files, string? encoder, DubbingTimeline timeline, Guid? track, int at, CancellationToken cancellation = default)
+        string[] files, string? encoder, DubbingTimeline timeline, Guid? track, int at, CancellationToken cancellation = default, bool libraryOnly = false)
     {
         Guid? clip = null;
         foreach (var path in files)
@@ -332,6 +332,12 @@ internal sealed class DubbingEditorDialog : ModernDialogForm
                 throw new InvalidDataException($"{Path.GetFileName(path)}\n{T(ex.Message)}", ex);
             }
             cancellation.ThrowIfCancellationRequested();
+            if (libraryOnly)
+            {
+                var source = new DubbingSource(Guid.NewGuid(), Path.GetFileName(path), pcm, InLibrary: true);
+                timeline = DubbingTimeline.Validate(timeline with { Sources = timeline.Sources.Add(source) });
+                continue;
+            }
             timeline = timeline.AddClip(track, T("Track") + " " + (timeline.Tracks.Length + 1),
                 Path.GetFileName(path), at, pcm, out var id);
             clip = id;

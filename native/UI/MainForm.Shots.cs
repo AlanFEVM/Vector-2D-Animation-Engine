@@ -172,7 +172,8 @@ internal sealed partial class MainForm
                 var left = Math.Max(available.Left, drawer.Left + drawerWidth - stagePanel.Left + margin);
                 available = Rectangle.FromLTRB(left, available.Top, available.Right, available.Bottom);
             }
-            var visible = _shotDirectorVisible && SelectedTimelineShot() is not null                && available.Width >= ShotPreviewOverlay.MinimumOverlayWidth
+            var visible = !_postWorkspace && _shotDirectorVisible && SelectedTimelineShot() is not null
+                && available.Width >= ShotPreviewOverlay.MinimumOverlayWidth
                 && available.Height >= ShotPreviewOverlay.MinimumOverlayHeight;
             var wasVisible = _shotPreviewOverlay.Visible;
             _shotPreviewOverlay.Visible = visible;
@@ -254,6 +255,20 @@ internal sealed partial class MainForm
     {
         if (!IsSceneWorkspaceSelected) return;
         FinishPointerInteractionForContextChange();
+        // The director and tool palette can both resize the stage. Present only
+        // after the new composition, camera and overlays have all been bound.
+        var deferred = _stage.DeferResizePaint;
+        _stage.DeferResizePaint = true;
+        try { BindShotPresentation(); }
+        finally
+        {
+            _stage.DeferResizePaint = deferred;
+            _stage.Invalidate();
+        }
+    }
+
+    private void BindShotPresentation()
+    {
         RefreshShotDirector(force: true);
         if (IsSceneCompositionContext() && ActiveScene() is { } scene)
         {
@@ -272,7 +287,6 @@ internal sealed partial class MainForm
         ApplyToolCursor();
         UpdateTransformOverlay();
         UpdateSceneInstanceSelectionOverlay();
-        _stage.Invalidate();
     }
 
     private void HandleShotTabGroupChanged()
@@ -324,6 +338,7 @@ internal sealed partial class MainForm
         }
 
         _shotDirectorFingerprint = fingerprint;
+        _timeline.RefreshPostCamera();
         _shotDirectorPanel.Bind(BuildShotDirectorState(scene));
         _shotDirectorFramingPushed = null;
         PushShotDirectorFraming();

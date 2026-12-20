@@ -100,8 +100,9 @@ internal sealed partial class LibraryVaultPanel : UserControl
     private readonly ToolTip _toolTip = new();
     private readonly List<VaultItem> _vaultItems = [];
     private readonly System.Windows.Forms.Timer _hoverTimer = new() { Interval = 220 };
-    private readonly SvgIconButton _newFolderButton = new(SvgIconKind.TimelineFolder)
+    private readonly SvgIconButton _newFolderButton = new(SvgIconKind.AssetFolderPlus)
     {
+        IsHeaderAction = true,
         AccessibleName = "New Folder"
     };
     private Button? _openButton;
@@ -433,10 +434,15 @@ internal sealed partial class LibraryVaultPanel : UserControl
         header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 32));
         header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 32));
         header.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        header.Paint += (_, e) =>
+        {
+            using var divider = new Pen(SystemInformation.HighContrast ? SystemColors.ControlText : Theme.Mix(Theme.Panel, Theme.Text, 0.16f));
+            e.Graphics.DrawLine(divider, 0, header.Height - 1, header.Width, header.Height - 1);
+        };
         header.Controls.Add(BuildAssetHeading(), 0, 0);
         _vaultSummary.Dock = DockStyle.Fill;
-        _vaultSummary.ForeColor = Theme.AccentLabel;
-        _vaultSummary.BackColor = Theme.AccentSurface;
+        _vaultSummary.ForeColor = Theme.PanelSecondaryText;
+        _vaultSummary.BackColor = Theme.Panel;
         _vaultSummary.Font = Theme.UiFont(8.5f, FontStyle.Bold);
         _vaultSummary.TextAlign = ContentAlignment.MiddleCenter;
         _vaultSummary.AutoEllipsis = true;
@@ -454,6 +460,7 @@ internal sealed partial class LibraryVaultPanel : UserControl
         {
             Dock = DockStyle.Fill,
             Margin = new Padding(2, 0, 2, 8),
+            IsHeaderAction = true,
             AccessibleName = "Open selected symbol"
         };
         _openButton.Click += (_, _) => OpenSelectedVaultItem();
@@ -467,7 +474,13 @@ internal sealed partial class LibraryVaultPanel : UserControl
         _contentHost.Dock = DockStyle.Fill;
         _contentHost.BackColor = Theme.Panel;
         _contentHost.Margin = Padding.Empty;
-        _contentHost.Padding = new Padding(0, 8, 0, 0);
+        _contentHost.Padding = new Padding(6);
+        _contentHost.Paint += (_, e) =>
+        {
+            using var surface = new SolidBrush(Theme.Field);
+            using var edge = new Pen(SystemInformation.HighContrast ? SystemColors.ControlText : Theme.Mix(Theme.Field, Theme.Text, 0.12f));
+            Theme.PaintUiSurface(e.Graphics, surface, edge, _contentHost.ClientRectangle);
+        };
         layout.Controls.Add(_contentHost, 0, 3);
         layout.Controls.Add(BuildAssetFooter(), 0, 4);
         ConfigureContentLists();
@@ -694,6 +707,7 @@ internal sealed partial class LibraryVaultPanel : UserControl
         _projectObjects.ItemHeight = Math.Max(1, (int)Math.Round(ProjectAssetRowHeight * DeviceDpi / 96f));
         DpiChangedAfterParent += (_, _) =>
             _projectObjects.ItemHeight = Math.Max(1, (int)Math.Round(ProjectAssetRowHeight * DeviceDpi / 96f));
+        _projectObjects.BackColor = Theme.Field;
         _projectObjects.DrawNode += DrawAssetCard;
         _projectObjects.DrawNode += (_, e) =>
         {

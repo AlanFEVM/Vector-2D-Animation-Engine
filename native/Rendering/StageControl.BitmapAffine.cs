@@ -52,7 +52,7 @@ internal sealed partial class StageControl
     private static RectangleF BlockBitmapDestination(TransformOverlayFrame frame) =>
         new(frame.Origin.X, frame.Origin.Y, frame.AxisX.X, frame.AxisY.Y);
 
-    private static void DrawSnappedBlockBitmap(Graphics target, BitmapImageRaster raster, Bitmap bitmap,
+    internal static void DrawSnappedBlockBitmap(Graphics target, BitmapImageRaster raster, Bitmap bitmap,
         TransformOverlayFrame frame, float opacity)
     {
         var destination = Rectangle.Round(BlockBitmapDestination(frame));

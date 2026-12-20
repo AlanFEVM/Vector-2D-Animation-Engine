@@ -3,6 +3,7 @@ namespace VectorAnimationEngine;
 internal sealed class SegmentedButton : Button
 {
     public bool CompactText { get; set; }
+    public bool BoldText { get; init; }
     public bool ShowSelectionIndicator { get; set; }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -60,7 +61,7 @@ internal class SvgIconButton : Button
     public bool UseInspectorSectionText { get; set; }
     public bool IsInspectorPageHeader { get; set; }
 
-    internal bool IsHeaderAction { get; init; }
+    internal bool IsHeaderAction { get; set; }
     public bool IsOverlayIcon { get; set; }
 
     protected override AccessibleObject CreateAccessibilityInstance() => new ButtonStateAccessibleObject(this);
@@ -120,14 +121,20 @@ internal class SvgIconButton : Button
         var role = Theme.ButtonRoleFor(this);
         var toolbar = role == ButtonVisualRole.Toolbar;
         var borderless = role is ButtonVisualRole.Toolbar or ButtonVisualRole.Segmented;
-        var parentBack = Parent?.BackColor ?? Theme.Top;
+        var parentBack = ShowsLabelBelowIcon && IsHeaderAction ? Theme.PanelStrong : Parent?.BackColor ?? Theme.Top;
         var fillsButton = !borderless || active || hover > 0.01f || Capture;
         var section = IsDisclosureHeader && UseInspectorSectionText;
         var actualBackground = section ? InspectorModuleStyle.SectionSurface
             : IsDisclosureHeader || !fillsButton ? parentBack : BackColor;
+        var leftPalette = IsHeaderAction && Parent is FlowLayoutPanel { FlowDirection: FlowDirection.TopDown, AccessibleRole: AccessibleRole.ToolBar };
+        var paletteButton = leftPalette || (IsHeaderAction && ShowsLabelBelowIcon);
+        if (paletteButton && available && !active && !SystemInformation.HighContrast)
+            actualBackground = Capture ? Theme.AccentPressedSurface : Theme.Mix(parentBack, Theme.PanelHover, hover);
         if (IsHeaderAction && active && !SystemInformation.HighContrast)
             actualBackground = Capture ? Theme.AccentPressedSurface : Theme.Mix(Theme.AccentSurface, Theme.AccentHoverSurface, hover);
-        var disclosureEmphasized = IsDisclosureHeader && ((!IsInspectorPageHeader && active) || hover > 0.01f || Capture);
+        var disclosureEmphasized = IsDisclosureHeader && ((!section && !IsInspectorPageHeader && active) || hover > 0.01f || Capture);
+        if (section && available && !SystemInformation.HighContrast)
+            actualBackground = Theme.Mix(actualBackground, Theme.Text, Capture ? 0.08f : hover * 0.045f);
         var disclosureText = section ? Theme.Text : Theme.PanelSecondaryText;
         var foreground = SystemInformation.HighContrast
             ? IsDisclosureHeader
@@ -152,7 +159,15 @@ internal class SvgIconButton : Button
             || !IsDisclosureHeader && (!IsHeaderAction || SystemInformation.HighContrast) && (!borderless || active || hover > 0.05f || Focused);
         using var surface = new SolidBrush(actualBackground);
         Theme.PaintUiSurface(e.Graphics, surface, drawsBorder ? border : null, ClientRectangle);
-        if (!IsDisclosureHeader && toolbar && active && !IsHeaderAction)
+        if (paletteButton && active)
+        {
+            using var marker = new SolidBrush(SystemInformation.HighContrast ? SystemColors.HighlightText : foreground);
+            var bounds = leftPalette
+                ? new Rectangle(ScaleLogical(1), Height / 4, ScaleLogical(2), Height / 2)
+                : new Rectangle(Width / 4, Height - ScaleLogical(3), Width / 2, ScaleLogical(2));
+            Theme.FillUiRectangle(e.Graphics, marker, bounds);
+        }
+        else if (!IsDisclosureHeader && toolbar && active && !IsHeaderAction)
         {
             using var activeBar = new SolidBrush(SystemInformation.HighContrast ? SystemColors.HighlightText : Theme.Accent);
             var barInset = ScaleLogical(4);
@@ -165,8 +180,8 @@ internal class SvgIconButton : Button
         }
 
         var hasLabel = !string.IsNullOrWhiteSpace(Text);
-        var iconSlot = IsDisclosureHeader ? ScaleLogical(section ? 26 : 22) : hasLabel ? Math.Min(ScaleLogical(Theme.IconButtonSize), Height) : Width;
-        var chevronSize = ScaleLogical(section ? 20 : 16);
+        var iconSlot = IsDisclosureHeader ? ScaleLogical(22) : hasLabel ? Math.Min(ScaleLogical(Theme.IconButtonSize), Height) : Width;
+        var chevronSize = ScaleLogical(16);
         var iconBounds = IsDisclosureHeader
             ? new Rectangle(ScaleLogical(3), (Height - chevronSize) / 2, chevronSize, chevronSize)
             : hasLabel
@@ -189,7 +204,7 @@ internal class SvgIconButton : Button
             iconBounds = new Rectangle((Width - iconSize) / 2, (Height - iconSize) / 2, iconSize, iconSize);
         }
         var iconPadding = ShowsLabelBelowIcon
-            ? Math.Min(ScaleLogical(3), Math.Max(0, (iconBounds.Width - 1) / 2)) : 0;
+            ? Math.Min(ScaleLogical(1), Math.Max(0, (iconBounds.Width - 1) / 2)) : 0;
         var iconColor = section && available && Icon == SvgIconKind.ChevronDown && !SystemInformation.HighContrast
             ? Theme.ReadableUiColor(actualBackground, Theme.AccentLabel) : foreground;
         _iconCache.Draw(e.Graphics, Icon, Rectangle.Inflate(iconBounds, -iconPadding, -iconPadding), iconColor, iconScale);
@@ -459,14 +474,17 @@ internal sealed class SvgToggleButton : CheckBox
         {
             if (Parent is TimelineStrip) parentBack = Theme.Panel;
             e.Graphics.Clear(parentBack);
+            var playback = Icon is SvgIconKind.TimelinePlay or SvgIconKind.TimelinePause;
             var iconBackground = parentBack;
-            if (ShowCheckedBackground && (Checked || Capture || hover > 0.01f || Focused))
+            if (ShowCheckedBackground && (playback || Checked || Capture || hover > 0.01f || Focused))
             {
                 var emphasis = Checked ? Theme.IsLight ? 0.16f : 0.22f : hover * 0.08f;
                 if (Capture && Enabled) emphasis += 0.04f;
                 iconBackground = SystemInformation.HighContrast
                     ? Checked ? SystemColors.Highlight : SystemColors.Control
-                    : Theme.Mix(parentBack, Theme.Text, Enabled ? emphasis : emphasis * 0.5f);
+                    : playback && Enabled
+                        ? Capture ? Theme.AccentPressedSurface : hover > 0.05f ? Theme.AccentHoverSurface : Theme.AccentSurface
+                        : Theme.Mix(parentBack, Theme.Text, Enabled ? emphasis : emphasis * 0.5f);
                 var inset = Math.Max(1, (int)Math.Round(DeviceDpi / 96f));
                 var side = Math.Max(1, Math.Min(Width, Height) - inset * 2);
                 var surfaceBounds = new RectangleF((Width - side) / 2f, (Height - side) / 2f, side, side);
@@ -492,6 +510,7 @@ internal sealed class SvgToggleButton : CheckBox
                     ? ShowCheckedBackground ? SystemColors.HighlightText : SystemColors.Highlight
                     : SystemColors.ControlText
                 : Theme.ReadableText(iconBackground, !Enabled ? Theme.DisabledText
+                    : playback ? Theme.AccentLabel
                     : Checked || Capture || hover > 0.05f
                         ? ShowCheckedBackground ? Theme.Text : Theme.AccentLabel
                         : Theme.Muted);

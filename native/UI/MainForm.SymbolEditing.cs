@@ -270,6 +270,7 @@ internal sealed partial class MainForm
             _workspaceTabs.Dock = mergeNavigation ? DockStyle.Fill : DockStyle.Top;
             var navigationHost = mergeNavigation ? _stageMetrics : _workspaceHeader;
             navigationHost.Controls.Add(_workspaceTabs);
+            LayoutTopBar();
         }
         var rowHeight = ScaleDrawingObjectTabMetric(inContext ? 50 : 34);
         var symbolHost = separateRow ? _drawingObjectRow : _stageMetrics;
@@ -302,6 +303,7 @@ internal sealed partial class MainForm
 
     private bool CanMergeWorkspaceNavigation()
     {
+        if (_postWorkspace) return false;
         // The stage fills the workbench width left by the inspector. Use that
         // width before docking so moving the header cannot interrupt layout.
         var inspectorWidth = _inspectorHost.Visible ? _inspectorHost.Width : 0;

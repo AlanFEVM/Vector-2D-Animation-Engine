@@ -16,6 +16,7 @@ internal sealed partial class LibraryVaultPanel
     };
     private readonly SvgIconButton _manageTagsButton = new(SvgIconKind.AssetTags)
     {
+        IsHeaderAction = true,
         AccessibleName = "Manage tags for selected asset"
     };
     private readonly System.Windows.Forms.Timer _assetSearchTimer = new() { Interval = 140 };

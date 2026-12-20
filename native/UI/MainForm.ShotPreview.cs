@@ -40,7 +40,8 @@ internal sealed partial class MainForm
         _shotPreviewDisplayClock?.Dispose();
         _shotPreviewDisplayClock = null;
         _shotPreviewFrameKey = null;
-        _stage.ReleaseShotPreviewResources();
+        // The Post monitor owns the same renderer while the floating monitor is hidden.
+        if (!_postWorkspace || _shotPreviewOverlay.HasPreview) _stage.ReleaseShotPreviewResources();
         if (!_shotPreviewOverlay.IsDisposed) _shotPreviewOverlay.SetPreview(null);
     }
 

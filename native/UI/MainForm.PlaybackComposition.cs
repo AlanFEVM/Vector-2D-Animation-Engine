@@ -74,6 +74,20 @@ internal sealed partial class MainForm
             return;
         }
 
+        if (_postWorkspace && (definition.EditList.Picture != null || _timeline.EndFrame >= definition.FrameCount))
+        {
+            // Picture edits can seek in either direction. A held exposure is keyed by
+            // source frame and remains reusable even across a backwards cut.
+            if (CanReuseHeldBlockComposition(definition) && !definition.HasOnionSkinPreviewEnabled)
+            {
+                _stage.HeldBlockPlaybackFrame = ResolveBlockPlaybackExposure(definition, _frame);
+                _playbackCompositionPreloadStatus = "held_post_composition";
+                return;
+            }
+            _playbackCompositionPreloadStatus = "post_source_cuts";
+            return;
+        }
+
         if (IsSceneDrawingContext() && _stage.CanPlayBlockSceneDirectly)
         {
             _playbackCompositionPreloadStatus = "direct_block_scene";
@@ -90,7 +104,7 @@ internal sealed partial class MainForm
         }
         var (start, end) = GetActivePlaybackRange();
         HashSet<int>? heldCompositionBoundaries = null;
-        if (IsShotDirectorContext() && CanReuseHeldBlockComposition(definition))
+        if (UsesComposedCameraScene() && CanReuseHeldBlockComposition(definition))
         {
             _stage.HeldBlockPlaybackFrame = ResolveBlockPlaybackExposure(definition, _frame);
             _playbackCompositionPreloadStatus = "held_block_composition";
@@ -187,6 +201,8 @@ internal sealed partial class MainForm
             definition.DrawingScene.Timeline.FindTrackByTargetId(layer.Id) is not { Tweens.Count: > 0 }
             && (layer.MaskScene is null || layer.MaskScene.Timeline.Tracks.All(track => track.Tweens.Count == 0)));
 
+    private bool UsesComposedCameraScene() => IsShotDirectorContext() || _postWorkspace && !IsSceneDrawingContext();
+
     private bool TryReuseHeldBlockCompositionForScrub(int frame)
     {
         if (_playing || ActiveScene() is not { } definition || definition.HasOnionSkinPreviewEnabled
@@ -202,7 +218,7 @@ internal sealed partial class MainForm
         }
         var drawingWithUnderlay = _timeline.IsScrubbingPlayhead && IsSceneDrawingContext()
             && ReferenceEquals(_stage.UnderlayScene, _sceneEditStage);
-        var composedShot = IsShotDirectorContext() && ReferenceEquals(_stage.Scene, _sceneEditStage);
+        var composedShot = UsesComposedCameraScene() && ReferenceEquals(_stage.Scene, _sceneEditStage);
         if ((!drawingWithUnderlay && !composedShot)
             || !SceneCompositionSourcesMatch(definition, allowDrawingUnderlay: drawingWithUnderlay)
             || ResolveBlockPlaybackExposure(definition, _sceneCompositionCacheFrame) != exposure) return false;
@@ -243,7 +259,7 @@ internal sealed partial class MainForm
 
         if (_playbackCompositionPreloader is not { HeldCompositionOnly: true } preloader) return false;
         var (start, end) = GetActivePlaybackRange();
-        if (preloader.Failed || !IsShotDirectorContext()
+        if (preloader.Failed || !UsesComposedCameraScene()
             || !preloader.Matches(definition.Id, start, end, _playbackSettings.LoopPlayback, _playbackSettings.Fps))
         {
             StopPlaybackCompositionPreload();

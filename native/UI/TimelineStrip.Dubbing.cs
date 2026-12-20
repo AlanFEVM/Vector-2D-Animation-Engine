@@ -2,7 +2,7 @@ namespace VectorAnimationEngine;
 
 internal sealed partial class TimelineStrip
 {
-    internal enum AudioAction { Tracks, Add, Import, Editor, Split, Delete, Mute, Solo }
+    internal enum AudioAction { Tracks, Add, Import, Editor, Split, Delete, Mute, Solo, Quieter, Louder, TrimLeft, TrimRight }
     internal event Action<AudioAction>? AudioRequested;
     internal event Action<Guid, DubbingClip, Guid>? AudioClipEdited;
     internal event Action<string[], Guid?, int>? AudioFilesDropped;
@@ -91,12 +91,14 @@ internal sealed partial class TimelineStrip
         AudioTrackId = track?.Id;
         AudioClipId = _selectedAudioClip?.Id;
         _audioRows.Bind(_audio, PlaybackFps, 0, AudioTrackId, AudioClipId);
+        BindPostTracks();
         UpdateAudioCommands();
     }
 
     internal void RefreshAudio(SceneDefinition scene, Guid? track, Guid? clip, bool reveal)
     {
         if (!ReferenceEquals(_sceneDefinition, scene)) return;
+        _postTracks?.ClearPostSelection();
         _audio = scene.Dubbing;
         _lastAudioSample = _audio.End;
         if (reveal && !_audio.Tracks.IsEmpty)
@@ -207,7 +209,32 @@ internal sealed partial class TimelineStrip
 
     internal bool HandleAudioKey(Keys key)
     {
-        if (!_audioRows.ContainsFocus) return false;
+        if (_postMode && _postPanel?.ContainsFocus == true && _postTracks != null)
+        {
+            switch (key)
+            {
+                case Keys.Escape: return _postTracks.CancelDrag();
+                case Keys.Q: RequestPostAction(AudioAction.TrimLeft); return true;
+                case Keys.W: RequestPostAction(AudioAction.TrimRight); return true;
+                case Keys.Control | Keys.B: RequestPostAction(AudioAction.Split); return true;
+                case Keys.Delete:
+                case Keys.Back: RequestPostAction(AudioAction.Delete); return true;
+                case (Keys.Control | Keys.C) or (Keys.Control | Keys.X) when !HasVisualSelection && _selectedAudioClip != null:
+                    _postTracks.CopyAudio(_selectedAudioClip);
+                    if (key == (Keys.Control | Keys.X)) RequestPostAction(AudioAction.Delete);
+                    UpdatePostCommands();
+                    return true;
+                case Keys.Control | Keys.C:
+                case Keys.Control | Keys.X:
+                case Keys.Control | Keys.V:
+                    _postTracks.EditPostSelection(key);
+                    UpdatePostCommands();
+                    return true;
+                case Keys.Up:
+                case Keys.Down: _postTracks.ClearPostSelection(); break;
+            }
+        }
+        if (!_audioRows.ContainsFocus && _postTracks?.ContainsFocus != true) return false;
         switch (key)
         {
             case Keys.Escape: return _audioRows.CancelDrag();

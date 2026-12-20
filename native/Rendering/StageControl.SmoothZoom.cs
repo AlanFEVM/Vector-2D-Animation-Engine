@@ -122,7 +122,7 @@ internal sealed partial class StageControl
     /// <summary>取消平滑缩放并保留当前画面（程序化缩放与视图替换时调用）。</summary>
     internal void CancelSmoothZoom()
     {
-        if (_smoothZoomFrameTimer is null && !_smoothZoomActive) return;
+        if (_smoothZoomFrameTimer is null && !_smoothZoomActive && !_smoothZoomTimerResolution) return;
         StopSmoothZoomFrames();
         _smoothZoomActive = false;
     }
@@ -162,7 +162,9 @@ internal sealed partial class StageControl
         var remaining = Math.Log(target / (double)current);
         if (Math.Abs(remaining) <= SmoothZoomSettleLogTolerance)
         {
-            StopSmoothZoomFrames();
+            // A wheel reversal may follow immediately. Keep the existing 1 ms clock
+            // through the camera's navigation burst, then release it at preview idle.
+            StopSmoothZoomFrames(keepResolution: _referenceNavigationPreviewActive && _zoomLodPreviewTimer.Enabled);
             _smoothZoomActive = false;
             ApplySmoothZoomValue(target);
             return;
@@ -210,10 +212,15 @@ internal sealed partial class StageControl
         finally { Interlocked.Exchange(ref _smoothZoomFramePosted, 0); }
     }
 
-    private void StopSmoothZoomFrames()
+    private void StopSmoothZoomFrames(bool keepResolution = false)
     {
         Interlocked.Exchange(ref _smoothZoomFrameTimer, null)?.Dispose();
         Interlocked.Exchange(ref _smoothZoomFramePosted, 0);
+        if (!keepResolution) ReleaseSmoothZoomResolution();
+    }
+
+    private void ReleaseSmoothZoomResolution()
+    {
         if (!_smoothZoomTimerResolution) return;
         _smoothZoomTimerResolution = false;
         EndSceneRefreshTimerResolution(1);

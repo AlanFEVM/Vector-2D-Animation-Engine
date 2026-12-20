@@ -527,11 +527,7 @@ internal sealed class TimelineTabGroupOrderDialog : ModernDialogForm
         {
             base.OnPaint(e);
             if (Maximum <= 0) return;
-            using var track = new SolidBrush(Theme.Mix(Theme.Panel, Theme.ControlOutline, 0.3f));
-            using var thumb = new SolidBrush(SystemInformation.HighContrast ? SystemColors.Highlight
-                : _dragging ? Theme.Accent : _hover ? Theme.SecondaryText : Theme.ControlOutline);
-            Theme.FillUiRectangle(e.Graphics, track, Rail);
-            Theme.FillUiRectangle(e.Graphics, thumb, Thumb);
+            Theme.PaintScrollBar(e.Graphics, Rail, Thumb, BackColor, horizontal: true, _hover, _dragging);
         }
 
         protected override void OnMouseDown(MouseEventArgs e)
@@ -540,7 +536,13 @@ internal sealed class TimelineTabGroupOrderDialog : ModernDialogForm
             if (e.Button != MouseButtons.Left || Maximum <= 0 || e.Y < Height - RailHeight) return;
             var thumb = Thumb;
             if (e.X < thumb.Left || e.X > thumb.Right) ScrollTo(_offset + (e.X < thumb.Left ? -_viewport.Width : _viewport.Width));
-            else { _grab = e.X - thumb.Left; _dragging = true; Capture = true; }
+            else
+            {
+                _grab = e.X - thumb.Left;
+                _dragging = true;
+                Capture = true;
+                Invalidate(Rail);
+            }
         }
 
         protected override void OnMouseMove(MouseEventArgs e)

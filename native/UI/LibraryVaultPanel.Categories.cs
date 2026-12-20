@@ -112,10 +112,15 @@ internal sealed partial class LibraryVaultPanel
             BackColor = Theme.Panel,
             ColumnCount = 4,
             RowCount = 1,
-            Margin = Padding.Empty,
-            Padding = new Padding(0, 2, 0, 8),
+            Margin = new Padding(0, 5, 0, 7),
+            Padding = new Padding(3),
             AccessibleName = "Asset categories",
             AccessibleRole = AccessibleRole.Grouping
+        };
+        layout.Paint += (_, e) =>
+        {
+            using var plate = new SolidBrush(Theme.PanelStrong);
+            Theme.FillUiRectangle(e.Graphics, plate, layout.ClientRectangle);
         };
         for (var column = 0; column < 4; column++)
         {
@@ -141,11 +146,13 @@ internal sealed partial class LibraryVaultPanel
         {
             AssetCategory.ExternalSvg => SvgIconKind.AssetSvg,
             AssetCategory.Images => SvgIconKind.AssetImage,
-            AssetCategory.ThreeDimensionalSymbols => SvgIconKind.Transform3D,
+            AssetCategory.ThreeDimensionalSymbols => SvgIconKind.AssetCube,
             _ => SvgIconKind.AssetSymbol
         })
         {
+            IsHeaderAction = true,
             ShowsLabelBelowIcon = true,
+            BackColor = Theme.PanelStrong,
             CompactLabel = category switch
             {
                 AssetCategory.BasicSymbols => "Basic",
@@ -205,7 +212,7 @@ internal sealed partial class LibraryVaultPanel
         _assetTagFilter.Enabled = true;
         _manageTagsButton.Enabled = SelectedProjectRow() is { } selectedRow
             && (selectedRow.DrawingObject is not null || selectedRow.ImageAsset is not null || selectedRow.ExternalSvgAsset is not null);
-        _newFolderButton.Icon = images ? SvgIconKind.ImportImage : externalSvg ? SvgIconKind.AssetAdd : SvgIconKind.TimelineFolder;
+        _newFolderButton.Icon = images ? SvgIconKind.ImportImage : externalSvg ? SvgIconKind.AssetAdd : SvgIconKind.AssetFolderPlus;
         _newFolderButton.AccessibleName = UiLocalization.T(
             externalSvg ? "Import SVG Asset" : images ? "Import Image" : "New Folder");
         _toolTip.SetToolTip(

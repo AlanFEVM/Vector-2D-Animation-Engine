@@ -11,10 +11,10 @@ internal static class InspectorModuleStyle
 
     public static void StylePageTitle(Label title)
     {
-        title.Font = Theme.UiFont(PageTitleFontSize);
+        title.Font = Theme.UiFont(PageTitleFontSize, FontStyle.Bold);
         title.TextAlign = ContentAlignment.MiddleLeft;
         title.AutoEllipsis = true;
-        title.ForeColor = Theme.PanelSecondaryText;
+        title.ForeColor = Theme.Text;
     }
 
     public static Label CreateTitle(string text, bool primary = false) => new ModuleTitleLabel
@@ -81,7 +81,7 @@ internal static class InspectorModuleStyle
         else if (input is ComboBox combo)
         {
             Theme.StyleComboBox(combo);
-            Theme.StyleComboBoxSelection(combo, Theme.InspectorLabelFontSize, Theme.ControlHeight);
+            Theme.StyleComboBoxSelection(combo, InspectorValueFontSize, Theme.ControlHeight);
         }
         else if (input is ModernTextInput text)
         {
@@ -201,22 +201,26 @@ internal static class InspectorModuleStyle
             offset.X + (right ?? header.Right) + padding, Math.Max(separatorY, bottom));
         var surface = SectionSurface;
         var outline = SystemInformation.HighContrast ? SystemColors.ControlText
-            : Theme.Mix(surface, Theme.Text, 0.105f);
+            : Theme.Mix(surface, Theme.Text, 0.055f);
         using var brush = new SolidBrush(surface);
         using var border = new Pen(outline, Math.Max(1f, scale));
         Theme.PaintUiSurface(graphics, brush, border, bounds);
         if (bounds.Bottom > separatorY + padding)
+        {
+            border.Color = SystemInformation.HighContrast ? SystemColors.ControlText : Theme.Mix(surface, Theme.Text, 0.105f);
             graphics.DrawLine(border, bounds.Left + 1, separatorY, bounds.Right - 2, separatorY);
+        }
     }
 
-    public static Color DividerColor => Theme.ControlOutline;
+    public static Color DividerColor => SystemInformation.HighContrast ? SystemColors.ControlText
+        : Theme.Mix(Theme.Panel, Theme.Text, 0.12f);
 
     public static void DrawBottomDivider(Control host, Graphics graphics) =>
         DrawDivider(host, graphics, host.ClientSize.Height);
 
     public static void DrawDivider(Control host, Graphics graphics, float bottom)
     {
-        var thickness = 1.5f * host.DeviceDpi / 96f;
+        var thickness = Math.Max(1f, host.DeviceDpi / 96f);
         var y = Math.Max(0, bottom - thickness / 2f);
         using var line = new Pen(DividerColor, thickness);
         var state = graphics.Save();

@@ -23,18 +23,20 @@ internal sealed partial class DubbingTrackView : Control
     private int _gutter, _frameWidth, _firstFrame, _frame, _frameCount;
     private bool _seeking;
     private bool Embedded => _frameWidth > 0;
-    private int Header => Embedded ? _gutter : ScalePx(176);
+    private int Header => Embedded ? _gutter : ScalePx(PostScene is null ? 176 : 196);
     private int Ruler => Embedded ? 0 : ScalePx(30);
     internal const int CompactHeight = 36;
-    private int Row => Embedded ? Math.Min(Math.Max(1, Height), ScalePx(CompactHeight)) : ScalePx(70);
-    private int RightEdge => Embedded ? Width : Math.Max(Header + 1, ClientSize.Width - _rows.Width);
-    private int BottomEdge => Embedded ? Height : Math.Max(Ruler + 1, ClientSize.Height - _time.Height);
+    private int Row => PostScene is not null ? ScalePx(66) : Embedded ? Math.Min(Math.Max(1, Height), ScalePx(CompactHeight)) : ScalePx(70);
+    private bool _needsRows = true, _needsTime = true;
+    private int RightEdge => Embedded ? Width : Math.Max(Header + 1, ClientSize.Width - (_needsRows ? _rows.Width : 0));
+    private int BottomEdge => Embedded ? Height : Math.Max(Ruler + 1, ClientSize.Height - (_needsTime ? _time.Height : 0));
     private double Pixels => (Embedded ? _frameWidth * (double)_fps : ScalePx(_zoom)) / Rate;
     private int X(int sample) => Header + (int)Math.Round(sample * Pixels - (Embedded ? (double)_firstFrame * _frameWidth : _time.Value));
     private int CursorX(int frame) => Header + (frame - _firstFrame) * _frameWidth + _frameWidth / 2;
     private int FrameAtX(int x) => _firstFrame + Math.Max(0, x - Header) / _frameWidth;
     private int Snap(int sample) => FrameSample(SampleFrame(Math.Clamp(sample, 0, MaxSamples), _fps), _fps);
-    private int RowAt(int y) => y < Ruler ? -1 : (y - Ruler + _rows.Value) / Row;
+    private int AudioTop => Ruler + PostHeight - _rows.Value;
+    private int RowAt(int y) => y < Ruler || y < AudioTop ? -1 : (y - AudioTop) / Row;
 
     internal event Action<Guid?, Guid?, int?>? Selected;
     internal event Action<Guid, DubbingClip, Guid>? ClipEdited;
@@ -97,10 +99,11 @@ internal sealed partial class DubbingTrackView : Control
         LayoutScrollBars();
         AccessibleDescription = null;
         var track = timeline.Tracks.FirstOrDefault(track => track.Id == trackId);
-        if (track is not null)
+        if (track is not null && SelectedPostClip == null)
         {
-            var row = timeline.Tracks.IndexOf(track) * Row;
-            Reveal(_rows, row, row + Row);
+            var row = PostHeight + timeline.Tracks.IndexOf(track) * Row;
+            if (PostScene is null || _rows.Value > 0 || row >= _rows.LargeChange)
+                Reveal(_rows, row, row + Row);
             AccessibleDescription = $"{track.Name} · {track.Volume}%"
                 + (track.Muted ? " · " + UiLocalization.T("Mute") : "")
                 + (track.Solo ? " · " + UiLocalization.T("Solo track") : "");
@@ -125,6 +128,11 @@ internal sealed partial class DubbingTrackView : Control
 
     internal void Zoom(bool increase)
     {
+        if (PostScene != null)
+        {
+            PostZoom += increase ? 20 : -20;
+            return;
+        }
         _zoom = Math.Clamp(increase ? _zoom * 2 : _zoom / 2, 10, 640);
         LayoutScrollBars();
         ScrollTo(_time, (int)(_cursor * Pixels) - _time.LargeChange / 3);
@@ -148,18 +156,29 @@ internal sealed partial class DubbingTrackView : Control
     private void LayoutScrollBars()
     {
         if (Width <= Header || Height <= Ruler) return;
+        var rowCount = PostScene is null ? _timeline.Tracks.Length : Math.Max(1, _timeline.Tracks.Length);
+        var contentHeight = PostHeight + Row * rowCount;
+        var contentWidth = (int)(Math.Min(MaxSamples, _duration + 4 * Rate) * Pixels);
+        if (!Embedded)
+        {
+            var vertical = contentHeight > Height - Ruler;
+            _needsTime = PostScene == null || contentWidth > Width - Header - (vertical ? _rows.Width : 0);
+            _needsRows = PostScene == null || contentHeight > Height - Ruler - (_needsTime ? _time.Height : 0);
+            _rows.Visible = _needsRows;
+            _time.Visible = _needsTime;
+        }
+        else _rows.Visible = contentHeight > Height - Ruler;
         var width = RightEdge - Header;
         var height = BottomEdge - Ruler;
         if (!Embedded)
         {
             _time.SetBounds(Header, BottomEdge, width, _time.Height);
-            _time.Maximum = Math.Max(width, (int)(Math.Min(MaxSamples, _duration + 4 * Rate) * Pixels)) - 1;
+            _time.Maximum = Math.Max(width, contentWidth) - 1;
             _time.LargeChange = width;
             _time.SmallChange = ScalePx(40);
         }
-        _rows.Visible = !Embedded || Row * _timeline.Tracks.Length > height;
         _rows.SetBounds(Embedded ? Header - _rows.Width : RightEdge, Ruler, _rows.Width, height);
-        _rows.Maximum = Math.Max(height, Row * _timeline.Tracks.Length) - 1;
+        _rows.Maximum = Math.Max(height, contentHeight) - 1;
         _rows.LargeChange = height;
         _rows.SmallChange = Row;
         ScrollTo(_time, _time.Value);
@@ -168,7 +187,13 @@ internal sealed partial class DubbingTrackView : Control
 
     protected override void OnMouseWheel(MouseEventArgs e)
     {
-        if (Embedded)
+        if (PostScene != null && !ModifierKeys.HasFlag(Keys.Control))
+        {
+            if (e is HandledMouseEventArgs postWheel) postWheel.Handled = true;
+            var scroll = ModifierKeys.HasFlag(Keys.Shift) ? (ScrollBar)_time : _rows;
+            ScrollTo(scroll, scroll.Value - Math.Sign(e.Delta) * scroll.SmallChange);
+        }
+        else if (Embedded)
         {
             if (e is HandledMouseEventArgs handled) handled.Handled = true;
             if (ModifierKeys.HasFlag(Keys.Shift)) ScrollRequested?.Invoke(-Math.Sign(e.Delta) * 3);
@@ -207,9 +232,10 @@ internal sealed partial class DubbingTrackView : Control
         base.OnMouseDown(e);
         if (e.Button != MouseButtons.Left) return;
         Focus();
+        if (PostScene is not null && HandlePostMouseDown(e.Location)) return;
         var clip = Hit(e.Location, out var track, out var mode);
         var sample = Embedded || e.X < Header ? (int?)null : Snap((int)((e.X - Header + _time.Value) / Pixels));
-        if (Embedded)
+        if (Embedded || PostScene != null && e.X < Header)
         {
             var button = TrackSwitchAt(e.Location);
             Selected?.Invoke(track?.Id ?? _selectedTrack, button.HasValue && track?.Id == _selectedTrack ? _selectedClip : clip?.Id, null);
@@ -241,18 +267,23 @@ internal sealed partial class DubbingTrackView : Control
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
-        if (_seeking) { FrameRequested?.Invoke(FrameAtX(e.X)); return; }
+        if (PostScene != null && HandlePostMouseMove(e.Location)) return;
+        if (_seeking)
+        {
+            FrameRequested?.Invoke(Embedded ? FrameAtX(e.X) : PostFrameAt(e.X));
+            return;
+        }
         var hit = Hit(e.Location, out var track, out var mode);
         if (_drag is not { } drag)
         {
             var button = TrackSwitchAt(e.Location);
             Cursor = button.HasValue ? Cursors.Hand : hit is null ? Cursors.Default : mode == Gesture.Move ? Cursors.SizeAll : Cursors.SizeWE;
-            if (Embedded) SetHoverHint(button, track, hit);
+            if (Embedded || PostScene != null) SetHoverHint(button, track, hit);
             if (_hover != hit?.Id) { _hover = hit?.Id; Invalidate(); }
             return;
         }
         var clip = drag.Clip;
-        if (_preview is null && Embedded && Math.Abs(e.X - drag.X) < SystemInformation.DragSize.Width / 2
+        if (_preview is null && (Embedded || PostScene != null) && Math.Abs(e.X - drag.X) < SystemInformation.DragSize.Width / 2
             && track?.Id == drag.Track.Id) return;
         var delta = (int)Math.Round((e.X - drag.X) / Pixels);
         _target = drag.Track.Id;
@@ -278,6 +309,13 @@ internal sealed partial class DubbingTrackView : Control
     protected override void OnMouseUp(MouseEventArgs e)
     {
         base.OnMouseUp(e);
+        if (_postDrag != null)
+        {
+            var changed = _postPreview;
+            CancelDrag();
+            if (changed != null && changed != SelectedPostClip) ReplacePostClip(changed);
+            return;
+        }
         var (drag, preview, target) = (_drag, _preview, _target);
         CancelDrag();
         if (drag is not null && preview is not null && target.HasValue &&
@@ -288,7 +326,9 @@ internal sealed partial class DubbingTrackView : Control
     internal bool CancelDrag()
     {
         _fileDrop.Clear();
-        if (_drag is null && !_seeking) return false;
+        if (_drag is null && !_seeking && _postDrag is null) return false;
+        _postDrag = null;
+        _postPreview = null;
         var wasSeeking = _seeking;
         _seeking = false;
         _drag = null;
@@ -322,15 +362,15 @@ internal sealed partial class DubbingTrackView : Control
     private Guid? _switchTrack;
     private int SwitchSize => Math.Min(Row - 2, ScalePx(26));
     private Rectangle SwitchBounds(int y, bool solo) => new(
-        Header - (_rows.Visible ? _rows.Width : 0) - ScalePx(5) - SwitchSize * (solo ? 1 : 2),
+        Header - (Embedded && _rows.Visible ? _rows.Width : 0) - ScalePx(5) - SwitchSize * (solo ? 1 : 2),
         y + (Row - SwitchSize) / 2, SwitchSize, SwitchSize);
 
     private bool? TrackSwitchAt(Point point)
     {
-        if (!Embedded || point.X >= Header) return null;
+        if ((!Embedded && PostScene == null) || point.X >= Header) return null;
         var index = RowAt(point.Y);
         if ((uint)index >= _timeline.Tracks.Length) return null;
-        var y = index * Row - _rows.Value;
+        var y = AudioTop + index * Row;
         if (SwitchBounds(y, false).Contains(point)) return false;
         return SwitchBounds(y, true).Contains(point) ? true : null;
     }
@@ -380,15 +420,27 @@ internal sealed partial class DubbingTrackView : Control
         else
         {
             Fill(Theme.Top, new(0, 0, Width, Ruler));
-            Label($"{_timeline.Tracks.Length}  " + UiLocalization.T("Tracks"), new(gap, 0, Header - gap, Ruler), Theme.SecondaryText);
+            var title = PostScene is null ? $"{_timeline.Tracks.Length}  " + UiLocalization.T("Tracks")
+                : $"{UiLocalization.T("Frame")}  {_frame}   ·   {_fps:0.##} fps";
+            Label(title, new(gap, 0, Header - gap, Ruler), Theme.SecondaryText);
             var grid = g.Save();
             g.SetClip(new Rectangle(Header, 0, RightEdge - Header, BottomEdge));
-            var step = _zoom switch { <= 10 => 10, <= 20 => 5, <= 40 => 2, _ => 1 };
+            var step = _zoom switch { < 16 => 10, < 40 => 5, < 80 => 2, _ => 1 };
             var first = _time.Value / ScalePx(_zoom) / step * step;
             for (var second = first; second <= MaxSamples / Rate && X(second * Rate) < RightEdge; second += step)
             {
                 var x = X(second * Rate);
-                g.DrawLine(border, x, 0, x, BottomEdge);
+                if (PostScene == null) g.DrawLine(border, x, 0, x, BottomEdge);
+                else
+                {
+                    g.DrawLine(border, x, Ruler - ScalePx(11), x, Ruler);
+                    var divisions = Math.Max(5, ScalePx(_zoom) * step / ScalePx(14));
+                    for (var tick = 1; tick < divisions; tick++)
+                    {
+                        var minorX = x + tick * ScalePx(_zoom) * step / divisions;
+                        g.DrawLine(border, minorX, Ruler - ScalePx(4), minorX, Ruler);
+                    }
+                }
                 if (x + ScalePx(56) < RightEdge)
                     Label($"{second / 60:00}:{second % 60:00}", new(x + gap, 0, ScalePx(75), Ruler), Theme.SecondaryText);
             }
@@ -397,30 +449,41 @@ internal sealed partial class DubbingTrackView : Control
         var rows = g.Save();
         g.SetClip(new Rectangle(0, Ruler, RightEdge, BottomEdge - Ruler));
         var solo = _timeline.Tracks.Any(track => track.Solo);
-        for (var i = _rows.Value / Row; i < _timeline.Tracks.Length; i++)
+        if (PostScene is not null) DrawPostTracks(g, Label, Fill);
+        for (var i = Math.Max(0, (_rows.Value - PostHeight) / Row); i < _timeline.Tracks.Length; i++)
         {
-            var y = Ruler + i * Row - _rows.Value;
+            var y = AudioTop + i * Row;
             if (y >= BottomEdge) break;
             var track = _timeline.Tracks[i];
-            var selected = track.Id == _selectedTrack;
+            var selected = SelectedPostClip == null && track.Id == _selectedTrack;
             var quiet = track.Muted || track.Volume == 0 || solo && !track.Solo;
             if (e.ClipRectangle.Left < Header)
             {
                 Fill(selected ? Theme.AccentSurface : Theme.PanelStrong, new(0, y, Header, Row - 1));
                 if (selected) Fill(Theme.Accent, new(0, y, ScalePx(3), Row - 1));
-                if (Embedded)
+                if (Embedded || PostScene != null)
                 {
                     var left = SwitchBounds(y, false).Left;
-                    var volumeWidth = left > ScalePx(145) ? ScalePx(48) : 0;
-                    var start = gap;
-                    if (left > ScalePx(88))
+                    if (PostScene != null)
                     {
-                        SvgIcons.Draw(g, SvgIconKind.AudioWave, new Rectangle(gap, y + (Row - ScalePx(22)) / 2,
-                            ScalePx(22), ScalePx(22)), quiet ? Theme.Muted : Theme.AccentLabel);
-                        start += ScalePx(28);
+                        var titleX = ScalePx(44);
+                        Label($"A{i + 1}", new(gap, y, titleX - gap, Row), Theme.AccentLabel);
+                        Label(track.Name, new(titleX, y + gap, left - titleX, Row / 2 - gap), Theme.Text);
+                        Label($"{track.Volume}%", new(titleX, y + Row / 2, left - titleX, Row / 2 - gap), Theme.SecondaryText);
                     }
-                    Label(track.Name, new(start, y, Math.Max(1, left - volumeWidth - start - gap), Row), Theme.Text);
-                    if (volumeWidth > 0) Label($"{track.Volume}%", new(left - volumeWidth, y, volumeWidth, Row), Theme.SecondaryText);
+                    else
+                    {
+                        var volumeWidth = left > ScalePx(145) ? ScalePx(48) : 0;
+                        var start = gap;
+                        if (left > ScalePx(88))
+                        {
+                            SvgIcons.Draw(g, SvgIconKind.AudioWave, new Rectangle(gap, y + (Row - ScalePx(22)) / 2,
+                                ScalePx(22), ScalePx(22)), quiet ? Theme.Muted : Theme.AccentLabel);
+                            start += ScalePx(28);
+                        }
+                        Label(track.Name, new(start, y, Math.Max(1, left - volumeWidth - start - gap), Row), Theme.Text);
+                        if (volumeWidth > 0) Label($"{track.Volume}%", new(left - volumeWidth, y, volumeWidth, Row), Theme.SecondaryText);
+                    }
                     DrawSwitch(false, track.Muted, track.Muted ? SvgIconKind.AudioMuted : SvgIconKind.AudioSpeaker);
                     DrawSwitch(true, track.Solo, SvgIconKind.AudioSolo);
                     void DrawSwitch(bool isSolo, bool on, SvgIconKind icon)
@@ -457,8 +520,15 @@ internal sealed partial class DubbingTrackView : Control
                 var tint = quiet ? Theme.Muted : Theme.Accent;
                 var box = new Rectangle(left, y + ScalePx(4), right - left - 1, Row - gap);
                 Fill(Theme.Mix(Theme.Panel, tint, active ? .32f : clip.Id == _hover ? .23f : .14f), box);
+                if (PostScene != null)
+                {
+                    Fill(Theme.Mix(Theme.Panel, tint, .38f), new(left, box.Top, box.Width, ScalePx(21)));
+                    var titleLeft = Math.Max(Header, left) + gap;
+                    if (right > titleLeft + gap)
+                        Label(source.Name, new(titleLeft, box.Top, right - titleLeft - gap, ScalePx(21)), Theme.Text);
+                }
                 g.DrawRectangle(active ? accent : border, box);
-                if (!Embedded && box.Width >= gap * 2)
+                if (!Embedded && PostScene is null && box.Width >= gap * 2)
                     Label(source.Name, new(left + gap, box.Top, box.Width - gap * 2, ScalePx(24)), Theme.Text);
                 var middle = box.Top + (Embedded ? box.Height / 2 : ScalePx(41));
                 var amplitude = Embedded ? Math.Max(1, box.Height / 2 - ScalePx(2)) : ScalePx(16);
@@ -472,7 +542,8 @@ internal sealed partial class DubbingTrackView : Control
                     var peak = 0;
                     for (var j = from / 64; j <= (to - 1) / 64 && j < peaks.Length; j++) peak = Math.Max(peak, peaks[j]);
                     var half = Math.Max(1, peak * amplitude / 32768);
-                    g.DrawLine(pen, x, middle - half, x, middle + half);
+                    if (PostScene != null) g.DrawLine(pen, x, box.Bottom - 2, x, box.Bottom - 2 - half * 2);
+                    else g.DrawLine(pen, x, middle - half, x, middle + half);
                 }
             }
         }
@@ -491,7 +562,7 @@ internal sealed partial class DubbingTrackView : Control
             if (_timeline.Tracks.IsEmpty && !_fileDrop.Covers(0, Row))
                 Label(UiLocalization.T("Drop audio here"), new(gap * 2, 0, Header - gap * 3, Row), Theme.SecondaryText);
         }
-        else if (_timeline.Tracks.IsEmpty && !_fileDrop.Covers(Ruler, Ruler + Row))
+        else if (PostScene is null && _timeline.Tracks.IsEmpty && !_fileDrop.Covers(Ruler, Ruler + Row))
             Label(UiLocalization.T("Drop audio here, import a file or record to create your first track."),
                 new(Header + gap * 2, Ruler + gap, RightEdge - Header - gap * 2, Row), Theme.SecondaryText);
         var cursor = Embedded ? CursorX(_frame) + (_frameWidth % 2) * .5f : X(_cursor);

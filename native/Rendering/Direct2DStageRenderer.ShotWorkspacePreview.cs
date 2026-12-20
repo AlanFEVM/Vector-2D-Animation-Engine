@@ -82,8 +82,10 @@ internal sealed partial class Direct2DStageRenderer
             context.Transform = Matrix3x2.Identity;
             context.BeginDraw();
             drawing = true;
-            stats = stage.RenderShotWorkspaceScene((projection, layerTransforms) =>
+            SurfaceProjection? surface = null;
+            stats = stage.RenderShotWorkspaceScene((projection, layerTransforms, weather) =>
             {
+                surface = weather;
                 var elements = projection.Elements;
                 transform = new Matrix3x2(elements[0], elements[1], elements[2], elements[3], elements[4], elements[5]);
                 return DrawShotPreviewScene(stage, layerTransforms, drawGrid: !fitted);
@@ -103,11 +105,11 @@ internal sealed partial class Direct2DStageRenderer
                     corners[2].X - corners[0].X, corners[2].Y - corners[0].Y), AntialiasMode.Aliased);
             try
             {
+                var bounds = fitted ? RectangleF.FromLTRB(corners[0].X, corners[0].Y,
+                    corners[2].X, corners[2].Y) : stage.ClientRectangle;
                 if (stage.CanvasEnvironment is not null)
                 {
-                    var bounds = fitted ? RectangleF.FromLTRB(corners[0].X, corners[0].Y,
-                        corners[2].X, corners[2].Y) : stage.ClientRectangle;
-                    DrawEnvironment(stage, bounds, settings);
+                    DrawEnvironment(stage, bounds, settings, surface);
                 }
                 else if (stage.SolidShotBackgroundArgb is { } solidBackground)
                     context.FillRectangle(Rect(0, 0, stage.Width, stage.Height), BrushFor(solidBackground));
@@ -115,6 +117,7 @@ internal sealed partial class Direct2DStageRenderer
                     context.FillRectangle(Rect(0, 0, stage.Width, stage.Height), BrushFor(stage.BackColor.ToArgb()));
                 context.Transform = transform;
                 context.DrawImage(commands);
+                DrawSurface(stage, bounds, surface);
             }
             finally
             {

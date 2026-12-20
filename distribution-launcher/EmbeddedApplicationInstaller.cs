@@ -6,7 +6,7 @@ namespace VectorAnimationEngine.DistributionLauncher;
 
 internal static class EmbeddedApplicationInstaller
 {
-    private const string ResourceName = "VectorAnimationEngine.EmbeddedPayload.zip";
+    private const string ResourceName = "VectorAnimationEngine.EmbeddedPayload.zip.lzms";
     private const string ApplicationDirectoryName = ".V2DEngine";
     private const string PayloadMarkerName = ".payload.sha256";
     private const int MaximumEntries = 4_096;
@@ -16,9 +16,10 @@ internal static class EmbeddedApplicationInstaller
     {
         try
         {
-            using var stream = OpenPayload();
+            using var stream = PayloadCompression.OpenArchive(OpenPayload());
             using var archive = new ZipArchive(stream, ZipArchiveMode.Read, leaveOpen: false);
             return HasRequiredEntry(archive, "VectorAnimationEngine.dll")
+                && HasRequiredEntry(archive, "Vector2D.ExtensionContracts.dll")
                 && HasRequiredEntry(archive, "VectorAnimationEngine.deps.json")
                 && HasRequiredEntry(archive, "VectorAnimationEngine.runtimeconfig.json")
                 && HasRequiredEntry(archive, "release.json")
@@ -55,7 +56,7 @@ internal static class EmbeddedApplicationInstaller
             var backupDirectory = Path.Combine(root, $".v2b-{operationId}");
             try
             {
-                using (var stream = OpenPayload())
+                using (var stream = PayloadCompression.OpenArchive(OpenPayload()))
                 using (var archive = new ZipArchive(stream, ZipArchiveMode.Read, leaveOpen: false))
                 {
                     SafeArchive.Extract(
@@ -142,6 +143,7 @@ internal static class EmbeddedApplicationInstaller
     private static bool HasRequiredApplicationFiles(string directory)
     {
         return File.Exists(Path.Combine(directory, "VectorAnimationEngine.dll"))
+            && File.Exists(Path.Combine(directory, "Vector2D.ExtensionContracts.dll"))
             && File.Exists(Path.Combine(directory, "VectorAnimationEngine.deps.json"))
             && File.Exists(Path.Combine(directory, "VectorAnimationEngine.runtimeconfig.json"))
             && File.Exists(Path.Combine(directory, "release.json"));

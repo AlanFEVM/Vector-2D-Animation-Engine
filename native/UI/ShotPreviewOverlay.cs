@@ -280,7 +280,7 @@ internal sealed class ShotPreviewOverlay : UserControl
         _placeholder.SetBounds(_picture.Bounds.X, _picture.Bounds.Y, _picture.Bounds.Width, _picture.Bounds.Height);
     }
 
-    private sealed class GpuPreviewSurface : Control
+    internal sealed class GpuPreviewSurface : Control
     {
         public GpuPreviewSurface()
         {

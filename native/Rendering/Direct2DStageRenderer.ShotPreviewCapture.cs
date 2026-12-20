@@ -132,10 +132,12 @@ internal sealed partial class Direct2DStageRenderer
             context.BeginDraw();
             drawing = true;
             var transform = Matrix3x2.Identity;
+            SurfaceProjection? surface = null;
             if (settings is { } planarCamera)
             {
-                LastPlanarShotStats = stage.RenderShotPreviewScene(planarCamera, size, parallaxAnchor, (projection, layerTransforms) =>
+                LastPlanarShotStats = stage.RenderShotPreviewScene(planarCamera, size, parallaxAnchor, (projection, layerTransforms, weather) =>
                 {
+                    surface = weather;
                     var elements = projection.Elements;
                     transform = new Matrix3x2(elements[0], elements[1], elements[2], elements[3], elements[4], elements[5]);
                     return DrawShotPreviewScene(stage, layerTransforms);
@@ -165,13 +167,14 @@ internal sealed partial class Direct2DStageRenderer
             {
                 var clear = ToD2D(background);
                 context.Clear(in clear);
-                if (settings is not null) DrawEnvironment(stage, new RectangleF(PointF.Empty, size), settings);
+                if (settings is not null) DrawEnvironment(stage, new RectangleF(PointF.Empty, size), settings, surface);
                 context.Transform = transform;
                 context.DrawImage(commands);
+                if (settings is not null) DrawSurface(stage, new RectangleF(PointF.Empty, size), surface);
             }
             else
             {
-                var clear = ToD2D(Theme.App);
+                var clear = ToD2D(stage.PostPreviewVisible ? Color.Black : Theme.App);
                 context.Clear(in clear);
                 var x = (gpuOutput.Size.Width - size.Width) / 2;
                 var y = (gpuOutput.Size.Height - size.Height) / 2;
@@ -180,9 +183,10 @@ internal sealed partial class Direct2DStageRenderer
                 try
                 {
                     if (background.A != 0) context.FillRectangle(bounds, BrushFor(background.ToArgb()));
-                    if (settings is not null) DrawEnvironment(stage, new RectangleF(x, y, size.Width, size.Height), settings);
+                    if (settings is not null) DrawEnvironment(stage, new RectangleF(x, y, size.Width, size.Height), settings, surface);
                     context.Transform = transform * Matrix3x2.CreateTranslation(x, y);
                     context.DrawImage(commands);
+                    if (settings is not null) DrawSurface(stage, new RectangleF(x, y, size.Width, size.Height), surface);
                 }
                 finally { context.PopAxisAlignedClip(); }
             }

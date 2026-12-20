@@ -424,7 +424,7 @@ internal sealed class ModernNumericUpDown : UserControl
         {
             TextRenderer.DrawText(e.Graphics, Suffix, Font, _suffixBounds,
                 SystemInformation.HighContrast ? ForeColor
-                    : Theme.ReadableText(fill.Color, Enabled ? Theme.Muted : Theme.DisabledText),
+                    : Theme.ReadableText(fill.Color, Enabled ? Theme.Mix(fill.Color, Theme.Text, 0.58f) : Theme.DisabledText),
                 TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding
                 | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
         }
@@ -1220,11 +1220,11 @@ internal sealed class ModernNumericUpDown : UserControl
             var centerX = ClientSize.Width * 0.5f;
             var centerY = ClientSize.Height * 0.5f;
             var size = Math.Min(3f * DeviceDpi / 96f, Math.Min(ClientSize.Width, ClientSize.Height) * 0.24f);
-            var sign = Direction > 0 ? 1f : -1f;
+            var sign = Direction > 0 ? 0.55f : -0.55f;
             var foreground = highContrast
                 ? Enabled ? _pressed || _hovered ? SystemColors.HighlightText : SystemColors.ControlText : SystemColors.GrayText
-                : Theme.ReadableText(background, !Enabled ? Theme.DisabledText
-                    : _hovered || _pressed ? Theme.AccentLabel : Theme.Muted);
+                : Theme.ReadableUiColor(background, !Enabled ? Theme.DisabledText
+                    : _hovered || _pressed ? Theme.AccentLabel : Theme.Mix(background, Theme.Text, 0.42f));
             using var chevron = new Pen(foreground, Math.Max(1f, DeviceDpi / 96f))
             {
                 LineJoin = LineJoin.Round,

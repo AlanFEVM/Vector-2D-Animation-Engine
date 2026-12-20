@@ -195,7 +195,7 @@ internal static partial class Theme
         Warning: Color.FromArgb(214, 169, 106),
         Danger: Color.FromArgb(232, 126, 132));
 
-    private static ThemePalette _palette = DefaultPalette;
+    private static ThemePalette _palette = ResolvePalette(DefaultPalette);
 
     public static ApplicationColorTheme ColorTheme { get; private set; } = ApplicationColorTheme.Dark;
     public static bool IsLight => ColorTheme == ApplicationColorTheme.White;
@@ -229,18 +229,10 @@ internal static partial class Theme
     public static Color AccentLabel => _palette.AccentLabel;
     public static Color Warning => _palette.Warning;
     public static Color Danger => _palette.Danger;
-    public static Color DangerSurface => IsLight
-        ? Mix(PanelStrong, Danger, 0.14f)
-        : Color.FromArgb(72, 42, 44);
-    public static Color DangerHoverSurface => IsLight
-        ? Mix(PanelStrong, Danger, 0.22f)
-        : Color.FromArgb(98, 48, 51);
-    public static Color DangerPressedSurface => IsLight
-        ? Mix(Panel, Danger, 0.28f)
-        : Color.FromArgb(58, 34, 36);
-    public static Color DangerText => IsLight
-        ? ReadableText(DangerSurface, Danger)
-        : Color.FromArgb(255, 226, 226);
+    public static Color DangerSurface => Mix(PanelStrong, Danger, IsLight ? 0.12f : 0.20f);
+    public static Color DangerHoverSurface => Mix(PanelStrong, Danger, IsLight ? 0.20f : 0.30f);
+    public static Color DangerPressedSurface => Mix(PanelStrong, Danger, IsLight ? 0.26f : 0.15f);
+    public static Color DangerText => ReadableText(DangerSurface, IsLight ? Danger : Mix(Text, Danger, 0.18f));
 
     private static readonly ConditionalWeakTable<Control, FieldInteractionState> FieldStates = new();
     private static readonly ConditionalWeakTable<Button, ButtonThemeState> StyledButtons = new();
@@ -516,37 +508,63 @@ internal static partial class Theme
             && accentSaturationPercent == ApplicationSettings.DefaultAccentSaturationPercent
             && accentBrightnessPercent == ApplicationSettings.DefaultAccentBrightnessPercent)
         {
-            return EnsurePaletteContrast(basePalette);
+            return ResolvePalette(basePalette);
         }
 
-        return EnsurePaletteContrast(new ThemePalette(
-            AdjustColor(basePalette.App, themeShift, themeSaturationPercent, themeBrightnessPercent),
-            AdjustColor(basePalette.Top, themeShift, themeSaturationPercent, themeBrightnessPercent),
-            AdjustColor(basePalette.Panel, themeShift, themeSaturationPercent, themeBrightnessPercent),
-            AdjustColor(basePalette.PanelStrong, themeShift, themeSaturationPercent, themeBrightnessPercent),
-            AdjustColor(basePalette.PanelHover, themeShift, themeSaturationPercent, themeBrightnessPercent),
-            AdjustColor(basePalette.Field, themeShift, themeSaturationPercent, themeBrightnessPercent),
-            AdjustColor(basePalette.FieldHover, themeShift, themeSaturationPercent, themeBrightnessPercent),
-            AdjustColor(basePalette.FieldFocus, themeShift, themeSaturationPercent, themeBrightnessPercent),
-            AdjustColor(basePalette.Stage, themeShift, themeSaturationPercent, themeBrightnessPercent),
-            AdjustColor(basePalette.Border, themeShift, themeSaturationPercent, themeBrightnessPercent),
-            AdjustColor(basePalette.BorderHover, themeShift, themeSaturationPercent, themeBrightnessPercent),
-            AdjustColor(basePalette.Text, themeShift, themeSaturationPercent, themeBrightnessPercent),
-            AdjustColor(basePalette.Muted, themeShift, themeSaturationPercent, themeBrightnessPercent),
-            AdjustColor(basePalette.DisabledText, themeShift, themeSaturationPercent, themeBrightnessPercent),
-            AdjustColor(basePalette.Accent, accentShift, accentSaturationPercent, accentBrightnessPercent),
-            AdjustColor(basePalette.AccentSurface, accentShift, accentSaturationPercent, accentBrightnessPercent),
-            AdjustColor(basePalette.AccentHoverSurface, accentShift, accentSaturationPercent, accentBrightnessPercent),
-            AdjustColor(basePalette.AccentPressedSurface, accentShift, accentSaturationPercent, accentBrightnessPercent),
-            AdjustColor(basePalette.DisabledSurface, themeShift, themeSaturationPercent, themeBrightnessPercent),
-            AdjustColor(basePalette.AccentText, accentShift, accentSaturationPercent, accentBrightnessPercent),
-            AdjustColor(basePalette.AccentLabel, accentShift, accentSaturationPercent, accentBrightnessPercent),
-            basePalette.Warning,
-            basePalette.Danger));
+        Color Surface(Color color)
+        {
+            // Preserve headroom between near-white surfaces at the bright end of the slider.
+            if (colorTheme == ApplicationColorTheme.White && themeBrightnessPercent > 100)
+            {
+                var shifted = AdjustColor(color, themeShift, themeSaturationPercent, 100);
+                return Mix(shifted, Color.White, (themeBrightnessPercent - 100) / 100f);
+            }
+            return AdjustColor(color, themeShift, themeSaturationPercent, themeBrightnessPercent);
+        }
+        Color Highlight(Color color) => AdjustColor(color, accentShift, accentSaturationPercent, accentBrightnessPercent);
+
+        return ResolvePalette(basePalette with
+        {
+            App = Surface(basePalette.App),
+            Top = Surface(basePalette.Top),
+            Panel = Surface(basePalette.Panel),
+            PanelStrong = Surface(basePalette.PanelStrong),
+            Field = Surface(basePalette.Field),
+            Stage = Surface(basePalette.Stage),
+            Text = Surface(basePalette.Text),
+            Muted = Surface(basePalette.Muted),
+            DisabledText = Surface(basePalette.DisabledText),
+            Accent = Highlight(basePalette.Accent),
+            AccentText = Highlight(basePalette.AccentText),
+            AccentLabel = Highlight(basePalette.AccentLabel)
+        });
     }
 
-    private static ThemePalette EnsurePaletteContrast(ThemePalette palette)
+    private static ThemePalette ResolvePalette(ThemePalette palette)
     {
+        var light = IsLightPalette(palette);
+        var ink = light ? Color.Black : Color.White;
+        Color SurfaceWithText(Color surface) => EnsureTextContrast(surface, 4.5d, ink);
+        var panel = SurfaceWithText(palette.Panel);
+        var accent = EnsureTextContrast(palette.Accent, 3d, panel);
+        // State fills follow the adjusted surface and highlight, including grayscale presets.
+        palette = palette with
+        {
+            App = SurfaceWithText(palette.App),
+            Top = SurfaceWithText(palette.Top),
+            Panel = panel,
+            PanelStrong = SurfaceWithText(palette.PanelStrong),
+            Field = SurfaceWithText(palette.Field),
+            PanelHover = SurfaceWithText(Mix(panel, ink, 0.085f)),
+            FieldHover = SurfaceWithText(Mix(palette.Field, ink, 0.065f)),
+            FieldFocus = SurfaceWithText(Mix(palette.Field, accent, light ? 0.10f : 0.15f)),
+            Border = Mix(panel, ink, 0.16f),
+            BorderHover = Mix(panel, ink, 0.32f),
+            DisabledSurface = SurfaceWithText(Mix(panel, palette.PanelStrong, 0.55f)),
+            AccentSurface = SurfaceWithText(Mix(panel, accent, light ? 0.14f : 0.23f)),
+            AccentHoverSurface = SurfaceWithText(Mix(panel, accent, light ? 0.20f : 0.31f)),
+            AccentPressedSurface = SurfaceWithText(Mix(panel, accent, light ? 0.26f : 0.17f))
+        };
         var textBackgrounds = new[]
         {
             palette.App,
@@ -554,19 +572,9 @@ internal static partial class Theme
             palette.Panel,
             palette.PanelStrong,
             palette.Field,
+            palette.PanelHover,
             palette.FieldHover,
             palette.FieldFocus,
-            palette.AccentSurface,
-            palette.AccentHoverSurface,
-            palette.AccentPressedSurface
-        };
-        var mutedBackgrounds = new[]
-        {
-            palette.App,
-            palette.Top,
-            palette.Panel,
-            palette.PanelStrong,
-            palette.Stage,
             palette.AccentSurface,
             palette.AccentHoverSurface,
             palette.AccentPressedSurface
@@ -583,10 +591,11 @@ internal static partial class Theme
         return palette with
         {
             Text = EnsureTextContrast(palette.Text, 4.5d, textBackgrounds),
-            Muted = EnsureTextContrast(palette.Muted, 4.5d, mutedBackgrounds),
+            Muted = EnsureTextContrast(Mix(panel, palette.Muted, 0.88f), 4.5d, textBackgrounds),
             DisabledText = EnsureTextContrast(palette.DisabledText, 4.5d, disabledBackgrounds),
             AccentText = EnsureTextContrast(palette.AccentText, 4.5d, palette.Accent),
-            AccentLabel = EnsureTextContrast(palette.AccentLabel, 4.5d, palette.AccentSurface)
+            AccentLabel = EnsureTextContrast(palette.AccentLabel, 4.5d, palette.AccentSurface,
+                palette.AccentHoverSurface, palette.AccentPressedSurface, palette.FieldFocus)
         };
     }
 
@@ -601,7 +610,22 @@ internal static partial class Theme
         var dark = Color.Black;
         var lightRatio = backgrounds.Min(background => ContrastRatio(light, background));
         var darkRatio = backgrounds.Min(background => ContrastRatio(dark, background));
-        return lightRatio >= darkRatio ? light : dark;
+        var target = lightRatio >= darkRatio ? light : dark;
+        if (Math.Max(lightRatio, darkRatio) < minimumRatio) return target;
+
+        // Resolve once per palette, retaining as much of the preferred tint as possible.
+        var low = 0f;
+        var high = 1f;
+        for (var step = 0; step < 8; step++)
+        {
+            var amount = (low + high) / 2f;
+            var candidate = Mix(preferred, target, amount);
+            if (backgrounds.All(background => ContrastRatio(candidate, background) >= minimumRatio))
+                high = amount;
+            else
+                low = amount;
+        }
+        return Mix(preferred, target, high);
     }
 
     internal static Color HueSpectrumColor(float amount)
@@ -732,17 +756,35 @@ internal static partial class Theme
     internal static Color ControlOutline => SystemInformation.HighContrast
         ? SystemColors.WindowText : Mix(Panel, Border, 0.55f);
 
+    internal static void PaintScrollBar(Graphics graphics, Rectangle track, Rectangle thumb,
+        Color background, bool horizontal, bool hovered, bool dragging)
+    {
+        if (track.IsEmpty) return;
+        var contrast = SystemInformation.HighContrast;
+        var thickness = horizontal ? track.Height : track.Width;
+        var inset = contrast ? 0 : Math.Max(0, (thickness - (hovered || dragging ? 6 : 4)) / 2);
+        var dx = horizontal ? 0 : inset;
+        var dy = horizontal ? inset : 0;
+        var rail = Rectangle.Inflate(track, -dx, -dy);
+        var grip = Rectangle.Intersect(rail, thumb);
+        using var railBrush = new SolidBrush(contrast ? SystemColors.Window : Mix(background, Text, 0.055f));
+        using var gripBrush = new SolidBrush(contrast ? SystemColors.WindowText
+            : dragging ? Accent : Mix(background, Text, hovered ? 0.54f : 0.32f));
+        FillUiRectangle(graphics, railBrush, rail);
+        FillUiRectangle(graphics, gripBrush, grip);
+    }
+
     internal static Pen? CreateFieldBorder(Control field, bool active, bool invalid = false)
     {
-        if (!SystemInformation.HighContrast && !invalid) return null;
+        if (!SystemInformation.HighContrast && !invalid && !active) return null;
         var color = SystemInformation.HighContrast
             ? active ? SystemColors.Highlight : SystemColors.WindowText
-            : Danger;
+            : invalid ? Danger : ReadableUiColor(FieldFocus, Accent);
         return new Pen(color, Math.Max(1f, field.DeviceDpi / 96f));
     }
 
     internal static Color InspectorSectionSurface(ThemePalette palette) => SystemInformation.HighContrast
-        ? SystemColors.Control : Mix(palette.Panel, palette.Text, IsLightPalette(palette) ? 0.055f : 0.078f);
+        ? SystemColors.Control : Mix(palette.Panel, palette.Text, IsLightPalette(palette) ? 0.032f : 0.045f);
 
     internal static Color MenuSelectionSurface => Mix(PanelStrong, Accent, 0.28f);
 
@@ -939,6 +981,7 @@ internal static partial class Theme
         var fontSize = button is SvgIconButton { IsInspectorPageHeader: true } ? InspectorModuleStyle.PageTitleFontSize : disclosure ? InspectorSectionFontSize
             : button is SegmentedButton { CompactText: true } ? InspectorLabelFontSize : 9.5f;
         var fontStyle = button is SvgIconButton { IsDisclosureHeader: true, UseInspectorSectionText: true }
+            or SegmentedButton { BoldText: true }
             ? FontStyle.Bold : FontStyle.Regular;
         if (!string.Equals(button.Font.Name, "Segoe UI", StringComparison.Ordinal)
             || Math.Abs(button.Font.Size - fontSize) > 0.01f
@@ -1157,9 +1200,44 @@ internal static partial class Theme
 
     public const int ToolTipHoverDelay = 700;
 
+    internal static Color PopupSurface => SystemInformation.HighContrast ? SystemColors.Window : Mix(App, Panel, 0.45f);
+    internal static Color PopupOutline => SystemInformation.HighContrast ? SystemColors.WindowText : Mix(PopupSurface, Text, 0.24f);
+    private const TextFormatFlags HintFlags = TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.WordBreak;
+
+    internal static Size MeasureHint(string text, Font font, int dpi, int availableWidth)
+    {
+        var scale = dpi / 96f;
+        var padding = (int)Math.Round(24 * scale);
+        var limit = Math.Max(1, Math.Min(availableWidth, (int)(380 * scale)) - padding);
+        var size = TextRenderer.MeasureText(text, font, new Size(limit, 0), HintFlags);
+        return new Size(Math.Min(limit, size.Width) + padding, size.Height + (int)Math.Round(14 * scale));
+    }
+
+    internal static void DrawHint(Graphics graphics, Rectangle bounds, string message, Font font, Color surface)
+    {
+        var padding = (int)Math.Round(10 * graphics.DpiX / 96f);
+        var content = Rectangle.Inflate(bounds, -padding, 0);
+        var ink = SystemInformation.HighContrast ? SystemColors.WindowText : ReadableText(surface, Text);
+        var flags = HintFlags | TextFormatFlags.VerticalCenter;
+        // Only split a trailing key chord when the whole hint fits on one line.
+        var split = message.LastIndexOf(" (", StringComparison.Ordinal);
+        if (split > 0 && message.EndsWith(')') && !message.Contains('\n'))
+        {
+            var key = message[(split + 2)..^1];
+            var shortcut = key.Contains('+') || key.Length == 1 || key.StartsWith('F') && int.TryParse(key.AsSpan(1), out _);
+            if (shortcut && TextRenderer.MeasureText(graphics, message, font, Size.Empty, HintFlags).Width <= content.Width)
+            {
+                var keyInk = SystemInformation.HighContrast ? ink : ReadableText(surface, Accent);
+                TextRenderer.DrawText(graphics, key, font, content, keyInk, flags | TextFormatFlags.Right);
+                message = message[..split];
+            }
+        }
+        TextRenderer.DrawText(graphics, message, font, content, ink, flags);
+    }
+
     public static void StyleToolTip(ToolTip toolTip)
     {
-        toolTip.BackColor = PanelStrong;
+        toolTip.BackColor = PopupSurface;
         toolTip.ForeColor = Text;
         toolTip.AutoPopDelay = 6000;
         toolTip.InitialDelay = ToolTipHoverDelay;
@@ -1174,24 +1252,16 @@ internal static partial class Theme
                 ? string.Empty
                 : UiLocalization.T(toolTip.GetToolTip(e.AssociatedControl));
             using var font = UiFont(9);
-            var size = TextRenderer.MeasureText(text, font, new Size(360, 0), TextFormatFlags.NoPadding | TextFormatFlags.WordBreak);
-            e.ToolTipSize = new Size(Math.Max(64, size.Width + 18), Math.Max(28, size.Height + 12));
+            e.ToolTipSize = MeasureHint(text, font, e.AssociatedControl?.DeviceDpi ?? 96, int.MaxValue);
         };
         toolTip.Draw += (_, e) =>
         {
-            using var background = new SolidBrush(PanelStrong);
-            using var border = new Pen(BorderHover);
+            using var background = new SolidBrush(PopupSurface);
+            using var border = new Pen(PopupOutline);
             e.Graphics.FillRectangle(background, e.Bounds);
             e.Graphics.DrawRectangle(border, 0, 0, Math.Max(0, e.Bounds.Width - 1), Math.Max(0, e.Bounds.Height - 1));
-            var bounds = Rectangle.Inflate(e.Bounds, -9, -6);
             using var font = UiFont(9);
-            TextRenderer.DrawText(
-                e.Graphics,
-                UiLocalization.T(e.ToolTipText),
-                font,
-                bounds,
-                ReadableText(PanelStrong, Text),
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping | TextFormatFlags.PreserveGraphicsTranslateTransform);
+            DrawHint(e.Graphics, e.Bounds, UiLocalization.T(e.ToolTipText), font, PopupSurface);
         };
     }
 
@@ -1232,7 +1302,7 @@ internal static partial class Theme
         var focused = (e.State & (DrawItemState.Focus | DrawItemState.NoFocusRect)) == DrawItemState.Focus
             && ComboBoxSurfaceAdapter.KeyboardFocusVisible(box);
         var highContrast = SystemInformation.HighContrast;
-        var surface = highContrast ? SystemColors.Window : PanelStrong;
+        var surface = highContrast ? SystemColors.Window : PopupSurface;
         var background = highContrast
             ? selected ? SystemColors.Highlight : SystemColors.Window
             : selected ? MenuSelectionSurface : surface;
@@ -2272,9 +2342,17 @@ internal static partial class Theme
             RoundedEdges = false;
         }
 
+        protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
+        {
+            var x = e.Item.Width / 2;
+            var inset = e.Item.Height / 4;
+            using var pen = new Pen(Mix(Top, Text, 0.22f));
+            e.Graphics.DrawLine(pen, x, inset, x, e.Item.Height - inset - 1);
+        }
+
         protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
         {
-            using var border = new Pen(Border);
+            using var border = new Pen(Mix(Top, Border, 0.55f));
             e.Graphics.DrawLine(border, 0, 0, e.ToolStrip.Width, 0);
         }
     }

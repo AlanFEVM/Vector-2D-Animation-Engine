@@ -9,7 +9,8 @@ internal sealed record SceneCanvasPresentation(
     SizeF ImagePixelSize,
     bool PointSampling,
     decimal Fps = 24,
-    BitmapImageRaster? MoonTexture = null);
+    BitmapImageRaster? MoonTexture = null,
+    SceneDefinition? SurfaceScene = null);
 
 internal static class SceneCanvasCheckerboard
 {
@@ -47,13 +48,39 @@ internal sealed partial class StageControl
     internal PointF EnvironmentCameraOffset(SceneShotSettings? shot) => shot is { } camera
         ? new PointF(camera.X / CanvasWorldWidth, camera.Y / CanvasWorldHeight) : PointF.Empty;
 
-    internal void DrawEnvironmentGdi(Graphics graphics, RectangleF bounds, SceneShotSettings? shot)
+    internal void DrawEnvironmentGdi(Graphics graphics, RectangleF bounds, SceneShotSettings? shot, SurfaceProjection? surface)
     {
         if (CanvasEnvironment is not { } environment) return;
         var seconds = EnvironmentSeconds;
         var frame = Frame + EnvironmentSubframeSeconds * (double)CanvasPresentation!.Fps;
         SceneEnvironmentPainter.Draw(graphics, bounds, environment, environment.SampleMinutes(frame, seconds),
-            seconds, EnvironmentCameraOffset(shot), CanvasPresentation.MoonTexture);
+            seconds, EnvironmentCameraOffset(shot), CanvasPresentation.MoonTexture, surface);
+    }
+
+    internal Vector2D.ExtensionContracts.EffectFrame SurfaceFrame(SurfaceProjection surface) =>
+        new(CanvasEnvironment!.Weather == EnvironmentWeather.Snow ? 2 : 1, surface.Width, surface.Height, EnvironmentSeconds);
+
+    private void DrawSurfaceGdi(Graphics graphics, RectangleF? boundsOverride = null, SurfaceProjection? surface = null)
+    {
+        if (SceneEnvironmentPainter.SurfaceEffect is not { UsesTextures: true } effect) return;
+        surface ??= EnvironmentSurface(null);
+        if (surface is null) return;
+        var bounds = boundsOverride ?? CanvasUnrotatedScreenBounds();
+        if (bounds.Width <= 0 || bounds.Height <= 0) return;
+        var state = graphics.Save();
+        try
+        {
+            if (boundsOverride is null && PlanarCanvasRotation != 0)
+            {
+                var rotation = CanvasScreenRotationTransform;
+                using var transform = new Matrix(rotation.M11, rotation.M12, rotation.M21, rotation.M22, rotation.M31, rotation.M32);
+                graphics.MultiplyTransform(transform);
+            }
+            graphics.TranslateTransform(bounds.X, bounds.Y);
+            graphics.ScaleTransform(bounds.Width / surface.Width, bounds.Height / surface.Height);
+            effect.DrawTextures(graphics, SurfaceFrame(surface), surface.Heights, surface, bounds.Width / surface.Width);
+        }
+        finally { graphics.Restore(state); }
     }
 
     internal int? SolidShotBackgroundArgb => CanvasPresentation?.Settings is
@@ -72,6 +99,7 @@ internal sealed partial class StageControl
         if (CanvasEnvironment is not null && presentation?.Settings.BackgroundKind != SceneBackgroundKind.MinecraftEnvironment)
             _direct2DRenderer.ClearEnvironmentSurface();
         CanvasPresentation = presentation;
+        if (CanvasEnvironment is not { Weather: not EnvironmentWeather.Clear }) _surfaceProfile = null;
         ClearGdiBaseFrameCache();
         RequestStageFrame(basePresentationChanged: true, preserveSelectionRenderCache: sameSize,
             preserveReference3DRenderPlanCache: sameSize, preserveReferenceNavigation: sameSize);
@@ -118,7 +146,8 @@ internal sealed partial class StageControl
         return RectangleF.FromLTRB(topLeft.X, topLeft.Y, bottomRight.X, bottomRight.Y);
     }
 
-    internal void DrawCanvasBackgroundGdi(Graphics graphics, RectangleF? boundsOverride = null, SceneShotSettings? shot = null)
+    internal void DrawCanvasBackgroundGdi(Graphics graphics, RectangleF? boundsOverride = null,
+        SceneShotSettings? shot = null, SurfaceProjection? surface = null)
     {
         if (CanvasPresentation is not { } canvas) return;
         var bounds = boundsOverride ?? CanvasUnrotatedScreenBounds();
@@ -135,7 +164,7 @@ internal sealed partial class StageControl
             graphics.SetClip(bounds, CombineMode.Intersect);
             if (CanvasEnvironment is not null)
             {
-                DrawEnvironmentGdi(graphics, bounds, shot);
+                DrawEnvironmentGdi(graphics, bounds, shot, surface ?? EnvironmentSurface(shot));
                 return;
             }
             if (!_renderingCanvasOutput)
@@ -175,6 +204,7 @@ internal sealed partial class StageControl
     private void DrawCanvasFrameGdi(Graphics graphics)
     {
         if (_renderingCanvasOutput || CanvasPresentation is not { } canvas) return;
+        DrawSurfaceGdi(graphics);
         var bounds = CanvasScreenBounds();
         if (bounds.Width <= 0 || bounds.Height <= 0) return;
         var corners = CanvasScreenCorners();
@@ -214,7 +244,9 @@ internal sealed partial class StageControl
             _referenceTargetZ = 0;
         }
         RefreshBrushTipCursorScale();
-        Invalidate();
+        if (CanPreviewPlanarShot)
+            RequestStageFrame(basePresentationChanged: true, preserveReferenceNavigation: true, editorNavigationOnly: true);
+        else Invalidate();
         RaiseViewChanged();
     }
 }

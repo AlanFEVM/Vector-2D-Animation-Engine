@@ -282,6 +282,38 @@ internal static partial class Benchmark
         finally { DeleteTemporaryDirectory(directory); }
     }
 
+    private static bool PasteTerrainForRegression(Func<bool> paste, DialogResult? choice)
+    {
+        var prompts = 0;
+        var clicked = false;
+        using var timer = new System.Windows.Forms.Timer { Interval = 1 };
+        timer.Tick += (_, _) =>
+        {
+            if (Application.OpenForms.OfType<ModernMessageDialog>().FirstOrDefault() is { } error)
+                error.DialogResult = DialogResult.Cancel;
+            if (Application.OpenForms.OfType<TerrainPasteDialog>().FirstOrDefault() is not { Visible: true } dialog) return;
+            prompts++;
+            var text = choice switch
+            {
+                DialogResult.Yes => "Bake lossless PNG",
+                DialogResult.No => "Keep chunks",
+                _ => "Cancel"
+            };
+            var action = Descendants(dialog).OfType<Button>().FirstOrDefault(button => button.Text == UiLocalization.T(text));
+            if (action is not null && dialog.AcceptButton is Button keep && keep.Text == UiLocalization.T("Keep chunks"))
+            {
+                action.PerformClick();
+                clicked = dialog.DialogResult == choice;
+            }
+            if (dialog.DialogResult == DialogResult.None) dialog.DialogResult = DialogResult.Cancel;
+        };
+        timer.Start();
+        var result = paste();
+        AssertTimeline(choice.HasValue ? prompts == 1 && clicked : prompts == 0,
+            $"Unexpected terrain prompt count or action (expected {choice}, prompts {prompts}).");
+        return result;
+    }
+
     private static void RunProjectTabClipboardRegression(VectorProject source, string sourcePath, ImageAssetDefinition image)
     {
         var sourceArt = source.Scenes[0].DrawingScene;
@@ -330,13 +362,14 @@ internal static partial class Benchmark
         var targetArt = target.Scenes[0].DrawingScene;
         AssertTimeline(copy.Invoke(form, null) is true, "Project clipboard fixture could not copy the bitmap.");
         selectTab.Invoke(form, [1]);
-        AssertTimeline(paste.Invoke(form, null) is true && targetArt.ObjectCount == 3 && target.ImageAssets.Count == 2
+        bool KeepChunks() => PasteTerrainForRegression(() => paste.Invoke(form, null) is true, DialogResult.No);
+        AssertTimeline(KeepChunks() && targetArt.ObjectCount == 3 && target.ImageAssets.Count == 2
             && targetArt.TryGetBitmapObjectData(0, out var placed) && placed.ImageAssetId != other!.Id
             && placed.BlockGridKey is null && placed.AlignTileEdges && placed.BiomeTintArgb == appearance.BiomeTintArgb
             && placed.BiomeTintGrassSide && placed.LeafTextureVariant == appearance.LeafTextureVariant
             && placed.ShadowCorners == appearance.ShadowCorners && placed.WarmLightCorners == appearance.WarmLightCorners,
             "Cross-tab paste changed the bitmap appearance, matched different settings or copied the source block key.");
-        AssertTimeline(paste.Invoke(form, null) is true && targetArt.ObjectCount == 6 && target.ImageAssets.Count == 2
+        AssertTimeline(KeepChunks() && targetArt.ObjectCount == 6 && target.ImageAssets.Count == 2
             && sourceArt.ObjectCount == 3, "Repeated cross-tab paste duplicated the matching texture or changed the source scene.");
         RequireMethod(typeof(MainForm), "SetSelection", [typeof(int), typeof(bool)]).Invoke(form, [0, false]);
         var selected = (List<int>)RequireField(typeof(MainForm), "_selectedObjects").GetValue(form)!;

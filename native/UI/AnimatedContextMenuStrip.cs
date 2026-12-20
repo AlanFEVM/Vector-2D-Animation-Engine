@@ -20,7 +20,7 @@ internal sealed class AnimatedContextMenuStrip : ContextMenuStrip
     private const int OpeningDurationMilliseconds = 180;
     private const int OpeningOffsetPixels = 6;
     private const int ItemHorizontalPadding = 11;
-    private const int ShortcutGap = 18;
+    private const int ShortcutGap = 26;
 
     private readonly System.Windows.Forms.Timer _animationTimer = new() { Interval = 16 };
     private Point _targetLocation;
@@ -32,9 +32,10 @@ internal sealed class AnimatedContextMenuStrip : ContextMenuStrip
     public AnimatedContextMenuStrip()
     {
         AutoSize = true;
-        BackColor = Theme.PanelStrong;
+        BackColor = Theme.PopupSurface;
         ForeColor = Theme.Text;
-        Font = Theme.UiFont(9.5f);
+        Font = Theme.UiFont(9f);
+        DropShadowEnabled = true;
         Padding = new Padding(7, 7, 7, 7);
         RestoreMinimumSize();
         ShowImageMargin = false;
@@ -211,7 +212,7 @@ internal sealed class AnimatedContextMenuStrip : ContextMenuStrip
     private void StyleItem(ToolStripItem item)
     {
         if (item is ToolStripMenuItem submenu) EnsureSubmenu(submenu);
-        item.BackColor = Theme.PanelStrong;
+        item.BackColor = Theme.PopupSurface;
         item.ForeColor = item.Enabled ? Theme.Text : Theme.DisabledText;
         item.Font = Font;
         if (item is ToolStripMenuItem { ShortcutKeys: not Keys.None } menuItem)
@@ -338,7 +339,7 @@ internal sealed class AnimatedContextMenuStrip : ContextMenuStrip
 
         protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e)
         {
-            using var background = new SolidBrush(Theme.PanelStrong);
+            using var background = new SolidBrush(Theme.PopupSurface);
             e.Graphics.FillRectangle(background, e.AffectedBounds);
         }
 
@@ -361,7 +362,7 @@ internal sealed class AnimatedContextMenuStrip : ContextMenuStrip
             var bounds = new RectangleF(0.5f, 0.5f, Math.Max(1, e.ToolStrip.Width - 1), Math.Max(1, e.ToolStrip.Height - 1));
             using var path = RoundedPath(bounds, Theme.UsesRoundedCorners ? 4f * scale : 0);
             using var border = new Pen(SystemInformation.HighContrast ? SystemColors.WindowText
-                : Theme.ControlOutline);
+                : Theme.PopupOutline);
             var state = e.Graphics.Save();
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             e.Graphics.DrawPath(border, path);
@@ -386,7 +387,7 @@ internal sealed class AnimatedContextMenuStrip : ContextMenuStrip
 
         protected override void OnRenderImageMargin(ToolStripRenderEventArgs e)
         {
-            using var fill = new SolidBrush(Theme.PanelStrong);
+            using var fill = new SolidBrush(Theme.PopupSurface);
             e.Graphics.FillRectangle(fill, e.AffectedBounds);
         }
 
@@ -403,8 +404,8 @@ internal sealed class AnimatedContextMenuStrip : ContextMenuStrip
                 && e.Text == menu.ShortcutKeyDisplayString;
             e.TextColor = SystemInformation.HighContrast
                 ? !e.Item.Enabled ? SystemColors.GrayText : e.Item.Selected ? SystemColors.HighlightText : SystemColors.MenuText
-                : Theme.ReadableText(e.Item.Selected && e.Item.Enabled ? Theme.MenuSelectionSurface : Theme.PanelStrong,
-                    !e.Item.Enabled ? Theme.DisabledText : shortcut ? Theme.Muted : Theme.Text);
+                : Theme.ReadableText(e.Item.Selected && e.Item.Enabled ? Theme.MenuSelectionSurface : Theme.PopupSurface,
+                    !e.Item.Enabled ? Theme.DisabledText : shortcut ? e.Item.Selected ? Theme.AccentLabel : Theme.SecondaryText : Theme.Text);
             // DropDownMenu's native text rectangle is based on its preferred row
             // metrics. Our fixed, DPI-scaled rows can be taller, so center text
             // against the same actual item height used by the selection and arrow.
@@ -418,10 +419,8 @@ internal sealed class AnimatedContextMenuStrip : ContextMenuStrip
             {
                 var scale = e.ToolStrip.DeviceDpi / 96f;
                 var side = (int)Math.Round(20 * scale);
-                var textWidth = TextRenderer.MeasureText(e.Graphics, e.Text, e.TextFont, Size.Empty,
-                    TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width;
-                var left = Math.Min(e.Item.Width - side - (int)(12 * scale),
-                    e.TextRectangle.Left + textWidth + (int)(8 * scale));
+                var rightInset = e.Item is ToolStripMenuItem { HasDropDownItems: true } ? 32 : 12;
+                var left = e.Item.Width - side - (int)(rightInset * scale);
                 SvgIcons.Draw(e.Graphics, icon,
                     new Rectangle(left, (e.Item.Height - side) / 2, side, side), e.TextColor);
             }
@@ -431,7 +430,7 @@ internal sealed class AnimatedContextMenuStrip : ContextMenuStrip
         {
             var scale = e.ToolStrip.DeviceDpi / 96f;
             using var line = new Pen(SystemInformation.HighContrast ? SystemColors.WindowText
-                : Theme.Mix(Theme.PanelStrong, Theme.Border, 0.55f));
+                : Theme.Mix(Theme.PopupSurface, Theme.Text, 0.14f));
             var y = e.Item.Height / 2f;
             e.Graphics.DrawLine(line, 4f * scale, y, Math.Max(4f * scale, e.Item.Width - 4f * scale), y);
         }
@@ -441,7 +440,7 @@ internal sealed class AnimatedContextMenuStrip : ContextMenuStrip
             var bounds = e.ArrowRectangle;
             var centerX = bounds.Left + bounds.Width / 2f;
             var centerY = bounds.Top + bounds.Height / 2f;
-            using var arrow = new SolidBrush(Theme.ReadableUiColor(e.Item?.Selected == true ? Theme.MenuSelectionSurface : Theme.PanelStrong,
+            using var arrow = new SolidBrush(Theme.ReadableUiColor(e.Item?.Selected == true ? Theme.MenuSelectionSurface : Theme.PopupSurface,
                 e.Item?.Enabled == true ? Theme.Muted : Theme.DisabledText));
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             e.Graphics.FillPolygon(arrow,
@@ -455,7 +454,7 @@ internal sealed class AnimatedContextMenuStrip : ContextMenuStrip
 
     private sealed class ContextMenuColorTable : ProfessionalColorTable
     {
-        public override Color ToolStripDropDownBackground => Theme.PanelStrong;
+        public override Color ToolStripDropDownBackground => Theme.PopupSurface;
         public override Color ToolStripBorder => Theme.BorderHover;
         public override Color MenuItemSelected => Theme.AccentSurface;
         public override Color MenuItemBorder => Theme.Accent;
@@ -465,6 +464,6 @@ internal sealed class AnimatedContextMenuStrip : ContextMenuStrip
         public override Color MenuItemPressedGradientMiddle => Theme.AccentPressedSurface;
         public override Color MenuItemPressedGradientEnd => Theme.AccentPressedSurface;
         public override Color SeparatorDark => Theme.Border;
-        public override Color SeparatorLight => Theme.PanelStrong;
+        public override Color SeparatorLight => Theme.PopupSurface;
     }
 }

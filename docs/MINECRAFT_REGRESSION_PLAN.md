@@ -1,6 +1,10 @@
 # Minecraft 场景扩展升级回归设计
 
-引擎升级后，用上一正式版的 Minecraft 扩展 ZIP 和旧工程分别验证安装、导入、编辑、播放和保存。扩展 ZIP 提供描述文件和贴图，工作流代码随引擎编译，因此组合测试需要同时固定引擎、扩展 ZIP 和工程的来源版本。[原生项目配置](../native/VectorAnimationEngine.Native.csproj) · [打包脚本](../scripts/publish-single-exe.ps1)
+引擎升级后，用上一正式版的 Minecraft 扩展 ZIP 和旧工程分别验证安装、导入、编辑、播放和保存。格式 1 提供描述文件和贴图，格式 2 增加独立签名的天气模块。组合测试需要同时固定引擎、扩展 ZIP 和工程的来源版本。[原生项目配置](../native/VectorAnimationEngine.Native.csproj) · [打包脚本](../scripts/publish-single-exe.ps1)
+
+扩展单独升级时，在支持所需接口的最早引擎与当前引擎分别替换 ZIP，记录 EXE 哈希和模块版本。检查签名损坏、缺少模块或未知必需接口时旧包仍可用。用同一工程核对屋顶下的降水、隐藏深度、切换曝光、撤销、拖帧和导出，比较地形重建及上传计数。引擎单独升级时保留旧签名包复测。
+
+`surface-effect` v2 需核对天气贴图目录、雨雪 UV 滚动、水花四种随机贴图、遮挡边界和末帧保持。参考 Java 版 26.3 的 `WeatherEffectRenderer`、`ClientLevel.tickWeatherEffects`、`ParticleResources`、`WaterDropParticle.Provider` 及 `assets/minecraft/particles/rain.json`。水花按生成时刻选图，每个粒子在存活期间使用同一张贴图。二维投影按方块宽度重复雨雪贴图，纵向每四格重复一次。检查同一横坐标的远景屋顶和近景草地都能接雨，同一深度屋顶下方无雨雪和水花。对比舞台与导出，确认拖帧后同一时刻的结果可复现。
 
 ## 版本组合
 

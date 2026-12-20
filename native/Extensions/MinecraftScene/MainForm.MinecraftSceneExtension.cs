@@ -6,8 +6,12 @@ internal sealed partial class MainForm
 
     partial void AddNativeExtensionCommands(ToolStripMenuItem extensions)
     {
+        SceneEnvironmentPainter.SurfaceEffect = MinecraftSectionImport.Effect.Value;
         var minecraft = new ToolStripMenuItem("Minecraft Scene") { DropDown = new AnimatedContextMenuStrip() };
         var options = new ToolStripMenuItem("Extension Options…", null, (_, _) => OpenMinecraftSceneExtension());
+        var weather = new ToolStripMenuItem("Weather texture folder…", null, (_, _) => ChooseWeatherTextures());
+        var resetWeather = new ToolStripMenuItem("Use extension weather textures", null, (_, _) =>
+            ChangeMinecraftExtension(() => File.Delete(MinecraftSectionImport.WeatherFolderSetting)));
         var toggle = new ToolStripMenuItem("Close Extension", null, (_, _) =>
             ChangeMinecraftExtension(() => MinecraftSectionImport.SetExtensionEnabled(!MinecraftSectionImport.IsExtensionEnabled)));
         var remove = new ToolStripMenuItem("Remove from Engine", null, (_, _) =>
@@ -17,7 +21,7 @@ internal sealed partial class MainForm
                 MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             ChangeMinecraftExtension(MinecraftSectionImport.RemoveInstalledExtension);
         });
-        minecraft.DropDownItems.AddRange([options, toggle, remove]);
+        minecraft.DropDownItems.AddRange([options, weather, resetWeather, toggle, remove]);
         extensions.DropDownItems.Add(minecraft);
         extensions.DropDownOpening += (_, _) =>
             minecraft.Available = MinecraftSectionImport.IsAvailable(AppContext.BaseDirectory);
@@ -25,9 +29,40 @@ internal sealed partial class MainForm
         {
             var enabled = MinecraftSectionImport.IsExtensionEnabled;
             options.Enabled = enabled && _extensionInspectorPage is not null;
+            weather.Enabled = enabled && MinecraftSectionImport.Effect.Value is { UsesTextures: true };
+            resetWeather.Available = weather.Enabled && File.Exists(MinecraftSectionImport.WeatherFolderSetting);
             toggle.Text = enabled ? "Close Extension" : "Enable Extension";
             remove.Enabled = MinecraftSectionImport.HasInstalledExtension;
         };
+    }
+
+    private void ChooseWeatherTextures()
+    {
+        using var picker = new FolderBrowserDialog
+        {
+            Description = UiLocalization.T("Choose the textures folder containing environment and particle."),
+            UseDescriptionForTitle = true, ShowNewFolderButton = false
+        };
+        if (picker.ShowDialog(this) != DialogResult.OK) return;
+        if (!MinecraftSectionImport.Effect.Value!.CanResolveTextures(name =>
+            MinecraftSectionImport.ReadEffectTexture(picker.SelectedPath, name)))
+        {
+            ModernMessageDialog.Show(this, UiLocalization.T("The folder is missing required weather PNGs or contains invalid images."),
+                UiLocalization.T("Minecraft Scene"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        ChangeMinecraftExtension(() =>
+        {
+            var path = MinecraftSectionImport.WeatherFolderSetting;
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            var staging = path + "." + Guid.NewGuid().ToString("N");
+            try
+            {
+                File.WriteAllText(staging, picker.SelectedPath);
+                File.Move(staging, path, overwrite: true);
+            }
+            finally { File.Delete(staging); }
+        });
     }
 
     private void ChangeMinecraftExtension(Action change)

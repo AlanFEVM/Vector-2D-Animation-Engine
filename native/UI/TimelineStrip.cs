@@ -225,6 +225,7 @@ internal sealed partial class TimelineStrip : Control
     private bool _draggingLayer;
     private Rectangle _layerDragThreshold;
     private bool _draggingHorizontalScroll;
+    private bool _horizontalScrollHovered;
     private TimelineOnionSkinRangeHandle _draggingOnionSkinRangeHandle;
     private TimelineOnionSkinRangeHandle _hoveredOnionSkinRangeHandle;
     private HeaderCommand _hoveredHeaderCommand;
@@ -245,6 +246,7 @@ internal sealed partial class TimelineStrip : Control
     private bool _wheelScrollsFrames;
     private int _hoverFrame = -1;
     private int _hoverTrack = -1;
+    private bool _hoveringLayerGutter;
     private TimelineFrameTransformMode _hoveredFrameTransformHandle;
     private int _layerDropTrack = -1;
     private TimelineLayerDropPlacement _layerDropPlacement;
@@ -416,7 +418,7 @@ internal sealed partial class TimelineStrip : Control
 
     public event EventHandler? CurrentFrameChanged;
     internal event EventHandler? PlayheadScrubCompleted;
-    internal bool IsScrubbingPlayhead => _draggingPlayhead || _audioRows.IsSeeking;
+    internal bool IsScrubbingPlayhead => _draggingPlayhead || _audioRows.IsSeeking || _postTracks?.IsSeeking == true;
     public event EventHandler? ActiveLayerChanged;
     public event EventHandler? LayerVisibilityChanged;
     public event EventHandler? AddLayerRequested;
@@ -701,6 +703,7 @@ internal sealed partial class TimelineStrip : Control
             var next = Math.Clamp(value, 1m, 120m);
             if (_playbackFps == next) return;
             _playbackFps = next;
+            BindPostTracks();
             SyncAudioWindow(CreateLayout());
             UpdateAudioCommands();
             SetFirstVisibleFrame(_firstVisibleFrame, invalidate: false);
@@ -928,6 +931,7 @@ internal sealed partial class TimelineStrip : Control
 
             var previousFrame = _currentFrame;
             _currentFrame = next;
+            UpdatePostCursor();
             if (EnsureCurrentFrameVisibleCore())
             {
                 InvalidateFrameViewport();
@@ -956,7 +960,8 @@ internal sealed partial class TimelineStrip : Control
     {
         var contextName = _sceneDefinition?.Name ?? _drawingObjectDefinition?.Name ?? UiLocalization.T("Drawing Timeline");
         var name = ResolveTimelineHeaderLabel(contextName);
-        return $"{name}    {UiLocalization.T("Frame")} {frame} / {Math.Max(0, _knownFrameCount - 1)}";
+        var last = _postMode ? EndFrame : Math.Max(0, _knownFrameCount - 1);
+        return $"{name}    {UiLocalization.T("Frame")} {frame} / {last}";
     }
 
     public bool IsPlaying
@@ -966,6 +971,7 @@ internal sealed partial class TimelineStrip : Control
         {
             if (_isPlaying == value) return;
             _isPlaying = value;
+            UpdatePostCommands();
             _playbackButton.Icon = value ? SvgIconKind.TimelinePause : SvgIconKind.TimelinePlay;
             _playbackButton.Checked = value;
             UpdatePlaybackToolTips();
@@ -976,7 +982,7 @@ internal sealed partial class TimelineStrip : Control
 
     public int StartFrame
     {
-        get => _startFrame;
+        get => _postMode ? 0 : _startFrame;
         set
         {
             var next = Math.Clamp(value, 0, Math.Max(0, FrameCount - 1));
@@ -992,7 +998,7 @@ internal sealed partial class TimelineStrip : Control
 
     public int EndFrame
     {
-        get => _endFrame;
+        get => _postMode && _sceneDefinition != null ? _sceneDefinition.PostDuration(PlaybackFps) - 1 : _endFrame;
         set
         {
             var next = Math.Clamp(value, 0, Math.Max(0, FrameCount - 1));
@@ -1057,7 +1063,7 @@ internal sealed partial class TimelineStrip : Control
         _knownFrameCount = FrameCount;
         _startFrame = 0;
         _endFrame = Math.Max(0, _knownFrameCount - 1);
-        _currentFrame = Math.Clamp(_currentFrame, _startFrame, _endFrame);
+        _currentFrame = Math.Clamp(_currentFrame, StartFrame, EndFrame);
         _firstVisibleFrame = _startFrame;
         _firstVisibleTrack = 0;
         BindAudio(contextChanged);
@@ -1482,7 +1488,7 @@ internal sealed partial class TimelineStrip : Control
         if (clip.Bottom > layout.ScrollTop) DrawHorizontalScroll(graphics, layout);
         DrawMotionParenting(graphics, layout);
         DrawGutterDivider(graphics, layout);
-        if (clip.Top < HeaderHeight) DrawHeaderDividers(graphics);
+        if (SystemInformation.HighContrast && clip.Top < HeaderHeight) DrawHeaderDividers(graphics);
         if (preview) PaintResizeHeader(graphics);
         else _gridAudioDrop.Draw(graphics);
         graphics.Restore(state);
@@ -1889,7 +1895,9 @@ internal sealed partial class TimelineStrip : Control
 
     private void ClearTimelineHover()
     {
-        ClearGutterSplitterHover(CreateLayout());
+        var hoverLayout = CreateLayout();
+        ClearGutterSplitterHover(hoverLayout);
+        SetHorizontalScrollHover(hoverLayout, false);
         SetLayerControlToolTip("");
         var previousFrame = _hoverFrame;
         var previousTrack = _hoverTrack;
@@ -1912,6 +1920,7 @@ internal sealed partial class TimelineStrip : Control
         _hoveredHeaderCommand = HeaderCommand.None;
         _hoverFrame = -1;
         _hoverTrack = -1;
+        _hoveringLayerGutter = false;
         _hoveredFrameTransformHandle = TimelineFrameTransformMode.None;
         _hoveredTabGroupId = null;
         SetTabGroupToolTip("");
@@ -2015,8 +2024,17 @@ internal sealed partial class TimelineStrip : Control
         e.SuppressKeyPress = true;
     }
 
+    private void SetHorizontalScrollHover(TimelineLayout layout, bool hovered)
+    {
+        if (_horizontalScrollHovered == hovered) return;
+        _horizontalScrollHovered = hovered;
+        Invalidate(GetHorizontalScrollGeometry(layout).Bounds);
+    }
+
     private void UpdateHover(Point location, TimelineLayout layout)
     {
+        SetHorizontalScrollHover(layout, location.Y >= layout.ScrollTop && location.Y < layout.ContentBottom
+            && location.X >= layout.TrackLeft && location.X < layout.TrackRight);
         var onRow = TryGetTrackIndex(location, layout, out var track);
         var frame = layout.RulerBounds.Contains(location) || onRow && layout.GridBounds.Contains(location)
             ? FrameFromX(location.X, layout) : -1;
@@ -2032,6 +2050,12 @@ internal sealed partial class TimelineStrip : Control
             : onionSkinHandle != TimelineOnionSkinRangeHandle.None ? Cursors.SizeWE
             : headerCommand != HeaderCommand.None || _hoveredTabGroupId is not null ? Cursors.Hand
             : BlackArrowCursor;
+        var overGutter = onRow && layout.GutterBounds.Contains(location);
+        if (_hoveringLayerGutter != overGutter)
+        {
+            _hoveringLayerGutter = overGutter;
+            if (track == _hoverTrack) InvalidateHoverLabel(layout, track);
+        }
         if (frame == _hoverFrame
             && track == _hoverTrack
             && onionSkinHandle == _hoveredOnionSkinRangeHandle
@@ -2082,7 +2106,7 @@ internal sealed partial class TimelineStrip : Control
         {
             InvalidateHoverCell(layout, previousFrame, previousTrack, previousFrame != _hoverFrame);
             InvalidateHoverCell(layout, _hoverFrame, _hoverTrack, previousFrame != _hoverFrame);
-            if (previousTrack != _hoverTrack && !UsesAllTabGroupCollapse)
+            if (previousTrack != _hoverTrack)
             {
                 InvalidateHoverLabel(layout, previousTrack);
                 InvalidateHoverLabel(layout, _hoverTrack);
@@ -2467,6 +2491,7 @@ internal sealed partial class TimelineStrip : Control
         else if (scroll.Thumb.Contains(point) && scroll.MaxValue > 0)
         {
             _draggingHorizontalScroll = true;
+            Invalidate(scroll.Bounds);
             _horizontalScrollDragOffset = point.X - scroll.Thumb.Left;
             Capture = true;
         }
@@ -2690,7 +2715,13 @@ internal sealed partial class TimelineStrip : Control
         _draggingFrameTransform = false;
         var layerDragWasActive = _draggingLayer;
         _draggingLayer = false;
-        _draggingHorizontalScroll = false;
+        if (_draggingHorizontalScroll)
+        {
+            _draggingHorizontalScroll = false;
+            var scroll = GetHorizontalScrollGeometry(CreateLayout());
+            _horizontalScrollHovered = scroll.Bounds.Contains(PointToClient(MousePosition));
+            Invalidate(scroll.Bounds);
+        }
         _draggingOnionSkinRangeHandle = TimelineOnionSkinRangeHandle.None;
         _frameTransformMode = TimelineFrameTransformMode.None;
         _frameTransformChanged = false;
@@ -3685,6 +3716,7 @@ internal sealed partial class TimelineStrip : Control
     internal void CancelDragForPlayback()
     {
         _audioRows.CancelDrag();
+        _postTracks?.CancelDrag();
         if (!_draggingFrameTransform && !_draggingFrameSelection && !_draggingPlayhead && _draggedLayerTrackId is null)
         {
             return;
@@ -4607,18 +4639,53 @@ internal sealed partial class TimelineStrip : Control
         graphics.DrawLine(guide, x, y + _rowHeight / 2, x + 5, y + _rowHeight / 2);
     }
 
-    private static void DrawLockIcon(Graphics graphics, bool locked, int centerX, int centerY, Pen lockedPen, Pen unlockedPen)
+    private void DrawLayerSwitches(Graphics graphics, int left, int top, int height, bool visible,
+        bool locked, Color background, bool emphasized, Color contrastInk, bool showUnlocked)
     {
-        var pen = locked ? lockedPen : unlockedPen;
-        var body = new Rectangle(centerX - 5, centerY - 1, 10, 7);
-        var shackle = new Rectangle(centerX - 4, centerY - 6, 8, 8);
-        graphics.DrawArc(pen, shackle, locked ? 180 : 210, locked ? 180 : 140);
-        graphics.DrawRectangle(pen, body);
+        var scale = Math.Min(DeviceDpi / 96f, Math.Min((height - 2) / 16f, (LockColumnWidth - 4) / 16f));
+        var normal = Theme.ReadableUiColor(background, emphasized ? Theme.Text : Theme.PanelSecondaryText);
+        var muted = Theme.ReadableUiColor(background, Theme.Mix(background, Theme.Text, 0.42f));
+        var accent = Theme.ReadableUiColor(background, Theme.AccentLabel);
+        if (SystemInformation.HighContrast) normal = muted = accent = contrastInk;
+
+        var state = graphics.Save();
+        graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        graphics.TranslateTransform(left + VisibilityColumnWidth / 2f, top + height / 2f);
+        graphics.ScaleTransform(scale, scale);
+        using var pen = new Pen(visible ? normal : muted, 1.45f)
+        {
+            StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round
+        };
+        graphics.DrawBezier(pen, -7.5f, 0, -3.5f, -6.6f, 3.5f, -6.6f, 7.5f, 0);
+        graphics.DrawBezier(pen, -7.5f, 0, -3.5f, 6.6f, 3.5f, 6.6f, 7.5f, 0);
+        if (visible)
+            graphics.DrawEllipse(pen, -2, -2, 4, 4);
+        else
+            graphics.DrawLine(pen, -6, -6, 6, 6);
+
+        if (!locked && !showUnlocked)
+        {
+            graphics.Restore(state);
+            return;
+        }
+
+        graphics.TranslateTransform((VisibilityColumnWidth + LockColumnWidth) / (2f * scale), 0);
+        pen.Color = locked ? accent : emphasized ? normal : muted;
+        using var body = new GraphicsPath();
+        body.AddArc(-5.5f, -1, 3, 3, 180, 90);
+        body.AddArc(2.5f, -1, 3, 3, 270, 90);
+        body.AddArc(2.5f, 3.5f, 3, 3, 0, 90);
+        body.AddArc(-5.5f, 3.5f, 3, 3, 90, 90);
+        body.CloseFigure();
+        graphics.DrawPath(pen, body);
+        graphics.DrawLine(pen, -3.25f, -1, -3.25f, -3.5f);
+        graphics.DrawArc(pen, -3.25f, -6.75f, 6.5f, 6.5f, 180, locked ? 180 : 165);
         if (locked)
         {
-            using var fill = new SolidBrush(ThemeNeutral(Color.FromArgb(202, 224, 224, 224), Theme.Text));
-            graphics.FillEllipse(fill, centerX - 1, centerY + 1, 2, 2);
+            graphics.DrawLine(pen, 3.25f, -3.5f, 3.25f, -1);
+            graphics.DrawLine(pen, 0, 2, 0, 3.5f);
         }
+        graphics.Restore(state);
     }
 
     private void DrawTrackKindGlyph(Graphics graphics, int trackIndex, int x, int centerY, Color background)
@@ -5021,7 +5088,8 @@ internal sealed partial class TimelineStrip : Control
         _endFrame = followedTimelineEnd
             ? newLastFrame
             : Math.Clamp(_endFrame, _startFrame, newLastFrame);
-        _currentFrame = Math.Clamp(_currentFrame, _startFrame, _endFrame);
+        _currentFrame = Math.Clamp(_currentFrame, StartFrame, EndFrame);
+        BindPostTracks();
 
         if (!string.IsNullOrWhiteSpace(_activeTrackId) && _timeline.FindTrack(_activeTrackId) is null)
         {
@@ -5561,7 +5629,7 @@ internal sealed partial class TimelineStrip : Control
 
     private void LayoutHeaderControls(TimelineLayout layout, bool onionSkinAvailable)
     {
-        if (_resizeHeaderImage is not null) return;
+        if (_resizeHeaderImage is not null || _postTracks?.PostScene != null) return;
         LayoutTabGroupControls(layout);
         LayoutMotionParentToggle(layout);
         SetControlVisible(_soloUnlockButton, !_shotFilterActive);
@@ -5658,8 +5726,7 @@ internal sealed partial class TimelineStrip : Control
         SetControlVisible(_playbackButton, visible);
         SetControlVisible(_loopPlaybackButton, visible);
         if (!visible) return;
-        var freeSpace = rightLimit - leftLimit - buttonWidth * 2;
-        var left = leftLimit + freeSpace / 3;
+        var left = Math.Clamp(ClientSize.Width / 2 - buttonWidth, leftLimit, rightLimit - buttonWidth * 2);
         SetControlBounds(_loopPlaybackButton, new Rectangle(left, ToolbarControlTop, buttonWidth, ToolbarControlHeight));
         SetControlBounds(_playbackButton, new Rectangle(left + buttonWidth, ToolbarControlTop, buttonWidth, ToolbarControlHeight));
     }
@@ -5721,7 +5788,9 @@ internal sealed partial class TimelineStrip : Control
         var width = AnimationControlsWidth();
         var minimumLeft = HeaderControlsLeft();
         var maximumLeft = Math.Max(minimumLeft, layout.TrackRight - width - PlaybackControlsReserve());
-        return Math.Clamp((ClientSize.Width - width) / 2, minimumLeft, maximumLeft);
+        // Keep editing tools to the left of the centered loop/play pair.
+        var preferredLeft = ClientSize.Width / 2 - ScaleTimelineMetric(30 + 28) - width;
+        return Math.Clamp(preferredLeft, minimumLeft, maximumLeft);
     }
 
     /// <summary>
@@ -6149,21 +6218,6 @@ internal sealed partial class TimelineStrip : Control
 
         if (_sceneDefinition is null || _sceneDefinition.Layers.Count == 0) return false;
         return _sceneDefinition.Layers.All(layer => layer.Outline);
-    }
-
-    private static void DrawVisibilityIcon(Graphics graphics, bool visible, float x, float y, Pen pen)
-    {
-        var bounds = new RectangleF(x - 8, y - 5, 16, 10);
-        graphics.DrawEllipse(pen, bounds);
-        if (visible)
-        {
-            using var fillBrush = new SolidBrush(pen.Color);
-            graphics.FillEllipse(fillBrush, x - 2.4f, y - 2.4f, 4.8f, 4.8f);
-        }
-        else
-        {
-            graphics.DrawLine(pen, x - 8, y + 6, x + 8, y - 6);
-        }
     }
 
     private static void DrawOutlineSwatch(Graphics graphics, Rectangle bounds, Color color, bool outlined)

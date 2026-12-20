@@ -257,7 +257,6 @@ internal sealed class ThemedScrollPanel : UserControl
         var thumb = ScrollThumbBounds(track);
         if (UseDocumentScrollBar)
         {
-            using var brush = new SolidBrush(_draggingThumb || _scrollBarHovered ? Theme.Accent : Theme.BorderHover);
             e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
             var center = track.Left + track.Width / 2;
             var inset = track.Top / 4;
@@ -265,18 +264,8 @@ internal sealed class ThemedScrollPanel : UserControl
             using var arrow = new SolidBrush(Theme.Muted);
             e.Graphics.FillPolygon(arrow, new Point[] { new(center, inset), new(track.Left, baseline), new(track.Right, baseline) });
             e.Graphics.FillPolygon(arrow, new Point[] { new(center, Height - inset), new(track.Left, Height - baseline), new(track.Right, Height - baseline) });
-            var diameter = Math.Min(thumb.Width, thumb.Height);
-            if (diameter <= 0) return;
-            e.Graphics.FillEllipse(brush, thumb.X, thumb.Y, thumb.Width, diameter);
-            e.Graphics.FillRectangle(brush, thumb.X, thumb.Y + diameter / 2, thumb.Width, thumb.Height - diameter);
-            e.Graphics.FillEllipse(brush, thumb.X, thumb.Bottom - diameter, thumb.Width, diameter);
-            return;
         }
-        using var trackBrush = new SolidBrush(Theme.Field);
-        using var thumbBrush = new SolidBrush(
-            _draggingThumb ? Theme.Accent : _scrollBarHovered ? Theme.BorderHover : Theme.PanelHover);
-        e.Graphics.FillRectangle(trackBrush, track);
-        e.Graphics.FillRectangle(thumbBrush, thumb);
+        Theme.PaintScrollBar(e.Graphics, track, thumb, BackColor, horizontal: false, _scrollBarHovered, _draggingThumb);
     }
 
     protected override void OnMouseDown(MouseEventArgs e)
@@ -298,6 +287,7 @@ internal sealed class ThemedScrollPanel : UserControl
         {
             _draggingThumb = true;
             _dragOffset = e.Y - thumb.Top;
+            Invalidate(track);
             Capture = true;
         }
         else

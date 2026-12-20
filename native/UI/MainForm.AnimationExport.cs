@@ -13,7 +13,8 @@ internal sealed partial class MainForm
         if (scene is null && symbol is null) return;
         StopPlayback();
         var name = scene?.Name ?? symbol!.Name;
-        var frameCount = scene?.FrameCount ?? symbol!.FrameCount;
+        var post = _postWorkspace && scene != null;
+        var frameCount = post ? scene!.PostDuration(_playbackSettings.Fps) : scene?.FrameCount ?? symbol!.FrameCount;
         var source = scene?.DrawingScene ?? symbol!.Scene;
         var canvas = scene?.Canvas ?? new SceneCanvasSettings
         {
@@ -26,6 +27,7 @@ internal sealed partial class MainForm
         var encoder = File.Exists(_animationEncoderPath) ? _animationEncoderPath : AnimationExport.FindEncoder();
         using var dialog = new AnimationExportDialog(name, frameCount, canvas, projectFps,
             cameras, ExportInitialDirectory(), encoder, RunExportAsync);
+        if (post) dialog.SelectCamera(_timeline.PostCamera?.Invoke());
         dialog.ShowDialog(this);
         _animationEncoderPath = dialog.EncoderPath;
 
@@ -41,14 +43,14 @@ internal sealed partial class MainForm
             IProgress<int> uiProgress = new Progress<int>(progress);
             return AnimationExport.RunOnStaAsync(() => ExportSnapshot(settings, destination, overwrite,
                 snapshot, sceneId, symbolId, canvas, canvasPresentation, imagePaths,
-                experimental3D, experimentalLighting, uiProgress, cancellation), cancellation);
+                experimental3D, experimentalLighting, uiProgress, cancellation, post), cancellation);
         }
     }
 
     private static string ExportSnapshot(AnimationExportSettings settings, string destination, bool overwrite,
         ProjectRestartSnapshot snapshot, string? sceneId, string? symbolId, SceneCanvasSettings canvas,
         SceneCanvasPresentation? canvasPresentation, IReadOnlyDictionary<string, string?> imagePaths,
-        bool experimental3D, bool experimentalLighting, IProgress<int> progress, CancellationToken cancellation)
+        bool experimental3D, bool experimentalLighting, IProgress<int> progress, CancellationToken cancellation, bool post)
     {
         var project = VectorProject.RestoreRestartSnapshot(snapshot);
         var scene = sceneId is null ? null : project.Scenes.FirstOrDefault(item => item.Id == sceneId);
@@ -98,7 +100,8 @@ internal sealed partial class MainForm
         stage.SetCanvasPresentation(new SceneCanvasPresentation(background,
             useImage ? canvasPresentation!.Image : null, useImage ? canvasPresentation!.ImagePixelSize : SizeF.Empty,
             useImage && canvasPresentation!.PointSampling, projectFps,
-            background.BackgroundKind == SceneBackgroundKind.MinecraftEnvironment ? canvasPresentation?.MoonTexture : null));
+            background.BackgroundKind == SceneBackgroundKind.MinecraftEnvironment ? canvasPresentation?.MoonTexture : null,
+            scene));
         // A terrain exposure can be held while the director animates its camera. Reuse the artwork
         // only for scenes whose visible drawing can change exclusively at Cel boundaries.
         var reuseHeldArtwork = scene is { BlockGrid: not null, Instances.Count: 0, Lights.Count: 0 }
@@ -109,7 +112,14 @@ internal sealed partial class MainForm
 
         Bitmap Render(int outputIndex)
         {
-            var (frame, secondsIntoFrame) = settings.GetTimelineSample(outputIndex);
+            var (outputFrame, secondsIntoFrame) = settings.GetTimelineSample(outputIndex);
+            var source = post ? scene!.SourceFrame(outputFrame) : outputFrame;
+            if (source is not int frame)
+            {
+                var gap = new Bitmap(settings.Size.Width, settings.Size.Height, PixelFormat.Format32bppPArgb);
+                return PrepareExportBitmap(gap, settings);
+            }
+            var cameraFrame = post ? scene!.SourceFrame(outputFrame, true) : frame;
             var exposure = reuseHeldArtwork ? ResolveBlockPlaybackExposure(scene!, frame) : frame;
             if (previousExposure != exposure)
             {
@@ -129,10 +139,10 @@ internal sealed partial class MainForm
             if (heldCanvas is not null) return (Bitmap)heldCanvas.Clone();
 
             Bitmap rendered;
-            if (camera is null) rendered = stage.CaptureAnimationCanvas();
+            if (camera is null || cameraFrame == null) rendered = stage.CaptureAnimationCanvas();
             else
             {
-                var framing = scene!.TryEvaluateShotPlaybackSettings(camera.Id, frame, secondsIntoFrame, projectFps,
+                var framing = scene!.TryEvaluateShotPlaybackSettings(camera.Id, cameraFrame.Value, secondsIntoFrame, projectFps,
                     out var evaluated) ? evaluated : camera.Settings;
                 var usePlanarTarget = scene.BlockGrid is not null && stage.UsesPlanarShotCapture(framing);
                 stage.HeldBlockPlaybackFrame = usePlanarTarget && reuseHeldArtwork ? exposure : null;
@@ -141,9 +151,9 @@ internal sealed partial class MainForm
                     stage.InitializeAnimationShotTarget();
                 }
                 SceneShotSettings? parallaxAnchor = framing.Parallax.Enabled
-                    ? scene.ResolveShotParallaxAnchor(camera.Id, frame) : null;
+                    ? scene.ResolveShotParallaxAnchor(camera.Id, cameraFrame.Value) : null;
                 if (!stage.TryCaptureShotPreview(framing, settings.Size, out var shot, parallaxAnchor,
-                        camera.SamplePlaybackTime(frame / (double)projectFps + secondsIntoFrame), camera.MicroMotion) || shot is null)
+                        camera.SamplePlaybackTime(cameraFrame.Value / (double)projectFps + secondsIntoFrame), camera.MicroMotion) || shot is null)
                     throw new IOException(string.Format(UiLocalization.T("Could not render camera frame {0}."), frame));
                 rendered = shot;
             }

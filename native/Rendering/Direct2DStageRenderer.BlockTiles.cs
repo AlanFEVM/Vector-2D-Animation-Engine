@@ -159,10 +159,11 @@ internal sealed partial class Direct2DStageRenderer
             return retained;
         }
         var previous = currentCache;
-        // Derived camera frames can have different object indices. Only transfer
-        // resources whose complete, ordered pixel descriptors still match below.
+        // Switching from the drawing surface to the camera composition also
+        // changes scenes. Rebuild the passes, but allow the same grid to transfer
+        // textures whose ordered pixels and dimensions still match below.
         if (previous is not null && (previous.Key.Stage != stage || previous.Key.Scene != scene
-            && !(shotPreview && grid is not null && previous.Key.Grid == grid)))
+            && !(grid is not null && previous.Key.Grid == grid)))
         {
             previous.Dispose();
             currentCache = null;
@@ -672,18 +673,18 @@ internal sealed partial class Direct2DStageRenderer
                 var appearance = BitmapImageRasterizer.ObjectAppearanceKey(sources[asset], tile.Data);
                 if (!cache.FaceTextures.TryGetValue(appearance, out var texture))
                 {
-                    if (!decoded.TryGetValue(asset, out var raster))
-                    {
-                        if (!stage.TryDecodeBitmapImage(asset, out raster) || raster.Key != sources[asset]) return null;
-                        decoded.Add(asset, raster);
-                    }
-                    raster = BitmapImageRasterizer.ApplyObjectAppearance(raster, appearance);
-                    textureBytes += (long)raster.Stride * raster.PixelHeight;
+                    textureBytes += (long)appearance.PixelWidth * appearance.PixelHeight * 4;
                     if (textureBytes > MaxBlockChunkBytes) return Reject();
                     if (previous?.FaceTextures.TryGetValue(appearance, out texture) == true)
                         reusedFaces.Add(appearance);
                     else
                     {
+                        if (!decoded.TryGetValue(asset, out var raster))
+                        {
+                            if (!stage.TryDecodeBitmapImage(asset, out raster) || raster.Key != sources[asset]) return null;
+                            decoded.Add(asset, raster);
+                        }
+                        raster = BitmapImageRasterizer.ApplyObjectAppearance(raster, appearance);
                         texture = UploadBlockChunk(raster.Pixels, raster.PixelWidth, raster.PixelHeight, raster.Stride);
                         BlockTileBitmapUploads++;
                     }

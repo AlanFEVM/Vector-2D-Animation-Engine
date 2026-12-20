@@ -1781,7 +1781,7 @@ internal sealed partial class MainForm : Form
         Margin = new Padding(0, 2, 10, 0)
     };
     private static ToolStripStatusLabel StatusLabel(string text) => new() { Text = text, ForeColor = Theme.SecondaryText, Spring = false, Margin = new Padding(0, 0, 10, 0) };
-    private static ToolStripStatusLabel StatusSeparator() => new() { Text = "|", ForeColor = Theme.Border, Margin = new Padding(0, 0, 10, 0) };
+    private static ToolStripSeparator StatusSeparator() => new() { Margin = new Padding(0, 0, 10, 0) };
     private static bool IsModuleHotReloadEnabled() => Environment.GetEnvironmentVariable("V2D_DEV_HOT_RELOAD") == "1";
     private static Label FieldLabel(string text) => new()
     {

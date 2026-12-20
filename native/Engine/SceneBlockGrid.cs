@@ -347,6 +347,7 @@ internal sealed class SceneBlockGrid
     internal PointF LayerOffset(int depth) => Layers.TryGetValue(depth, out var layerId) ? LayerOffset(layerId) : PointF.Empty;
     internal bool HasLayerOffsets => _layerOffsets.Count != 0;
     internal long PlacementRevision { get; private set; }
+    internal long SurfaceRevision { get; private set; }
 
     internal static SizeF FaceSize(float cellSize, bool flatGroundCover) =>
         new(cellSize, flatGroundCover ? VectorUnits.Quantize(cellSize * (1.52f / 16f)) : cellSize);
@@ -585,6 +586,7 @@ internal sealed class SceneBlockGrid
     /// </summary>
     private bool InvalidateLighting()
     {
+        SurfaceRevision++;
         _lighting = null;
         return true;
     }
@@ -724,6 +726,7 @@ internal sealed class SceneBlockGrid
             _materialCounts[material]++;
             list[cell.Depth] = material;
         }
+        SurfaceRevision++;
         RefreshLight(cell);
     }
 

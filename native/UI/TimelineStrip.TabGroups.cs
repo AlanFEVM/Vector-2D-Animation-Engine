@@ -202,12 +202,12 @@ internal sealed partial class TimelineStrip
     private Rectangle TabGroupBarBounds() =>
         new(DockContentBounds.Left, TabGroupTop, DockContentBounds.Width, TabGroupRowHeight);
 
-    private static bool UsesCompactTabGroupLabel(string id) =>
-        !string.Equals(id, AnimationTimeline.AllTabGroupId, StringComparison.Ordinal);
+    private Rectangle TabGroupBounds(int left, int width) =>
+        Rectangle.FromLTRB(left, TabGroupTop + ScaleTimelineMetric(4), left + width, ToolbarTop);
 
     private TabGroupLayoutSnapshot BuildTabGroupLayout()
     {
-        using var tabFont = Theme.UiFont(8);
+        using var tabFont = Theme.UiFont(9f, FontStyle.Bold);
         var settingsLeft = Math.Max(DockContentBounds.Left, DockContentBounds.Right - ScaleTimelineMetric(34));
         var addBounds = new Rectangle(
             Math.Max(0, settingsLeft - ScaleTimelineMetric(30)),
@@ -222,10 +222,10 @@ internal sealed partial class TimelineStrip
             .Select(item => Math.Clamp(
                 TextRenderer.MeasureText(
                     item.Name,
-                    UsesCompactTabGroupLabel(item.Id) ? tabFont : Font,
+                    tabFont,
                     Size.Empty,
-                    TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width + ScaleTimelineMetric(18),
-                ScaleTimelineMetric(48),
+                    TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width + ScaleTimelineMetric(32),
+                ScaleTimelineMetric(60),
                 ScaleTimelineMetric(178)))
             .ToArray();
 
@@ -273,8 +273,7 @@ internal sealed partial class TimelineStrip
                     visible.Add(new TabGroupTabLayout(
                         items[index].Id,
                         items[index].Name,
-                        new Rectangle(x, TabGroupTop + ScaleTimelineMetric(UsesCompactTabGroupLabel(items[index].Id) ? 7 : 3),
-                            width, Math.Max(1, TabGroupRowHeight - ScaleTimelineMetric(UsesCompactTabGroupLabel(items[index].Id) ? 7 : 3) - 1)),
+                        TabGroupBounds(x, width),
                         items[index].BuiltIn));
                     x += width + ScaleTimelineMetric(4);
                     continue;
@@ -308,9 +307,7 @@ internal sealed partial class TimelineStrip
             var activeItem = items.FirstOrDefault(item => string.Equals(item.Id, activeId, StringComparison.Ordinal));
             if (!string.IsNullOrWhiteSpace(activeItem.Id))
             {
-                var top = TabGroupTop + ScaleTimelineMetric(UsesCompactTabGroupLabel(activeItem.Id) ? 7 : 3);
-                var bounds = new Rectangle(last.Bounds.Left, top, last.Bounds.Width, TabGroupTop + TabGroupRowHeight - 1 - top);
-                visible[^1] = new TabGroupTabLayout(activeItem.Id, activeItem.Name, bounds, activeItem.BuiltIn);
+                visible[^1] = new TabGroupTabLayout(activeItem.Id, activeItem.Name, last.Bounds, activeItem.BuiltIn);
                 overflow.RemoveAll(item => string.Equals(item.Id, activeItem.Id, StringComparison.Ordinal));
                 overflow.Insert(0, new TabGroupItem(last.Id, last.Name, last.BuiltIn));
             }
@@ -324,7 +321,7 @@ internal sealed partial class TimelineStrip
         var bar = TabGroupBarBounds();
         if (!clipBounds.IntersectsWith(bar)) return;
 
-        var background = SystemInformation.HighContrast ? SystemColors.Control : Theme.Panel;
+        var background = SystemInformation.HighContrast ? SystemColors.Control : Theme.Top;
         using var backgroundBrush = new SolidBrush(background);
         graphics.FillRectangle(backgroundBrush, bar);
 
@@ -351,7 +348,7 @@ internal sealed partial class TimelineStrip
 
         var activeId = _timeline?.ActiveTabGroupId;
         var snapshot = BuildTabGroupLayout();
-        using var tabFont = Theme.UiFont(8);
+        using var tabFont = Theme.UiFont(9f, FontStyle.Bold);
         var paintTabs = snapshot.VisibleTabs.ToList();
         if (_draggingTabGroup && _tabGroupDropIndex >= 0)
         {
@@ -375,15 +372,7 @@ internal sealed partial class TimelineStrip
             var active = string.Equals(activeId, tab.Id, StringComparison.Ordinal);
             var hovered = string.Equals(_hoveredTabGroupId, tab.Id, StringComparison.Ordinal)
                 || _draggingTabGroup && string.Equals(_pressedTabGroupId, tab.Id, StringComparison.Ordinal);
-            var fill = active
-                ? hovered ? Theme.AccentHoverSurface : Theme.AccentSurface
-                : hovered
-                    ? Theme.PanelHover
-                    : background;
-            if (!SystemInformation.HighContrast && customColor is { } tint)
-            {
-                fill = Theme.Mix(fill, tint, active ? 0.28f : hovered ? 0.22f : 0.14f);
-            }
+            var fill = active ? Theme.Panel : hovered ? Theme.PanelHover : background;
             if (SystemInformation.HighContrast) fill = active || hovered ? SystemColors.Highlight : SystemColors.Control;
             using var fillBrush = new SolidBrush(fill);
             FillTabGroupSurface(graphics, fillBrush, tab.Bounds);
@@ -395,21 +384,27 @@ internal sealed partial class TimelineStrip
 
             var textColor = SystemInformation.HighContrast
                 ? !Enabled ? SystemColors.GrayText : active || hovered ? SystemColors.HighlightText : SystemColors.ControlText
-                : Theme.ReadableText(fill, !Enabled ? Theme.DisabledText : active ? Theme.AccentLabel : Theme.Text);
-            var textBounds = Rectangle.Inflate(tab.Bounds, -ScaleTimelineMetric(7), 0);
+                : Theme.ReadableText(fill, !Enabled ? Theme.DisabledText : active ? Theme.Accent : hovered ? Theme.Text : Theme.SecondaryText);
+            var textBounds = Rectangle.Inflate(tab.Bounds, -ScaleTimelineMetric(10), 0);
             if (customColor is { } swatchColor)
             {
-                var side = ScaleTimelineMetric(4);
-                var swatch = new Rectangle(tab.Bounds.Left + ScaleTimelineMetric(2), tab.Bounds.Top + (tab.Bounds.Height - side) / 2, side, side);
+                var side = ScaleTimelineMetric(7);
+                var swatch = new Rectangle(textBounds.Left, tab.Bounds.Top + (tab.Bounds.Height - side) / 2, side, side);
+                textBounds.X += ScaleTimelineMetric(12);
+                textBounds.Width = Math.Max(0, textBounds.Width - ScaleTimelineMetric(12));
                 using var swatchBrush = new SolidBrush(swatchColor);
-                using var swatchPen = new Pen(Theme.ReadableUiColor(swatchColor, Theme.Border));
-                graphics.FillRectangle(swatchBrush, swatch);
-                graphics.DrawRectangle(swatchPen, swatch);
+                graphics.FillEllipse(swatchBrush, swatch);
+                var edge = Theme.ReadableUiColor(fill, swatchColor);
+                if (edge != swatchColor || SystemInformation.HighContrast)
+                {
+                    using var swatchPen = new Pen(SystemInformation.HighContrast ? textColor : edge);
+                    graphics.DrawEllipse(swatchPen, swatch);
+                }
             }
             TextRenderer.DrawText(
                 graphics,
                 tab.Name,
-                UsesCompactTabGroupLabel(tab.Id) ? tabFont : Font,
+                tabFont,
                 textBounds,
                 textColor,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding | TextFormatFlags.PreserveGraphicsClipping | TextFormatFlags.PreserveGraphicsTranslateTransform);
@@ -466,7 +461,7 @@ internal sealed partial class TimelineStrip
             return;
         }
 
-        // Tab surfaces meet the bottom separator with square lower corners.
+        // Tab surfaces meet the toolbar with square lower corners.
         var diameter = Math.Min(ScaleTimelineMetric(8), Math.Min(bounds.Width, bounds.Height));
         using var outline = new GraphicsPath();
         outline.AddArc(bounds.Left, bounds.Top, diameter, diameter, 180, 90);

@@ -8,7 +8,7 @@ internal sealed partial class MainForm
         var host = new ToolStripControlHost(readout)
         {
             AutoSize = true,
-            Margin = new Padding(0, 0, 10, 0),
+            Margin = Padding.Empty,
             Padding = Padding.Empty,
             AccessibleRole = AccessibleRole.StaticText
         };
@@ -62,7 +62,8 @@ internal sealed partial class MainForm
             {
                 var measured = TextRenderer.MeasureText(sizingText, Font, Size.Empty,
                     TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
-                _preferredSize = new Size(Math.Max(1, measured.Width), Math.Max(1, measured.Height));
+                _preferredSize = new Size(measured.Width + LogicalToDeviceUnits(16),
+                    measured.Height + LogicalToDeviceUnits(4));
                 _sizeKey = key;
                 SizeRequested?.Invoke(_preferredSize);
                 if (Size != _preferredSize) Size = _preferredSize;
@@ -91,9 +92,15 @@ internal sealed partial class MainForm
         {
             using var background = new SolidBrush(BackColor);
             e.Graphics.FillRectangle(background, e.ClipRectangle);
+            var surface = SystemInformation.HighContrast ? BackColor : Theme.Mix(BackColor, Theme.Accent, 0.14f);
+            using var fill = new SolidBrush(surface);
+            using var outline = Theme.CreateUiOutline(ClientRectangle, DeviceDpi);
+            e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            e.Graphics.FillPath(fill, outline);
+            var ink = SystemInformation.HighContrast ? ForeColor : Theme.ReadableText(surface, Theme.Accent);
             TextRenderer.DrawText(e.Graphics, _readout, Font, ClientRectangle,
-                Enabled ? ForeColor : Theme.DisabledText,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine
+                Enabled ? ink : Theme.DisabledText,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine
                     | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis
                     | TextFormatFlags.PreserveGraphicsClipping);
             base.OnPaint(e);

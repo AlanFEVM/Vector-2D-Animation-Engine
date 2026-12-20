@@ -88,7 +88,9 @@ native/App/              Windows entry point, settings, diagnostics, MCP, I/O, e
 native/Engine/           Project model, timeline, packed geometry, snapshots and composition.
 native/Rendering/        Stage control plus Direct2D/GDI rendering.
 native/UI/               WinForms workbench and reusable controls.
-native/Extensions/       Optional modules including MinecraftScene and its textures.
+native/Extensions/       Native integration, MC editing tools and textures.
+extensions/Contracts/    Versioned surface-effect contract shared by host and module.
+extensions/MinecraftScene/ Independently versioned MC weather module. See docs/RELEASE_MANAGER.md.
 assets/branding/         Application artwork and icon.
 launcher/                Source development and hot-reload coordinator.
 distribution-launcher/   Stable single-EXE bootstrap.
@@ -150,7 +152,7 @@ VectorAnimationEngine-<version>-win-x64.exe
 
 Formal output belongs only under `artifacts\release` or an explicitly supplied empty release directory. Never copy a release package over the repository-root development launcher.
 
-The formal EXE embeds the complete compressed `.V2DEngine` payload and must remain smaller than 5 MiB. On launch, the bootstrap atomically refreshes the external `.V2DEngine` directory. A valid external `.Runtime` is reused; otherwise the bootstrap downloads the matching Microsoft .NET 8 Core and Windows Desktop x64 runtimes, verifies their SHA-512 hashes, and installs them atomically. Replacing the EXE is the update boundary; `.Runtime`, logs, projects, and user data remain external.
+The formal EXE embeds the full `.V2DEngine` archive compressed with Windows LZMS and must remain smaller than 5 MiB. On launch, the bootstrap atomically refreshes the external `.V2DEngine` directory. It reuses a valid external `.Runtime` or downloads the matching Microsoft .NET 8 Core and Windows Desktop x64 runtimes, verifies their SHA-512 hashes, and installs them atomically. Replacing the EXE updates the engine. Installed extension packages, `.Runtime`, logs, projects, and user data remain external.
 
 ## Logs
 

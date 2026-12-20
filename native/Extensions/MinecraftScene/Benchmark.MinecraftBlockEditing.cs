@@ -228,6 +228,126 @@ internal static partial class Benchmark
                     && (minutes == 720 || blue + 100 < daylight),
                     "An environment edit rebuilt terrain, obscured ground cover, or left stale sky pixels.");
             }
+#if BUNDLED_MC_EFFECT
+            var previousEffect = SceneEnvironmentPainter.SurfaceEffect;
+            try
+            {
+                var weather = new global::MinecraftScene.Weather();
+                Directory.CreateDirectory(Path.Combine(directory, "environment"));
+                Directory.CreateDirectory(Path.Combine(directory, "particle"));
+                WriteTexture("environment/rain", Color.Blue);
+                WriteTexture("environment/snow", Color.White);
+                for (var i = 0; i < 4; i++) WriteTexture($"particle/splash_{i}", Color.Red);
+                var binding = new SurfaceEffect(weather, name => MinecraftSectionImport.ReadEffectTexture(directory, name));
+                SceneEnvironmentPainter.SurfaceEffect = binding;
+                var rain = new SceneEnvironmentSettings { Weather = EnvironmentWeather.Rain };
+                var weatherCanvas = scene.Canvas! with { BackgroundKind = SceneBackgroundKind.MinecraftEnvironment, Environment = rain };
+                stage.SetCanvasPresentation(new(weatherCanvas, null, SizeF.Empty, true));
+                var projection = stage.EnvironmentSurface(null)!;
+                var profile = projection.Heights;
+                Require(Math.Abs(profile[profile.Length / 2] - (flowerRow + 1f) / rows) < 0.001f,
+                    "Rain must stop at solid terrain and pass through petals.");
+                PaintStage(stage);
+                stage.EnvironmentSubframeSeconds = .5;
+                PaintStage(stage);
+                Require(ReferenceEquals(stage.EnvironmentSurface(null), projection)
+                    && renderer.BlockTileCacheBuilds == terrainBuilds && renderer.BlockTileBitmapUploads == terrainUploads,
+                    "Animating rain invalidated the terrain or its collision profile.");
+                var tiles = new Vector2D.ExtensionContracts.EffectTile[4096];
+                foreach (var mode in new[] { 1, 2 })
+                {
+                    var frame = new Vector2D.ExtensionContracts.EffectFrame(mode, 1200, 675, .5);
+                    var count = weather.Sample(frame, profile, tiles);
+                    var first = tiles.Take(count).ToArray();
+                    Require(count > 0 && first[0].Texture == mode - 1 && (mode == 1
+                        ? first.Where(tile => tile.Texture >= 2).Select(tile => tile.Texture).Distinct().Count() == 4
+                        : first.All(tile => tile.Texture == 1)), "Incorrect rain, snow or splash texture selection.");
+                    weather.Sample(frame with { Seconds = .55 }, profile, tiles);
+                    Require(tiles[0].V != first[0].V && weather.Sample(frame, profile, tiles) == count
+                        && first.AsSpan().SequenceEqual(tiles.AsSpan(0, count)), "Weather UVs failed to move or replay.");
+                    using var image = new Bitmap(1200, 675);
+                    using (var graphics = Graphics.FromImage(image)) binding.Draw(graphics, frame, profile);
+                    var ground = 675 * (flowerRow + 1) / rows;
+                    Require(image.GetPixel(60, 30).ToArgb() == (mode == 1 ? Color.Blue : Color.White).ToArgb()
+                        && Enumerable.Range(0, image.Width).All(x => image.GetPixel(x, ground - 1).A == 255
+                            && image.GetPixel(x, ground).A == 0 && image.GetPixel(x, ground + 12).A == 0),
+                        "Precipitation did not reach or passed through the ground.");
+                    Require(Enumerable.Range(0, image.Width).Any(x => image.GetPixel(x, ground - 2).ToArgb() == Color.Red.ToArgb())
+                        == (mode == 1), "Splash texture missing in rain or present in snow.");
+                }
+
+                // Exercise an export-style stage without a reference view, isolated from the navigation fixture.
+                var (sample, _) = MinecraftSectionImport.CreateScene(new VectorProject(), plan);
+                using var output = new StageControl(sample.DrawingScene);
+                output.SetCanvasPresentation(new(weatherCanvas, null, SizeF.Empty, true, SurfaceScene: sample));
+                var terrain = sample.BlockGrid!;
+                var roof = new SceneBlockGrid.Cell(flowerX, 7, 0);
+                var layer = terrain.Layers[roof.Depth];
+                var chunk = SceneBlockChunk.FromCell(roof.X, roof.Y, roof.Depth);
+                var stone = terrain.Get(roof with { Y = flowerRow + 1 });
+                void CheckHeight(int row)
+                {
+                    var heights = output.EnvironmentSurface(null)!.Heights;
+                    var actual = heights[heights.Length / 2];
+                    Require(row < 0 ? float.IsPositiveInfinity(actual) : Math.Abs(actual - row / (float)rows) < .001f,
+                        $"Weather surface at frame {output.Frame} expected row {row}, got {actual * rows}.");
+                }
+                CheckHeight(flowerRow + 1);
+                var backRoof = roof with { Depth = 16 };
+                terrain.Set(backRoof, stone);
+                var layered = output.EnvironmentSurface(null)!;
+                var centerX = (flowerX + .5f) * terrain.CellPixels;
+                float[] Hits(SurfaceProjection view) => view.Contacts.Where(hit => hit.Left <= centerX && hit.Right > centerX)
+                    .Select(hit => hit.Top / terrain.CellPixels).Order().ToArray();
+                Require(Hits(layered).SequenceEqual(new float[] { roof.Y, flowerRow + 1 }),
+                    "A distant canopy shadowed the foreground ground.");
+                foreach (var mode in new[] { 1, 2 })
+                {
+                    var frame = output.SurfaceFrame(layered) with { Mode = mode };
+                    var count = weather.SampleGrid(frame, layered.Heights, layered.CellSize, layered.CellSize, layered.Contacts, tiles);
+                    Require(count >= columns && tiles[0].RepeatWidth == terrain.CellPixels && tiles[0].RepeatHeight == terrain.CellPixels * 4
+                        && tiles.Take(count).Where(tile => tile.Texture >= 2).All(tile => tile.Width <= terrain.CellPixels / 2),
+                        "Grid precipitation must follow the block scale.");
+                    using var image = new Bitmap((int)frame.Width, (int)frame.Height);
+                    using (var graphics = Graphics.FromImage(image)) binding.DrawTextures(graphics, frame, layered.Heights, layered, 1);
+                    var ground = (flowerRow + 1) * terrain.CellPixels;
+                    Require(image.GetPixel((int)centerX, ground - 1).A == 255 && image.GetPixel((int)centerX, ground).A == 0,
+                        "Foreground precipitation stopped at a distant roof or passed through the ground.");
+                }
+                terrain.Set(backRoof, -1);
+                terrain.Set(roof, stone);
+                CheckHeight(roof.Y);
+                Require(Hits(output.EnvironmentSurface(null)!).SequenceEqual(new float[] { roof.Y }),
+                    "A sheltered block on the same depth received splashes.");
+                terrain.SetDepthHidden(chunk, roof.Depth, true);
+                CheckHeight(flowerRow + 1);
+                terrain.SetDepthHidden(chunk, roof.Depth, false);
+                CheckHeight(roof.Y);
+                sample.SetLayerVisible(layer, false);
+                CheckHeight(-1);
+                sample.SetLayerVisible(layer, true);
+                var timeline = sample.DrawingScene.Timeline;
+                var track = timeline.FindTrackByTargetId(layer)!;
+                timeline.SetBlockCel(track, 2, terrain.CaptureCel(layer));
+                terrain.Set(roof, -1);
+                CheckHeight(flowerRow + 1);
+                output.Frame = 2;
+                CheckHeight(roof.Y);
+                output.Frame = sample.FrameCount;
+                CheckHeight(roof.Y);
+                output.Frame = 0;
+                CheckHeight(flowerRow + 1);
+                var cameraProject = new VectorProject();
+                var (cameraScene, _) = MinecraftSectionImport.CreateScene(cameraProject, plan);
+                VerifyCameraPrecipitation(cameraProject, cameraScene, weatherCanvas, flowerRow + 1);
+                Console.WriteLine("minecraft_weather=rain,snow,splash_textures,uv_replay,terrain_reuse,edit,depth,visibility,cel,held_end,backward,block_scale,layered_contacts");
+            }
+            finally
+            {
+                stage.EnvironmentSubframeSeconds = 0;
+                SceneEnvironmentPainter.SurfaceEffect = previousEffect;
+            }
+#endif
             var moonSky = new SceneEnvironmentSettings
                 { Minutes = 0, Clouds = false, Stars = false, Horizon = 100, MoonPhase = 4, MoonSize = 25 };
             var moonCanvas = scene.Canvas! with { BackgroundKind = SceneBackgroundKind.MinecraftEnvironment, Environment = moonSky };
@@ -328,6 +448,84 @@ internal static partial class Benchmark
             DeleteTemporaryDirectory(directory);
         }
     }
+
+#if BUNDLED_MC_EFFECT
+    private static void VerifyCameraPrecipitation(VectorProject project, SceneDefinition scene,
+        SceneCanvasSettings canvas, int groundRow)
+    {
+        var grid = scene.BlockGrid!;
+        var cell = grid.CellSize;
+        scene.SetLayerParallax(grid.Layers[0], 1000, enabled: true);
+        var layer = scene.AddLayer(project, "Opaque bitmap");
+        Require(project.TryMoveSceneLayer(scene.Id, layer.Id, 0), "Could not place the test bitmap above terrain.");
+        var assetId = grid.Palette[grid.Get(new(grid.Columns / 2, groundRow - 1, 0))].AssetId!;
+        scene.DrawingScene.AddBitmapObject(Array.IndexOf(scene.DrawingScene.LayerIds, layer.Id), PointF.Empty,
+            new BitmapObjectData { ImageAssetId = assetId, PlacedSize = new(64 * cell, 48 * cell) });
+        var target = new VectorScene();
+        target.CreateEmpty();
+        var composition = SceneCompositionBuilder.Build(target, scene, project.DrawingObjects, 0);
+        var rasters = project.ImageAssets.ToDictionary(image => image.Id,
+            image => BitmapImageRasterizer.Decode(image.SourcePath, image.ImportSettings));
+        using var host = new Form { ClientSize = new Size(1024, 480), ShowInTaskbar = false };
+        using var stage = new StageControl(target)
+        {
+            Dock = DockStyle.Fill, BitmapImageResolver = id => rasters[id],
+            BitmapImageKeyResolver = id => rasters[id].Key, BitmapImageSamplingProvider = _ => BitmapSampling.Point
+        };
+        host.Controls.Add(stage);
+        stage.ConfigureReferenceView(scene);
+        stage.SetSceneCompositionResult(composition, target, requestPaint: false);
+        var anchor = new SceneShotSettings { Kind = SceneShotCameraKind.TwoD, Projection = CameraProjection.Orthographic,
+            OrthographicSize = grid.Rows * cell, Parallax = new() { Enabled = true } };
+        stage.SetShotFramingGizmo(anchor, "Rain");
+        stage.SetShotWorkspacePreviewMode(ShotWorkspacePreviewMode.CameraView);
+        host.Show();
+        Application.DoEvents();
+        foreach (var shot in new[] { anchor, anchor with { Y = 6 * cell }, anchor with { Z = -3000 } })
+        {
+            stage.SetShotFramingGizmo(shot, "Rain");
+            foreach (var weather in new[] { EnvironmentWeather.Clear, EnvironmentWeather.Rain })
+            {
+                var settings = canvas with { Environment = canvas.Environment! with { Weather = weather } };
+                stage.SetCanvasPresentation(new(settings, null, SizeF.Empty, true));
+                var pixels = CaptureStageGpuPixels(stage);
+                Require(stage.TryGetShotWorkspaceFrame(out var corners), "Missing weather camera frame.");
+                var bounds = RectangleF.FromLTRB(corners[0].X, corners[0].Y, corners[2].X, corners[2].Y);
+                Check("workspace", bounds, (x, y) => BitConverter.ToInt32(pixels, (y * stage.Width + x) * 4));
+                using var software = new Bitmap(stage.Width, stage.Height);
+                using (var graphics = Graphics.FromImage(software))
+                    RequireMethod(typeof(StageControl), "DrawGdiFrame").Invoke(stage, [graphics]);
+                Check("GDI", bounds, (x, y) => software.GetPixel(x, y).ToArgb());
+                Require(stage.TryCaptureShotPreview(shot, stage.Size, out var image, anchor)
+                    && stage.LastShotPreviewCaptureBackend == "planar-d2d" && image is not null, "Missing Direct2D weather preview.");
+                using (image) Check("monitor", new RectangleF(PointF.Empty, image!.Size), (x, y) => image.GetPixel(x, y).ToArgb());
+
+                void Check(string backend, RectangleF frame, Func<int, int, int> pixel)
+                {
+                    // At depth 1000 the ground moves by half the pan. Dolly to -3000 scales it by 1.5.
+                    var row = shot.Z == -3000 ? grid.Rows / 2f + (groundRow - grid.Rows / 2f) * 1.5f
+                        : groundRow - shot.Y / cell * .5f;
+                    var x = (int)(frame.Left + frame.Width / 2);
+                    int At(float y) => pixel(x, (int)(frame.Top + y * frame.Height / grid.Rows));
+                    var above = At(row - 1.5f);
+                    var below = At(row + 1.5f);
+                    var expected = weather == EnvironmentWeather.Rain ? Color.Blue : Color.HotPink;
+                    Require(above == expected.ToArgb() && below == Color.HotPink.ToArgb(),
+                        $"{backend} {weather} camera Y={shot.Y} Z={shot.Z} ground={row} above={above:X8} below={below:X8}.");
+                }
+            }
+        }
+        foreach (var rotation in new[] { 25, 0 })
+        {
+            if (rotation == 0) scene.BlockGrid = null;
+            Require(stage.TryCaptureShotPreview(anchor with { RotationDegrees = rotation }, stage.Size, out var image, anchor)
+                && image is not null, "Missing screen-space rain preview.");
+            using (image) Require(image!.GetPixel(image.Width / 2, image.Height / 2).ToArgb() == Color.Blue.ToArgb(),
+                $"Bitmap covered rain at rotation={rotation}, grid={scene.BlockGrid is not null}.");
+        }
+        Console.WriteLine("minecraft_weather_camera=opaque_bitmap,clear,rain,parallax,dolly,rotated,no_grid,workspace_d2d,monitor_d2d,workspace_gdi");
+    }
+#endif
 
     private static void VerifyReopenedChunkWithDeletedTexture(string directory)
     {
