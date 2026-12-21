@@ -668,7 +668,7 @@ internal sealed partial class MainForm : Form
             && !_viewReferenceZooming
             && (referencePan || shiftPressed || !isScene3DView);
         _viewOrbiting = isScene3DView && !_viewReferencePanning && !_viewReferenceZooming;
-        if (isScene3DView) _stage.BeginReference3DOpticalInteractionPreview();
+        if (isScene3DView && !_viewReferenceZooming) _stage.BeginReference3DOpticalInteractionPreview();
         _viewZooming = !isReferenceView && controlPressed;
         _viewPanning = !isReferenceView && !_viewZooming;
         _firstCanvasPanMove = _viewPanning;

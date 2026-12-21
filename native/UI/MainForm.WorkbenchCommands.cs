@@ -2675,14 +2675,15 @@ internal sealed partial class MainForm : Form
             return processedUpdates;
         }
 
-        // Keep only the subframe remainder so a composition miss can retry the same next frame.
-        _playbackAccumulator -= framesToAdvance * frameStep;
+        var remainder = _playbackAccumulator - framesToAdvance * frameStep;
         var currentFrame = Math.Clamp(TransportFrame, start, end);
         var nextFrame = currentFrame;
         var stopAtEnd = false;
         if (_playbackSettings.LoopPlayback)
         {
             var span = Math.Max(1, end - start + 1);
+            if (IsSceneBuildingContext())
+                framesToAdvance = SceneLoopAdvance(framesToAdvance, span);
             nextFrame = start + (int)(((long)currentFrame - start + framesToAdvance) % span);
         }
         else
@@ -2693,6 +2694,7 @@ internal sealed partial class MainForm : Form
 
         if (nextFrame == TransportFrame)
         {
+            _playbackAccumulator = remainder;
             if (stopAtEnd) StopPlayback();
             else
             {
@@ -2707,24 +2709,29 @@ internal sealed partial class MainForm : Form
             $"set_frame_begin current={currentFrame} next={nextFrame} updates={updateCount}");
         var previousShotTime = _shotPlaybackSecondsIntoFrame;
         var previousExposure = _stage.HeldBlockPlaybackFrame;
-        _shotPlaybackSecondsIntoFrame = _playbackAccumulator;
+        _shotPlaybackSecondsIntoFrame = remainder;
         var frameApplied = SetFrame(nextFrame, invalidate: false);
         TracePlaybackDiagnostic($"set_frame_end frame={_frame}");
+        // Retain overdue steps until their composition is available. Retry on
+        // the next UI tick, bounding catch-up after a long preparation stall.
+        var pending = PlaybackFrameDistance(TransportFrame, nextFrame, start, end);
+        _playbackAccumulator = RemainingPlaybackTime(remainder, frameStep, pending);
         if (frameApplied)
         {
-            // A preloaded frame can land beyond the requested one. Follow the frame
-            // actually presented, including the first frame after a loop wrap.
-            if (TransportFrame != nextFrame || _playbackSettings.LoopPlayback && (long)currentFrame + framesToAdvance > end)
+            if (_playbackSettings.LoopPlayback && (long)currentFrame + framesToAdvance - pending > end)
                 SyncDubbingPlayback(start, end, restart: true);
-            // Present both indicators for the applied frame before the next
-            // posted shot-monitor capture can delay their paint messages.
-            if (_shotPreviewOverlay.Visible)
+            // Posted playback and capture messages can delay WM_PAINT for
+            // the timeline even when the shot monitor is closed.
+            if (IsSceneBuildingContext() || _shotPreviewOverlay.Visible)
             {
-                _timeline.Update();
-                if (!stopAtEnd && _stage.HeldBlockPlaybackFrame is { } exposure && exposure != previousExposure
+                _timeline.PresentPlaybackFrame();
+                _timelineFrameStatus.Control.Update();
+                if (_shotPreviewOverlay.Visible && !(stopAtEnd && TransportFrame == end)
+                    && _stage.HeldBlockPlaybackFrame is { } exposure && exposure != previousExposure
                     && _stage.ShotPreviewDrivesPlayback && _shotPreviewOverlay.GpuPreviewActive)
                     _shotPreviewDisplayClock?.RequestCompositionTick();
-                if (_stage.ShotPreviewMode == ShotWorkspacePreviewMode.ObserveCamera
+                if (_shotPreviewOverlay.Visible
+                    && _stage.ShotPreviewMode == ShotWorkspacePreviewMode.ObserveCamera
                     && !_stage.DeferStagePaintForShotPreview
                     // A held, tinted composition can repaint its unchanged artwork from cache.
                     // A normal paint keeps the camera monitor's capture out of the playback tick.
@@ -2733,7 +2740,7 @@ internal sealed partial class MainForm : Form
                     _stage.Update();
                 }
             }
-            if (stopAtEnd) StopPlayback();
+            if (stopAtEnd && TransportFrame == end) StopPlayback();
         }
         else
         {
@@ -2742,6 +2749,18 @@ internal sealed partial class MainForm : Form
         }
 
         return processedUpdates;
+    }
+
+    internal static int SceneLoopAdvance(int due, int span)
+    {
+        // An exact number of cycles would select the already displayed frame
+        // every tick. In that case use the latest distinct frame already due.
+        return span > 1 && due > 0 && due % span == 0 ? due - 1 : due;
+    }
+
+    internal static double RemainingPlaybackTime(double remainder, double frameStep, int pendingFrames)
+    {
+        return Math.Min(Math.Max(frameStep, MaxFrameSeconds), remainder + pendingFrames * frameStep);
     }
 
     private void UpdateShotPlaybackBetweenFrames()
@@ -2998,13 +3017,14 @@ internal sealed partial class MainForm : Form
                 if (appliedFrame != next)
                 {
                     TracePlaybackDiagnostic(
-                        $"set_frame_drop requested={next} applied={appliedFrame}");
+                        $"set_frame_partial requested={next} applied={appliedFrame}");
                     next = appliedFrame;
                     frameChanged = next != _frame;
                 }
             }
 
             _frame = next;
+            if (playbackCompositionApplied) _playbackCompositionPreloader?.NotifyCurrentFrame(next);
             _shotDirectorPanel.SetPlayhead(next);
             PushShotDirectorFraming();
             if (!_playing) UpdateShotFramingGizmo();
@@ -3071,7 +3091,8 @@ internal sealed partial class MainForm : Form
             TracePlaybackDiagnostic($"set_frame_stage frame={next}");
             if (_inspectorCategory == InspectorCategory.Environment) RefreshNativeEnvironmentInspector();
             RefreshShotPreview();
-            if (_playing && frameChanged) _playbackCompositionPreloader?.NotifyCurrentFrame(next);
+            if (_playing && frameChanged && _playbackCompositionPreloader is { HeldCompositionOnly: true } held)
+                held.NotifyCurrentFrame(next);
             if (IsSceneCompositionContext() && !_playing)
             {
                 RefreshSceneLightGizmo();

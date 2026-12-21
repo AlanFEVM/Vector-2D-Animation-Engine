@@ -1021,6 +1021,35 @@ internal static partial class Benchmark
             AssertTimeline(actual.Any(value => value != 0),
                 "Symbol filter bounds discarded a low-alpha source.");
         }
+        // A one-pixel difference in the final column forces independent
+        // processing without affecting any of the other vertical kernels.
+        using (var strip = new Bitmap(width, height, PixelFormat.Format32bppPArgb))
+        {
+            using (var graphics = Graphics.FromImage(strip))
+                graphics.FillRectangle(Brushes.Red, 0, 118, width, 4);
+            using var reference = strip.Clone(new Rectangle(0, 0, width, height), PixelFormat.Format32bppPArgb);
+            reference.SetPixel(width - 1, 120, Color.Blue);
+            var vertical = new SymbolFilters
+            {
+                FlashFilters = new SymbolFlashFilterStack([new SymbolFlashFilter
+                {
+                    Kind = SymbolFlashFilterKind.Glow, Enabled = true, BlurY = 9, Quality = 3,
+                    ColorArgb = Color.White.ToArgb(), Opacity = 1, Strength = 1
+                }])
+            };
+            SymbolFilterRasterizer.Apply(strip, vertical, 8.25f);
+            SymbolFilterRasterizer.Apply(reference, vertical, 8.25f);
+            var actual = ReadPixels(strip);
+            var expected = ReadPixels(reference);
+            for (int y = 0; y < height; y++)
+            {
+                int start = y * width * 4;
+                AssertTimeline(actual.AsSpan(start, (width - 1) * 4).SequenceEqual(expected.AsSpan(start, (width - 1) * 4)),
+                    $"Vertical glow changed at row {y} when columns were identical.");
+            }
+            AssertTimeline(strip.GetPixel(width - 1, 120).R == 255 && reference.GetPixel(width - 1, 120).B == 255
+                && strip.GetPixel(width - 1, 117).A > 0, "The vertical filter lost a distinct column or its glow.");
+        }
         Console.WriteLine("symbol_filters_content_bounds=ok");
 
         static byte[] ReadPixels(Bitmap bitmap)
@@ -1095,5 +1124,77 @@ internal static partial class Benchmark
         AssertTimeline(!renderer.TryRenderReference3DPlaybackGdi(stage, graphics, out _)
             && renderer.LastReference3DPlaybackGdiStatus == "symbol_filters",
             "Fast playback bypassed symbol filter group composition.");
+
+        // Only the full compositor's bitmap can satisfy filtered playback.
+        var composition = new SceneCompositionResult();
+        using var front = new StageControl(scene) { Size = new Size(320, 240), WorldGridOpacity = 0, BackColor = Color.Black };
+        front.SetSceneCompositionResult(composition, scene);
+        front.SetReference3DPlaybackActive(true);
+        using var worker = new StageControl(new VectorScene()) { Size = front.Size };
+        worker.ConfigureReference3DPlaybackPreparation(scene, composition, front.Frame,
+            front.CaptureReference3DPlaybackPreparationState());
+        var filtered = worker.PrepareFilteredPlaybackFrame();
+        AssertTimeline(filtered is not null, "A filtered 2D vector frame was not prepared.");
+        front.SetReference3DPlaybackComposition(scene, composition, null, filtered);
+        var presenter = (Direct2DStageRenderer)RequireField(typeof(StageControl), "_direct2DRenderer").GetValue(front)!;
+        using var target = new Bitmap(front.Width, front.Height, PixelFormat.Format32bppPArgb);
+        using var output = Graphics.FromImage(target);
+        using var expected = front.RenderBaseBitmap().Bitmap;
+        AssertTimeline(presenter.TryRenderReference3DPlaybackGdi(front, output, out var stats)
+            && stats.DrawnObjects == 1 && presenter.TryRenderReference3DPlaybackGdi(front, output, out _),
+            "A prepared filtered frame could not be presented and repainted.");
+        AssertTimeline(front.TryProjectScenePosition(Vector3.Zero, out var origin, out _),
+            "Could not project the filtered symbol.");
+        var sample = Point.Round(origin);
+        var glow = Enumerable.Range(sample.X, target.Width - sample.X)
+            .Max(x => expected.GetPixel(x, sample.Y).G);
+        AssertTimeline(glow > 40 && expected.GetPixel(sample.X, sample.Y).R > 100
+            && Enumerable.Range(0, target.Width).All(x =>
+                target.GetPixel(x, sample.Y).ToArgb() == expected.GetPixel(x, sample.Y).ToArgb()),
+            "Prepared playback changed the filtered group or its glow.");
+        if (renderer.ExplicitGpuDeviceActive)
+        {
+            form.Controls.Add(front);
+            front.BringToFront();
+            AssertFilteredPlaybackSwapChain(front, presenter, sample);
+        }
+        composition.LayerMasks = new(new() { [0] = new[] { 0 } }, new() { [0] = Array.Empty<int>() }, new());
+        AssertTimeline(!presenter.TryRenderReference3DPlaybackGdi(front, output, out _),
+            "Filtered playback reused a bitmap after the mask plan changed.");
+        composition.LayerMasks = SceneCompositionMaskPlan.Empty;
+        front.Width++;
+        AssertTimeline(!presenter.TryRenderReference3DPlaybackGdi(front, output, out _),
+            "Filtered playback reused a bitmap after a viewport resize.");
+        front.Width--;
+        front.DollyReferenceCameraByPixels(-20);
+        AssertTimeline(front.ReferenceZoomedDuringPlayback && !presenter.TryRenderReference3DPlaybackGdi(front, output, out _),
+            "The previous playback camera was presented during zoom.");
+        worker.ConfigureReference3DPlaybackPreparation(scene, composition, front.Frame,
+            front.CaptureReference3DPlaybackPreparationState());
+        front.SetReference3DPlaybackComposition(scene, composition, null, worker.PrepareFilteredPlaybackFrame());
+        AssertTimeline(worker.ReferenceZoomedDuringPlayback && worker.ReferenceZoomScale == front.ReferenceZoomScale
+            && presenter.TryRenderReference3DPlaybackGdi(front, output, out _) && presenter.LastReference3DCpuRasterScale == 1f,
+            "Playback could not present a full-resolution filtered frame for the new camera.");
+        scene.SetLayerOutline(0, true);
+        AssertTimeline(!presenter.TryRenderReference3DPlaybackGdi(front, output, out _),
+            "Filtered playback reused a bitmap after an outline change.");
+        front.SetReference3DPlaybackActive(false);
+        AssertTimeline(!front.ReferenceZoomedDuringPlayback, "A zoomed playback session leaked into the next run.");
+    }
+
+    private static void AssertFilteredPlaybackSwapChain(StageControl stage, Direct2DStageRenderer renderer, Point sample)
+    {
+        AssertTimeline(renderer.TryPresentSoftwareFrame(stage, g => g.Clear(Color.Blue), preparedFrame: true),
+            "Could not present the initial playback background.");
+        var gpu = (StageGpuDevice?)RequireField(typeof(Direct2DStageRenderer), "_gpuDevice").GetValue(renderer)
+            ?? throw new InvalidOperationException("Missing playback swap chain.");
+        byte[]? pixels = null;
+        gpu.CaptureBeforePresent = context => pixels = ReadStageGpuPixels(context, stage.ClientSize);
+        try { PaintStage(stage); }
+        finally { gpu.CaptureBeforePresent = null; }
+        var offset = (sample.Y * stage.Width + sample.X) * 4;
+        AssertTimeline(pixels is not null && pixels[offset + 2] > 100
+            && renderer.LastReference3DPlaybackPresentedFrame == stage.Frame,
+            "The playhead advanced without presenting the prepared symbol on the GPU swap chain.");
     }
 }

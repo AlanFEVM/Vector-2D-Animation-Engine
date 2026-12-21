@@ -2084,6 +2084,8 @@ internal static partial class SceneCompositionBuilder
             };
             if (bezierContours.Length > 0)
             {
+                // Keep the unrounded transform available until the complete
+                // compound path has been validated, including its tiny holes.
                 for (var contourIndex = 0; contourIndex < bezierContours.Length; contourIndex++)
                 {
                     var contour = bezierContours[contourIndex];
@@ -2091,9 +2093,9 @@ internal static partial class SceneCompositionBuilder
                     {
                         var node = contour[nodeIndex];
                         contour[nodeIndex] = new PathBezierNode(
-                            TransformPoint(node.Anchor, transform, identityTransform),
-                            TransformPoint(node.IncomingControl, transform, identityTransform),
-                            TransformPoint(node.OutgoingControl, transform, identityTransform));
+                            ProjectNode(node.Anchor, transform),
+                            ProjectNode(node.IncomingControl, transform),
+                            ProjectNode(node.OutgoingControl, transform));
                     }
                 }
 
@@ -2114,7 +2116,7 @@ internal static partial class SceneCompositionBuilder
         {
             for (var pointIndex = 0; pointIndex < freehand.Length; pointIndex++)
             {
-                freehand[pointIndex] = TransformPoint(freehand[pointIndex], transform, identityTransform);
+                freehand[pointIndex] = ProjectNode(freehand[pointIndex], transform);
             }
             var prepared = new PreparedCompositionObject(
                 PreparedCompositionKind.Freehand,
@@ -2141,9 +2143,9 @@ internal static partial class SceneCompositionBuilder
                 {
                     var node = freehandBezierNodes[nodeIndex];
                     freehandBezierNodes[nodeIndex] = new PathBezierNode(
-                        TransformPoint(node.Anchor, transform, identityTransform),
-                        TransformPoint(node.IncomingControl, transform, identityTransform),
-                        TransformPoint(node.OutgoingControl, transform, identityTransform));
+                        ProjectNode(node.Anchor, transform),
+                        ProjectNode(node.IncomingControl, transform),
+                        ProjectNode(node.OutgoingControl, transform));
                 }
 
                 prepared = prepared with { FreehandBezierNodes = freehandBezierNodes };
@@ -2539,7 +2541,7 @@ internal static partial class SceneCompositionBuilder
                         item.Atoms,
                         item.ShapeVertexCount)
                 : item.PathBezierContours.Length > 0
-                    ? destination.AppendPathBezierObjectContours(
+                    ? destination.AppendComposedPathBezierObjectContours(
                         item.DestinationLayer,
                         item.PathBezierContours,
                         item.Stroke,
@@ -2554,9 +2556,10 @@ internal static partial class SceneCompositionBuilder
                         Color.FromArgb(item.StrokeArgb),
                         item.Atoms),
             PreparedCompositionKind.Freehand => item.FreehandBezierNodes.Length >= 2
-                ? destination.AppendFreehandBezierStroke(
+                ? destination.AppendComposedFreehandBezierStroke(
                     item.DestinationLayer,
                     item.FreehandBezierNodes,
+                    item.Points,
                     item.Stroke,
                     Color.FromArgb(item.StrokeArgb),
                     item.Atoms)
@@ -2620,7 +2623,7 @@ internal static partial class SceneCompositionBuilder
             }
             if (item.Distortions.Length > 0) destination.SetObjectDistortionsForComposition(index, item.Distortions);
         }
-        if (item.LinearGradientEnabled)
+        if (index >= 0 && item.LinearGradientEnabled)
         {
             destination.SetGradientPaint(
                 index,
@@ -2956,11 +2959,13 @@ internal static partial class SceneCompositionBuilder
         return Math.Abs(axisDot) > 0.0001f * scale * scale;
     }
 
-    private static PointF Transform(PointF point, Matrix3x2 transform)
+    private static PointF ProjectNode(PointF point, Matrix3x2 transform)
     {
         var transformed = Vector2.Transform(new Vector2(point.X, point.Y), transform);
-        return VectorUnits.Quantize(new PointF(transformed.X, transformed.Y));
+        return new PointF(transformed.X, transformed.Y);
     }
+
+    private static PointF Transform(PointF point, Matrix3x2 transform) => VectorUnits.Quantize(ProjectNode(point, transform));
 
     private static PointF TransformPoint(PointF point, Matrix3x2 transform, bool identityTransform)
     {

@@ -18,18 +18,26 @@ internal sealed partial class Direct2DStageRenderer
     internal long NavigationPreviewScrolls { get; private set; }
     internal long NavigationPreviewPaintedPixels { get; private set; }
 
-    private bool CanReuseReferenceNavigationPreviewImage(StageControl stage, PointF origin)
+    private bool CanReuseReferenceNavigationPreviewImage(StageControl stage, PointF origin, out Vector2 offset)
     {
+        offset = default;
         if (!stage.NavigationPreviewEnabled || !stage.ReferenceNavigationPreviewActive
-            || _navigationPreviewBitmap is null || _navigationPreviewSize != stage.ClientSize) return false;
-        var scale = stage.ReferenceZoomScale / _navigationPreviewZoom;
-        if (scale < 0.5f || scale > 2f) return false;
+            || _navigationPreviewBitmap is null || _navigationPreviewSize != stage.ClientSize
+            || _navigationPreviewZoom != stage.ReferenceZoomScale) return false;
         var size = stage.ClientSize;
-        var x = origin.X - (_navigationPreviewOrigin.X + size.Width * 0.5f) * scale;
-        var y = origin.Y - (_navigationPreviewOrigin.Y + size.Height * 0.5f) * scale;
-        return _navigationPreviewContainsContent || x <= 0 && y <= 0
-            && x + size.Width * 2 * scale >= size.Width && y + size.Height * 2 * scale >= size.Height;
+        var dx = origin.X - _navigationPreviewOrigin.X;
+        var dy = origin.Y - _navigationPreviewOrigin.Y;
+        var x = MathF.Round(dx);
+        var y = MathF.Round(dy);
+        // Allow roundoff in the camera projection, never a subpixel bitmap resample.
+        if (MathF.Abs(dx - x) > 0.001f || MathF.Abs(dy - y) > 0.001f) return false;
+        offset = new Vector2(x - size.Width / 2, y - size.Height / 2);
+        return NavigationPreviewCovers(size, offset);
     }
+
+    private bool NavigationPreviewCovers(System.Drawing.Size size, Vector2 offset) =>
+        _navigationPreviewContainsContent || offset.X <= 0 && offset.Y <= 0
+            && offset.X >= -size.Width && offset.Y >= -size.Height;
 
     internal void ClearReferenceNavigationPreview()
     {
@@ -57,22 +65,20 @@ internal sealed partial class Direct2DStageRenderer
             ClearReferenceNavigationPreview();
             return false;
         }
-        var margin = new Vector2(size.Width * 0.5f, size.Height * 0.5f);
-        var scale = stage.ReferenceZoomScale / _navigationPreviewZoom;
-        var offset = new Vector2(origin.X, origin.Y)
-            - (new Vector2(_navigationPreviewOrigin.X, _navigationPreviewOrigin.Y) + margin) * scale;
-        var covered = offset.X <= 0 && offset.Y <= 0
-            && offset.X + size.Width * 2 * scale >= size.Width
-            && offset.Y + size.Height * 2 * scale >= size.Height;
-        // Retain the image through idle vector redraws. Do not rerasterize a
-        // still useful image every time selection or overlays request a paint.
-        if (_navigationPreviewBitmap is not null && (covered || _navigationPreviewContainsContent) && scale >= 0.5f && scale <= 2f)
+        // The overscan image is a 1:1 pan cache. During zoom replay the original
+        // commands directly, then seed the next pan once the scale settles.
+        var sameScale = _navigationPreviewBitmap is not null && _navigationPreviewZoom == stage.ReferenceZoomScale;
+        if (!sameScale && stage.ReferenceNavigationPreviewActive) return false;
+        var margin = new Vector2(size.Width / 2, size.Height / 2);
+        if (CanReuseReferenceNavigationPreviewImage(stage, origin, out var offset))
         {
-            if (!stage.ReferenceNavigationPreviewActive) return false;
             DrawPreview();
             NavigationPreviewReuses++;
             return true;
         }
+        if (sameScale && NavigationPreviewCovers(size,
+                new Vector2(origin.X - _navigationPreviewOrigin.X, origin.Y - _navigationPreviewOrigin.Y) - margin))
+            return false;
         // Rebuild into a separate surface. Repeated scroll-copy and clipped
         // strip replay made preview correctness depend on the previous raster
         // contents and clip/effect bounds. Keep overscan reuse, but never feed
@@ -141,16 +147,15 @@ internal sealed partial class Direct2DStageRenderer
         // The settled frame always uses native vector rendering. The image is
         // only consumed on subsequent navigation input, never as final artwork.
         if (!stage.ReferenceNavigationPreviewActive) return false;
-        scale = 1;
-        offset = new Vector2(origin.X - rasterOrigin.X, origin.Y - rasterOrigin.Y) - margin;
+        offset = -margin;
         DrawPreview();
         return true;
 
         void DrawPreview()
         {
             var transform = context.Transform;
-            context.Transform = Matrix3x2.CreateScale(scale) * Matrix3x2.CreateTranslation(offset);
-            try { context.DrawBitmap(_navigationPreviewBitmap!, 1, BitmapInterpolationMode.Linear); }
+            context.Transform = Matrix3x2.CreateTranslation(offset);
+            try { context.DrawBitmap(_navigationPreviewBitmap!, 1, BitmapInterpolationMode.NearestNeighbor); }
             finally { context.Transform = transform; }
         }
     }

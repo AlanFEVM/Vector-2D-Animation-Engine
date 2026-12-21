@@ -59,9 +59,9 @@ internal sealed partial class Direct2DStageRenderer
     private PointF _referenceNavigationOrigin;
     private float _referenceNavigationZoom;
     private RenderStats _referenceNavigationStats;
-    private float _referenceNavigationFilterZoom;
     private VectorScene? _navigationFilterScene;
     private long _navigationFilterRevision = -1;
+    private long _navigationFilterPresentationRevision = -1;
     private bool _navigationHasRasterFilters;
     internal long ReferenceNavigationBuilds { get; private set; }
     internal long ReferenceNavigationReuses { get; private set; }
@@ -112,10 +112,12 @@ internal sealed partial class Direct2DStageRenderer
             ? (stage, stage.Scene, stage.BasePresentationRevision, stage.InstanceMovePreviewEpoch, stage.Scene.GeometryRevision,
                 stage.Scene.SummaryRevision, stage.Scene.ActiveContentRevision, stage.Frame, stage.ClientSize)
             : (stage, stage.CreateReferenceNavigationContentKey(), stage.Scene.ActiveContentRevision, stage.PlanarCanvasRotation, stage.InstanceMovePreviewEpoch);
-        if (!ReferenceEquals(_navigationFilterScene, stage.Scene) || _navigationFilterRevision != stage.Scene.GeometryRevision)
+        if (!ReferenceEquals(_navigationFilterScene, stage.Scene) || _navigationFilterRevision != stage.Scene.GeometryRevision
+            || _navigationFilterPresentationRevision != stage.Scene.LayerPresentationRevision)
         {
             _navigationFilterScene = stage.Scene;
             _navigationFilterRevision = stage.Scene.GeometryRevision;
+            _navigationFilterPresentationRevision = stage.Scene.LayerPresentationRevision;
             _navigationHasRasterFilters = Enumerable.Range(0, stage.Scene.LayerCount).Any(layer =>
             {
                 var filters = stage.Scene.GetLayerSymbolFilters(layer);
@@ -125,14 +127,9 @@ internal sealed partial class Direct2DStageRenderer
                         || color.RedMultiplier < 0 || color.GreenMultiplier < 0 || color.BlueMultiplier < 0);
             });
         }
-        if (_navigationHasRasterFilters)
-        {
-            // Keep filtered snapshots through navigation input; rebuild their
-            // native-resolution kernels when the viewport settles at a new zoom.
-            if (!stage.ReferenceNavigationPreviewActive || _referenceNavigationKey is null)
-                _referenceNavigationFilterZoom = stage.ReferenceZoomScale;
-            key = (key, _referenceNavigationFilterZoom);
-        }
+        // A kernel measured in screen pixels must follow each zoom step.
+        // Pure vector groups can keep their original geometry at any scale.
+        if (_navigationHasRasterFilters) key = (key, stage.ReferenceZoomScale);
         _deviceContext2 ??= TryQueryDeviceContext2(context);
         if (_deviceContext2 is null) return false;
         if (Equals(key, _referenceNavigationRejectedKey)) return false;
@@ -251,7 +248,7 @@ internal sealed partial class Direct2DStageRenderer
         var navigation = Matrix3x2.CreateScale(scale) * Matrix3x2.CreateTranslation(
             origin.X - _referenceNavigationOrigin.X * scale,
             origin.Y - _referenceNavigationOrigin.Y * scale);
-        using var colorFrame = _referenceColorRoot is null || stage.InstanceMovePreviewObjects is null && CanReuseReferenceNavigationPreviewImage(stage, origin)
+        using var colorFrame = _referenceColorRoot is null || stage.InstanceMovePreviewObjects is null && CanReuseReferenceNavigationPreviewImage(stage, origin, out _)
             ? null : PrepareReferenceColorFrame(stage, context, navigation);
         void DrawStream(RectangleF viewport)
         {

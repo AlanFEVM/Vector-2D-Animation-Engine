@@ -39,6 +39,7 @@ internal sealed class SymbolFilterGpuRasterizer : IDisposable
     internal long CacheHits { get; private set; }
     internal string? AdapterName { get; private set; }
     internal string? LastFailure { get; private set; }
+    internal bool CacheResults { get; set; } = true;
 
     internal bool TryApply(byte[] bytes, int width, int height, SymbolFilters filters, float scale)
     {
@@ -63,7 +64,7 @@ internal sealed class SymbolFilterGpuRasterizer : IDisposable
             EnsureDevice();
             EnsureSurfaces(width, height);
             ResultEntry? entry = null;
-            if (byteCount * 2L <= CacheByteBudget)
+            if (CacheResults && byteCount * 2L <= CacheByteBudget)
             {
                 long used = _results.Sum(item => (long)item.Input.Length * 2);
                 while (_results.Count > 0 && (_results.Count >= 8 || used + byteCount * 2L > CacheByteBudget))

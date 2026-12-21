@@ -124,6 +124,18 @@ internal static class SymbolFilterRasterizer
         // must start from the original, still untouched bitmap.
         if (accelerator?.LastFailure is not null) CopyPixels(surface, bounds, bytes, rowBytes, write: false);
 
+        // A vertical-only filter never reads a neighbouring column. Wide
+        // horizontal strokes often have byte-identical columns all the way
+        // through the padded input. Verify every pixel before sharing work.
+        if (width > 1 && padding.Left == 0 && padding.Right == 0
+            && (padding.Top > 0 || padding.Bottom > 0)
+            && TryPackIdenticalColumns(bytes, width, height))
+        {
+            width = 1;
+            count = height;
+            components = height * 4;
+        }
+
         // Retain floating-point premultiplied channels throughout the pipeline:
         // quantizing an intermediate alpha mask would erase low-alpha tails
         // that a subsequent glow or shadow strength can make visible again.
@@ -285,6 +297,12 @@ internal static class SymbolFilterRasterizer
             bytes[p + 3] = alpha;
         }
         // Allocation, parameter and computation failures leave the input intact.
+        if (width != bounds.Width)
+        {
+            var packed = MemoryMarshal.Cast<byte, int>(bytes.AsSpan(0, rowBytes * height));
+            for (int y = height - 1; y >= 0; y--)
+                packed.Slice(y * bounds.Width, bounds.Width).Fill(packed[y]);
+        }
         CopyPixels(surface, bounds, bytes, rowBytes, write: true);
         return bounds;
         }
@@ -296,6 +314,18 @@ internal static class SymbolFilterRasterizer
         }
         }
         finally { ArrayPool<byte>.Shared.Return(bytes); }
+    }
+
+    private static bool TryPackIdenticalColumns(byte[] bytes, int width, int height)
+    {
+        var pixels = MemoryMarshal.Cast<byte, int>(bytes.AsSpan(0, width * height * 4));
+        for (int y = 0; y < height; y++)
+        {
+            var row = pixels.Slice(y * width, width);
+            if (row.IndexOfAnyExcept(row[0]) >= 0) return false;
+        }
+        for (int y = 1; y < height; y++) pixels[y] = pixels[y * width];
+        return true;
     }
 
     // Animate fl.motion.AdjustColor uses a nonlinear positive contrast scale.
@@ -516,22 +546,22 @@ internal static class SymbolFilterRasterizer
     private static Rectangle FindAlphaBounds(Bitmap surface)
     {
         var bounds = new Rectangle(0, 0, surface.Width, surface.Height);
-        int rowBytes = checked(bounds.Width * 4);
-        var row = new byte[rowBytes];
+        var row = new int[bounds.Width];
         int left = bounds.Width, top = bounds.Height, right = 0, bottom = 0;
         BitmapData data = surface.LockBits(bounds, ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
         try
         {
             for (int y = 0; y < bounds.Height; y++)
             {
-                Marshal.Copy(RowAddress(data, y), row, 0, rowBytes);
-                // Once the two row endpoints are found, the interior cannot
-                // enlarge this row's bounds and does not need another scan.
-                int first = 0;
-                while (first < bounds.Width && row[first * 4 + 3] == 0) first++;
+                Marshal.Copy(RowAddress(data, y), row, 0, row.Length);
+                // Skip transparent black spans in bulk. Still test alpha at
+                // both ends in case an invisible pixel carries residual RGB.
+                int first = row.AsSpan().IndexOfAnyExcept(0);
+                if (first < 0) continue;
+                while (first < row.Length && (row[first] >>> 24) == 0) first++;
                 if (first == bounds.Width) continue;
-                int last = bounds.Width - 1;
-                while (last > first && row[last * 4 + 3] == 0) last--;
+                int last = row.AsSpan().LastIndexOfAnyExcept(0);
+                while (last > first && (row[last] >>> 24) == 0) last--;
                 left = Math.Min(left, first);
                 right = Math.Max(right, last + 1);
                 top = Math.Min(top, y);

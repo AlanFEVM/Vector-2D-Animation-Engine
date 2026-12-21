@@ -948,6 +948,15 @@ internal sealed partial class TimelineStrip : Control
         }
     }
 
+    internal void PresentPlaybackFrame()
+    {
+        if (!Visible || !IsHandleCreated) return;
+        // CurrentFrame has already invalidated the old and new playheads.
+        // The waveform is a child window with its own paint queue.
+        Update();
+        if (_audioRows.Visible) _audioRows.Update();
+    }
+
     public string FrameStatusText
     {
         get => FormatFrameStatus(CurrentFrame.ToString());
@@ -2593,6 +2602,7 @@ internal sealed partial class TimelineStrip : Control
         var rootLayer = GetTrackLayerIndex(rootTrackIndex);
         if (drawingScene is null || rootLayer < 0) return result;
 
+        var maskIds = HierarchyMaskIds(drawingScene);
         HashSet<int> movingLayers;
         if (drawingScene.GetLayerKind(rootLayer) != DrawingLayerKind.Folder)
         {
@@ -2602,14 +2612,14 @@ internal sealed partial class TimelineStrip : Control
                 var rootLayerId = drawingScene.LayerIds[rootLayer];
                 for (var layer = 0; layer < drawingScene.LayerCount; layer++)
                 {
-                    if (layer < drawingScene.LayerMaskIds.Length
-                        && string.Equals(drawingScene.LayerMaskIds[layer], rootLayerId, StringComparison.Ordinal))
+                    if (layer < maskIds.Length && string.Equals(maskIds[layer], rootLayerId, StringComparison.Ordinal))
                     {
                         movingLayers.Add(layer);
                     }
                 }
             }
-            else if (includeOwningMask && drawingScene.TryGetMaskLayerIndex(rootLayer, out var maskLayer))
+            else if (includeOwningMask && maskIds[rootLayer].Length > 0
+                && Array.IndexOf(drawingScene.LayerIds, maskIds[rootLayer]) is var maskLayer && maskLayer >= 0)
             {
                 movingLayers.Add(maskLayer);
             }
@@ -2631,8 +2641,7 @@ internal sealed partial class TimelineStrip : Control
                 {
                     (children[parent] ??= []).Add(layer);
                 }
-                if (layer >= drawingScene.LayerMaskIds.Length
-                    || !layerById.TryGetValue(drawingScene.LayerMaskIds[layer], out var mask))
+                if (layer >= maskIds.Length || !layerById.TryGetValue(maskIds[layer], out var mask))
                 {
                     continue;
                 }
@@ -4319,7 +4328,7 @@ internal sealed partial class TimelineStrip : Control
             return;
         }
 
-        var hierarchy = drawingScene.BuildLayerHierarchy();
+        var hierarchy = drawingScene.BuildLayerHierarchy(HierarchyMaskIds(drawingScene));
         _layerDisplayDepthsCache = new int[drawingScene.LayerCount];
         _layerHasMaskContentCache = new bool[drawingScene.LayerCount];
         var trackIndexByLayer = new int[drawingScene.LayerCount];
@@ -4428,8 +4437,7 @@ internal sealed partial class TimelineStrip : Control
             parent = drawingScene.GetLayerParentIndex(parent);
         }
 
-        return drawingScene.TryGetMaskLayerIndex(layer, out var maskLayer)
-            && _collapsedMaskLayerIds.Contains(drawingScene.LayerIds[maskLayer]);
+        return _collapsedMaskLayerIds.Contains(HierarchyMaskId(drawingScene, layer));
     }
 
     private bool IsTrackFolder(int trackIndex) => GetTrackLayerKind(trackIndex) == DrawingLayerKind.Folder;
@@ -4437,8 +4445,7 @@ internal sealed partial class TimelineStrip : Control
     private bool IsTrackMaskGroup(int trackIndex)
     {
         var layer = GetTrackLayerIndex(trackIndex);
-        return DrawingScene() is not null
-            && (uint)layer < (uint)_layerHasMaskContentCache.Length && _layerHasMaskContentCache[layer];
+        return (uint)layer < (uint)_layerHasMaskContentCache.Length && _layerHasMaskContentCache[layer];
     }
 
     private bool IsTrackCollapsible(int trackIndex) => IsTrackFolder(trackIndex) || IsTrackMaskGroup(trackIndex);
@@ -4475,10 +4482,7 @@ internal sealed partial class TimelineStrip : Control
             parent = drawingScene.GetLayerParentIndex(parent);
         }
 
-        if (drawingScene.TryGetMaskLayerIndex(layer, out var maskLayer))
-        {
-            changed |= _collapsedMaskLayerIds.Remove(drawingScene.LayerIds[maskLayer]);
-        }
+        changed |= _collapsedMaskLayerIds.Remove(HierarchyMaskId(drawingScene, layer));
 
         if (changed) InvalidateTimelineStructureCache();
         return changed;
@@ -4558,7 +4562,8 @@ internal sealed partial class TimelineStrip : Control
             var layer = Array.IndexOf(drawingScene.LayerIds, id);
             return layer < 0
                 || drawingScene.GetLayerKind(layer) != DrawingLayerKind.Mask
-                || drawingScene.GetMaskContentLayerIndex(layer) < 0;
+                || (_sceneDefinition is not null ? _sceneDefinition.GetMaskContentLayer(id) is null
+                    : drawingScene.GetMaskContentLayerIndex(layer) < 0);
         });
         if (removed > 0) InvalidateTimelineStructureCache();
         RemoveCollapsedFrameSelection();
@@ -5035,7 +5040,19 @@ internal sealed partial class TimelineStrip : Control
     private VectorScene? DrawingScene() => _vectorScene ?? _drawingObjectDefinition?.Scene;
 
     private VectorScene? LayerHierarchyScene() => DrawingScene()
-        ?? (_sceneDefinition?.HasLayerFolders == true ? _sceneDefinition.DrawingScene : null);
+        ?? (_sceneDefinition is { } scene && (scene.HasLayerFolders || scene.DrawingScene.LayerKinds.Contains(DrawingLayerKind.Mask))
+            ? scene.DrawingScene : null);
+
+    private string HierarchyMaskId(VectorScene drawing, int layer) =>
+        _sceneDefinition?.FindLayer(drawing.LayerIds[layer])?.MaskLayerId ?? drawing.LayerMaskIds[layer];
+
+    private string[] HierarchyMaskIds(VectorScene drawing)
+    {
+        if (_sceneDefinition is null) return drawing.LayerMaskIds;
+        var links = _sceneDefinition.Layers.Where(layer => layer.MaskLayerId.Length > 0)
+            .ToDictionary(layer => layer.Id, layer => layer.MaskLayerId, StringComparer.Ordinal);
+        return drawing.LayerIds.Select(id => links.GetValueOrDefault(id, "")).ToArray();
+    }
 
     private bool CanAddFolderLayer => !_shotFilterActive && (DrawingScene() is not null || _sceneDefinition is not null);
 

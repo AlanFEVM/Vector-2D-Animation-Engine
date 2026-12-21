@@ -27,6 +27,7 @@ internal static partial class Benchmark
 
     private static void RunReferenceNavigationGeometryRegressionCore()
     {
+        AssertLayeredSceneZoom();
         RunReferenceColorGroupRegression();
         RunReferenceTextNavigationRegression();
         var scene = new VectorScene();
@@ -108,16 +109,23 @@ internal static partial class Benchmark
             var reuses = renderer.NavigationPreviewReuses;
             stage.PanReferenceCamera(5, 3);
             stage.Refresh();
-            stage.ZoomReferenceCamera(1.05f);
+            stage.PanReferenceCamera(-2, 1);
             stage.Refresh();
             AssertTimeline(stage.ReferenceNavigationPreviewActive && renderer.NavigationPreviewReuses >= reuses + 2,
-                "Opt-in navigation did not reuse its expanded preview.");
+                "Whole-pixel pans did not reuse the expanded image.");
+            reuses = renderer.NavigationPreviewReuses;
             var buildsAtSettle = renderer.NavigationPreviewBuilds;
+            var vectorReuses = renderer.ReferenceNavigationReuses;
+            stage.ZoomReferenceCamera(1.05f);
+            stage.Refresh();
+            AssertTimeline(stage.ReferenceNavigationPreviewActive && renderer.NavigationPreviewReuses == reuses
+                && renderer.NavigationPreviewBuilds == buildsAtSettle && renderer.ReferenceNavigationReuses > vectorReuses,
+                "Interactive zoom must replay the vector stream without resampling or rebuilding the pan image.");
             RequireMethod(typeof(StageControl), "EndZoomLodPreview").Invoke(stage, [true]);
             stage.Refresh();
             AssertTimeline(!stage.ReferenceNavigationPreviewActive, "Navigation preview did not settle.");
-            AssertTimeline(renderer.NavigationPreviewBuilds == buildsAtSettle,
-                "Settling rebuilt an already covered preview image.");
+            AssertTimeline(renderer.NavigationPreviewBuilds == buildsAtSettle + 1,
+                "Settling did not prepare a pan image at the new scale.");
             var settledReuses = renderer.NavigationPreviewReuses;
             stage.Refresh();
             AssertTimeline(renderer.NavigationPreviewReuses == settledReuses,
@@ -208,6 +216,56 @@ internal static partial class Benchmark
             FlushWorkspaceCapture();
             return CaptureBenchmarkWindow(form);
         }
+    }
+
+    private static void AssertLayeredSceneZoom()
+    {
+        // Direct scene drawings keep the planar camera, with the symbol
+        // composition interleaved underneath the editable host layers.
+        var host = new VectorScene();
+        host.CreateEmpty();
+        host.AddObject(0, PointF.Empty, new SizeF(1200, 700), 0, 0, Color.Red, 4, ShapeKind.Ellipse);
+        var symbols = new VectorScene();
+        symbols.CreateEmpty();
+        symbols.AddObject(0, new PointF(900, 0), new SizeF(500, 500), 0, 0, Color.Blue, 4, ShapeKind.Rectangle);
+        symbols.SetLayerSymbolFilters(0, new SymbolFilters { Blur = SymbolBlurFilter.Default });
+        var composition = new SceneCompositionResult([new("symbol", "drawing")])
+        {
+            HostLayerRanges = new Dictionary<int, (int Start, int Count)> { [0] = (0, 1) }
+        };
+        using var stage = new StageControl(host) { Size = new Size(401, 271), WorldGridOpacity = 0 };
+        stage.SetSceneCompositionResult(composition, symbols);
+        stage.BindUnderlayScene(symbols, composition.HostLayerRanges);
+        using var output = new Bitmap(stage.Width, stage.Height);
+        using var graphics = Graphics.FromImage(output);
+        var draw = RequireMethod(typeof(StageControl), "DrawGdiFrame", [typeof(Graphics)]);
+        draw.Invoke(stage, [graphics]);
+        AssertTimeline(stage.HasLayeredUnderlay && !stage.RendersReferenceProjection
+            && stage.LastGdiBaseFrameCacheBuilds == 1 && stage.LastStats.DrawnObjects >= 2,
+            "The zoom fixture did not draw both the scene and its filtered symbol.");
+        // Reproduce the slow-frame condition that enables raster previews in Basic Drawing.
+        RequireField(typeof(StageControl), "_lastFrameRenderMilliseconds").SetValue(stage, 40d);
+        stage.ZoomAt(new Point(200, 135), 1.35f, interactivePreview: true);
+        draw.Invoke(stage, [graphics]);
+        AssertTimeline(stage.LastGdiBaseFrameZoomPreviews == 0 && stage.LastGdiBaseFrameCacheBuilds == 1
+            && stage.LastStats.DrawnObjects >= 2, "Scene zoom stretched the previous software frame.");
+        draw.Invoke(stage, [graphics]);
+        AssertTimeline(stage.LastGdiBaseFrameCacheReuses == 1, "The updated scene frame was not reusable.");
+
+        var field = RequireField(typeof(StageControl), "_layerBlendCompositor");
+        var compositor = (LayerBlendCompositor)field.GetValue(stage)!;
+        var initialSize = compositor.SurfaceSize;
+        var accelerator = RequireField(typeof(LayerBlendCompositor), "_filterAccelerator");
+        var device = accelerator.GetValue(compositor);
+        var anchor = Point.Round(stage.WorldToScreen(900, 0));
+        stage.ZoomAt(anchor, 8f, interactivePreview: true);
+        draw.Invoke(stage, [graphics]);
+        var enlarged = (LayerBlendCompositor)field.GetValue(stage)!;
+        AssertTimeline(enlarged.SurfaceSize.Height > initialSize.Height
+            && enlarged.FilterPixelScale == stage.Zoom
+            && (compositor.FilterDeviceFailed || ReferenceEquals(device, accelerator.GetValue(enlarged)))
+            && stage.LastGdiBaseFrameZoomPreviews == 0 && output.GetPixel(anchor.X, anchor.Y).B > 150,
+            "Enlarging a layered scene recreated the filter device or lost the full-scale symbol.");
     }
 
     private static void RunReferenceColorGroupRegression()
@@ -335,6 +393,15 @@ internal static partial class Benchmark
             AssertTimeline(Math.Abs(a.R - b.R) <= 3 && Math.Abs(a.G - b.G) <= 3 && Math.Abs(a.B - b.B) <= 3,
                 $"Retained filter changed the isolated colour: {a} versus {b}.");
         }
+        var filterBuilds = renderer.ReferenceNavigationBuilds;
+        var filterReuses = renderer.NavigationPreviewReuses;
+        stage.ZoomReferenceCamera(1.25f);
+        stage.Refresh();
+        AssertTimeline(stage.ReferenceNavigationPreviewActive && stage.LastFrameUsedDirect2D
+            && renderer.ReferenceNavigationBuilds == filterBuilds + 1 && renderer.NavigationPreviewReuses == filterReuses,
+            "Zoom reused a filtered group at the old pixel resolution.");
+        RequireMethod(typeof(StageControl), "EndZoomLodPreview").Invoke(stage, [true]);
+        stage.Refresh();
         AssertTimeline(!stage.BeginInstanceMovePreview([0]), "A partial filtered group was frozen during its internal move.");
         preparedGroupBuilds = renderer.ReferenceNavigationBuilds;
         AssertTimeline(stage.BeginInstanceMovePreview([0, 1]), "A complete filtered group could not use local move updates.");
@@ -472,18 +539,23 @@ internal static partial class Benchmark
         using var stage = new StageControl(scene) { Dock = DockStyle.Fill, WorldGridOpacity = 0,
             NavigationPreviewEnabled = true, ExperimentalSceneLightingEnabled = false };
         stage.ConfigureReferenceView(null, SceneDimension.TwoD);
+        stage.SetSceneCompositionResult(new SceneCompositionResult(
+            Enumerable.Range(0, scene.ObjectCount).Select(index =>
+                new SceneCompositionObjectOwner($"path-{index}", "drawing")).ToArray()), scene);
         using var form = new Form { ClientSize = new Size(640, 440), FormBorderStyle = FormBorderStyle.None };
         form.Controls.Add(stage); form.Show(); Application.DoEvents(); stage.Refresh();
         var renderer = (Direct2DStageRenderer)RequireField(typeof(StageControl), "_direct2DRenderer").GetValue(stage)!;
         var original = stage.CaptureViewState();
         for (var step = 0; step < 12; step++)
         {
-            // Alternate directions, force overscan replacement, reuse the spare
-            // surface, and include fractional translation and zoom rebuilds.
+            // Fractional translations followed by zoom must preserve edge coverage.
             stage.PanReferenceCamera((step % 2 == 0 ? 1 : -1) * (500 + step * 17.375f),
                 (step % 3 - 1) * 310.25f);
             stage.ZoomReferenceCamera(step % 3 == 0 ? 2.2f : 0.85f);
             using var preview = Capture();
+            AssertTimeline(stage.UsesSpatialFrontProjection && stage.ReferenceNavigationPreviewActive
+                && renderer.ReferenceNavigationBuilds > 0 && stage.LastFrameUsedDirect2D,
+                "Zoom comparison missed the interactive scene projection.");
             RequireMethod(typeof(StageControl), "EndZoomLodPreview").Invoke(stage, [true]);
             using var native = Capture();
             var checkedPixels = 0;
@@ -491,12 +563,6 @@ internal static partial class Benchmark
                 for (var x = 4; x < native.Width - 4; x += 3)
                 {
                     var expected = native.GetPixel(x, y);
-                    // Ignore raster-resampling edges; compare flat opaque and
-                    // translucent interiors and empty space across the viewport.
-                    if (!Near(expected, native.GetPixel(x - 3, y), 1)
-                        || !Near(expected, native.GetPixel(x + 3, y), 1)
-                        || !Near(expected, native.GetPixel(x, y - 3), 1)
-                        || !Near(expected, native.GetPixel(x, y + 3), 1)) continue;
                     checkedPixels++;
                     AssertTimeline(Near(expected, preview.GetPixel(x, y), 4),
                         $"Navigation snapshot contains stale/missing pixels: step={step}, point={x},{y}.");

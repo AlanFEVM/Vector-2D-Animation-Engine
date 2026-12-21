@@ -1292,6 +1292,7 @@ internal sealed partial class StageControl : Control
     internal long RenderedFrameCount { get; private set; }
     internal long BasePresentationRevision => _basePresentationRevision;
     internal bool Reference3DPlaybackActive { get; private set; }
+    internal bool ReferenceZoomedDuringPlayback { get; private set; }
     internal bool PlaybackActive { get; private set; }
     internal object? Reference3DPlaybackRasterPreparation { get; private set; }
     internal object? Reference3DPlaybackRasterFrame { get; private set; }
@@ -1402,6 +1403,7 @@ internal sealed partial class StageControl : Control
     {
         if (Reference3DPlaybackActive == active && PlaybackActive == active) return;
         Reference3DPlaybackActive = active;
+        ReferenceZoomedDuringPlayback = false;
         PlaybackActive = active;
         if (!active)
         {
@@ -1534,8 +1536,6 @@ internal sealed partial class StageControl : Control
         _selectionHighlightTimer.Tick += (_, _) => TickSelectionHighlight();
         _blockOccludedPulseTimer.Tick += (_, _) => TickBlockOccludedPulse();
         _zoomLodPreviewTimer.Tick += (_, _) => TickZoomLodPreviewIdle();
-        _reference3DOpticalPreviewTimer.Tick += (_, _) =>
-            EndReference3DOpticalInteractionPreview();
         InitializeReferenceCameraTransitions();
         InitializeSpatialTransformGizmoMotion();
     }
@@ -2188,7 +2188,17 @@ internal sealed partial class StageControl : Control
     public void DollyReferenceCamera(float wheelDelta)
     {
         if (!float.IsFinite(wheelDelta) || wheelDelta == 0) return;
-        var factor = MathF.Pow(ReferenceWheelDollyBase, wheelDelta / 120f);
+        ApplyReferenceDolly(MathF.Pow(ReferenceWheelDollyBase, wheelDelta / 120f));
+    }
+
+    public void DollyReferenceCameraByPixels(float dy)
+    {
+        if (!float.IsFinite(dy)) return;
+        ApplyReferenceDolly(MathF.Exp(dy * ReferencePixelDollyExponent));
+    }
+
+    private void ApplyReferenceDolly(float factor)
+    {
         if (!float.IsFinite(factor) || factor <= 0) return;
         CancelSmoothZoom();
         CompleteReferenceCameraTransitionForDirectInput();
@@ -2196,25 +2206,6 @@ internal sealed partial class StageControl : Control
         ApplyReferenceZoom(dolly
             ? Math.Clamp(_referenceDistance * factor, MinimumReferenceDistance, MaximumReferenceDistance)
             : Math.Clamp(_referenceZoomScale / factor, MinimumReferenceZoom, MaximumReferenceZoom), dolly);
-    }
-
-    public void DollyReferenceCameraByPixels(float dy)
-    {
-        if (!float.IsFinite(dy)) return;
-        CancelSmoothZoom();
-        CompleteReferenceCameraTransitionForDirectInput();
-        var factor = MathF.Exp(dy * ReferencePixelDollyExponent);
-        if (!float.IsFinite(factor) || factor <= 0) return;
-        if (UsesPerspectiveDolly)
-        {
-            _referenceDistance = Math.Clamp(_referenceDistance * factor, MinimumReferenceDistance, MaximumReferenceDistance);
-        }
-        else
-        {
-            _referenceZoomScale = Math.Clamp(_referenceZoomScale / factor, MinimumReferenceZoom, MaximumReferenceZoom);
-        }
-        PulseReferenceNavigationPreview();
-        RequestStageFrame(basePresentationChanged: true, preserveReferenceNavigation: true, editorNavigationOnly: true);
     }
 
     public void ZoomReferenceCamera(float factor)
@@ -2226,12 +2217,12 @@ internal sealed partial class StageControl : Control
 
     private void ApplyReferenceZoom(float value, bool dolly)
     {
-        PulseReference3DOpticalInteractionPreview();
         // Both forms of wheel navigation leave the orbit target fixed. A
         // perspective dolly changes distance without changing the lens scale.
         ref var parameter = ref (dolly ? ref _referenceDistance : ref _referenceZoomScale);
         if (parameter == value) return;
         parameter = value;
+        if (Reference3DPlaybackActive) ReferenceZoomedDuringPlayback = true;
 
         PulseReferenceNavigationPreview();
         RequestStageFrame(basePresentationChanged: true, preserveReferenceNavigation: true, editorNavigationOnly: true);
@@ -3312,6 +3303,15 @@ internal sealed partial class StageControl : Control
         ref uint entriesCount,
         [Out] PointerPenInfo[] penInfo);
 
+    private bool TryDrawPlaybackFrame(Graphics graphics)
+    {
+        if (!_direct2DRenderer.TryRenderReference3DPlaybackGdi(this, graphics, out var stats)) return false;
+        DrawCanvasFrameGdi(graphics);
+        DrawShotFramingGizmoGdi(graphics);
+        LastStats = stats;
+        return true;
+    }
+
     protected override void OnPaint(PaintEventArgs e)
     {
         // A parallel render-plan build on the UI thread can dispatch a nested WM_PAINT.
@@ -3351,11 +3351,13 @@ internal sealed partial class StageControl : Control
         _highlightOcclusionPrepared = false;
         try
         {
-            if (_direct2DRenderer.TryRenderReference3DPlaybackGdi(this, e.Graphics, out var fastStats))
+            // Direct window painting is hidden behind a flip-model swap chain.
+            // Submit the complete playback image, including its live overlays.
+            if (Reference3DPlaybackActive && RendersReferenceProjection
+                && (_direct2DRenderer.ExplicitGpuDeviceActive
+                    ? _direct2DRenderer.TryUploadSoftwareFrame(this, TryDrawPlaybackFrame)
+                    : TryDrawPlaybackFrame(e.Graphics)))
             {
-                DrawCanvasFrameGdi(e.Graphics);
-                DrawShotFramingGizmoGdi(e.Graphics);
-                LastStats = fastStats;
                 LastFrameUsedDirect2D = false;
                 _paintFailureLogged = false;
                 rendered = true;
@@ -3532,7 +3534,8 @@ internal sealed partial class StageControl : Control
     }
 
     private bool DistortRasterInteractivePreview => HasDistortPreview
-        || !PlaybackActive && (Capture || _distortZoomPreviewActive);
+        || !PlaybackActive && (Capture || _distortZoomPreviewActive)
+            && !(_distortZoomPreviewActive && SceneCompositionResult is not null);
 
     private bool HasSoftwareDistortionForCurrentFrame()
     {
@@ -3559,6 +3562,9 @@ internal sealed partial class StageControl : Control
             && !ShotWorkspacePreviewActive
             && !RenderingCanvasOutput
             && !RendersReferenceProjection
+            // A scene with direct drawings or an editable mask uses the planar
+            // camera and a separate composition. Redraw both at the new scale.
+            && SceneCompositionResult is null
             && !HasSoftwareDistortionForCurrentFrame()
             && !LastFrameUsedDirect2D;
     }
@@ -3617,7 +3623,7 @@ internal sealed partial class StageControl : Control
 
     private bool TryPresentGdiRasterZoomPreview()
     {
-        if (!_gdiRasterZoomPreviewActive || !CanUseGdiRasterZoomPreview()
+        if (!_gdiRasterZoomPreviewActive
             || DragPreviewScene is not null || _gdiBaseFrameEditableStats.TileLod
             || !TryGetGdiRasterZoomPreview(out var bitmap, out var offsetX, out var offsetY, out var scale)) return false;
         if (!_direct2DRenderer.TryPresentRasterZoomPreview(this, bitmap, _gdiBaseFrameRevision,
@@ -3631,7 +3637,7 @@ internal sealed partial class StageControl : Control
     {
         bitmap = _gdiBaseFrameBitmap!;
         offsetX = offsetY = scale = 0;
-        if (bitmap is null || _gdiBaseFrameSize != ClientSize) return false;
+        if (!CanUseGdiRasterZoomPreview() || _gdiBaseFrameSize != ClientSize) return false;
         var sourceZoom = _gdiBaseFrameZoom;
         if (sourceZoom <= 0f) return false;
         scale = Zoom / sourceZoom;
@@ -4211,7 +4217,6 @@ internal sealed partial class StageControl : Control
         CompleteSpatialTransformGizmoMotion(invalidate: false);
         ResetFrameSchedulerState();
         EndZoomLodPreview(invalidate: false);
-        _reference3DOpticalPreviewTimer.Stop();
         _marqueeOverlay.Hide();
         ClearLassoPreviewForLifecycle();
         _handledPenPointers.Clear();
@@ -4249,7 +4254,6 @@ internal sealed partial class StageControl : Control
             _selectionHighlightTimer.Dispose();
             _blockOccludedPulseTimer.Dispose();
             _zoomLodPreviewTimer.Dispose();
-            _reference3DOpticalPreviewTimer.Dispose();
             DisposeReferenceCameraTransitions();
             DisposeSpatialTransformGizmoMotion();
             _direct2DRenderer.Dispose();

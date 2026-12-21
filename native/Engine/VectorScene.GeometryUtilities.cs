@@ -413,6 +413,64 @@ internal sealed partial class VectorScene
         return TryPreparePathBezierContours(localContours, out exactContours, out sampledContours, out _, calculateBounds: false);
     }
 
+    internal int AppendComposedFreehandBezierStroke(int layer, PathBezierNode[] nodes, PointF[] samples,
+        float stroke, Color color, uint atoms)
+    {
+        var index = AppendFreehandBezierStroke(layer, nodes, stroke, color, atoms);
+        if (index >= 0) return index;
+
+        // Short strokes can round to a single point. Keep their transformed
+        // endpoints and samples on the same local origin as the native stroke.
+        if (nodes.Any(node => !Finite(node.Anchor) || !Finite(node.IncomingControl) || !Finite(node.OutgoingControl))
+            || samples.Any(point => !Finite(point))) return -1;
+        index = AppendFreehandStroke(layer, samples, stroke, color, atoms);
+        if (index < 0) return -1;
+        PointF Local(PointF point) => new(point.X - X[index], point.Y - Y[index]);
+        TransformFreehandBezierNodes(nodes, Local);
+        for (var i = 0; i < samples.Length; i++) samples[i] = Local(samples[i]);
+        _freehandLocalPoints[index] = samples;
+        _freehandBezierLocalNodes[index] = nodes;
+        return index;
+    }
+
+    internal int AppendComposedPathBezierObjectContours(int layer, PathBezierNode[][] worldContours,
+        float stroke, Color color, Color strokeColor, uint atoms)
+    {
+        var index = AppendPathBezierObjectContours(layer, worldContours, stroke, color, strokeColor, atoms);
+        if (index >= 0) return index;
+
+        // A valid source contour can collapse on the authoring grid after
+        // rotation or scaling. Preserve all islands and holes together in
+        // this derived frame. The builder owns these transformed copies.
+        var bounds = RectangleF.Empty;
+        var samples = new PointF[worldContours.Length][];
+        for (var i = 0; i < worldContours.Length; i++)
+        {
+            var contour = worldContours[i];
+            if (contour.Length < 2) return -1;
+            for (var j = 0; j < contour.Length; j++)
+            {
+                var current = contour[j];
+                var next = contour[(j + 1) % contour.Length];
+                if (!Finite(current.Anchor) || !Finite(current.OutgoingControl)
+                    || !Finite(next.IncomingControl) || !Finite(next.Anchor)) return -1;
+                var segment = CubicCurveBounds(current.Anchor, current.OutgoingControl,
+                    next.IncomingControl, next.Anchor);
+                bounds = i == 0 && j == 0 ? segment : RectangleF.Union(bounds, segment);
+            }
+            samples[i] = SamplePathBezierContour(contour);
+        }
+        if (bounds.Width <= 0 || bounds.Height <= 0) return -1;
+        var center = VectorUnits.Quantize(new PointF(bounds.Left + bounds.Width * .5f, bounds.Top + bounds.Height * .5f));
+        PointF Local(PointF point) => new(point.X - center.X, point.Y - center.Y);
+        TransformPathBezierContours(worldContours, Local);
+        foreach (var contour in samples)
+            for (var j = 0; j < contour.Length; j++) contour[j] = Local(contour[j]);
+        return AppendPathBezierObjectLocalContours(layer, center,
+            new SizeF(Math.Max(1, VectorUnits.Quantize(bounds.Width)), Math.Max(1, VectorUnits.Quantize(bounds.Height))),
+            0, samples, worldContours, stroke, color, strokeColor, atoms);
+    }
+
     private static PointF[] SamplePathBezierContour(IReadOnlyList<PathBezierNode> contour)
     {
         var result = new List<PointF>(contour.Count * 4);

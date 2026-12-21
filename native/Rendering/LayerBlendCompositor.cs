@@ -6,12 +6,12 @@ namespace VectorAnimationEngine;
 
 internal sealed class LayerBlendCompositor : IDisposable
 {
-    private readonly int _width;
-    private readonly int _height;
+    private int _width;
+    private int _height;
     private readonly Stack<Bitmap> _availableSurfaces = new();
     private readonly List<Bitmap> _surfaces = [];
-    private readonly int[] _destinationPixels;
-    private readonly int[] _sourcePixels;
+    private int[]? _destinationPixels;
+    private int[]? _sourcePixels;
     private readonly SymbolFilterGpuRasterizer _filterAccelerator = new();
     private readonly Dictionary<Bitmap, Rectangle> _filterBounds = new();
 
@@ -19,38 +19,47 @@ internal sealed class LayerBlendCompositor : IDisposable
         bool filtersEnabled = true)
     {
         Size = new Size(Math.Max(1, size.Width), Math.Max(1, size.Height));
+        ConfigureSurfaces(padding, filterPixelScale, filtersEnabled);
+    }
+
+    // Keep the filter device and shaders when zoom changes the margin.
+    internal void ConfigureSurfaces(SymbolFilterPadding padding, float filterPixelScale, bool filtersEnabled)
+    {
+        var width = checked(Size.Width + padding.Left + padding.Right);
+        var height = checked(Size.Height + padding.Top + padding.Bottom);
+        ReleaseSurfaces();
         Padding = padding;
-        FilterPixelScale = filterPixelScale;
+        UpdateFilterPixelScale(filterPixelScale);
         FiltersEnabled = filtersEnabled;
-        _width = checked(Size.Width + padding.Left + padding.Right);
-        _height = checked(Size.Height + padding.Top + padding.Bottom);
-        _destinationPixels = new int[checked(_width * _height)];
-        _sourcePixels = new int[checked(_width * _height)];
+        _width = width;
+        _height = height;
     }
 
     public Size Size { get; }
     public Size SurfaceSize => new(_width, _height);
-    public SymbolFilterPadding Padding { get; }
-    // Updated in place while the surface geometry stays identical. Recreating every
-    // bitmap and the two full-surface int buffers for each wheel-zoom step cost more
-    // than the filter itself, and the filter scale is re-read on every apply anyway.
+    public SymbolFilterPadding Padding { get; private set; }
+    internal bool FilterDeviceFailed => _filterAccelerator.LastFailure is not null;
     public float FilterPixelScale { get; private set; }
     // False only for the degraded extreme-zoom case in LayerFilterBounds: the
     // layer is still drawn and blended, but its filters are skipped.
-    public bool FiltersEnabled { get; }
+    public bool FiltersEnabled { get; private set; }
     internal Bitmap? CurrentLayerSurface { get; private set; }
 
     internal void UpdateFilterPixelScale(float value)
     {
-        if (float.IsFinite(value) && value > 0f) FilterPixelScale = value;
+        // Avoid copying both input and output into the LRU on every wheel
+        // step. Exact matches are still usable, and a stable scale caches again.
+        _filterAccelerator.CacheResults = FilterPixelScale == 0 || FilterPixelScale == value;
+        FilterPixelScale = value;
     }
 
     internal void CompositeRangeOnto(Bitmap destination, VectorScene scene, int firstLayer, int layerCount,
-        Region clip, Action<Graphics, int> drawLayer, Func<int, Region?>? createLayerClip = null)
+        Region clip, Action<Graphics, int> drawLayer, Func<int, Region?>? createLayerClip,
+        Func<int, bool> hasContent, Rectangle? output)
     {
         var children = BuildLayerTree(scene);
         CompositeChildren(scene, children, scene.LayerCount, destination, drawLayer,
-            firstLayer, firstLayer + layerCount, clip, createLayerClip);
+            firstLayer, firstLayer + layerCount, clip, createLayerClip, hasContent, output);
     }
 
     public void CompositeTo(Graphics destination, VectorScene scene, Action<Graphics, int> drawLayer,
@@ -136,7 +145,9 @@ internal sealed class LayerBlendCompositor : IDisposable
         int firstLayer = 0,
         int endLayer = int.MaxValue,
         Region? clip = null,
-        Func<int, Region?>? createLayerClip = null)
+        Func<int, Region?>? createLayerClip = null,
+        Func<int, bool>? hasContent = null,
+        Rectangle? output = null)
     {
         var siblings = children[parent];
         for (var siblingIndex = siblings.Count - 1; siblingIndex >= 0; siblingIndex--)
@@ -149,19 +160,29 @@ internal sealed class LayerBlendCompositor : IDisposable
                 continue;
             }
 
-            // A fully opaque normal leaf needs no isolation surface. Draw it
-            // directly into its parent, preserving the enclosing group boundary.
-            // This avoids clearing and copying a viewport-sized bitmap for every
-            // ordinary layer in imported documents with one filtered instance.
+            // A filtered group with no collected input is transparent. The
+            // collection already includes offscreen contributors to filters.
+            if (hasContent is not null && !SubtreeHasDrawableLayer(scene, children, layer, hasContent)) continue;
+
             using var boundaryClip = createLayerClip?.Invoke(layer);
+            var filters = scene.GetLayerSymbolFilters(layer);
+            // An effect may read outside its parent's output. Give that whole
+            // subtree the original padded surface, including nested filters.
+            var input = output;
+            if (input.HasValue && filters.HasEnabled && FiltersEnabled
+                && SymbolFilterRasterizer.GetPadding(filters, FilterPixelScale) != default)
+                input = null;
+            // A normal leaf can draw directly into its parent. Keep the host
+            // isolation boundary even for infinite clips to preserve blending.
             if (scene.GetLayerKind(layer) != DrawingLayerKind.Folder
                 && BlendModeFor(scene, layer) == LayerBlendMode.Normal
                 && OpacityFor(scene, layer) == 1f
-                && !scene.GetLayerSymbolFilters(layer).HasEnabled
+                && !filters.HasEnabled
                 && boundaryClip is null && clip is null)
             {
                 using var graphics = Graphics.FromImage(destination);
                 ConfigureLayerGraphics(graphics);
+                if (input is { } area) graphics.SetClip(area, CombineMode.Intersect);
                 var previousSurface = CurrentLayerSurface;
                 CurrentLayerSurface = destination;
                 try { drawLayer(graphics, layer); }
@@ -174,24 +195,32 @@ internal sealed class LayerBlendCompositor : IDisposable
             {
                 if (scene.GetLayerKind(layer) == DrawingLayerKind.Folder)
                 {
-                    CompositeChildren(scene, children, layer, source, drawLayer, createLayerClip: createLayerClip);
+                    CompositeChildren(scene, children, layer, source, drawLayer,
+                        createLayerClip: createLayerClip, hasContent: hasContent, output: input);
                 }
                 else
                 {
                     using var graphics = Graphics.FromImage(source);
                     ConfigureLayerGraphics(graphics);
+                    if (input is { } area) graphics.SetClip(area, CombineMode.Intersect);
                     var previousSurface = CurrentLayerSurface;
                     CurrentLayerSurface = source;
                     try { drawLayer(graphics, layer); }
                     finally { CurrentLayerSurface = previousSurface; }
                 }
 
-                ApplyFilters(source, scene.GetLayerSymbolFilters(layer));
+                ApplyFilters(source, filters);
                 // Clips belong to the composited layer/group boundary. Applying
                 // them only inside drawLayer lets blur/glow leak past the mask.
                 if (boundaryClip is not null) ClipSurface(source, boundaryClip);
-                if (clip is not null)
-                    ClipSurface(source, clip);
+                if (clip is not null) ClipSurface(source, clip);
+                if (output is { } visible)
+                {
+                    visible.Offset(Padding.Left, Padding.Top);
+                    visible.Intersect(new Rectangle(0, 0, _width, _height));
+                    if (_filterBounds.TryGetValue(source, out var affected)) visible.Intersect(affected);
+                    _filterBounds[source] = visible;
+                }
                 CompositeSurface(
                     destination,
                     source,
@@ -209,6 +238,7 @@ internal sealed class LayerBlendCompositor : IDisposable
     private void ClipSurface(Bitmap surface, Region clip)
     {
         using var graphics = Graphics.FromImage(surface);
+        if (clip.IsInfinite(graphics)) return;
         ConfigureLayerGraphics(graphics);
         graphics.CompositingMode = CompositingMode.SourceCopy;
         graphics.SetClip(clip, CombineMode.Exclude);
@@ -263,11 +293,20 @@ internal sealed class LayerBlendCompositor : IDisposable
                         isolatedPendingLayers,
                         shouldDrawLayer,
                         drawLayers, createLayerClip);
-                    FlushLayerBatch(
-                        folderSurface,
-                        isolatedPendingLayers,
-                        drawLayers,
-                        $"folder:{layer}");
+                    // A single ordinary leaf is the entire isolated group. Its
+                    // parent is already transparent, so a second full-size
+                    // surface and SourceOver copy would only duplicate it.
+                    if (children[layer].Count == 1 && isolatedPendingLayers.Count == 1
+                        && children[layer][0] == isolatedPendingLayers[0])
+                    {
+                        using var graphics = Graphics.FromImage(folderSurface);
+                        ConfigureLayerGraphics(graphics);
+                        drawLayers(graphics, isolatedPendingLayers);
+                    }
+                    else
+                    {
+                        FlushLayerBatch(folderSurface, isolatedPendingLayers, drawLayers, $"folder:{layer}");
+                    }
                     ApplyFilters(folderSurface, scene.GetLayerSymbolFilters(layer));
                     if (layerClip is not null) ClipSurface(folderSurface, layerClip);
                     CompositeSurface(
@@ -542,7 +581,8 @@ internal sealed class LayerBlendCompositor : IDisposable
             graphics.CompositingQuality = CompositingQuality.HighSpeed;
             if (_filterBounds.TryGetValue(source, out var affected))
             {
-                if (!affected.IsEmpty) graphics.DrawImage(source, affected.X, affected.Y, affected, GraphicsUnit.Pixel);
+                if (affected.Width > 0 && affected.Height > 0)
+                    graphics.DrawImage(source, affected.X, affected.Y, affected, GraphicsUnit.Pixel);
             }
             else graphics.DrawImageUnscaled(source, 0, 0);
             return;
@@ -550,6 +590,8 @@ internal sealed class LayerBlendCompositor : IDisposable
 
         var width = destination.Width;
         var height = destination.Height;
+        _destinationPixels ??= new int[checked(_width * _height)];
+        _sourcePixels ??= new int[checked(_width * _height)];
         var bounds = new Rectangle(0, 0, width, height);
         var destinationData = destination.LockBits(bounds, ImageLockMode.ReadWrite, PixelFormat.Format32bppPArgb);
         try
@@ -868,6 +910,12 @@ internal sealed class LayerBlendCompositor : IDisposable
     public void Dispose()
     {
         _filterAccelerator.Dispose();
+        ReleaseSurfaces();
+    }
+
+    private void ReleaseSurfaces()
+    {
+        _destinationPixels = _sourcePixels = null;
         _filterBounds.Clear();
         foreach (var surface in _surfaces) surface.Dispose();
         _surfaces.Clear();

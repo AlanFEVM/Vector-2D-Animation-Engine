@@ -35,6 +35,8 @@ This directory separates current product behavior from version-specific history.
 
 ## Release History
 
+The [0.4.0 release notes](RELEASE_NOTES_0.4.0.md) cover changes in the current source since 0.3.1.
+
 | Version | Release notes |
 | --- | --- |
 | 0.3.0 | [RELEASE_NOTES_0.3.0.md](RELEASE_NOTES_0.3.0.md) |

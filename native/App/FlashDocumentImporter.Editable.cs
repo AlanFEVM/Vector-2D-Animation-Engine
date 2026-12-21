@@ -1,4 +1,5 @@
 using System.Drawing;
+using System.Xml.Linq;
 
 namespace VectorAnimationEngine;
 
@@ -7,47 +8,88 @@ internal static partial class FlashDocumentImporter
     private sealed partial class ImportBuilder
     {
         private readonly Dictionary<string, List<DrawingObjectInstanceDefinition>> _editableStagingInstances = [];
-        private readonly HashSet<(string Target, string Layer)> _editableSplitHosts = [];
-        private readonly Dictionary<(string Target, string Layer, int Frame), int> _editableRanks = [];
-        private readonly Dictionary<(string Target, string Layer, int Rank), string> _editableLayers = [];
+        private readonly Dictionary<(string Target, string Layer), EditableLayerStack> _editableSplitHosts = [];
 
-        private int ResolveEditableLayer(DrawingObjectDefinition target, int host, int start, int end, bool tween)
+        private sealed class EditableLayerStack
+        {
+            public readonly Dictionary<(int Rank, SymbolFilters Filters), string> Layers = [];
+            public int Frame = -1;
+            public int Rank;
+            public int Layer;
+            public bool HasDrawing;
+            public bool Isolated;
+        }
+
+        private static bool NeedsEditableSublayers(XElement frame)
+        {
+            // Flash stores the backmost item first, including inside groups.
+            // A native layer paints its local artwork, then its instances.
+            // Instance effects live on the placement, not on the host layer.
+            var seenSymbol = false;
+            foreach (var node in Child(frame, "elements")?.Descendants() ?? [])
+            {
+                if (node.Name.LocalName == "DOMSymbolInstance") seenSymbol = true;
+                if (node.Name.LocalName is not ("DOMShape" or "DOMStaticText" or "DOMBitmapInstance")) continue;
+                if (seenSymbol || node.Annotation<FrameShapeAppearance>() is not null
+                    || Child(node, "filters") is not null || Child(node, "color") is not null)
+                    return true;
+            }
+            return false;
+        }
+
+        private int ResolveEditableLayer(DrawingObjectDefinition target, int host, int start, int end, bool tween,
+            bool isSymbol, SymbolFilters layerFilters)
         {
             var scene = target.Scene;
-            // A mask is one alpha surface; all of its source shapes stay on it.
-            if (scene.GetLayerKind(host) == DrawingLayerKind.Mask
-                || !_editableSplitHosts.Contains((target.Id, scene.LayerIds[host]))) return host;
             var hostId = scene.LayerIds[host];
-            var exposure = (target.Id, hostId, start);
-            _editableRanks.TryGetValue(exposure, out var rank);
-            _editableRanks[exposure] = rank + 1;
-            var key = (target.Id, hostId, checked(start * MaximumElements + rank));
-            if (!_editableLayers.TryGetValue(key, out var layerId))
+            if (!_editableSplitHosts.TryGetValue((target.Id, hostId), out var stack)) return host;
+
+            // AddElement visits placements front to back. Keep consecutive
+            // symbols and the artwork behind them together on one exposure.
+            // A layer-wide effect must not affect its neighbours or other Cels.
+            if (stack.Frame == start && !stack.Isolated && !layerFilters.HasEnabled
+                && !(isSymbol && stack.HasDrawing))
             {
-                var created = scene.AddLayer(scene.LayerNames[host] + " / " + (rank + 1));
+                stack.HasDrawing |= !isSymbol;
+                return stack.Layer;
+            }
+            stack.Rank = stack.Frame == start ? stack.Rank + 1 : 0;
+            stack.Frame = start;
+            stack.HasDrawing = !isSymbol;
+            stack.Isolated = layerFilters.HasEnabled;
+            var key = (stack.Rank, layerFilters);
+            if (!stack.Layers.TryGetValue(key, out var layerId))
+            {
+                // Masked content must remain a drawing sibling of its mask,
+                // including after snapshot normalization. Reuse its first row.
+                var created = stack.Layers.Count == 0 && scene.TryGetMaskLayerIndex(host, out _)
+                    ? host : scene.AddLayer(scene.LayerNames[host] + " / " + (stack.Layers.Count + 1));
                 layerId = scene.LayerIds[created];
                 scene.LayerColorArgb[created] = scene.LayerColorArgb[host];
-                // Source masks apply to the source layer's complete contents.
-                scene.LayerMaskIds[created] = scene.LayerMaskIds[host];
-                _editableLayers.Add(key, layerId);
+                stack.Layers.Add(key, layerId);
             }
-            var layer = Array.IndexOf(scene.LayerIds, layerId);
+            stack.Layer = Array.IndexOf(scene.LayerIds, layerId);
             var track = scene.Timeline.FindTrackByTargetId(layerId)!;
             scene.Timeline.InsertBlankKeyframe(track.Id, start);
             if (end < target.FrameCount) scene.Timeline.InsertBlankKeyframe(track.Id, end);
             if (tween)
                 for (var frame = start + 1; frame < end; frame++) scene.Timeline.InsertKeyframe(track.Id, frame);
             scene.EditFrame = start;
-            return layer;
+            return stack.Layer;
         }
 
         private void FinishEditableLayers(DrawingObjectDefinition target)
         {
             var scene = target.Scene;
-            var slots = _editableLayers.Where(pair => pair.Key.Target == target.Id).ToArray();
-            var original = scene.LayerIds.Where(id => !slots.Any(pair => pair.Value == id)).ToArray();
-            var desired = original.SelectMany(id => new[] { id }.Concat(slots
-                .Where(pair => pair.Key.Layer == id).OrderBy(pair => pair.Key.Rank).Select(pair => pair.Value))).ToArray();
+            var slots = _editableSplitHosts.Where(pair => pair.Key.Target == target.Id)
+                .SelectMany(pair => pair.Value.Layers.OrderBy(slot => slot.Key.Rank)
+                    .Where(slot => slot.Value != pair.Key.Layer)
+                    .Select(slot => (Host: pair.Key.Layer, Child: slot.Value))).ToArray();
+            if (slots.Length == 0) return;
+            var children = slots.ToLookup(slot => slot.Host, slot => slot.Child);
+            var childIds = slots.Select(slot => slot.Child).ToHashSet(StringComparer.Ordinal);
+            var desired = scene.LayerIds.Where(id => !childIds.Contains(id))
+                .SelectMany(id => children[id].Prepend(id)).ToArray();
             // Move before assigning parents, so moving a source row cannot drag
             // an incomplete block and change the painter order.
             for (var index = 0; index < desired.Length; index++)
@@ -55,12 +97,22 @@ internal static partial class FlashDocumentImporter
                 var from = Array.IndexOf(scene.LayerIds, desired[index]);
                 if (from != index) scene.MoveLayer(from, index);
             }
-            foreach (var pair in slots)
+            foreach (var (hostId, childId) in slots)
             {
-                var host = Array.IndexOf(scene.LayerIds, pair.Key.Layer);
-                var child = Array.IndexOf(scene.LayerIds, pair.Value);
+                var host = Array.IndexOf(scene.LayerIds, hostId);
+                var child = Array.IndexOf(scene.LayerIds, childId);
+                // Link only after sorting. MoveLayer moves every consumer of
+                // a shared mask together, which would reorder adjacent rows.
+                if (scene.TryGetMaskLayerIndex(host, out var mask))
+                {
+                    scene.SetSharedLayerMask(child, mask);
+                    scene.LayerVisible[child] = scene.LayerVisible[host];
+                    scene.LayerLocked[child] = scene.LayerLocked[host];
+                    scene.LayerOutline[child] = scene.LayerOutline[host];
+                    continue;
+                }
                 scene.LayerKinds[host] = DrawingLayerKind.Folder;
-                scene.LayerParentIds[child] = pair.Key.Layer;
+                scene.LayerParentIds[child] = hostId;
             }
         }
 
@@ -136,48 +188,60 @@ internal static partial class FlashDocumentImporter
         var source = staging.Scene;
         var members = Enumerable.Range(0, source.LayerCount)
             .Where(layer => source.GetLayerKind(layer) != DrawingLayerKind.Folder).ToArray();
-        var drawing = new VectorScene(); drawing.CreateEmpty(Math.Max(1, members.Length), staging.FrameCount);
-        var mapping = members.Select((sourceLayer, destination) => (sourceLayer, destination))
-            .ToDictionary(pair => pair.sourceLayer, pair => pair.destination);
+        var mapping = new Dictionary<int, int>();
+        var sourceLayers = new List<int>();
+        var maskKeys = new Dictionary<string, TimelineKeyframe[]>(StringComparer.Ordinal);
+        var masks = new Dictionary<string, SceneLayerSnapshotItem>(StringComparer.Ordinal);
+        var claimedMasks = new HashSet<string>(StringComparer.Ordinal);
         var rows = new List<SceneLayerSnapshotItem>();
-        for (var index = 0; index < members.Length; index++)
+        foreach (var layer in members)
         {
-            var layer = members[index];
-            drawing.LayerIds[index] = source.LayerIds[layer];
-            drawing.LayerLocked[index] = source.IsLayerEffectivelyLocked(layer);
-            drawing.LayerNames[index] = source.LayerNames[layer];
-            drawing.LayerOpacity[index] = source.LayerOpacity[layer];
-            drawing.SetLayerSymbolFilters(index, source.GetLayerSymbolFilters(layer));
-            rows.Add(new(source.LayerIds[layer], source.LayerNames[layer], source.IsLayerEffectivelyVisible(layer),
+            var row = new SceneLayerSnapshotItem(source.LayerIds[layer], source.LayerNames[layer], source.IsLayerEffectivelyVisible(layer),
                 source.GetEffectiveLayerOutlineColor(layer).IsEmpty ? source.LayerColorArgb[layer]
                     : source.GetEffectiveLayerOutlineColor(layer).ToArgb(), source.IsLayerEffectivelyOutlined(layer))
             {
                 Kind = source.GetLayerKind(layer) == DrawingLayerKind.Mask ? SceneLayerKind.Mask : SceneLayerKind.Content,
                 MaskLayerId = source.TryGetMaskLayerIndex(layer, out var mask) ? source.LayerIds[mask] : "",
                 MaskScene = source.GetLayerKind(layer) == DrawingLayerKind.Mask ? CopyMask(layer) : null
-            });
+            };
+            if (row.Kind == SceneLayerKind.Mask) masks.Add(row.Id, row);
+            // A scene mask owns one content layer. Each additional consumer
+            // gets the same surface and exposures directly above its own row.
+            if (row.MaskLayerId.Length > 0 && !claimedMasks.Add(row.MaskLayerId))
+            {
+                var clone = masks[row.MaskLayerId] with { Id = Guid.NewGuid().ToString("N") };
+                rows.Add(clone);
+                sourceLayers.Add(mask);
+                row = row with { MaskLayerId = clone.Id };
+            }
+            mapping.Add(layer, rows.Count);
+            rows.Add(row);
+            sourceLayers.Add(layer);
         }
+        var drawing = new VectorScene(); drawing.CreateEmpty(Math.Max(1, rows.Count), staging.FrameCount);
         if (rows.Count == 0)
             rows.Add(new(drawing.LayerIds[0], "Layer", true, drawing.LayerColorArgb[0]));
-        // Scene masks have exclusive bindings. Duplicate only the native mask
-        // surface for additional consumers, never a library symbol.
-        var claimedMasks = new HashSet<string>(StringComparer.Ordinal);
-        var extraMasks = new List<SceneLayerSnapshotItem>();
-        for (var index = 0; index < rows.Count; index++)
+        var tracks = new List<AnimationTimelineTrackSnapshot>();
+        var timeline = staging.Timeline;
+        for (var index = 0; index < sourceLayers.Count; index++)
         {
+            var layer = sourceLayers[index];
             var row = rows[index];
-            if (row.MaskLayerId.Length == 0 || claimedMasks.Add(row.MaskLayerId)) continue;
-            var originalMask = rows.Single(item => item.Id == row.MaskLayerId);
-            var cloneId = Guid.NewGuid().ToString("N");
-            extraMasks.Add(originalMask with { Id = cloneId });
-            rows[index] = row with { MaskLayerId = cloneId };
+            drawing.LayerIds[index] = row.Id;
+            drawing.LayerLocked[index] = source.IsLayerEffectivelyLocked(layer);
+            drawing.LayerNames[index] = row.Name;
+            drawing.LayerOpacity[index] = source.LayerOpacity[layer];
+            drawing.SetLayerSymbolFilters(index, source.GetLayerSymbolFilters(layer));
+            var track = timeline.FindTrackByTargetId(source.LayerIds[layer])!;
+            tracks.Add(row.Kind != SceneLayerKind.Mask ? track.CreateSnapshot() : new AnimationTimelineTrackSnapshot
+            {
+                Id = row.Id == track.TargetId ? track.Id : Guid.NewGuid().ToString("N"),
+                TargetId = row.Id, TabGroupId = track.TabGroupId, Duration = track.Duration,
+                Keyframes = maskKeys[track.TargetId].ToArray()
+            });
         }
-        rows.AddRange(extraMasks);
         var ids = rows.Select(row => row.Id).ToHashSet(StringComparer.Ordinal);
-        var importedTimeline = new AnimationTimelineSnapshot
-        {
-            Tracks = staging.Timeline.CreateSnapshot().Tracks.Where(track => ids.Contains(track.TargetId)).ToArray()
-        };
+        var importedTimeline = new AnimationTimelineSnapshot { Tracks = tracks.ToArray() };
         drawing.Timeline.RestoreSnapshot(importedTimeline);
         // Clipboard append resolves ownership through the destination exposure.
         // Restore the source keys before appending objects into those Cels.
@@ -206,16 +270,22 @@ internal static partial class FlashDocumentImporter
             var layerId = source.LayerIds[layer];
             var track = mask.Timeline.FindTrackByTargetId(mask.LayerIds[0])!;
             var originalTrack = source.Timeline.FindTrackByTargetId(layerId)!;
+            var placements = staging.InstancesInLayer(layerId);
+            var keys = new List<TimelineKeyframe>();
             for (var frame = 0; frame < staging.FrameCount; frame++)
             {
+                var exposure = originalTrack.EvaluateExposure(frame);
+                var sourceKey = frame == 0 || exposure.IsKeyframe;
+                if (!sourceKey && (placements.Count == 0 || !exposure.HasContent)) continue;
                 mask.EditFrame = frame;
                 mask.Timeline.InsertBlankKeyframe(track.Id, frame);
-                if (!originalTrack.EvaluateExposure(frame).HasContent) continue;
-                foreach (var index in Enumerable.Range(0, source.ObjectCount)
-                    .Where(index => source.ObjectLayer[index] == layer && source.IsObjectActive(index, frame)))
-                    mask.AppendClipboardObject(source, index, 0, PointF.Empty);
-                foreach (var placement in staging.InstancesInLayer(layerId).Where(instance => instance.EvaluateState(frame).Visible))
+                var before = mask.ObjectCount;
+                if (exposure.HasContent)
+                    foreach (var index in source.GetCelObjectIndices(layer, exposure.SourceKeyframeFrame))
+                        if (!source.ObjectHidden[index]) mask.AppendClipboardObject(source, index, 0, PointF.Empty);
+                foreach (var placement in placements)
                 {
+                    if (!exposure.HasContent || !placement.EvaluateState(frame).Visible) continue;
                     var geometry = new VectorScene();
                     SceneCompositionBuilder.BuildDrawingObjectInstanceForBreakApart(geometry, staging, placement,
                         project.DrawingObjects, frame, project.PlaybackFps);
@@ -224,7 +294,12 @@ internal static partial class FlashDocumentImporter
                 }
                 if (mask.ObjectCount > MaximumStateKeys)
                     throw Failure(scene.Name, "Native scene mask geometry exceeds the import budget.");
+                // A held Flash placement can animate from blank to filled and
+                // back. The outer exposure must reopen when its artwork returns.
+                var kind = mask.ObjectCount > before ? TimelineKeyframeKind.Populated : TimelineKeyframeKind.Blank;
+                if (sourceKey || keys[^1].Kind != kind) keys.Add(new(frame, kind));
             }
+            maskKeys.Add(layerId, keys.ToArray());
             mask.CompleteDeferredBuild();
             return mask.CreateSnapshot();
         }
