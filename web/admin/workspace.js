@@ -55,6 +55,62 @@ function element(parent, tag, text) {
   parent.append(node);
   return node;
 }
+function showUsage(root) {
+  const panel = element(root, "section");
+  const header = element(panel, "header");
+  element(header, "h3", "Cloudflare 额度");
+  const button = element(header, "button", "刷新额度");
+  const status = element(panel, "div");
+  status.setAttribute("role", "status");
+  const grid = element(panel, "div");
+  grid.className = "modules usage";
+  async function refresh() {
+    button.disabled = true;
+    grid.replaceChildren();
+    status.textContent = "正在读取用量…";
+    try {
+      const data = await api("usage");
+      if (!data.configured) {
+        status.textContent = "尚未配置统计。请在 Worker 设置 ANALYTICS_ACCOUNT_ID 和 ANALYTICS_TOKEN。";
+        return;
+      }
+      status.textContent = "Workers 和 D1 按账户统计，每日北京时间 08:00 重置 · 查询于 " +
+        new Date(data.end).toLocaleString("zh-CN") + "（本地时间）· 统计可能延迟";
+      for (const [label, used, limit, monthly] of [
+        ["Pages 本站部署 · " + data.end.slice(0, 7) + " UTC", data.pages, 500, true],
+        ["Workers 请求", data.requests, 100000],
+        ["D1 读取行数", data.reads, 5000000],
+        ["D1 写入行数", data.writes, 100000],
+      ]) {
+        const card = element(grid, "div");
+        element(card, "strong", label);
+        if (!Number.isFinite(used)) {
+          element(card, "div", monthly ? "读取失败，请检查 Pages Read 权限或重试" :
+            "读取失败，请检查 Account Analytics Read 权限或重试");
+          continue;
+        }
+        const ratio = used / limit;
+        const warning = ratio >= 1 ? "已达上限" : ratio >= 0.8 ? "接近上限" : "";
+        if (monthly) element(card, "div", "预计剩余 " + Math.max(0, limit - used) + " 次");
+        const bar = element(card, "progress");
+        bar.setAttribute("aria-label", label);
+        bar.max = limit;
+        bar.value = used;
+        element(card, "div", used.toLocaleString() + " / " + limit.toLocaleString());
+        element(card, "b", (Math.floor(ratio * 1000) / 10) + "% " + warning);
+        if (warning) card.className = "warning";
+        if (monthly) element(card, "small", "按部署记录估算，账户构建余额以 Cloudflare 为准");
+      }
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  }
+  button.onclick = refresh;
+  refresh();
+}
+
 export function showWorkspace(root, route, title, state) {
   root.replaceChildren();
   const header = element(root, "header");
@@ -97,6 +153,7 @@ export function showWorkspace(root, route, title, state) {
       element(card, "h3", label);
       element(card, "div", value);
     }
+    showUsage(root);
     element(root, "h3", "近期版本日志");
   }
   if (route !== "packages") {

@@ -1,5 +1,6 @@
 {
   "name": "vector2d",
+  "vars": { "ANALYTICS_ACCOUNT_ID": "793e6fb211237680c047c3d76f177448" },
   "main": "worker.js",
   "compatibility_date": "2026-10-01",
   "workers_dev": false,

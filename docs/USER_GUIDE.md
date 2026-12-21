@@ -3045,6 +3045,8 @@ The brush commit microbenchmark collects the prior functional tests' heap after 
 
 ## 17. 源码发布管理器
 
+管理后台总览会在打开时查询 Cloudflare 账户当天的 Workers 请求数、D1 读取和写入行数。Pages 卡片按 UTC 自然月统计本站部署记录，以每月 500 次估算剩余次数。账户实际构建余额以 Cloudflare 为准。点击「刷新额度」可重新查询。用量达到对应限额的 80% 时显示提醒，达到 100% 时提示已达上限。统计可能延迟，实际计费以 Cloudflare 为准。
+
 源码维护者可运行 `scripts\run-release-manager.ps1` 打开独立 Release Manager；需要独立应用文件时运行 `scripts\publish-release-manager.ps1`，默认输出 `artifacts\release-manager-exe\ReleaseManager.exe`。它可以创建严格三段式版本号、管理中英文结构化 Release Notes、控制各版本是否在程序内显示、编辑中英文鸣谢、使用正式公告面板预览（含鸣谢），并调用唯一的单 EXE 发布流程。公告编辑、鸣谢编辑和预览的初始语言跟随软件界面语言设置，仍可分别切换 `English / 简体中文`。
 
 点击 `Save Version` 会把所选版本设为当前源码版本，并同步 `Directory.Build.props` 中的四个版本属性；中英文分区的增删移动和条目数量会保持对齐。鸣谢在 `Acknowledgements` 页编辑，同样支持中英文标题、摘要、分组与名单，并可整体关闭以回退到内置默认鸣谢。新建版本的占位说明可以先保存，但替换前不会允许正式发布。工具会在保存和发布前检查源码文件是否被外部修改；发布取消采用协作式提交边界，正式文件替换开始后会完成校验再返回。`Preview` 直接读取内存草稿，编辑后无需先保存即可查看最终效果。正式输出仍只能位于 `artifacts\release` 或明确选择的空目录，仓库根目录开发启动器不会被替换。完整工作流和数据职责见 [Release Manager](RELEASE_MANAGER.md)。

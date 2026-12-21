@@ -439,6 +439,23 @@ a {
   gap: 18px;
   margin: 28px 0 34px;
 }
+.usage > div {
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 18px;
+  font-variant-numeric: tabular-nums;
+}
+.usage progress {
+  display: block;
+  width: 100%;
+  margin: 10px 0;
+  accent-color: #6752bc;
+}
+.usage .warning b, .usage .warning progress {
+  color: #b44219;
+  accent-color: #b44219;
+}
 .modules a {
   background: white;
   border: 1px solid var(--line);

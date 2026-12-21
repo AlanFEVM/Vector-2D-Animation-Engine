@@ -144,7 +144,10 @@ async function documentEdit(db, user, data) {
   return { revision: data.revision + 1 };
 }
 
-async function handle(req, db, path) {
+import { cloudflareUsage } from "./usage.js";
+
+async function handle(req, env, path) {
+  const db = env.DB;
   if (path === "/api/admin/version" && req.method === "GET") {
     return { adminVersion };
   }
@@ -215,6 +218,7 @@ async function handle(req, db, path) {
   }
   if (action === "account") return authenticate(db, data, ip, user);
   check(!user.mustChange, 403, "首次登录请先修改密码");
+  if (action === "usage") return cloudflareUsage(env);
   if (action === "packaging") return { ok: true };
   if (action === "state") return state(db, user, data.cursor);
   if (action === "document") return documentEdit(db, user, data);
@@ -250,7 +254,7 @@ export default {
     if (req.method === "OPTIONS")
       return new Response(null, { status: 204, headers });
     try {
-      return response(await handle(req, env.DB, url.pathname));
+      return response(await handle(req, env, url.pathname));
     } catch (error) {
       if (error.status)
         return response({ error: error.message, adminVersion: error.adminVersion }, error.status);

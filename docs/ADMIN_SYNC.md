@@ -2,6 +2,10 @@
 
 ## 两位管理员如何协作
 
+### Cloudflare 额度监控
+
+部署前核对 `web/portal/wrangler.jsonc` 的 `ANALYTICS_ACCOUNT_ID` 与目标账户一致。为该账户创建仅具有 Account Analytics Read 和 Pages Read 权限的 API Token，在 Worker 的 Secrets 中设置 `ANALYTICS_TOKEN`。不要写入客户端、仓库或聊天。配置完成后登录总览，刷新并与 Cloudflare 控制台同一 UTC 日的账户统计核对。Pages 按 vector2d-animation 项目 UTC 自然月的生产和预览部署记录估算剩余次数，删除记录会影响估算。直接上传与平台构建的计数可能不同。Workers 和 D1 统计覆盖整个账户，按免费套餐显示参考线，不自动识别付费计划。监控依赖同一 Worker 和 D1，耗尽额度时可能无法访问。
+
 紫色盾牌的 `vector2d-admin.exe` 是 Tauri 桌面后台。网页后台与桌面后台连接同一套线上 Worker 和 D1。后台 EXE、引擎下载包和业务数据分别更新。
 
 ### 桌面后台更新
