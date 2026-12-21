@@ -1893,6 +1893,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
 
         var help = Root("Help");
         help.DropDownItems.AddRange([releaseNotes, acknowledgements]);
+        AddOnlineHelpCommands(help);
 
         _menuBar.Items.AddRange([file, edit, view, insert, control, extensions, help]);
         showExtensions.Click += (_, _) =>

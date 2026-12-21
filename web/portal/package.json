@@ -1,0 +1,16 @@
+{
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "dev": "wrangler dev --ip 127.0.0.1 --port 8791",
+    "deploy": "wrangler deploy && wrangler pages deploy --cwd pages --branch master",
+    "predeploy": "npm run build"
+  },
+  "dependencies": {
+    "dompurify": "^3.5.2",
+    "esbuild": "^0.28.2",
+    "markdown-it": "^15.2.0",
+    "wrangler": "^4.173.1"
+  }
+}

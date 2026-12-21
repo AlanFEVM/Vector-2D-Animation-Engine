@@ -4,6 +4,8 @@ This directory separates current product behavior from version-specific history.
 
 ## Current Documentation
 
+- [官网与管理后台](ADMIN_SYNC.md) 涵盖部署、双管理员协作、发布一致性与内容同步验收。
+
 - [机制百科（Starlight 预览）](encyclopedia/README.md)：机制分类索引与本地预览方式。
 
 - [中文图文使用手册（HTML）](manual/index.html) covers the current workflows. The [portable 0.3.0 edition](manual/用户使用手册-0.3.0.html) documents its original version.

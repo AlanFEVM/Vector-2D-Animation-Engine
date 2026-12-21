@@ -1,0 +1,5 @@
+public/
+.wrangler/
+node_modules/
+.dev.vars
+target.json

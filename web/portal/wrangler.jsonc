@@ -1,0 +1,22 @@
+{
+  "name": "vector2d",
+  "main": "worker.js",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "vector2d-portal",
+      "database_id": "22037450-812b-42ee-87c3-b9f39bdb34ef"
+    }
+  ],
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": [
+      "/api/*"
+    ]
+  },
+  "account_id": "793e6fb211237680c047c3d76f177448"
+}

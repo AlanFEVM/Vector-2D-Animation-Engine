@@ -1,0 +1,12 @@
+[package]
+name = "vector2d-admin"
+version = "0.1.1"
+edition = "2021"
+publish = false
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+tauri = { version = "2", features = ["custom-protocol"] }
+tauri-plugin-single-instance = "2"
