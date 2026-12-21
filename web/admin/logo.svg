@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 64 64">
+  <title>Vector 2D Admin</title>
+  <defs>
+    <linearGradient id="shield" x1="0" y1="0" x2="0.8" y2="1">
+      <stop stop-color="#a377ff"/>
+      <stop offset="0.55" stop-color="#7341ed"/>
+      <stop offset="1" stop-color="#4926bf"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#shield)" d="M32 1 59 11v17q0 21-27 35Q5 49 5 28V11Z"/>
+  <path fill="#3917a2" opacity=".35" d="M32 1 59 11v17q0 21-27 35Z"/>
+  <g transform="translate(1.16 -4.4) scale(.24 .2808)">
+    <path id="play-plane" fill="#fff" fill-rule="evenodd" d="M39 64h42l41 76 32-58-13-20 77 37-52 67-3-18-27 49h-29Z M175 97l-17 32 40-20Z"/>
+    <path id="left-facet" fill="#78e4ee" d="M39 64h42l41 76-14 25Z"/>
+  </g>
+</svg>

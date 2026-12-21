@@ -226,6 +226,14 @@ Camera framing can be resized below 1920 x 1080 scene units while preserving its
 
 ## 1. 启动与更新
 
+在 **帮助 → 检查更新…** 手动查询官网最新公开版本。若有更新，可前往下载页查看版本说明、下载 Windows x64 安装包并核对 SHA-256。历史版本在同一页面。**帮助 → 访问官网** 可进入 Wiki、图文手册及扩展大全。
+
+**帮助 → 提交反馈…** 和官网表单共用反馈服务。提交会发送分类、标题、正文、来源、选填的联系方式及桌面软件版本。保存返回的 32 位回执码，在 **帮助 → 查询反馈…** 或官网查询处理状态及公开回复。持有码的人可以查看回复，请妥善保管。联网失败时可稍后重试。
+
+Use **Help → Check for Updates…** to compare the installed version with the latest public release. The downloads page lists Windows x64 packages, checksums and earlier versions. **Help → Visit Website** opens the site with the wiki, illustrated manual and extensions.
+
+**Help → Submit Feedback…** sends the category, subject, description, source, optional contact and desktop version. Keep the 32-character receipt private. Anyone with it can view the status and public reply through **Help → Track Feedback…** or the website.
+
 正式版本只有一个文件：
 
 ```text
@@ -407,6 +415,10 @@ Large scenes containing only regular blocks can reuse Direct2D pixel chunks in t
 发布管理器的打包页可选择 **引擎（EXE）** 或 **MC 场景扩展（ZIP）**，默认分别输出到 `artifacts/release` 和 `artifacts/extensions`。在编辑器打开 **扩展 → 导入扩展…**（若顶栏未显示，先选择 **视图 → 显示扩展**），拖入 `MinecraftScene-<版本>.zip` 或点击浏览。安装成功后重启编辑器。安装目录位于当前 Windows 用户的本地应用数据下，更新引擎 EXE 后无需重新安装。场景生成、方块绘制和月相共用扩展的 `Textures` 目录。开发构建优先使用已安装的扩展，未安装时使用随源码提供的扩展。
 
 In Release Manager, choose **Engine (EXE)** or **MC Scene Extension (ZIP)**. In the editor, open **Extensions → Import Extension…**, then drop the ZIP or browse for it. Restart after installation. The package is installed for the current Windows user and persists across engine updates. Scene generation, block painting and moon phases share the `Textures` directory in the extension. Development builds prefer the installed extension and fall back to the bundled extension.
+
+在 Windows 源码工作区中，安装 Node.js、Rust MSVC、WebView2 和项目要求的 .NET SDK 后，在 `web/admin` 运行 `npm ci` 和 `npm run desktop`。任务栏中的紫色盾牌代表管理后台。登录后选择 **打包管理 → 打开发布管理器**，再选择打包目标。桌面后台与官网后台使用相同的线上服务。管理员部署与协作见 [管理后台说明](ADMIN_SYNC.md)。
+
+In the Windows checkout, install Node.js, Rust MSVC, WebView2 and the required .NET SDK. Run `npm ci` and `npm run desktop` in `web/admin`. The purple shield on the taskbar identifies the admin dashboard. Sign in and choose **打包管理 → 打开发布管理器** to select a package target. The desktop dashboard shares its online service with the web dashboard.
 
 MC 扩展 ZIP 使用独立版本号。新版包包含签名的天气模块，安装时编辑器会先检查接口版本和模块签名，检查通过后才替换已安装的包。旧版资源包仍可安装。正式版使用贴图降水时需安装支持 `surface-effect` v2 的引擎和天气模块。
 

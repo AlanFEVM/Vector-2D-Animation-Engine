@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="35.5 36.5 186 186">
+  <title>Vector 2D Animation Engine</title>
+  <desc>A charcoal V with a faceted left arm and a cutout for the play symbol.</desc>
+  <g transform="translate(0 -22.015) scale(1 1.17)">
+    <path id="play-plane" fill="#25353c" fill-rule="evenodd" d="M39 64h42l41 76 32-58-13-20 77 37-52 67-3-18-27 49h-29Z M175 97l-17 32 40-20Z"/>
+    <path id="left-facet" fill="#3996a3" d="M39 64h42l41 76-14 25Z"/>
+  </g>
+</svg>

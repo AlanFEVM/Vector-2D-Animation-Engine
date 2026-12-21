@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>管理后台 · Vector 2D</title>
+    <link rel="icon" href="./logo.svg" />
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <section id="access" class="access">
+      <article>
+        <div class="brand">
+          <img src="./logo.svg?no-inline" alt="" width="42" />Vector 2D
+        </div>
+        <form id="login">
+          <h1>管理员登录</h1>
+          <label
+            >用户名<input name="username" autocomplete="username" required
+          /></label>
+          <label
+            >密码<input
+              name="password"
+              type="password"
+              autocomplete="current-password"
+              required
+          /></label>
+          <button class="primary">登录管理后台</button>
+        </form>
+        <form id="account" hidden>
+          <h1>账号设置</h1>
+          <p id="first-login">
+            首次登录请更换初始密码。你也可以在这里修改用户名。
+          </p>
+          <label
+            >用户名<input name="username" autocomplete="username" required
+          /></label>
+          <label
+            >当前密码<input
+              name="password"
+              type="password"
+              autocomplete="current-password"
+              required
+          /></label>
+          <label
+            >新密码<input
+              name="newPassword"
+              type="password"
+              autocomplete="new-password"
+              required
+          /></label>
+          <label
+            >确认新密码<input
+              name="confirm"
+              type="password"
+              autocomplete="new-password"
+              required
+          /></label>
+          <button class="primary">保存更改</button>
+          <button type="button" id="cancel-account">取消</button>
+        </form>
+        <div role="alert" id="access-error"></div>
+      </article>
+    </section>
+    <div id="shell" hidden>
+      <aside>
+        <div class="brand">
+          <img src="./logo.svg?no-inline" width="38" alt="" />Vector 2D
+        </div>
+        <nav id="navigation">
+          <small>工作台</small>
+          <a href="#overview"><i data-lucide="layout-dashboard"></i>管理总览</a>
+          <a href="#feedback"><i data-lucide="inbox"></i>用户反馈</a>
+          <small>版本发布</small>
+          <a href="#packages"><i data-lucide="package"></i>打包管理</a>
+          <a href="#releases"><i data-lucide="history"></i>版本日志</a>
+          <small>内容管理</small>
+          <a href="#wiki"><i data-lucide="library"></i>百科</a>
+          <a href="#manual"><i data-lucide="book-open"></i>用户手册</a>
+          <a href="#plugins"><i data-lucide="puzzle"></i>插件大全</a>
+        </nav>
+        <footer>
+          <button id="settings" title="账号设置">
+            <i data-lucide="settings"></i><span id="username"></span>
+          </button>
+          <button id="logout" title="退出登录" aria-label="退出登录">
+            <i data-lucide="log-out"></i>
+          </button>
+        </footer>
+      </aside>
+      <div id="sync" role="status" hidden>
+        <span></span><button id="refresh">重新同步</button>
+      </div>
+      <main id="workspace"></main>
+      <main id="feedback" hidden>
+        <header>
+          <h1>用户反馈</h1>
+          <button id="download"><i data-lucide="download"></i>导出 CSV</button>
+        </header>
+        <nav id="folders"></nav>
+        <section id="metrics"></section>
+        <article>
+          <div class="tools">
+            <label
+              ><i data-lucide="search"></i
+              ><input
+                id="query"
+                placeholder="搜索标题、内容或编号"
+                type="search"
+            /></label>
+            <select id="types" aria-label="反馈类型">
+              <option value="">全部类型</option>
+            </select>
+            <select id="source" aria-label="反馈来源">
+              <option value="">全部来源</option>
+              <option>桌面软件</option>
+              <option>官网</option>
+            </select>
+            <select id="owner" aria-label="负责人"></select>
+            <button id="sort">
+              <i data-lucide="arrow-down-wide-narrow"></i>最新优先
+            </button>
+          </div>
+          <div class="scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th></th>
+                  <th>反馈标题</th>
+                  <th>类型</th>
+                  <th>来源</th>
+                  <th>版本</th>
+                  <th>负责人</th>
+                  <th>状态</th>
+                  <th>提交时间</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+          <div class="pager">
+            <span id="total"></span>
+            <div id="pages"></div>
+          </div>
+        </article>
+      </main>
+    </div>
+    <dialog id="ticket" aria-labelledby="ticket-title">
+      <form>
+        <header>
+          <span id="number"></span>
+          <button type="button" data-close aria-label="关闭">
+            <i data-lucide="x"></i>
+          </button>
+        </header>
+        <h2 id="ticket-title"></h2>
+        <sub id="info"></sub>
+        <p id="detail"></p>
+        <div id="contact"></div>
+        <div class="columns">
+          <label>处理状态<select id="status"></select></label>
+          <label>负责人<select id="assignee"></select></label>
+        </div>
+        <label
+          >内部备注<textarea
+            id="note"
+            maxlength="4000"
+            rows="4"
+            placeholder="仅管理员可见"
+          ></textarea>
+        </label>
+        <label
+          >公开回复<textarea
+            id="reply"
+            maxlength="4000"
+            rows="4"
+            placeholder="用户凭回执可查看"
+          ></textarea>
+        </label>
+        <div role="alert"></div>
+        <header>
+          <button type="button" id="archive"></button>
+          <button class="primary">保存更改</button>
+        </header>
+      </form>
+    </dialog>
+    <dialog id="catalog-editor" aria-labelledby="editor-title">
+      <form>
+        <header>
+          <h2 id="editor-title"></h2>
+          <button type="button" data-close aria-label="关闭">
+            <i data-lucide="x"></i>
+          </button>
+        </header>
+        <label>扩展名称<input name="name" required /></label>
+        <label
+          >版本号<input name="version" placeholder="0.3.2" required
+        /></label>
+        <label
+          >下载链接<input name="url" type="url" placeholder="https://" required
+        /></label>
+        <label
+          >SHA-256<input name="sha256" pattern="[a-fA-F0-9]{64}" required
+        /></label>
+        <label>发布日期<input name="date" type="date" required /></label>
+        <label
+          ><span id="description-label"></span
+          ><textarea rows="8" name="description" required></textarea>
+        </label>
+        <div role="alert"></div>
+        <header>
+          <button type="button" class="danger" id="remove-plugin">
+            删除扩展
+          </button>
+          <button type="submit" class="primary">保存更改</button>
+        </header>
+      </form>
+    </dialog>
+    <script type="module" src="./main.js"></script>
+  </body>
+</html>
