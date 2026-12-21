@@ -35,7 +35,7 @@ This directory separates current product behavior from version-specific history.
 
 ## Release History
 
-The [0.4.0 release notes](RELEASE_NOTES_0.4.0.md) cover changes in the current source since 0.3.1.
+The [0.4.0 release notes](RELEASE_NOTES_0.4.0.md) cover changes since 0.3.0, including project tabs, pressure-sensitive drawing, Flash animation import, multitrack dubbing and animation export.
 
 | Version | Release notes |
 | --- | --- |
