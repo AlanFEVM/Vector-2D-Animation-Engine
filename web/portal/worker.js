@@ -10,7 +10,7 @@ import {
   authorized,
 } from "./security.js";
 import { changeCatalog } from "./catalog.js";
-import { slugs } from "./target.json";
+import { adminVersion, slugs } from "./target.json";
 
 const sources = ["官网", "桌面软件"];
 const releases =
@@ -143,6 +143,9 @@ async function documentEdit(db, user, data) {
 }
 
 async function handle(req, db, path) {
+  if (path === "/api/admin/version" && req.method === "GET") {
+    return { adminVersion };
+  }
   if (path === "/api/catalog" && req.method === "GET") {
     const [versions, extensions] = await db.batch([
       db.prepare(releases),
@@ -194,6 +197,11 @@ async function handle(req, db, path) {
   }
   check(path.startsWith("/api/admin/"), 404);
   const action = path.slice("/api/admin/".length);
+  if (action !== "logout" && data.adminVersion !== adminVersion) {
+    throw Object.assign(new Error(
+      `管理后台需要更新至 v${adminVersion}。桌面端请拉取最新代码并重新构建，网页端请刷新。`,
+    ), { status: 412, adminVersion });
+  }
   if (action === "login") return authenticate(db, data, ip);
   const user = await sessionFor(db, req);
   if (action === "logout") {
@@ -205,6 +213,7 @@ async function handle(req, db, path) {
   }
   if (action === "account") return authenticate(db, data, ip, user);
   check(!user.mustChange, 403, "首次登录请先修改密码");
+  if (action === "packaging") return { ok: true };
   if (action === "state") return state(db, user, data.cursor);
   if (action === "document") return documentEdit(db, user, data);
   if (data.id !== undefined)
@@ -241,7 +250,8 @@ export default {
     try {
       return response(await handle(req, env.DB, url.pathname));
     } catch (error) {
-      if (error.status) return response({ error: error.message }, error.status);
+      if (error.status)
+        return response({ error: error.message, adminVersion: error.adminVersion }, error.status);
       if (error instanceof SyntaxError)
         return response({ error: "JSON 格式错误" }, 400);
       if (error.message.includes("UNIQUE constraint"))

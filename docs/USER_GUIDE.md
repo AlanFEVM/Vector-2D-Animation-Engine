@@ -420,6 +420,10 @@ In Release Manager, choose **Engine (EXE)** or **MC Scene Extension (ZIP)**. In 
 
 In the Windows checkout, install Node.js, Rust MSVC, WebView2 and the required .NET SDK. Run `npm ci` and `npm run desktop` in `web/admin`. The purple shield on the taskbar identifies the admin dashboard. Sign in and choose **打包管理 → 打开发布管理器** to select a package target. The desktop dashboard shares its online service with the web dashboard.
 
+看到“需要更新管理后台”时，先复制未保存的内容。桌面端可复制更新指令交给 Codex，退出后台后拉取源码并在本机重新构建。网页端直接刷新。更新完成后才能继续操作，两位管理员各自更新。
+
+When an admin update is required, copy any unsaved edits. On desktop, copy the update request for Codex, close the dashboard, pull the changes and rebuild locally. In a browser, refresh the page. Each administrator must update before continuing.
+
 MC 扩展 ZIP 使用独立版本号。新版包包含签名的天气模块，安装时编辑器会先检查接口版本和模块签名，检查通过后才替换已安装的包。旧版资源包仍可安装。正式版使用贴图降水时需安装支持 `surface-effect` v2 的引擎和天气模块。
 
 MC extension ZIPs have their own version numbers. The editor checks the required interface and weather module signature before replacing an installed package. Older resource packages still install. Textured precipitation in a release build requires an engine and weather module that support `surface-effect` v2.

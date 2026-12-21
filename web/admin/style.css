@@ -291,6 +291,31 @@ dialog {
 dialog::backdrop {
   background: #11263555;
 }
+#update {
+  margin: auto;
+  width: min(440px, 94vw);
+  height: fit-content;
+  max-height: 92dvh;
+  border-radius: 16px;
+  box-shadow: 0 16px 70px #11263526;
+}
+#update::backdrop {
+  background: #edf2f8;
+}
+#update .brand {
+  padding: 0;
+  font-size: 18px;
+}
+#update p {
+  white-space: pre-line;
+}
+#update p:empty {
+  display: none;
+}
+#update button, #update textarea {
+  width: 100%;
+  margin-top: 16px;
+}
 h2 {
   margin: 28px 0 12px;
 }

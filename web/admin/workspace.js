@@ -1,5 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { origin } from "./api.js";
+import { api, origin } from "./api.js";
 import { showCatalog } from "./catalog.js";
 import { setupDocumentEditor } from "./document-editor.js";
 import props from "../../Directory.Build.props?raw";
@@ -22,6 +22,7 @@ function releaseManagerButton(panel) {
     message.textContent = "";
     update();
     try {
+      await api("packaging");
       await invoke("open_release_manager");
     } catch (error) {
       message.textContent = String(error);

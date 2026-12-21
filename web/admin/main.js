@@ -1,5 +1,6 @@
 import { api, sessionToken } from "./api.js";
 import { startSession } from "./session.js";
+import { startVersionCheck, checkForUpdate } from "./update.js";
 import { $, refreshIcons } from "./ui.js";
 import { startCatalog, clearCatalog, checkCatalogConflict } from "./catalog.js";
 import { startFeedback, clearFeedback, setFeedback } from "./feedback.js";
@@ -71,7 +72,7 @@ function acceptState(next) {
 }
 
 async function synchronize() {
-  if ($("#shell").hidden || !sessionToken() || loading || saving) return;
+  if ($("#update").open || $("#shell").hidden || !sessionToken() || loading || saving) return;
   const id = ++syncId;
   loading = true;
   try {
@@ -149,14 +150,17 @@ window.addEventListener("hashchange", () => {
   $("#catalog-editor").close();
   navigate();
 });
-document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) synchronize();
-});
+function refreshVisible() {
+  if (document.hidden) return;
+  if ($("#update").open || $("#shell").hidden || loading || saving) checkForUpdate();
+  else synchronize();
+}
+document.addEventListener("visibilitychange", refreshVisible);
+window.addEventListener("focus", refreshVisible);
 $("#refresh").onclick = synchronize;
-setInterval(() => {
-  if (!document.hidden) synchronize();
-}, 30000);
+setInterval(refreshVisible, 30000);
 startFeedback(save);
 startCatalog(save);
 refreshIcons();
-startSession();
+window.addEventListener("version-ready", startSession, { once: true });
+startVersionCheck();

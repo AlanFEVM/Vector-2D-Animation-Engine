@@ -48,7 +48,7 @@ export async function api(action, body = {}) {
     response = await fetch(origin + "/api/admin/" + action, {
       method: "POST",
       headers,
-      body: JSON.stringify(body),
+      body: JSON.stringify({ ...body, adminVersion: __ADMIN_VERSION__ }),
       redirect: "error",
       cache: "no-store",
       keepalive: action === "logout",
@@ -61,6 +61,9 @@ export async function api(action, body = {}) {
   if (action !== "logout" && token !== sessionToken())
     throw new Error("登录状态已变更");
   if (!response.ok) {
+    if (response.status === 412 && result.adminVersion) {
+      window.dispatchEvent(new CustomEvent("update-required", { detail: result.adminVersion }));
+    }
     if (response.status === 401 && action !== "login" && action !== "logout") {
       window.dispatchEvent(new Event("session-expired"));
     }

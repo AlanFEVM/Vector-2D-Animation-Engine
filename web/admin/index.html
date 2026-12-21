@@ -8,7 +8,19 @@
     <link rel="stylesheet" href="./style.css" />
   </head>
   <body>
-    <section id="access" class="access">
+    <dialog id="update" aria-labelledby="update-title" aria-describedby="update-message">
+      <div class="brand">
+        <img src="./logo.svg?no-inline" alt="" width="38" />Vector 2D 管理后台
+      </div>
+      <h2 id="update-title">正在检查后台版本…</h2>
+      <p id="update-message" role="status"></p>
+      <details hidden>
+        <summary>查看并复制当前编辑内容</summary>
+        <textarea readonly rows="6" aria-label="当前编辑内容"></textarea>
+      </details>
+      <button class="primary" type="button" hidden>重新检查</button>
+    </dialog>
+    <section id="access" class="access" hidden>
       <article>
         <div class="brand">
           <img src="./logo.svg?no-inline" alt="" width="42" />Vector 2D

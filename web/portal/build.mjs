@@ -2,6 +2,7 @@ import { readFile, writeFile, cp, mkdir, rm } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import { build } from "esbuild";
 import { fileURLToPath } from "node:url";
+import { adminVersion } from "../admin/version.mjs";
 process.chdir(fileURLToPath(new URL(".", import.meta.url)));
 const read = (path) => readFile(path, "utf8");
 const wiki = "../../docs/encyclopedia";
@@ -80,6 +81,7 @@ await writeFile(
   "target.json",
   JSON.stringify({
     version,
+    adminVersion,
     slugs: Object.values(sections)
       .flat()
       .map((item) => item.slug),
