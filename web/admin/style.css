@@ -472,7 +472,7 @@ a {
 }
 .catalog summary small {
   display: inline-block;
-  margin-left: 12px;
+  margin: 0 0 0 12px;
   padding: 2px 8px;
   border-radius: 5px;
   font-size: 12px;
