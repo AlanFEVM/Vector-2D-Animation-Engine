@@ -15,6 +15,7 @@ publish/
 /TestSave/
 
 # IDE and user-local files
+/.wrangler/
 .vs/
 .vscode/
 *.user

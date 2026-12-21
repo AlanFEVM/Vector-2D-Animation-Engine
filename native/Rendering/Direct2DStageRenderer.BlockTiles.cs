@@ -177,7 +177,6 @@ internal sealed partial class Direct2DStageRenderer
             return Reject();
         }
 
-        var tiles = new Dictionary<int, BlockTile>();
         var isolatedHidden = new HashSet<int>();
         var untaggedSources = new HashSet<string>(StringComparer.Ordinal);
         var shotComposition = stage.SceneCompositionResult;
@@ -196,6 +195,9 @@ internal sealed partial class Direct2DStageRenderer
         var admitted = 0;
         PointF origin = default;
         var activeObjects = scene.GetActiveObjectIndices(stage.Frame);
+        // Avoid successively allocating and copying large hash tables on a Cel change.
+        // Limit speculative capacity when the shot also contains ordinary artwork.
+        var tiles = new Dictionary<int, BlockTile>(grid is null ? 0 : Math.Min(activeObjects.Length, 8192));
         int[]? shotTerrainRuns = null;
         var layerIds = layered ? new Dictionary<int, string>() : null;
         var hasLayerOffsets = grid is { HasLayerOffsets: true };
@@ -456,9 +458,23 @@ internal sealed partial class Direct2DStageRenderer
             order = BlockPainterOrder();
         }
 
-        int[] BlockPainterOrder() => tiles.Keys.OrderByDescending(index => scene.ObjectLayer[index])
-            .ThenBy(index => scene.ObjectOrder[index]).ThenBy(index => scene.ObjectSubOrder[index])
-            .ThenBy(index => index).ToArray();
+        int[] BlockPainterOrder()
+        {
+            var indices = tiles.Keys.ToArray();
+            for (var i = 1; i < indices.Length; i++)
+            {
+                if (Compare(indices[i - 1], indices[i]) <= 0) continue;
+                Array.Sort(indices, Compare);
+                break;
+            }
+            return indices;
+
+            int Compare(int a, int b)
+            {
+                var layer = scene.ObjectLayer[b].CompareTo(scene.ObjectLayer[a]);
+                return layer != 0 ? layer : SceneRenderOrderBuffer.CompareObjects(scene, a, b);
+            }
+        }
 
         bool HasOrderedPlanarShotTerrainPass(ReadOnlySpan<int> active)
         {
@@ -612,13 +628,25 @@ internal sealed partial class Direct2DStageRenderer
                 var placement = tiles[group.First()].Offset;
                 var worldX = origin.X + chunkX * cellSize + placement.X;
                 var worldY = origin.Y + chunkY * cellSize + placement.Y;
-                var entries = new BlockPixel[group.Count()];
+                // Compare in painter order against the immutable prior descriptor.
+                // Only allocate a replacement array when a pixel actually differs.
+                var length = group.Count();
+                var prior = previous?.Chunks.TryGetValue(group.Key, out var old) == true
+                    && old.Pixels.Length == length ? old.Pixels : null;
+                var entries = prior ?? new BlockPixel[length];
                 var entryIndex = 0;
                 foreach (var index in group)
                 {
                     var tile = tiles[index];
-                    entries[entryIndex++] = new(tile.X - chunkX, tile.Y - chunkY,
+                    var entry = new BlockPixel(tile.X - chunkX, tile.Y - chunkY,
                         BitmapImageRasterizer.ObjectAppearanceKey(sources[tile.Data.ImageAssetId], tile.Data), scene.AtomCount[index]);
+                    if (entries == prior && entries[entryIndex] != entry)
+                    {
+                        entries = new BlockPixel[length];
+                        prior.AsSpan(0, entryIndex).CopyTo(entries);
+                    }
+                    if (entries != prior) entries[entryIndex] = entry;
+                    entryIndex++;
                 }
                 if (TryReuseChunk(group.Key, entries, out var oldKey, out var unchanged))
                 {

@@ -226,11 +226,15 @@ Camera framing can be resized below 1920 x 1080 scene units while preserving its
 
 ## 1. 启动与更新
 
-在 **帮助 → 检查更新…** 手动查询官网最新公开版本。若有更新，可前往下载页查看版本说明、下载 Windows x64 安装包并核对 SHA-256。历史版本在同一页面。**帮助 → 访问官网** 可进入 Wiki、图文手册及扩展大全。
+工作台启动后会在后台检查一次更新。如果官网有更高版本的 Windows x64 安装包，菜单栏会显示 **有新版本**。点击提示可打开官网下载页。引擎不会自动下载安装包，离线时也能正常编辑。
+
+随时可用 **帮助 → 检查更新…** 查看当前版本和最新可下载版本。官网「下载与版本」列出完整更新日志，勾选「仅看可下载版本」即可筛选有安装包的记录并核对 SHA-256。只有日志、尚无安装包的版本不会触发更新提示。**帮助 → 访问官网** 可进入 Wiki、图文手册及扩展大全。
 
 **帮助 → 提交反馈…** 和官网表单共用反馈服务。提交会发送分类、标题、正文、来源、选填的联系方式及桌面软件版本。保存返回的 32 位回执码，在 **帮助 → 查询反馈…** 或官网查询处理状态及公开回复。持有码的人可以查看回复，请妥善保管。联网失败时可稍后重试。
 
-Use **Help → Check for Updates…** to compare the installed version with the latest public release. The downloads page lists Windows x64 packages, checksums and earlier versions. **Help → Visit Website** opens the site with the wiki, illustrated manual and extensions.
+The editor checks for updates in the background when the workspace opens. Select **Update available** on the menu bar to visit the downloads page when a newer Windows x64 package is available. The editor never downloads a package automatically. You can continue working offline.
+
+Use **Help → Check for Updates…** at any time to compare the installed version with the latest download. The website lists the full changelog and lets you filter for downloadable versions with SHA-256 checksums. Entries without packages never trigger an update prompt. **Help → Visit Website** opens the site with the wiki, illustrated manual and extensions.
 
 **Help → Submit Feedback…** sends the category, subject, description, source, optional contact and desktop version. Keep the 32-character receipt private. Anyone with it can view the status and public reply through **Help → Track Feedback…** or the website.
 
@@ -242,7 +246,13 @@ VectorAnimationEngine-<version>-win-x64.exe
 
 把 EXE 放在可写目录中再启动。首次运行会自动下载并安装所需的 .NET 8 Core 与 Windows Desktop x64 运行环境，需要网络连接；以后会复用同目录的 `.Runtime`。
 
-正式 EXE、首次运行准备窗口和编辑器任务栏使用统一的软件图标：深色圆角底、青色矢量 V 与橙色播放箭头。图标内嵌在程序中，无需随包附带图标文件。
+正式 EXE、首次运行准备窗口、编辑器左上角和任务栏统一使用「播放切面」图标，V 形的右臂镂出播放三角。编辑器左上角的图标使用透明背景，在深色标题栏上显示为浅色。图标内嵌在程序中，无需随包附带图标文件。
+
+The release executable, first-run setup window, editor, and taskbar share an embedded V icon with a play triangle cut into its right arm. The icon in the upper-left corner of the editor has a transparent background and uses lighter colors on dark title bars.
+
+在 Windows 资源管理器中，`.v2d` 和 `.v2dProject` 工程文件使用炭灰色折页图标。小尺寸下省略 V2D 字样，放大显示 V 标志。
+
+In Windows File Explorer, `.v2d` and `.v2dProject` files use a charcoal document icon with a folded corner. At small sizes, a larger V replaces the logo and V2D lettering.
 
 编辑器启动横幅会显示当前软件版本，并在每次启动时随机展示一条从本指南提炼的操作技巧。提示随应用语言显示为中文或英文，沿用当前主题；同一次启动期间提示保持不变，工作区准备好后横幅自动关闭。
 
@@ -699,6 +709,10 @@ A solid canvas background fills the camera frame as it moves. The camera monitor
 
 镜头预览优先跟随显示器的刷新信号，无法获得可靠信号时按显示器刷新间隔计时。镜头采样率、工程时间轴帧率和显示器刷新率各自独立。
 展开的监视器播放时，绘制耗时仍在一个镜头采样间隔内的画面可以连续提交。
+
+二维正视方块场景中，切换方块关键帧时，展开的 GPU 监视器可在播放头更新后立即请求新画面。雨雪沿用未变化图层的遮挡轮廓。连续的空白关键帧可以共用预览缓存，每个关键帧仍可单独编辑。
+
+In a front-facing 2D block scene, the expanded GPU monitor can request a new image as soon as the playhead crosses a terrain keyframe. Rain and snow reuse the surface profiles of unchanged layers. Consecutive blank keys can share a preview cache and remain independently editable.
 
 Camera previews and timeline scrubbing reuse decoded bitmaps while the source file and import settings remain unchanged, avoiding full source reads, decoding and hashing on every frame. Changes to file size, modification time, creation time or import settings trigger a fresh lookup. Existing cache memory limits, image resolution and animation frames are preserved.
 
@@ -1696,9 +1710,9 @@ Drag colored depth lines or the camera point, or use the closer/farther buttons 
 
 The camera inspector's **Preview mode** selector offers **Observe Camera**, **Lock Camera**, and **Camera View**. Observe keeps the editor view while the animated camera frame moves. Lock Camera keeps the frame at its switch-time screen position, scale and orientation and presents the scene relative to the animated camera, including content outside the frame. Camera View fits the frame to the Stage without stretching and clips the scene to its picture area. Switching cameras resets the lock anchor. Object animation continues in every mode. Enter plays or stops the same timeline.
 
-在「全部」组选择相机并使用「观察相机」时，回车播放会先绘制当前帧的播放头和舞台取景框，再更新镜头小窗。
+在「镜头」或「全部」组选择相机并使用「观察相机」播放时，舞台上的相机框和可见的相机控件随播放头移动。监视器缩小或展开时，舞台都保持编辑视角，监视器显示相机实际拍到的画面。
 
-With a camera selected in the All group and Observe Camera active, Enter playback draws the playhead and the Stage camera frame for the current frame before updating the camera monitor.
+With a camera selected in Shots or All, playback in Observe Camera moves the frame and visible camera controls with the playhead. The Stage keeps the editing viewpoint while the compact or expanded monitor shows what the camera sees.
 
 小窗生成画面期间收到的舞台重绘会延后到拍摄完成，舞台和小窗各自使用对应视角的投影几何。镜头视图中的地形块保留亚像素位置，直到绘制到实际预览尺寸时再采样。
 

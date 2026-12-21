@@ -113,6 +113,21 @@ internal sealed class AnimationTimelineTrack
         return new TimelineExposure(frame, source.HasContent, source.Frame, endFrame, source.Kind);
     }
 
+    // Composition caches can share consecutive empty exposures. Keep the actual
+    // keys distinct for editing, and never elide explicit terrain data.
+    internal int HeldContentStart(int frame)
+    {
+        if (frame >= Duration) return Duration;
+        var index = LowerBound(frame);
+        if (index == _keyframes.Count || _keyframes[index].Frame > frame) index--;
+        if (index < 0) return -1;
+        if (IsEmpty(_keyframes[index]))
+            while (index > 0 && IsEmpty(_keyframes[index - 1])) index--;
+        return _keyframes[index].Frame;
+
+        static bool IsEmpty(TimelineKeyframe key) => !key.HasContent && key.BlockCel is null;
+    }
+
     internal bool InsertFrame(int frame, int count)
     {
         if (count <= 0 || frame < 0 || frame > Duration || Duration > int.MaxValue - count) return false;

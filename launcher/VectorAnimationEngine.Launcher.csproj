@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>VectorAnimationEngine</AssemblyName>
+    <ApplicationIcon>..\assets\branding\vector2d-icon.ico</ApplicationIcon>
     <RootNamespace>VectorAnimationEngine.Launcher</RootNamespace>
     <AssemblyTitle>Vector 2D Animation Engine Development Launcher</AssemblyTitle>
     <Product>Vector 2D Animation Engine Development Launcher</Product>

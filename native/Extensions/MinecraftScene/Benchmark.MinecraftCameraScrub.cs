@@ -39,6 +39,8 @@ internal static partial class Benchmark
         foreach (var track in scene.Timeline.Tracks.ToArray()) scene.Timeline.SetTrackDuration(track.Id, 32);
         Require(scene.DrawingScene.InsertTimelineBlankKeyframe(0, MinecraftScrubBlankFrame),
             "Could not add a blank terrain Cel to the camera scrub fixture.");
+        Require(scene.DrawingScene.InsertTimelineBlankKeyframe(0, MinecraftScrubBlankFrame + 1),
+            "Could not add a second, independently editable blank key.");
 
         RunExplicitGpuRegression(() =>
         {
@@ -295,18 +297,39 @@ internal static partial class Benchmark
         var monitorFrames = new HashSet<int>();
         var cameraSamples = new Dictionary<long, long>();
         var timelineFrames = new HashSet<int>();
+        var observing = stage.ShotPreviewMode == ShotWorkspacePreviewMode.ObserveCamera;
+        var stageFrames = new HashSet<int>();
+        var outlines = new HashSet<ShotFramingGizmoGeometry>();
+        var tileBuilds = renderer.BlockTileCacheBuilds;
+        var tileUploads = renderer.BlockTileBitmapUploads;
+        var heldPaints = 0;
+        void RecordObservedFrame(object? sender, EventArgs args)
+        {
+            if (!timeline.IsPlaying || !stage.PlaybackActive || !monitor.Visible || !monitor.HasPreview
+                || stage.ShotPreviewMode != ShotWorkspacePreviewMode.ObserveCamera
+                || !stage.HasSelectedShotFrame || stage.LastStats.DrawnObjects == 0
+                || !stage.TryGetShotFramingGizmoGeometry(out var outline)) return;
+            stageFrames.Add(stage.Frame);
+            outlines.Add(outline);
+            heldPaints += stage.LastDirect2DBaseFrameCacheReuses;
+        }
         var cameraFps = (double)shot.PlaybackFps;
         var firstExpected = (long)Math.Round(shot.SamplePlaybackTime(startFrame / (double)timelineFps) * cameraFps);
         // Playback stops as soon as it applies the final timeline frame.
         var endExclusive = (long)decimal.Ceiling(endFrame * shot.PlaybackFps / timelineFps);
         var presented = 0;
+        var playbackTrace = new List<(int Frame, double Prepare, double Record, double Composite, long Builds, long Uploads, long Time)>();
         void RecordMonitorFrame()
         {
             if (!timeline.IsPlaying) return;
             var (frame, sampleTime) = form.LastCapturedShotSample;
             monitorFrames.Add(frame);
             presented++;
-            cameraSamples.TryAdd((long)Math.Round(sampleTime * cameraFps), Stopwatch.GetTimestamp());
+            var now = Stopwatch.GetTimestamp();
+            cameraSamples.TryAdd((long)Math.Round(sampleTime * cameraFps), now);
+            if (fixture == "package")
+                playbackTrace.Add((frame, stage.LastShotPreviewPrepareMilliseconds, renderer.LastShotPreviewSceneRecordMilliseconds,
+                    renderer.LastShotPreviewCompositeMilliseconds, renderer.BlockTileCacheBuilds, renderer.BlockTileBitmapUploads, now));
         }
         EventHandler gpuPresented = (_, _) => RecordMonitorFrame();
         object? presentedImage = null;
@@ -325,6 +348,7 @@ internal static partial class Benchmark
         timeline.CurrentFrame = startFrame;
         var tileDraws = renderer.BlockTileCacheDraws;
         var gpuMonitor = monitor.GpuPreviewActive;
+        if (observing) stage.FrameRendered += RecordObservedFrame;
         monitor.GpuFramePresented += gpuPresented;
         picture.Paint += picturePainted;
         timeline.Paint += timelinePainted;
@@ -343,12 +367,21 @@ internal static partial class Benchmark
         finally
         {
             wall.Stop();
+            if (observing) stage.FrameRendered -= RecordObservedFrame;
             monitor.GpuFramePresented -= gpuPresented;
             picture.Paint -= picturePainted;
             timeline.Paint -= timelinePainted;
             stop.Invoke(form, null);
         }
         var timestamps = cameraSamples.Values.Order().ToArray();
+        for (var i = 1; i < playbackTrace.Count; i++)
+        {
+            var previous = playbackTrace[i - 1];
+            var current = playbackTrace[i];
+            if (current.Builds == previous.Builds && current.Uploads == previous.Uploads
+                && current.Time - previous.Time < 2 * Stopwatch.Frequency / cameraFps) continue;
+            Console.WriteLine($"minecraft_playback_step frame={current.Frame} gap={Stopwatch.GetElapsedTime(previous.Time, current.Time).TotalMilliseconds:F2} prepare={current.Prepare:F2} record={current.Record:F2} composite={current.Composite:F2} builds={current.Builds - previous.Builds} uploads={current.Uploads - previous.Uploads}");
+        }
         var gaps = timestamps.Zip(timestamps.Skip(1),
             (from, to) => Stopwatch.GetElapsedTime(from, to).TotalMilliseconds).ToArray();
         var expected = Math.Max(0, endExclusive - firstExpected);
@@ -360,6 +393,14 @@ internal static partial class Benchmark
             ReportMinecraftBudget(fixture + "_moving_camera_playback_gap", gaps, 2 * 1000d / cameraFps, 130);
         Require(timeline.CurrentFrame >= endFrame, $"Moving-camera playback stopped at {timeline.CurrentFrame} of {endFrame}.");
         var minimumFrames = (int)Math.Ceiling((endFrame - startFrame) * 0.75);
+        if (observing)
+        {
+            Console.WriteLine($"minecraft_observed_camera fixture={fixture} stage_frames={stageFrames.Count} outlines={outlines.Count} viewport={stage.Width}x{stage.Height} direct2d={stage.LastFrameUsedDirect2D} cached_paints={heldPaints} tile_builds={renderer.BlockTileCacheBuilds - tileBuilds} uploads={renderer.BlockTileBitmapUploads - tileUploads}");
+            Require(stageFrames.Count >= minimumFrames && outlines.Count > 1,
+                "The moving camera monitor left the Stage framing gizmo frozen during playback.");
+            Require(renderer.BlockTileCacheBuilds - tileBuilds < stageFrames.Count,
+                "Observing the moving camera rebuilt terrain on every Stage frame.");
+        }
         Require(timelineFrames.Count >= minimumFrames && monitorFrames.Count >= minimumFrames,
             $"The playhead or moving camera painted fewer than {minimumFrames} distinct playback frames.");
         if (gpuMonitor)
@@ -797,6 +838,12 @@ internal static partial class Benchmark
                         mouseMove.Invoke(timeline, [Pointer(MinecraftScrubBlankFrame)]);
                         Require(stage.Frame == MinecraftScrubBlankFrame && stage.Scene.ObjectCount < populatedObjects,
                             $"The {group} / {mode} drag retained terrain from the previous exposure at the blank key.");
+                        var blank = stage.Scene;
+                        var blankRevision = blank.GeometryRevision;
+                        mouseMove.Invoke(timeline, [Pointer(MinecraftScrubBlankFrame + 1)]);
+                        Require(stage.Frame == MinecraftScrubBlankFrame + 1 && ReferenceEquals(stage.Scene, blank)
+                            && stage.Scene.GeometryRevision == blankRevision && stage.HeldBlockScrubFrame == MinecraftScrubBlankFrame,
+                            "Consecutive blank keys rebuilt the camera composition or advanced the terrain exposure.");
                         mouseMove.Invoke(timeline, [Pointer(1)]);
                         Require(stage.Frame == 1 && stage.Scene.ObjectCount == populatedObjects,
                             $"The {group} / {mode} drag did not restore the populated exposure when reversing.");
@@ -805,6 +852,19 @@ internal static partial class Benchmark
                 finally { mouseUp.Invoke(timeline, [Pointer(5)]); }
                 Require(!timeline.IsScrubbingPlayhead && timeline.CurrentFrame == 5 && stage.Frame == 5,
                     "Releasing the ruler drag at a new position did not select the release frame.");
+                if (checkBlankCel && mode == ShotWorkspacePreviewMode.CameraView)
+                {
+                    timeline.CurrentFrame = MinecraftScrubBlankFrame;
+                    PaintStage(stage);
+                    var firstPaint = renderer.BlockTileCacheBuilds;
+                    Require(stage.HeldBlockScrubFrame == MinecraftScrubBlankFrame,
+                        "A single-frame camera seek did not pin the new exposure before painting.");
+                    timeline.CurrentFrame = MinecraftScrubBlankFrame + 1;
+                    PaintStage(stage);
+                    Require(stage.Frame == MinecraftScrubBlankFrame + 1 && renderer.BlockTileCacheBuilds == firstPaint,
+                        "Stepping forward rebuilt the same terrain immediately after the keyframe.");
+                    timeline.CurrentFrame = 5;
+                }
                 mouseDown.Invoke(timeline, [Pointer(3)]);
                 var beforeBurst = stage.RenderedFrameCount;
                 try
@@ -821,6 +881,23 @@ internal static partial class Benchmark
             }
         }
 
+        if (checkBlankCel || fixture == "package" && performance)
+        {
+            var toggleMonitor = RequireMethod(typeof(MainForm), "ToggleShotPreview");
+            var range = scene.GetShotRange(shot.Id);
+            panel.SetPreviewMode(ShotWorkspacePreviewMode.ObserveCamera, enabled: true);
+            stage.SetShotWorkspacePreviewMode(ShotWorkspacePreviewMode.ObserveCamera);
+            foreach (var expanded in new[] { false, true })
+            {
+                if (expanded != overlay.Expanded) toggleMonitor.Invoke(form, null);
+                Application.DoEvents();
+                renderMonitor.Invoke(form, null);
+                Require(overlay.Visible && overlay.HasPreview && overlay.Expanded == expanded,
+                    "The camera monitor did not reach its requested size.");
+                VerifyMinecraftCameraPlayback(form, stage, timeline, overlay, renderer, shot, range.StartFrame,
+                    range.EndFrame, project.PlaybackFps, fixture + (expanded ? "_observe_expanded" : "_observe_compact"), performance);
+            }
+        }
         if (importedAssetId is not null)
         {
             var toggleMonitor = RequireMethod(typeof(MainForm), "ToggleShotPreview");

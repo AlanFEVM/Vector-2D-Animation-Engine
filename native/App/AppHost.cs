@@ -128,6 +128,7 @@ internal sealed class AppHost : ApplicationContext
             }
         }
         if (deferredPlan is { } plan) _hotReloadCoordinator.Enqueue(plan);
+        _ = form.CheckForUpdatesOnStartupAsync();
     }
 
     private void StartActivationServer(MainForm form)

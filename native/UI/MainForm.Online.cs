@@ -12,6 +12,37 @@ internal sealed partial class MainForm
 {
     private static readonly Uri ProductWebsite = new("https://vector2d-animation.pages.dev/");
 
+    internal async Task CheckForUpdatesOnStartupAsync()
+    {
+        if (IsDisposed || Disposing || !IsHandleCreated) return;
+        using var lifetime = new CancellationTokenSource();
+        void Cancel(object? sender, EventArgs e) => lifetime.Cancel();
+        Disposed += Cancel;
+        try
+        {
+            var latest = await OnlineDialog.LatestDownloadAsync(lifetime.Token);
+            if (lifetime.IsCancellationRequested || IsDisposed || Disposing || !IsHandleCreated ||
+                latest is null || latest.Value.Version <= ReleaseNotesCatalog.CurrentVersion) return;
+
+            // Keep the workbench interactive. Only an explicit click opens the website.
+            _menuBar.Items.Add(new ToolStripMenuItem("Update available", null,
+                (_, _) => OpenProductWebsite(this, "#versions"))
+            {
+                ToolTipText = string.Format(T("A new version is available: {0}"), latest.Value.Version)
+            });
+            LayoutTopBar();
+        }
+        catch (Exception error) when (error is HttpRequestException or OperationCanceledException or JsonException)
+        {
+            if (!lifetime.IsCancellationRequested)
+                AppLog.Warn($"Startup update check failed ({error.GetType().Name}).");
+        }
+        finally
+        {
+            Disposed -= Cancel;
+        }
+    }
+
     private void AddOnlineHelpCommands(ToolStripMenuItem help)
     {
         help.DropDownItems.Add(new ToolStripSeparator());
@@ -53,7 +84,7 @@ internal sealed partial class MainForm
     private sealed class OnlineDialog : ModernDialogForm
     {
         private sealed record Catalog([property: System.Text.Json.Serialization.JsonRequired] OnlineRelease? Latest);
-        private sealed record OnlineRelease(string Version, string Description);
+        private sealed record OnlineRelease(string Version, string Description, string Url, string Sha256);
         private sealed record Submission(string Receipt);
         private sealed record FeedbackProgress(int Status, string? Reply);
 
@@ -94,6 +125,17 @@ internal sealed partial class MainForm
             FormClosed += (_, _) => _lifetime.Cancel();
         }
 
+        public static async Task<(Version Version, string Description)?> LatestDownloadAsync(CancellationToken token)
+        {
+            var catalog = await RequestAsync<Catalog>("api/catalog", null, token);
+            if (catalog.Latest is not { } latest) return null;
+            if (!ReleaseNotesManifestCodec.TryParseStrictVersion(latest.Version, out var version) ||
+                latest.Sha256 is not { Length: 64 } || !latest.Sha256.All(Uri.IsHexDigit) ||
+                latest.Url != $"https://github.com/AlanFEVM/Vector-2D-Animation-Engine/releases/download/v{version}/VectorAnimationEngine-{version}-win-x64.exe")
+                throw new JsonException();
+            return (version, latest.Description);
+        }
+
         public void BuildUpdateCheck()
         {
             var installed = ReleaseNotesCatalog.CurrentVersion;
@@ -102,13 +144,12 @@ internal sealed partial class MainForm
             _action.Click += (_, _) => OpenProductWebsite(this, "#versions");
             Shown += async (_, _) => await RunAsync(async token =>
             {
-                var catalog = await RequestAsync<Catalog>("api/catalog", null, token);
-                if (catalog.Latest is not { } latest)
+                if (await LatestDownloadAsync(token) is not { } latest)
                     return T("No downloads are currently available.");
-                if (!ReleaseNotesManifestCodec.TryParseStrictVersion(latest.Version, out var version))
-                    throw new JsonException();
-                if (version <= installed) return T("No newer version is available.");
-                return string.Format(T("A new version is available: {0}"), version) + "\r\n\r\n" + latest.Description;
+                if (latest.Version <= installed)
+                    return string.Format(T("Latest download: {0}"), latest.Version) + "\r\n\r\n" +
+                        T("No newer version is available.");
+                return string.Format(T("A new version is available: {0}"), latest.Version) + "\r\n\r\n" + latest.Description;
             });
         }
 

@@ -10,7 +10,8 @@ internal sealed partial class StageControl
     private SurfaceProfile? _surfaceProfile;
 
     internal SurfaceProjection? EnvironmentSurface(SceneShotSettings? shot,
-        IReadOnlyDictionary<string, Matrix4x4>? transforms = null, RectangleF? visibleWorld = null)
+        IReadOnlyDictionary<string, Matrix4x4>? transforms = null, RectangleF? visibleWorld = null,
+        SizeF? outputSize = null)
     {
         if (CanvasEnvironment is not { Dimension: EnvironmentDimension.Overworld, Weather: not EnvironmentWeather.Clear }
             || SceneEnvironmentPainter.SurfaceEffect is not { } effect)
@@ -24,21 +25,25 @@ internal sealed partial class StageControl
         var scene = CanvasPresentation?.SurfaceScene ?? _referenceSceneDefinition;
         if (shot is { } camera)
         {
-            var frame = camera.ResolveWorldFrame(view.Width, view.Height);
-            view = visibleWorld ?? new RectangleF(frame.Center.X - frame.HalfWidth, frame.Center.Y - frame.HalfHeight,
-                frame.HalfWidth * 2, frame.HalfHeight * 2);
+            if (visibleWorld is { } visible) view = visible;
+            else
+            {
+                var frame = camera.ResolveWorldFrame(view.Width, view.Height);
+                view = new RectangleF(frame.Center.X - frame.HalfWidth, frame.Center.Y - frame.HalfHeight,
+                    frame.HalfWidth * 2, frame.HalfHeight * 2);
+            }
             if (camera.Kind != SceneShotCameraKind.TwoD || camera.RotationDegrees != 0 || scene?.BlockGrid is null)
             {
-                // Without an axis-aligned grid, keep the original screen-space precipitation density.
+                // A rotated frame's world bounds are wider than its image. Size rain in output space.
                 if (!effect.UsesTextures) return null;
-                var size = SceneEnvironmentPainter.ReferenceSize(view.Size);
+                var size = SceneEnvironmentPainter.ReferenceSize(outputSize ?? view.Size);
                 return new(size.Width, size.Height, 0, [], [], []);
             }
         }
         if (scene?.BlockGrid is not { } grid) return null;
         // Match SceneCompositionBuilder when a preview or export holds the scene's final frame.
         var localFrame = Math.Clamp(Frame, 0, Math.Max(0, scene.FrameCount - 1));
-        if (_surfaceProfile is null || !_surfaceProfile.Matches(scene, grid, localFrame, effect))
+        if (_surfaceProfile is null || !_surfaceProfile.Matches(grid, effect))
         {
             bool[] blocks;
             try
@@ -51,9 +56,9 @@ internal sealed partial class StageControl
                 AppLog.Error("Surface material classification failed", error);
                 return null;
             }
-            _surfaceProfile = new SurfaceProfile(scene, grid, localFrame, effect, blocks);
+            _surfaceProfile = new SurfaceProfile(grid, effect, blocks);
         }
-        return _surfaceProfile.Project(view, transforms);
+        return _surfaceProfile.Project(scene, localFrame, view, transforms);
     }
 
     private sealed class SurfaceProfile
@@ -62,15 +67,70 @@ internal sealed partial class StageControl
         private readonly long _surfaceRevision;
         private readonly long _placementRevision;
         private readonly SurfaceEffect _effect;
-        private readonly Dictionary<string, (bool Visible, SceneBlockCel? Cel)> _layers = new(StringComparer.Ordinal);
+        private readonly IReadOnlyList<BlockGridMaterial> _palette;
+        private readonly bool[] _blocks;
+        private readonly Dictionary<string, LayerSurface> _layers = new(StringComparer.Ordinal);
         private readonly List<(float Left, float Right, float Top)> _contacts = [];
         private readonly List<(float Left, float Right, float Top, float Bottom)> _bands = [];
+        private readonly List<(float X, Column Column, bool Entering)> _edges = [];
+        private readonly List<Column> _active = [];
+        private readonly List<(float Y, int Depth, bool Top, int Opens)> _rows = [];
+        private readonly List<int> _solids = [];
         private RectangleF _view;
         private SurfaceProjection? _projection;
 
-        private readonly Dictionary<string, List<Column>> _columns = new(StringComparer.Ordinal);
-        private readonly Dictionary<string, Matrix4x4> _transforms = new(StringComparer.Ordinal);
-        private sealed record Column(float Left, int Depth, List<(float Top, float Bottom)> Runs);
+        private sealed class LayerSurface
+        {
+            internal Column[] Base = [];
+            internal Column[] Keyed = [];
+            internal SceneBlockCel? Cel;
+            internal bool Visible;
+            internal Matrix4x4 Transform;
+        }
+
+        private sealed class Column(float left)
+        {
+            internal readonly List<(float Top, float Bottom, int Front, int Opens)> Runs = [];
+            internal readonly float Left = left;
+            internal float ScaleY;
+            internal float OffsetY;
+        }
+
+        // All depths on one layer share a transform. At each row only the nearest
+        // solid can occlude rain, but every depth still has its own exposed top.
+        private sealed class ColumnBuilder
+        {
+            private readonly Dictionary<int, int> _frontByRow = [];
+            private readonly Dictionary<int, int> _topByDepth = [];
+
+            internal void Add(SceneBlockGrid.Cell cell)
+            {
+                if (cell.Depth < _frontByRow.GetValueOrDefault(cell.Y, int.MaxValue))
+                    _frontByRow[cell.Y] = cell.Depth;
+                if (cell.Y < _topByDepth.GetValueOrDefault(cell.Depth, int.MaxValue))
+                    _topByDepth[cell.Depth] = cell.Y;
+            }
+
+            internal Column Finish(SceneBlockGrid grid, int x)
+            {
+                var exposed = new Dictionary<int, int>();
+                foreach (var (depth, row) in _topByDepth)
+                    exposed[row] = Math.Min(depth, exposed.GetValueOrDefault(row, int.MaxValue));
+                var column = new Column(grid.ArtworkCenter(new(x, 0, _frontByRow.First().Value)).X - grid.CellSize / 2);
+                var runs = column.Runs;
+                foreach (var row in _frontByRow.Keys.Order())
+                {
+                    var front = _frontByRow[row];
+                    var center = grid.ArtworkCenter(new(x, row, front));
+                    var top = center.Y - grid.CellSize / 2;
+                    var opens = exposed.GetValueOrDefault(row, int.MaxValue);
+                    if (runs.Count > 0 && runs[^1].Front == front && runs[^1].Bottom == top && opens == int.MaxValue)
+                        runs[^1] = (runs[^1].Top, top + grid.CellSize, front, runs[^1].Opens);
+                    else runs.Add((top, top + grid.CellSize, front, opens));
+                }
+                return column;
+            }
+        }
 
         private static (bool Visible, SceneBlockCel? Cel) LayerAt(SceneDefinition scene, string id, int frame)
         {
@@ -82,130 +142,131 @@ internal sealed partial class StageControl
             return (cel is not null || frame == 0 || exposure.HasContent, cel);
         }
 
-        internal bool Matches(SceneDefinition scene, SceneBlockGrid grid, int frame, SurfaceEffect effect)
-        {
-            if (grid != _grid || grid.SurfaceRevision != _surfaceRevision || grid.PlacementRevision != _placementRevision
-                || effect != _effect) return false;
-            foreach (var (id, state) in _layers)
-                if (LayerAt(scene, id, frame) != state) return false;
-            return true;
-        }
+        internal bool Matches(SceneBlockGrid grid, SurfaceEffect effect) =>
+            grid == _grid && grid.SurfaceRevision == _surfaceRevision && grid.PlacementRevision == _placementRevision
+            && ReferenceEquals(grid.Palette, _palette) && effect == _effect;
 
-        internal SurfaceProfile(SceneDefinition scene, SceneBlockGrid grid, int frame, SurfaceEffect effect, bool[] blocks)
+        internal SurfaceProfile(SceneBlockGrid grid, SurfaceEffect effect, bool[] blocks)
         {
             _grid = grid;
             _surfaceRevision = grid.SurfaceRevision;
             _placementRevision = grid.PlacementRevision;
+            _palette = grid.Palette;
             _effect = effect;
-            foreach (var id in grid.Layers.Values.Distinct(StringComparer.Ordinal))
-                _layers.Add(id, LayerAt(scene, id, frame));
-            var columns = new Dictionary<(int Depth, float Left), List<float>>();
-            foreach (var (cell, material) in grid.VisibleCellsAtFrame(scene.DrawingScene.Timeline, frame))
-            {
-                if (!blocks[material] || !_layers[grid.Layers[cell.Depth]].Visible) continue;
-                var center = grid.ArtworkCenter(cell);
-                var left = center.X - grid.CellSize / 2;
-                var top = center.Y - grid.CellSize / 2;
-                var key = (cell.Depth, left);
-                if (!columns.TryGetValue(key, out var rows)) columns.Add(key, rows = []);
-                rows.Add(top);
-            }
-            // Collapse solid stacks once per edit. Keep gaps for rain behind overhangs.
-            foreach (var ((depth, left), rows) in columns)
-            {
-                var id = grid.Layers[depth];
-                if (!_columns.TryGetValue(id, out var layer)) _columns.Add(id, layer = []);
-                var column = new Column(left, depth, []);
-                layer.Add(column);
-                rows.Sort();
-                foreach (var top in rows)
-                {
-                    if (column.Runs.Count > 0 && column.Runs[^1].Bottom == top)
-                        column.Runs[^1] = (column.Runs[^1].Top, top + grid.CellSize);
-                    else column.Runs.Add((top, top + grid.CellSize));
-                }
-            }
+            _blocks = blocks;
+            var builders = grid.Layers.Values.Distinct(StringComparer.Ordinal)
+                .ToDictionary(id => id, _ => new Dictionary<int, ColumnBuilder>(), StringComparer.Ordinal);
+            foreach (var (cell, material) in grid.Cells())
+                AddBlock(builders[grid.Layers[cell.Depth]], cell, material);
+            foreach (var (id, columns) in builders)
+                _layers.Add(id, new LayerSurface { Base = Finish(columns) });
         }
 
-        private void UpdateStrips(IReadOnlyDictionary<string, Matrix4x4>? transforms)
+        private Column[] Finish(Dictionary<int, ColumnBuilder> columns) =>
+            columns.Select(pair => pair.Value.Finish(_grid, pair.Key)).ToArray();
+
+        private void AddBlock(Dictionary<int, ColumnBuilder> columns, SceneBlockGrid.Cell cell, int material)
+        {
+            if (!_blocks[material] || _grid.IsDepthHidden(cell)) return;
+            if (!columns.TryGetValue(cell.X, out var column)) columns.Add(cell.X, column = new ColumnBuilder());
+            column.Add(cell);
+        }
+
+        private void UpdateStrips(SceneDefinition scene, int frame, IReadOnlyDictionary<string, Matrix4x4>? transforms)
         {
             var changed = _bands.Count == 0;
-            foreach (var id in _columns.Keys)
+            foreach (var (id, layer) in _layers)
             {
+                var (visible, cel) = LayerAt(scene, id, frame);
                 var transform = transforms?.GetValueOrDefault(id, Matrix4x4.Identity) ?? Matrix4x4.Identity;
-                if (_transforms.TryGetValue(id, out var previous) && previous == transform) continue;
-                _transforms[id] = transform;
+                if (layer.Visible == visible && ReferenceEquals(layer.Cel, cel) && layer.Transform == transform) continue;
+                if (!ReferenceEquals(layer.Cel, cel))
+                {
+                    // Retain at most one override per layer. Seeking through a long shot
+                    // never accumulates a copy of the terrain for each exposure.
+                    if (cel is null) layer.Keyed = [];
+                    else
+                    {
+                        var columns = new Dictionary<int, ColumnBuilder>();
+                        for (var i = 0; i < cel.Positions.Length; i++)
+                            AddBlock(columns, _grid.Decode(cel.Positions[i]), cel.Materials[i]);
+                        layer.Keyed = Finish(columns);
+                    }
+                    layer.Cel = cel;
+                }
+                layer.Visible = visible;
+                layer.Transform = transform;
                 changed = true;
             }
             if (!changed) return;
             _projection = null;
             _contacts.Clear();
             _bands.Clear();
-            var edges = new List<(float X, Column Column, bool Entering)>();
-            foreach (var (id, columns) in _columns)
+            _edges.Clear();
+            foreach (var layer in _layers.Values)
             {
-                var transform = _transforms[id];
-                foreach (var column in columns)
+                if (!layer.Visible) continue;
+                var transform = layer.Transform;
+                foreach (var column in layer.Cel is null ? layer.Base : layer.Keyed)
                 {
-                    edges.Add((column.Left * transform.M11 + transform.M41, column, true));
-                    edges.Add(((column.Left + _grid.CellSize) * transform.M11 + transform.M41, column, false));
+                    column.ScaleY = transform.M22;
+                    column.OffsetY = transform.M42;
+                    _edges.Add((column.Left * transform.M11 + transform.M41, column, true));
+                    _edges.Add(((column.Left + _grid.CellSize) * transform.M11 + transform.M41, column, false));
                 }
             }
-            edges.Sort((a, b) => a.X.CompareTo(b.X));
-            var active = new HashSet<Column>();
+            _edges.Sort((a, b) => a.X.CompareTo(b.X));
+            _active.Clear();
             var start = float.NegativeInfinity;
-            foreach (var (x, column, entering) in edges)
+            foreach (var (x, column, entering) in _edges)
             {
-                if (x > start) BuildStrip(start, x, active);
-                if (entering) active.Add(column);
-                else active.Remove(column);
+                if (x > start) BuildStrip(start, x);
+                if (entering) _active.Add(column);
+                else _active.Remove(column);
                 start = x;
             }
             _bands.Add((start, float.PositiveInfinity, float.NegativeInfinity, float.PositiveInfinity));
         }
 
-        private void BuildStrip(float left, float right, HashSet<Column> columns)
+        private void BuildStrip(float left, float right)
         {
-            if (columns.Count == 0)
+            if (_active.Count == 0)
             {
                 _bands.Add((left, right, float.NegativeInfinity, float.PositiveInfinity));
                 return;
             }
-            // Going upwards, a depth starts receiving precipitation at its highest blocker.
-            // A nearer solid hides that rain only over its own vertical extent.
-            var edges = new List<(float Y, int Depth, bool Top, bool Exposed)>();
-            foreach (var column in columns)
+            _rows.Clear();
+            foreach (var column in _active)
             {
-                var transform = _transforms[_grid.Layers[column.Depth]];
-                for (var i = 0; i < column.Runs.Count; i++)
+                foreach (var run in column.Runs)
                 {
-                    var (top, end) = column.Runs[i];
-                    edges.Add((top * transform.M22 + transform.M42, column.Depth, true, i == 0));
-                    edges.Add((end * transform.M22 + transform.M42, column.Depth, false, false));
+                    _rows.Add((run.Top * column.ScaleY + column.OffsetY, run.Front, true, run.Opens));
+                    _rows.Add((run.Bottom * column.ScaleY + column.OffsetY, run.Front, false, int.MaxValue));
                 }
             }
-            edges.Sort((a, b) => b.Y.CompareTo(a.Y));
-            var solids = new SortedSet<int>();
+            _rows.Sort((a, b) => b.Y.CompareTo(a.Y));
+            _solids.Clear();
             var nearest = int.MaxValue;
             float? bottom = null;
             var index = 0;
-            while (index < edges.Count)
+            while (index < _rows.Count)
             {
-                var y = edges[index].Y;
+                var y = _rows[index].Y;
                 var opens = int.MaxValue;
                 var front = int.MaxValue;
-                while (index < edges.Count && edges[index].Y == y)
+                while (index < _rows.Count && _rows[index].Y == y)
                 {
-                    var edge = edges[index++];
-                    if (edge.Exposed) opens = Math.Min(opens, edge.Depth);
+                    var edge = _rows[index++];
+                    opens = Math.Min(opens, edge.Opens);
                     if (edge.Top)
                     {
                         front = Math.Min(front, edge.Depth);
-                        solids.Remove(edge.Depth);
+                        _solids.Remove(edge.Depth);
                     }
-                    else solids.Add(edge.Depth);
+                    else _solids.Add(edge.Depth);
                 }
-                var above = solids.Count == 0 ? int.MaxValue : solids.Min;
+                var above = int.MaxValue;
+                foreach (var depth in _solids) above = Math.Min(above, depth);
                 if (opens <= front && opens < above) _contacts.Add((left, right, y));
                 nearest = Math.Min(nearest, opens);
                 if (nearest < above) bottom ??= y;
@@ -218,9 +279,10 @@ internal sealed partial class StageControl
             if (bottom.HasValue) _bands.Add((left, right, float.NegativeInfinity, bottom.Value));
         }
 
-        internal SurfaceProjection Project(RectangleF view, IReadOnlyDictionary<string, Matrix4x4>? transforms)
+        internal SurfaceProjection Project(SceneDefinition scene, int frame, RectangleF view,
+            IReadOnlyDictionary<string, Matrix4x4>? transforms)
         {
-            UpdateStrips(transforms);
+            UpdateStrips(scene, frame, transforms);
             if (_projection is not null && view == _view) return _projection;
             var samples = (int)Math.Clamp(MathF.Ceiling(2 * view.Width / _grid.CellSize), 4096, 65536);
             var heights = new float[samples];

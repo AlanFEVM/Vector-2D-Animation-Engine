@@ -220,14 +220,17 @@ internal static partial class Benchmark
             else Project();
             using var mapping = new System.Drawing.Drawing2D.Matrix(new RectangleF(0, 0, source.PixelWidth, source.PixelHeight), corners[..3]);
             var samples = new List<PointF>();
+            var opaque = new List<PointF>();
             for (var y = 8; y < source.PixelHeight; y += 16)
             for (var x = 8; x < source.PixelWidth; x += 16)
             {
-                var transparent = true;
-                for (var row = y - 8; row < y + 8 && transparent; row++)
+                var alpha = source.Pixels[y * source.Stride + x * 4 + 3];
+                if (alpha is not (0 or 255)) continue;
+                var uniform = true;
+                for (var row = y - 8; row < y + 8 && uniform; row++)
                     for (var column = x - 8; column < x + 8; column++)
-                        if (source.Pixels[row * source.Stride + column * 4 + 3] != 0) { transparent = false; break; }
-                if (transparent) samples.Add(new PointF(x, y));
+                        if (source.Pixels[row * source.Stride + column * 4 + 3] != alpha) { uniform = false; break; }
+                if (uniform) (alpha == 0 ? samples : opaque).Add(new PointF(x, y));
             }
             var points = samples.ToArray();
             mapping.TransformPoints(points);
@@ -246,6 +249,32 @@ internal static partial class Benchmark
             }
             Console.WriteLine($"minecraft_saved_alpha mode={stage.ShotPreviewMode} transparent={checkedPoints} size={source.PixelWidth}x{source.PixelHeight}");
             Require(checkedPoints > 0 && !visible.AsSpan().SequenceEqual(hidden), "The baked background did not exercise both alpha and visible content.");
+            if (stage.ShotWorkspacePreviewActive && stage.CanvasEnvironment is
+                { Dimension: EnvironmentDimension.Overworld, Weather: EnvironmentWeather.Rain }
+                && SceneEnvironmentPainter.SurfaceEffect is { UsesTextures: true } effect)
+            {
+                // Keep the overcast sky, frame and camera identical. Only remove the precipitation.
+                byte[] dry;
+                try
+                {
+                    SceneEnvironmentPainter.SurfaceEffect = null;
+                    dry = CaptureStageGpuPixels(stage);
+                }
+                finally { SceneEnvironmentPainter.SurfaceEffect = effect; }
+                var solidPoints = opaque.ToArray();
+                if (solidPoints.Length > 0) mapping.TransformPoints(solidPoints);
+                var backdrop = 0;
+                var rain = 0;
+                foreach (var point in solidPoints.Select(Point.Round).Where(stage.ClientRectangle.Contains))
+                {
+                    var offset = (point.Y * stage.Width + point.X) * 4;
+                    var pixel = visible.AsSpan(offset, 4);
+                    if (pixel.SequenceEqual(hidden.AsSpan(offset, 4))) continue;
+                    backdrop++;
+                    if (!pixel.SequenceEqual(dry.AsSpan(offset, 4))) rain++;
+                }
+                Console.WriteLine($"minecraft_saved_rain opaque_visible={backdrop} rain_changed={rain}");
+            }
             CompareCameraPixels();
         }
 
@@ -388,8 +417,11 @@ internal static partial class Benchmark
             var beforePaint = stage.RenderedFrameCount;
             var direct2D = 0;
             var minimumDrawn = int.MaxValue;
+            var cameraChanges = new List<string>();
             for (var index = 0; index < count; index++)
             {
+                var previousBuilds = renderer.BlockTileCacheBuilds;
+                var previousUploads = renderer.BlockTileBitmapUploads;
                 var started = Stopwatch.GetTimestamp();
                 var collections = GC.CollectionCount(0);
                 action(index);
@@ -399,6 +431,9 @@ internal static partial class Benchmark
                 var paintedAt = Stopwatch.GetTimestamp();
                 timeline.Update();
                 samples[index] = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                if (name == "switch_visible_camera_scrub" && renderer.BlockTileCacheBuilds != previousBuilds)
+                    cameraChanges.Add(FormattableString.Invariant(
+                        $"minecraft_camera_frame frame={stage.Frame} total={samples[index]:F2} action={Stopwatch.GetElapsedTime(started, actionCompletedAt).TotalMilliseconds:F2} prepare={stage.LastShotPreviewPrepareMilliseconds:F2} commands={renderer.LastCommandMilliseconds:F2} builds={renderer.BlockTileCacheBuilds - previousBuilds} uploads={renderer.BlockTileBitmapUploads - previousUploads} held={stage.HeldBlockScrubFrame} gc={GC.CollectionCount(0) - collections}"));
                 if (index == 0 && name.StartsWith("switch_", StringComparison.Ordinal))
                     Console.WriteLine($"minecraft_switch_first case={name} paint_ms={Stopwatch.GetElapsedTime(actionCompletedAt, paintedAt).TotalMilliseconds:F2} timeline_ms={Stopwatch.GetElapsedTime(paintedAt).TotalMilliseconds:F2} commands_ms={renderer.LastCommandMilliseconds:F2} present_ms={renderer.LastPresentMilliseconds:F2}");
                 if (index == 0 && (name.StartsWith("reorder_", StringComparison.Ordinal) || name == "move_instance"
@@ -408,6 +443,7 @@ internal static partial class Benchmark
                 if (stage.LastFrameUsedDirect2D) direct2D++;
                 minimumDrawn = Math.Min(minimumDrawn, stage.LastStats.DrawnObjects);
             }
+            foreach (var change in cameraChanges) Console.WriteLine(change);
             Require(minimumDrawn > 1_000, $"{name} did not measure the populated stage.");
             Console.WriteLine($"minecraft_edit case={name} viewport={stage.Width}x{stage.Height} min_drawn={minimumDrawn} direct2d={direct2D}/{count} gpu={stage.GpuAccelerationActive} stage_paints={stage.RenderedFrameCount - beforePaint} tile_builds={renderer.BlockTileCacheBuilds - tileBuilds} tile_uploads={renderer.BlockTileBitmapUploads - tileUploads} composition_reuses={renderer.BlockTileCompositionReuses - tileReuses}");
             ReportMinecraftBudget(name, samples, p95, maximum);

@@ -64,10 +64,6 @@ internal sealed partial class StageControl
     private bool _expandedShotPreviewVisible;
     internal bool ShotMonitorScrubbing { get; private set; }
     private bool _shotMonitorVisible;
-    /// <summary>
-    /// The camera monitor owns the frame while it is visible and playing. The Stage keeps its
-    /// last presented frame instead of rendering the same content a second time.
-    /// </summary>
     internal void SetShotMonitorVisible(bool value)
     {
         if (_shotMonitorVisible == value) return;
@@ -83,8 +79,13 @@ internal sealed partial class StageControl
         if (!visible) Invalidate();
     }
 
-    internal bool DeferStagePaintForShotPreview => PostPreviewVisible || (PlaybackActive || ShotMonitorScrubbing)
+    internal bool ShotPreviewDrivesPlayback => PostPreviewVisible || (PlaybackActive || ShotMonitorScrubbing)
         && (_expandedShotPreviewVisible || _shotMonitorVisible) && CanPreviewPlanarShot;
+
+    // Observe Camera presents the editor viewpoint and the moving camera outline.
+    // The monitor's camera image cannot replace that view during playback.
+    internal bool DeferStagePaintForShotPreview => ShotPreviewDrivesPlayback
+        && (PostPreviewVisible || ShotMonitorScrubbing || ShotWorkspacePreviewActive);
 
     internal void SetShotMonitorScrubbing(bool value)
     {
@@ -312,7 +313,10 @@ internal sealed partial class StageControl
                 using (transform)
                 {
                     var layers = ResolveShotParallaxLayers(settings, parallaxAnchor);
-                    var surface = EnvironmentSurface(settings, layers, RectangleF.FromLTRB(left, top, right, bottom));
+                    var weatherSize = clipToCamera
+                        ? new SizeF(destination[2].X - destination[0].X, destination[2].Y - destination[0].Y)
+                        : outputSize;
+                    var surface = EnvironmentSurface(settings, layers, RectangleF.FromLTRB(left, top, right, bottom), weatherSize);
                     LastShotPreviewPrepareMilliseconds = Stopwatch.GetElapsedTime(prepareStarted).TotalMilliseconds;
                     return render(transform, layers, surface);
                 }

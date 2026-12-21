@@ -589,6 +589,8 @@ internal static class UiLocalization
             ["Profile name"] = "方案名称",
             ["Release Notes"] = "更新公告",
             ["Check for Updates…"] = "检查更新…",
+            ["Update available"] = "有新版本",
+            ["Latest download: {0}"] = "最新可下载版本：{0}",
             ["Visit Website"] = "访问官网",
             ["Submit Feedback…"] = "提交反馈…",
             ["Track Feedback…"] = "查询反馈…",

@@ -315,6 +315,14 @@ internal static partial class Benchmark
                         "Foreground precipitation stopped at a distant roof or passed through the ground.");
                 }
                 terrain.Set(backRoof, -1);
+                var middleRoof = roof with { Depth = 1 };
+                terrain.Set(middleRoof, stone);
+                var sharedLayer = output.EnvironmentSurface(null)!;
+                Require(terrain.Layers[middleRoof.Depth] == layer
+                    && Hits(sharedLayer).SequenceEqual(Hits(layered))
+                    && sharedLayer.Bands.SequenceEqual(layered.Bands),
+                    "Combining depths on one weather layer changed exposed surfaces or precipitation coverage.");
+                terrain.Set(middleRoof, -1);
                 terrain.Set(roof, stone);
                 CheckHeight(roof.Y);
                 Require(Hits(output.EnvironmentSurface(null)!).SequenceEqual(new float[] { roof.Y }),
@@ -518,7 +526,17 @@ internal static partial class Benchmark
         foreach (var rotation in new[] { 25, 0 })
         {
             if (rotation == 0) scene.BlockGrid = null;
-            Require(stage.TryCaptureShotPreview(anchor with { RotationDegrees = rotation }, stage.Size, out var image, anchor)
+            var shot = anchor with { RotationDegrees = rotation };
+            SurfaceProjection? projection = null;
+            stage.RenderShotPreviewScene(shot, stage.Size, anchor, (_, _, surface) =>
+            {
+                projection = surface;
+                return default;
+            });
+            Require(projection is { CellSize: 0 }
+                && Math.Abs(projection.Width / projection.Height - stage.Width / (float)stage.Height) < .001f,
+                "Camera rotation stretched the screen-space rain texture.");
+            Require(stage.TryCaptureShotPreview(shot, stage.Size, out var image, anchor)
                 && image is not null, "Missing screen-space rain preview.");
             using (image) Require(image!.GetPixel(image.Width / 2, image.Height / 2).ToArgb() == Color.Blue.ToArgb(),
                 $"Bitmap covered rain at rotation={rotation}, grid={scene.BlockGrid is not null}.");

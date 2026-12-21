@@ -81,6 +81,21 @@ internal sealed partial class MainForm
             if (_gate.IsReserved) _gate.ExecuteReserved(_tick);
         }
 
+        // A newly installed composition needs more work than a camera-only sample.
+        // Queue it as soon as the playhead is painted, sharing the display clock's
+        // single pending callback and its backpressure after a slow capture.
+        public void RequestCompositionTick()
+        {
+            if (Stopwatch.GetTimestamp() >= Interlocked.Read(ref _earliestNextTickAt)) PostTick();
+        }
+
+        private void PostTick()
+        {
+            if (Volatile.Read(ref _stopped) != 0 || !_gate.TryReserve()) return;
+            if (!PostWorkbenchMessage(_window, WmShotPreviewTick, (IntPtr)Generation, IntPtr.Zero))
+                _gate.CancelReservation();
+        }
+
         public string DisplayName
         {
             get => Volatile.Read(ref _displayName);
@@ -97,7 +112,7 @@ internal sealed partial class MainForm
                 Interlocked.Exchange(ref _lastTickFinishedAt, finishedAt);
                 var captureTicks = finishedAt - startedAt;
                 var delayTicks = captureTicks;
-                if (_owner._stage.DeferStagePaintForShotPreview)
+                if (_owner._stage.ShotPreviewDrivesPlayback)
                 {
                     var intervalTicks = Interlocked.Read(ref _displayIntervalTicks);
                     if (_owner._playing && _owner.ActiveScene()?.FindShot(_owner._activeShotId) is { } shot)
@@ -188,9 +203,7 @@ internal sealed partial class MainForm
                     var wait = (int)Math.Ceiling((nextPostAt - now) * 1000d / Stopwatch.Frequency);
                     if (wait > 0 && _cancellation.Token.WaitHandle.WaitOne(wait)) break;
 
-                    if (_cancellation.IsCancellationRequested || !_gate.TryReserve()) continue;
-                    if (!PostWorkbenchMessage(_window, WmShotPreviewTick, (IntPtr)Generation, IntPtr.Zero))
-                        _gate.CancelReservation();
+                    PostTick();
                 }
             }
             finally { output?.Dispose(); }

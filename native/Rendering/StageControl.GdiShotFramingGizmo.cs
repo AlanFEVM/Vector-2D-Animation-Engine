@@ -703,7 +703,7 @@ internal sealed partial class StageControl
                 graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
                 graphics.Clear(CanvasPresentation is null ? BackColor : Color.Transparent);
                 var renderingOutput = _renderingCanvasOutput;
-                var surface = EnvironmentSurface(settings);
+                var surface = EnvironmentSurface(settings, outputSize: new SizeF(width, height));
                 try
                 {
                     _renderingCanvasOutput = true;

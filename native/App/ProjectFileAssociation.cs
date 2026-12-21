@@ -27,12 +27,11 @@ internal static class ProjectFileAssociation
             var executablePath = Environment.GetEnvironmentVariable("V2D_ASSOCIATION_EXECUTABLE")
                 ?? Environment.ProcessPath;
             if (string.IsNullOrEmpty(executablePath) || !File.Exists(executablePath)) return;
-            if (!TryWriteIconFile()) return;
+            if (!TryWriteIconFile(out var changed)) return;
 
             var expectedCommand = $"\"{executablePath}\" \"%1\"";
             var expectedIcon = $"\"{IconTargetPath}\",0";
 
-            var changed = false;
             foreach (var extension in new[] { PackageExtension, ".v2dProject" })
             {
                 using var extensionKey = Registry.CurrentUser.CreateSubKey(@"Software\Classes\" + extension);
@@ -81,8 +80,9 @@ internal static class ProjectFileAssociation
         }
     }
 
-    private static bool TryWriteIconFile()
+    private static bool TryWriteIconFile(out bool changed)
     {
+        changed = false;
         try
         {
             var assembly = Assembly.GetExecutingAssembly();
@@ -109,6 +109,7 @@ internal static class ProjectFileAssociation
             var temporaryPath = target + ".new";
             File.WriteAllBytes(temporaryPath, iconBytes);
             File.Move(temporaryPath, target, overwrite: true);
+            changed = true;
             return true;
         }
         catch (Exception exception)

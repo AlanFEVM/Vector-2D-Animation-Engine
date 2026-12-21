@@ -2706,6 +2706,7 @@ internal sealed partial class MainForm : Form
         TracePlaybackDiagnostic(
             $"set_frame_begin current={currentFrame} next={nextFrame} updates={updateCount}");
         var previousShotTime = _shotPlaybackSecondsIntoFrame;
+        var previousExposure = _stage.HeldBlockPlaybackFrame;
         _shotPlaybackSecondsIntoFrame = _playbackAccumulator;
         var frameApplied = SetFrame(nextFrame, invalidate: false);
         TracePlaybackDiagnostic($"set_frame_end frame={_frame}");
@@ -2720,6 +2721,9 @@ internal sealed partial class MainForm : Form
             if (_shotPreviewOverlay.Visible)
             {
                 _timeline.Update();
+                if (!stopAtEnd && _stage.HeldBlockPlaybackFrame is { } exposure && exposure != previousExposure
+                    && _stage.ShotPreviewDrivesPlayback && _shotPreviewOverlay.GpuPreviewActive)
+                    _shotPreviewDisplayClock?.RequestCompositionTick();
                 if (_stage.ShotPreviewMode == ShotWorkspacePreviewMode.ObserveCamera
                     && !_stage.DeferStagePaintForShotPreview
                     // A held, tinted composition can repaint its unchanged artwork from cache.
@@ -2804,8 +2808,8 @@ internal sealed partial class MainForm : Form
         UpdateCanvasWorkspace();
         UpdateSpatialTransformPanelState();
         ResetPerformanceRateSample();
-        if (_stage.DeferStagePaintForShotPreview) _shotPreviewDisplayClock?.Capture();
-        _playbackWarmupPending = !_postWorkspace && !_stage.DeferStagePaintForShotPreview;
+        if (_stage.ShotPreviewDrivesPlayback) _shotPreviewDisplayClock?.Capture();
+        _playbackWarmupPending = !_postWorkspace && !_stage.ShotPreviewDrivesPlayback;
         if (!_playbackWarmupPending) SyncDubbingPlayback(start, end);
         _clock.Restart();
         StartPlaybackScheduler();
@@ -2827,7 +2831,7 @@ internal sealed partial class MainForm : Form
             EndPlaybackTimerResolution();
             return;
         }
-        var redrawStage = _stage.DeferStagePaintForShotPreview;
+        var redrawStage = _stage.ShotPreviewDrivesPlayback;
         _playing = false;
         EndEnterPlaybackView();
         StopPlaybackScheduler();
@@ -3031,9 +3035,10 @@ internal sealed partial class MainForm : Form
                     RebuildSceneCompositionPreservingWorkspaceFrameCache(
                         refreshScenePanels,
                         reuseCachedSceneComposition);
-                    // The first frame on a new exposure was just composed, so pin
-                    // it before the first paint builds the viewport and shot caches.
-                    if (_timeline.IsScrubbingPlayhead) TryReuseHeldBlockCompositionForScrub(next);
+                    // Pin the new exposure before its first paint, including single-frame
+                    // steps and seeks that don't start a ruler drag.
+                    if (!_playing && (_timeline.IsScrubbingPlayhead || UsesComposedCameraScene()))
+                        TryReuseHeldBlockCompositionForScrub(next);
                 }
                 else
                 {

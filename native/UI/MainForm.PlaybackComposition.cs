@@ -115,8 +115,14 @@ internal sealed partial class MainForm
             foreach (var layer in definition.Layers)
             {
                 if (definition.DrawingScene.Timeline.FindTrackByTargetId(layer.Id) is not { } track) continue;
+                var previousBlank = false;
                 foreach (var key in track.Keyframes)
-                    if (key.Frame > start && key.Frame <= end) heldCompositionBoundaries.Add(key.Frame);
+                {
+                    if (key.Frame > end) break;
+                    var blank = !key.HasContent && key.BlockCel is null;
+                    if (key.Frame > start && !(previousBlank && blank)) heldCompositionBoundaries.Add(key.Frame);
+                    previousBlank = blank;
+                }
                 if (track.Duration > start && track.Duration <= end) heldCompositionBoundaries.Add(track.Duration);
             }
             if (heldCompositionBoundaries.Count == 0) return;
@@ -244,8 +250,7 @@ internal sealed partial class MainForm
 
         void IncludeTrack(AnimationTimelineTrack track)
         {
-            var boundary = frame >= track.Duration ? track.Duration : track.EvaluateExposure(frame).SourceKeyframeFrame;
-            start = Math.Max(start, boundary);
+            start = Math.Max(start, track.HeldContentStart(frame));
         }
     }
 

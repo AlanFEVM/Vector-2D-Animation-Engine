@@ -1254,6 +1254,43 @@ internal sealed partial class MainForm : Form, IMessageFilter
         BuildStageObjectCommandMenu();
     }
 
+    private static Label CreateApplicationMark(Icon icon)
+    {
+        var mark = new Label
+        {
+            AccessibleName = "Vector 2D Animation Engine",
+            Width = 36, Height = 30, BackColor = Theme.App
+        };
+        using var source = new Icon(icon, 64, 64);
+        var image = source.ToBitmap();
+        // Map the two icon colors to light ink and cyan, retaining edge coverage.
+        var lightInk = new Bitmap(image.Width, image.Height);
+        for (var y = 0; y < image.Height; y++)
+        for (var x = 0; x < image.Width; x++)
+        {
+            var pixel = image.GetPixel(x, y);
+            if (pixel.A == 0) continue;
+            var facet = (pixel.G - 0x35) / (float)(0x96 - 0x35);
+            var color = Theme.Mix(Color.FromArgb(232, 241, 243), Color.FromArgb(78, 201, 211), facet);
+            lightInk.SetPixel(x, y, Color.FromArgb(pixel.A, color));
+        }
+        mark.Disposed += (_, _) =>
+        {
+            image.Dispose();
+            lightInk.Dispose();
+        };
+        mark.Paint += (_, e) =>
+        {
+            var size = Math.Min(mark.Width, mark.Height) / 2;
+            if (size < 1) return;
+            var bounds = new Rectangle((mark.Width - size) / 2, (mark.Height - size) / 2, size, size);
+            e.Graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+            e.Graphics.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half;
+            e.Graphics.DrawImage(mark.BackColor.GetBrightness() < 0.55f ? lightInk : image, bounds);
+        };
+        return mark;
+    }
+
     private void BuildUi()
     {
         var top = new Panel { Dock = DockStyle.Top, Height = TitleRowHeight, BackColor = Theme.App };
@@ -1277,12 +1314,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         top.Controls.Add(_menuBar);
         MainMenuStrip = _menuBar;
         BuildMainMenu();
-        var mark = new Label
-        {
-            Text = "V2", Width = 36, Height = 30,
-            ForeColor = Theme.Accent, BackColor = Theme.App,
-            Font = Theme.UiFont(10f, FontStyle.Bold), TextAlign = ContentAlignment.MiddleCenter
-        };
+        var mark = CreateApplicationMark(_applicationIcon);
         _applicationMark = mark;
         RegisterWindowDrag(mark);
         top.Controls.Add(mark);
