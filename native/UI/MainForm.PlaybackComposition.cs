@@ -270,7 +270,7 @@ internal sealed partial class MainForm
         // A timer tick can cross an exposure boundary without landing on the exact frame.
         var boundary = Math.Max(start, exposure);
         preloader.RequestFrame(boundary);
-        if (!preloader.TryTake(boundary, allowForwardDrop: false, out var prepared, out _)) return false;
+        if (!preloader.TryTake(boundary, out var prepared, out _)) return false;
         _sceneCompositionResult = prepared.Composition;
         _scene = prepared.Scene;
         _stage.SetReference3DPlaybackComposition(prepared.Scene, prepared.Composition, null, null);
@@ -314,16 +314,12 @@ internal sealed partial class MainForm
             _playbackCompositionPreloadStatus = mismatch;
             return false;
         }
-        // Tell the worker about the exact frame the UI now wants before
-        // checking the ready queue. If that frame missed its deadline, the
-        // preloader may return the nearest completed future frame so playback
-        // keeps moving instead of freezing on an obsolete frame.
-        preloader.RequestFrame(frame);
-        if (!preloader.TryTake(
-                frame,
-                allowForwardDrop: true,
-                out var prepared,
-                out appliedFrame))
+        if (_stage.ReferenceZoomedDuringPlayback && !preloader.LayersUnderHost)
+            preloader.UpdateZoomCamera(_stage.CaptureReferenceCameraFrameForPersistence());
+
+        // Keep the prefetch window anchored to the displayed frame until the
+        // handoff succeeds. A late tick must not discard work still in flight.
+        if (!preloader.TryTake(frame, out var prepared, out appliedFrame))
         {
             return false;
         }
@@ -347,7 +343,6 @@ internal sealed partial class MainForm
                     prepared.RasterPreparation, prepared.RasterFrame);
             }
             _playbackCompositionSceneActive = true;
-            preloader.NotifyCurrentFrame(appliedFrame);
             return true;
         }
         catch
@@ -508,6 +503,24 @@ internal sealed partial class MainForm
     [System.Runtime.InteropServices.DllImport("winmm.dll")]
     private static extern uint timeEndPeriod(uint periodMilliseconds);
 
+    internal static int PlaybackFrameDistance(int from, int to, int start, int end) =>
+        to >= from ? to - from : end - from + 1 + (to - start);
+
+    // A worker can finish frames out of order. Only consume frames whose
+    // presentation time has arrived, even across the end of a short loop.
+    internal static int LatestDuePlaybackFrame<T>(
+        IReadOnlyDictionary<int, T> ready, int current, int target, int start, int end, bool loop)
+    {
+        var distance = loop ? PlaybackFrameDistance(current, target, start, end) : target - current;
+        for (var offset = Math.Min(distance, PlaybackCompositionPrefetchHorizon); offset > 0; offset--)
+        {
+            var candidate = current + offset;
+            if (candidate > end) candidate = start + (candidate - end - 1);
+            if (ready.ContainsKey(candidate)) return candidate;
+        }
+        return -1;
+    }
+
     private sealed class PlaybackCompositionPreloader : IDisposable
     {
         private readonly ProjectRestartSnapshot _snapshot;
@@ -519,6 +532,8 @@ internal sealed partial class MainForm
         private readonly int _capacity;
         private readonly HashSet<int>? _heldCompositionBoundaries;
         private readonly Reference3DPlaybackPreparationState _preparationState;
+        private readonly object _cameraLock = new();
+        private ReferenceCameraFrame? _zoomCamera;
         private readonly Func<string, BitmapImageRaster?>? _bitmapImageResolver;
         private readonly Func<string, BitmapSampling>? _bitmapImageSamplingProvider;
         private readonly BlockingCollection<PendingPlaybackComposition> _pending;
@@ -543,7 +558,6 @@ internal sealed partial class MainForm
         private long _prefetchedRasterMillisecondsMicroseconds;
         private long _lastBuildMillisecondsBits;
         private int _lastBuiltFrame = -1;
-        private int _primeCurrentFrame = 1;
         private int _disposed;
         private int _failed;
         private int _resourcesDisposed;
@@ -579,14 +593,29 @@ internal sealed partial class MainForm
             _pending = new BlockingCollection<PendingPlaybackComposition>(
                 new ConcurrentQueue<PendingPlaybackComposition>(),
                 _capacity);
+            // The Stage already has the current frame. Even a one-slot queue
+            // must be free to prepare the next frame immediately.
             _currentFrame = Math.Clamp(currentFrame, _startFrame, _endFrame);
             _requestedFrame = _currentFrame;
-            // The visible exposure is already composed. Prepare the next boundary first.
-            if (HeldCompositionOnly) _primeCurrentFrame = 0;
         }
 
         public bool LayersUnderHost { get; }
         public bool HeldCompositionOnly => _heldCompositionBoundaries is not null;
+
+        // Only copy the camera value across threads. In-flight frames keep their
+        // original view keys, and the UI can still use their scene composition.
+        public void UpdateZoomCamera(ReferenceCameraFrame camera)
+        {
+            lock (_cameraLock) _zoomCamera = camera;
+        }
+
+        private Reference3DPlaybackPreparationState CurrentPreparationState()
+        {
+            lock (_cameraLock)
+                return _zoomCamera is { } camera
+                    ? _preparationState with { Camera = camera, ReferenceZoomedDuringPlayback = true }
+                    : _preparationState;
+        }
 
         public void Start()
         {
@@ -677,58 +706,24 @@ internal sealed partial class MainForm
             _wake.Set();
         }
 
-        public bool TryTake(
-            int frame,
-            bool allowForwardDrop,
-            out PreparedPlaybackComposition prepared,
-            out int takenFrame)
+        public bool TryTake(int frame, out PreparedPlaybackComposition prepared, out int takenFrame)
         {
-            takenFrame = frame;
-            if (_ready.TryRemove(frame, out prepared!))
+            var current = Volatile.Read(ref _currentFrame);
+            takenFrame = HeldCompositionOnly ? frame
+                : LatestDuePlaybackFrame(_ready, current, frame, _startFrame, _endFrame, _loop);
+            if (takenFrame >= 0 && _ready.TryRemove(takenFrame, out prepared!))
             {
-                // The initial frame is prepared once to avoid a cold first
-                // paint. Once any frame has been consumed, the rolling window
-                // should only prepare future frames; otherwise the current
-                // frame would be queued again after every successful take.
-                Interlocked.Exchange(ref _primeCurrentFrame, 0);
                 Interlocked.Increment(ref _takenCount);
-                _wake.Set();
+                if (!HeldCompositionOnly)
+                {
+                    var advanced = PlaybackFrameDistance(current, takenFrame, _startFrame, _endFrame);
+                    if (advanced > 1) Interlocked.Add(ref _droppedCount, advanced - 1);
+                }
                 return true;
             }
 
-            if (allowForwardDrop)
-            {
-                var span = _endFrame - _startFrame + 1;
-                var bestFrame = -1;
-                var bestDistance = int.MaxValue;
-                foreach (var candidate in _ready.Keys)
-                {
-                    var distance = _loop
-                        ? PositiveModulo((long)candidate - frame, span)
-                        : candidate - frame;
-                    if (distance <= 0
-                        || distance > PlaybackCompositionPrefetchHorizon
-                        || distance >= bestDistance)
-                    {
-                        continue;
-                    }
-
-                    bestFrame = candidate;
-                    bestDistance = distance;
-                }
-
-                if (bestFrame >= 0 && _ready.TryRemove(bestFrame, out prepared!))
-                {
-                    Interlocked.Exchange(ref _primeCurrentFrame, 0);
-                    takenFrame = bestFrame;
-                    Interlocked.Increment(ref _takenCount);
-                    Interlocked.Increment(ref _droppedCount);
-                    _wake.Set();
-                    return true;
-                }
-            }
-
             Interlocked.Increment(ref _missCount);
+            takenFrame = frame;
             prepared = null!;
             return false;
         }
@@ -910,16 +905,17 @@ internal sealed partial class MainForm
                                     pending.Scene,
                                     pending.Composition,
                                     pending.Frame,
-                                    _preparationState);
-                                rasterPreparation = Environment.GetEnvironmentVariable(
-                                        "VECTOR_DISABLE_PLAYBACK_RASTER_PREPARATION") == "1"
-                                    ? null
-                                    : preparationStage.PrepareReference3DPlaybackRaster();
+                                    CurrentPreparationState());
+                                if (Environment.GetEnvironmentVariable("VECTOR_DISABLE_PLAYBACK_RASTER_PREPARATION") != "1")
+                                {
+                                    if (pending.Scene.HasSymbolFilters)
+                                        rasterFrame = preparationStage.PrepareFilteredPlaybackFrame();
+                                    else
+                                        rasterPreparation = preparationStage.PrepareReference3DPlaybackRaster();
+                                }
                             }
-                            rasterFrame = rasterPreparation is null
-                                ? null
-                                : preparationStage.PrepareReference3DPlaybackRasterFrame(
-                                    rasterPreparation);
+                            if (rasterPreparation is not null)
+                                rasterFrame = preparationStage.PrepareReference3DPlaybackRasterFrame(rasterPreparation);
                         }
                         prepared = new PreparedPlaybackComposition(
                             pending.Scene,
@@ -943,6 +939,16 @@ internal sealed partial class MainForm
                         if (!IsFrameInRequestWindow(pending.Frame)) continue;
                         if (_ready.TryAdd(pending.Frame, prepared!))
                         {
+                            // Ownership has moved to the queue or the UI. The
+                            // playhead may have advanced between the window
+                            // check and publication, after the UI pruned it.
+                            prepared = null;
+                            if (!IsFrameInRequestWindow(pending.Frame)
+                                && _ready.TryRemove(pending.Frame, out var stale))
+                            {
+                                stale.Dispose();
+                                continue;
+                            }
                             if (rasterFrame is not null)
                             {
                                 Interlocked.Increment(ref _prefetchedRasterFrameCount);
@@ -963,7 +969,6 @@ internal sealed partial class MainForm
                                 ref _lastBuildMillisecondsBits,
                                 BitConverter.DoubleToInt64Bits(elapsedMilliseconds));
                             Volatile.Write(ref _lastBuiltFrame, pending.Frame);
-                            prepared = null;
                         }
                     }
                     catch (OperationCanceledException) when (_cancellation.IsCancellationRequested)
@@ -1028,9 +1033,7 @@ internal sealed partial class MainForm
             var span = _endFrame - _startFrame + 1;
             if (span <= 1) return -1;
 
-            // Reserve one slot for the exact frame requested by the UI. This
-            // is allowed to temporarily exceed the rolling prefetch capacity;
-            // RequestFrame prunes obsolete entries immediately afterward.
+            // A held exposure can request a boundary outside the rolling window.
             var requested = Math.Clamp(
                 Volatile.Read(ref _requestedFrame),
                 _startFrame,
@@ -1039,8 +1042,7 @@ internal sealed partial class MainForm
                 Volatile.Read(ref _currentFrame),
                 _startFrame,
                 _endFrame);
-            if ((requested != current
-                    || Volatile.Read(ref _primeCurrentFrame) != 0)
+            if (HeldCompositionOnly && requested != current
                 && IsPreparationFrame(requested)
                 && !_ready.ContainsKey(requested)
                 && _building.TryAdd(requested, 0))
@@ -1122,7 +1124,7 @@ internal sealed partial class MainForm
 
         private bool IsFrameInRequestWindow(int frame, int requested)
         {
-            if (frame == requested) return true;
+            if (frame == requested) return HeldCompositionOnly;
 
             var span = _endFrame - _startFrame + 1;
             var distance = _loop
@@ -1144,8 +1146,7 @@ internal sealed partial class MainForm
                 Volatile.Read(ref _currentFrame),
                 _startFrame,
                 _endFrame);
-            if ((requested != current
-                    || Volatile.Read(ref _primeCurrentFrame) != 0)
+            if (HeldCompositionOnly && requested != current
                 && IsPreparationFrame(requested)
                 && !_ready.ContainsKey(requested)
                 && !_building.ContainsKey(requested))

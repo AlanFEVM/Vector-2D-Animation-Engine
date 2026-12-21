@@ -10,6 +10,11 @@ internal sealed partial class StageControl
     {
         PlaybackActive = false;
         Reference3DPlaybackActive = false;
+        return RenderBaseBitmap();
+    }
+
+    internal (Bitmap Bitmap, RenderStats Stats) RenderBaseBitmap()
+    {
         var bitmap = new Bitmap(ClientSize.Width, ClientSize.Height, PixelFormat.Format32bppPArgb);
         try
         {
@@ -18,6 +23,17 @@ internal sealed partial class StageControl
             return (bitmap, stats);
         }
         catch { bitmap.Dispose(); throw; }
+    }
+
+    internal RenderStats DrawPlaybackSceneOnBackground(Bitmap bitmap)
+    {
+        using var graphics = Graphics.FromImage(bitmap);
+        graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        graphics.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+        ResetLastGdiFrameTelemetry();
+        BeginScenePassOrder();
+        LastStats = DrawReference3DScene(graphics);
+        return LastStats;
     }
 
     internal void UsePreparedWorkspaceBaseBitmap(Bitmap bitmap, RenderStats stats)

@@ -2491,7 +2491,7 @@ internal static partial class Benchmark
             .Where(item => item.Kind == Reference3DRenderKind.Outline)
             .ToArray();
         if (outlineItems.Length != 2
-            || outlineItems.Any(item => !item.PlaneKey.IsValid)
+            || outlineItems.Any(item => !item.Plane.IsValid || !item.PlaneKey.IsValid)
             || outlineItems[0].ObjectIndex != outlineBottomObject
             || outlineItems[0].LayerIndex != outlineBottomLayer
             || outlineItems[1].ObjectIndex != outlineTopObject
@@ -2502,6 +2502,21 @@ internal static partial class Benchmark
                 + string.Join(", ", outlineItems.Select(
                     item => $"object={item.ObjectIndex}/layer={item.LayerIndex}/plane={item.PlaneKey}")));
         }
+
+        // Mixed Flash layers used to disable the parallel-plane ordering path
+        // for the whole batch as soon as one outline was present.
+        outlineScene.SetLayerOutline(outlineBottomLayer, false);
+        var mixedOutlineItems = outlineStage.GetReference3DSceneRenderItems();
+        if (!StageControl.AreReference3DAxisAlignedFrontPlanes(mixedOutlineItems)
+            || !mixedOutlineItems.Any(item => item.Kind == Reference3DRenderKind.FrontFill
+                && item.ObjectIndex == outlineBottomObject)
+            || mixedOutlineItems[^1].Kind != Reference3DRenderKind.Outline
+            || mixedOutlineItems[^1].ObjectIndex != outlineTopObject)
+            throw new InvalidOperationException("Mixed flat outlines and fills lost front-plane ordering.");
+        outlineStage.SetSceneCompositionResult(CompositionResult(
+            System.Numerics.Matrix4x4.CreateRotationY(0.25f), System.Numerics.Matrix4x4.Identity), outlineScene);
+        if (StageControl.AreReference3DAxisAlignedFrontPlanes(outlineStage.GetReference3DSceneRenderItems()))
+            throw new InvalidOperationException("A tilted outline qualified for parallel XY plane ordering.");
 
         var blendDepthScene = new VectorScene();
         blendDepthScene.CreateEmpty();
@@ -4015,6 +4030,7 @@ internal static partial class Benchmark
             .ToArray();
         if (extrusionOutlineItems.Length != 1
             || extrusionOutlineItems[0].ObjectIndex != extrusionObject
+            || extrusionOutlineItems[0].Plane.IsValid
             || extrusionOutlineItems[0].PlaneKey.IsValid)
         {
             throw new InvalidOperationException(

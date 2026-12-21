@@ -505,15 +505,6 @@ internal static partial class FlashDocumentImporter
                 native.LayerOutline[layerIndex] = Boolean(layer, "outline", false);
                 if (layer.Attribute("color") is not null)
                     native.LayerColorArgb[layerIndex] = ReadLayerColor(layer, location).ToArgb();
-                if (editableGeometry)
-                {
-                    var visuals = layer.Descendants().Where(node => node.Name.LocalName is "DOMShape" or "DOMStaticText" or "DOMBitmapInstance" or "DOMSymbolInstance").ToArray();
-                    if (visuals.Any(node => node.Name.LocalName == "DOMSymbolInstance")
-                        && visuals.Any(node => node.Name.LocalName != "DOMSymbolInstance")
-                        || visuals.Any(node => node.Annotation<FrameShapeAppearance>() is not null
-                            || Child(node, "filters") is not null || Child(node, "color") is not null))
-                        _editableSplitHosts.Add((target.Id, native.LayerIds[layerIndex]));
-                }
                 var kind = Text(layer, "layerType", "normal");
                 if (kind == "folder") native.LayerKinds[layerIndex] = DrawingLayerKind.Folder;
                 else if (kind == "mask") { native.LayerKinds[layerIndex] = DrawingLayerKind.Mask; native.LayerLocked[layerIndex] = true; }
@@ -550,6 +541,8 @@ internal static partial class FlashDocumentImporter
                         throw Failure(location, "Folder layers cannot own visual content.");
                     continue;
                 }
+                if (editableGeometry && kind != "mask" && frames.Any(NeedsEditableSublayers))
+                    _editableSplitHosts.Add((target.Id, native.LayerIds[layerIndex]), new());
                 var track = native.Timeline.FindTrackByTargetId(native.LayerIds[layerIndex])!;
                 for (var frameIndex = 0; frameIndex < frames.Length; frameIndex++)
                 {
@@ -716,7 +709,6 @@ internal static partial class FlashDocumentImporter
                     AddElement(target, layer, child, matrix, start, end, location, null, 0);
                 return;
             }
-            if (editableGeometry) layer = ResolveEditableLayer(target, layer, start, end, endpoint is not null || motion is not null);
             DrawingObjectDefinition childSymbol;
             if (element.Name.LocalName == "DOMSymbolInstance")
             {
@@ -894,7 +886,11 @@ internal static partial class FlashDocumentImporter
             basis = ApplyAppearance(basis, element, location) with { PlaybackFps = fps, PlaybackMode = DrawingObjectPlaybackMode.HoldFrame, Visible = false };
             if (element.Annotation<FrameShapeAppearance>() is { } appearance)
                 basis = basis with { Filters = appearance.Filters };
-            if (editableGeometry && element.Name.LocalName != "DOMSymbolInstance")
+            var isSymbol = element.Name.LocalName == "DOMSymbolInstance";
+            if (editableGeometry)
+                layer = ResolveEditableLayer(target, layer, start, end, endpoint is not null || motion is not null,
+                    isSymbol, isSymbol ? default : basis.Filters);
+            if (editableGeometry && !isSymbol)
             {
                 AppendEditableLeaf(target, layer, childSymbol, Place(basis) with { Visible = Boolean(element, "visible", true) }, location);
                 HasArtwork |= childSymbol.Scene.ObjectCount > 0;

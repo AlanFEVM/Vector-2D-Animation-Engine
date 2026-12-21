@@ -620,14 +620,12 @@ internal sealed partial class Direct2DStageRenderer
             LastReference3DPlaybackGdiStatus = "drag_preview";
             return false;
         }
-        if (stage.SceneCompositionMaskClips.Count > 0 || stage.CompositionMasksFor(stage.Scene) is not null)
+        var isolated = stage.Scene.RequiresIsolatedLayerCompositing;
+        // Unlike command rasters, the complete GDI base pass applies nested
+        // masks. Its view key must still match the exact mask plan.
+        if (stage.SceneCompositionMaskClips.Count > 0 || !isolated && stage.CompositionMasksFor(stage.Scene) is not null)
         {
             LastReference3DPlaybackGdiStatus = "composition_mask";
-            return false;
-        }
-        if (stage.Scene.RequiresIsolatedLayerCompositing)
-        {
-            LastReference3DPlaybackGdiStatus = stage.Scene.HasSymbolFilters ? "symbol_filters" : "non_normal_blend";
             return false;
         }
         if (stage.SceneHasDistortionsForRendering(stage.Scene))
@@ -646,12 +644,40 @@ internal sealed partial class Direct2DStageRenderer
         var commandStarted = Stopwatch.GetTimestamp();
         try
         {
-            EnsureReference3DPlaybackBackground(stage);
-            EnsureReference3DFastPlaybackBitmap(stage.Width, stage.Height);
-            if (!TryPresentReference3DPlaybackRaster(stage, graphics, out stats))
+            if (isolated)
             {
-                LastReference3DPlaybackGdiStatus = "present_failed";
-                return false;
+                if (_reference3DPlaybackRasterFrame is not { FilteredBitmap: { } bitmap } filtered
+                    || !filtered.Matches(stage))
+                {
+                    LastReference3DPlaybackGdiStatus = stage.Scene.HasSymbolFilters ? "symbol_filters" : "non_normal_blend";
+                    return false;
+                }
+                // Keep ownership on the frame for repeated paints. GDI BitBlt
+                // does not preserve alpha on a PArgb image-backed surface.
+                var saved = graphics.Save();
+                try
+                {
+                    graphics.ResetTransform();
+                    graphics.CompositingMode = CompositingMode.SourceCopy;
+                    graphics.DrawImageUnscaled(bitmap, 0, 0);
+                }
+                finally { graphics.Restore(saved); }
+                stage.BeginScenePassOrder();
+                stage.RecordEditableScenePass();
+                Interlocked.Increment(ref _reference3DPlaybackRasterFrameMatchCount);
+                ApplyReference3DPlaybackRasterFrame(filtered);
+                stats = filtered.Stats;
+                LastReference3DCpuRasterFallbackReason = "used_prefetched_frame";
+            }
+            else
+            {
+                EnsureReference3DPlaybackBackground(stage);
+                EnsureReference3DFastPlaybackBitmap(stage.Width, stage.Height);
+                if (!TryPresentReference3DPlaybackRaster(stage, graphics, out stats))
+                {
+                    LastReference3DPlaybackGdiStatus = "present_failed";
+                    return false;
+                }
             }
             LastReference3DPlaybackGdiStatus = "presented";
             LastCommandMilliseconds = Stopwatch.GetElapsedTime(commandStarted).TotalMilliseconds;
@@ -1090,43 +1116,8 @@ internal sealed partial class Direct2DStageRenderer
         LastReference3DPlaybackBitmapWriteMilliseconds =
             Stopwatch.GetElapsedTime(bitmapWriteStarted).TotalMilliseconds;
 
-        // The playback bitmap is already composited and opaque. A native GDI
-        // copy avoids GDI+'s per-frame image conversion on a real HWND.
-        graphics.ResetTransform();
-        graphics.ResetClip();
-        _reference3DFastPlaybackBitmapGraphics!.ResetTransform();
-        _reference3DFastPlaybackBitmapGraphics.ResetClip();
-        var blitStarted = Stopwatch.GetTimestamp();
-        var destinationHdc = IntPtr.Zero;
-        var sourceHdc = IntPtr.Zero;
-        try
-        {
-            sourceHdc = _reference3DFastPlaybackBitmapGraphics.GetHdc();
-            destinationHdc = graphics.GetHdc();
-            if (!TryBlitReference3DPlaybackBitmap(
-                    destinationHdc,
-                    sourceHdc,
-                    width,
-                    height,
-                    destinationWidth,
-                    destinationHeight))
-            {
-                LastReference3DCpuRasterFallbackReason = "gdi_blit_failed";
-                return false;
-            }
-        }
-        finally
-        {
-            if (destinationHdc != IntPtr.Zero) graphics.ReleaseHdc(destinationHdc);
-            if (sourceHdc != IntPtr.Zero)
-            {
-                _reference3DFastPlaybackBitmapGraphics.ReleaseHdc(sourceHdc);
-            }
-            LastReference3DPlaybackBlitMilliseconds =
-                Stopwatch.GetElapsedTime(blitStarted).TotalMilliseconds;
-        }
-
-        return true;
+        return BlitReference3DPlaybackBitmapToGdi(graphics, bitmap,
+            _reference3DFastPlaybackBitmapGraphics!, destinationWidth, destinationHeight);
     }
 
     private Bitmap EnsureReference3DFastPlaybackBitmap(int width, int height)
@@ -1961,15 +1952,13 @@ internal sealed partial class Direct2DStageRenderer
         StageControl stage,
         int renderItemCount)
     {
-        return stage.Reference3DPlaybackActive
-            && renderItemCount >= Reference3DCpuRasterDynamicResolutionCommandThreshold
-            ? Reference3DCpuRasterDynamicResolutionScale
-            : 1f;
+        return stage.Reference3DPlaybackActive ? GetReference3DPlaybackRasterScale(stage, renderItemCount) : 1f;
     }
 
-    private static float GetReference3DPlaybackRasterScale(int renderItemCount)
+    private static float GetReference3DPlaybackRasterScale(StageControl stage, int renderItemCount)
     {
-        return renderItemCount >= Reference3DCpuRasterDynamicResolutionCommandThreshold
+        return !stage.ReferenceZoomedDuringPlayback
+            && renderItemCount >= Reference3DCpuRasterDynamicResolutionCommandThreshold
             ? Reference3DCpuRasterDynamicResolutionScale
             : 1f;
     }

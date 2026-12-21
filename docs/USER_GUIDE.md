@@ -755,9 +755,13 @@ Settings and Canvas & Background open at 900 × 700 logical pixels, Export Anima
 
 在 `Scene & Animation` 的 2D 视图中，画布右下角提供上、下、左、右和 Front 参考视图。方向按钮只切换观察方向，不修改实例位置；所有方向均可使用鼠标中键拖动平移。Front 返回正交正视图，并按实例真实的 XYZ 位置、三维旋转和相机深度显示及命中内容。处于侧视或顶/底视图时，同样使用正交投影；在 2D 视图放置的实例默认位于 `Z = 0` 基准平面。
 
-元素较多时，滚轮或 `Ctrl+鼠标中键` 连续缩放会暂时使用缓存的图层摘要保持交互流畅；停止输入后约 250 ms 自动恢复完整矢量绘制，最终画面不会降低清晰度。
+在“场景与动画”中用滚轮、缩放按钮或 `Ctrl+鼠标中键` 调整视图时，舞台按当前倍率绘制矢量图形、文字和选中轮廓。直接绘制的内容和元件按原图层顺序一起重绘。连续放大时，舞台会跳过对当前画面没有影响的空图层，仍会计算画面外延伸进来的发光、模糊和投影。位图的细节仍受源图片分辨率限制。
 
-含滤镜或混合图层的文档在 4K 视图下连续缩放时，缩放帧的 p95 可能略超过一帧预算（约 16.7 ms）；这是 GPU 合成不可用时 CPU 图层合成回退的既有成本，预览仍可用，停手后照常恢复完整精确绘制。
+In Scene & Animation, the wheel, zoom buttons and `Ctrl+middle drag` redraw vectors, text and selection outlines at the current scale. Direct drawings and symbols are redrawn together in layer order. While zooming in, the stage skips empty layers that cannot affect the view and keeps glows, blur and shadows that extend into view from offscreen. Bitmap detail depends on the source resolution.
+
+在“基础绘制”中，如果软件合成耗时较长，连续缩放时可能会短暂显示缓存画面。停止输入后会恢复完整绘制。
+
+含滤镜或混合图层的复杂工程在高分辨率下可能需要软件合成，连续缩放时的刷新速度取决于画面复杂度和设备性能。
 
 3D Scene & Animation：
 
@@ -779,6 +783,14 @@ Settings and Canvas & Background open at 900 × 700 logical pixels, Export Anima
 切换 `2D` / `3D` 时会同步重建场景组合，重新选择本地绘制表面或空间组合表面，避免空的绘制表面沿用到 3D 或返回 2D 后丢失正视投影。界面按钮与 MCP 维度切换遵循相同规则。
 
 Switching 2D/3D also rebuilds the scene composition and rebinds the appropriate drawing or spatial surface. This prevents an empty drawing surface from persisting in 3D or losing front projection on return to 2D; the UI and MCP use the same rule.
+
+在“场景与动画”中播放时，即使没有打开镜头预览，时间轴播放头、音轨上的播放线和状态栏帧号也会随场景帧一起更新。若后台还没准备好下一帧，画面会暂时停留在当前帧，播放器会在下一次计时更新时重试。复杂场景的实际播放帧率可能低于设定值。
+
+During playback in **Scene & Animation**, the timeline playhead, audio cursor, and status bar frame number follow the scene even when the camera preview is closed. If the next frame is still being prepared, the player holds the current frame and retries on the next timer tick. Complex scenes may play below the selected frame rate.
+
+在 2D 正视图中，平面轮廓与填充、描边混排时，播放器会按平面深度和图层顺序绘制。带元件滤镜的矢量场景可在后台按当前视口分辨率预绘制。若播放中改变视图、窗口尺寸或图层外观，播放器会重新绘制不再匹配的帧。预绘制不会改写工程中的元件或关键帧。
+
+In the 2D front view, flat outlines, fills, and strokes are drawn in depth and layer order. Vector scenes with symbol filters can be prepared in the background at the current viewport resolution. Changing the view, window size, or layer appearance during playback causes mismatched frames to be redrawn. This leaves the project's symbols and keyframes unchanged.
 
 播放自然结束或手动停止后，时间轴拖动会立即恢复当前帧预览；此时可以继续播放、拖动 3D 镜头，或切换 `2D` / `3D`。若后台预加载仍在收尾，界面不会等待其完成。
 
@@ -802,9 +814,9 @@ Switching scene dimensions rebuilds the current composition and rebinds the appr
 
 大量选中对象时，Basic Drawing 的 GPU 绘制路径会复用完整的矢量选区绘制指令；平移只改变这些指令的屏幕偏移，不隐藏选框或将场景截图拉伸。滚轮和拖动缩放复用世界坐标矢量选区几何，选框线宽和控制点尺寸保持屏幕像素大小。对象、选区、帧或图层变化后重新生成，设备重建时释放并重建缓存；非 GPU 路径保留原有绘制。鼠标拖动和连续滚轮缩放期间固定选区高亮相位，交互结束后恢复动画。全部对象已选中时直接绘制原始矢量场景，避免缩放预览先画 LOD、随后重复画全部选中对象；纯画布导航不执行对象命中所需的延迟覆盖层准备。
 
-选中的对象数量很大时（数万对象），选区高亮仍保持交互流畅：轮廓按高亮颜色合并为极少数矢量几何，一帧只需个位数绘制调用；整对象拖动直接平移已录制的选区指令，不再逐帧重建；每个选中对象被上方不透明填充遮挡的细化会按预算裁剪，裁剪预算用尽后仍绘制完整轮廓，不会跳过任何选中对象。为避免选中量本身拖慢画面，选中超过 128 个对象期间，相机仍在移动的帧用 LOD 马赛克表示选中对象，相机停下的第一帧恢复清晰绘制；选中超过 512 个对象时，上述遮挡细化不再参与，轮廓照常绘制。合并的选区轮廓会按当前缩放做亚像素抽稀（容差约 1/3 屏幕像素），顶点减少但轮廓外观不变。
+选中的对象数量很大时（数万对象），选区高亮仍保持交互流畅：轮廓按高亮颜色合并为极少数矢量几何，一帧只需个位数绘制调用；整对象拖动直接平移已录制的选区指令，不再逐帧重建；每个选中对象被上方不透明填充遮挡的细化会按预算裁剪，裁剪预算用尽后仍绘制完整轮廓，不会跳过任何选中对象。选中超过 512 个对象时，上述遮挡细化不再参与，轮廓照常绘制。合并的选区轮廓会按当前缩放做亚像素抽稀（容差约 1/3 屏幕像素），顶点减少但轮廓外观不变。
 
-对象数量不多但曲线很密的场景（例如导入 SVG 后拆散得到的上千个矢量对象）在相机移动的帧同样使用舞台马赛克 LOD：当场景对象数不少于 700 且顶点量较大时，平移与缩放过程中显示按真实场景降采样得到的马赛克，相机停止后的下一帧恢复逐对象的精确绘制。该策略只在图层结构为纯分组（文件夹/元件层、Normal 或 Isolate 混合）时启用；含图层遮罩或真实混合模式的场景始终保持精确绘制。它只影响交互期的显示分辨率，不改变对象几何、颜色合成结果与导出内容。
+在“场景与动画”中，平移和缩放只改变编辑视图。图层顺序、遮罩、元件几何和导出尺寸保持不变。
 
 ## 5. 绘制工具
 
@@ -2520,7 +2532,15 @@ Converted native paths stay one imported source component: clicking any part sel
 
 Flash guide 层的参考图不参与导出，会从 V2D 图层中省略，并报告 guide-layer-omitted。绑定该层的经典实例补间可沿单条开放、无分叉的直线／二次 Bézier 描边路径烘焙，按弧长和已有缓动计算每帧位置，支持反向路径、形状／组的二维变换和元件 transformationPoint；Orient to Path 会生成每帧朝向。结果是可编辑、可保存重开的普通关键帧，报告 guide-motion-baked。路径在整个补间区间必须保持静态，实例绑定点须与路径两端在 0.25 舞台像素内匹配；数值弧长采样容差为 0.01 舞台像素。闭合、分叉、分离的多路径、路径中段绑定、变化的变换中心或与端点旋转不一致的朝向暂不支持，直接导入仍会指出位置并停止；可使用 Adobe 视觉桥获得逐帧导出。尚未完成 Adobe 画面逐帧对比，导入通过不代表视觉完全一致。
 
-主场景直接映射到 V2D 场景图层，实例保留二维位置、变换、外观、播放状态与真实库元件引用。场景文件夹内容展开为普通场景图层，继承有效隐藏、锁定与轮廓状态，不额外建立场景分组素材；共享遮罩按场景独占绑定规则复制原生遮罩表面。库元件内部仍保留源文件夹结构。形状与实例混排时可增加内部子图层，以保持前后绘制顺序。
+主场景直接映射到 V2D 场景图层，实例保留二维位置、变换、外观、播放状态与真实库元件引用。场景文件夹内容展开为普通场景图层，继承有效隐藏、锁定与轮廓状态，不额外建立场景分组素材。共享遮罩按场景独占绑定规则复制原生遮罩表面。库元件内部仍保留源文件夹结构。
+
+在时间轴展开遮罩层，可以看到缩进显示的被遮罩图层。主场景里原本共用一个 Flash 遮罩的图层，导入后各有一份独立的遮罩，保留相同的关键帧、空白帧和锁定状态。编辑其中一份只影响对应的内容层。元件内部的遮罩仍由该元件管理，进入元件的时间轴即可查看。动态遮罩即使从空白帧开始，也会在图形出现时生效。
+
+Expand a mask in the timeline to see the indented layers it clips. Scene layers that shared a Flash mask each receive an independent copy with matching keys, blank frames and lock state. Editing a copy affects only its linked layer. Open a symbol’s timeline to inspect its internal masks. An animated mask can start on a blank frame and take effect when its artwork appears.
+
+同一图层同一帧中的多个元件实例共用原图层的关键帧，各自保留颜色和滤镜。位于元件下方的普通图形也可以留在同一层。图形需要盖住元件，或需要单独应用图层效果时，导入器会按叠放顺序增加子层，后续关键帧会复用顺序和效果相同的子层。已导入的工程保留现有编辑，重新导入源文件即可获得新的时间轴布局。
+
+Symbol instances on the same Flash layer and frame share a keyframe and retain their individual colors and filters. Artwork behind the symbols can stay on that layer. Artwork above a symbol or with a separate layer effect may need a sublayer. Later keys reuse sublayers with the same stacking position and effects. Reimport the source to get this layout in a new project. Existing projects keep their edits.
 
 只有一帧的 Graphic 元件设置为 `loop` 时，允许源文件保留超出时长的 `firstFrame`：导入采样其唯一的第 0 帧，报告 `single-frame-loop-normalized`，保留外层变换。该规则已与 Adobe 对真实嵌套元件的逐帧 SVG 输出核对；其他越界播放设置仍拒绝。
 
@@ -2946,7 +2966,7 @@ The brush commit microbenchmark collects the prior functional tests' heap after 
 - 在全 `Normal` 混合的 2D 绘制中，舞台会把稳定底图保留在 Direct2D GPU 资源中；笔刷预览、填色/线段首移预览、选区、贝塞尔控制柄和工具光标作为实时覆盖层更新。首移只平移缓存几何并复用底图，避免先重建整幅场景再显示位移。
 - Reference 3D 播放会启用有界的工作区帧缓存：已经绘制过的组合帧会保留为当前 Direct2D 目标上的 GPU 位图，后续播放或循环命中时只提交整帧位图，再绘制选区和交互覆盖层。帧缓存不跨窗口、尺寸、相机、灯光或工程编辑复用；这些状态变化会自动清空，缓存达到内存上限时按最早使用顺序淘汰。
 - Reference 3D 停止播放且舞台空闲时，会按后续播放顺序逐帧预渲染邻近帧；预渲染帧在切换到对应播放头时直接复用 GPU 位图。相同窗口尺寸下，连续预渲染会复用兼容渲染目标和绘制资源，减少逐帧重建；窗口尺寸改变、渲染设备重置或关闭舞台时会释放这些资源，不改变预渲染分辨率。复杂帧每次只预取一帧，慢帧完成后会短暂让出 UI；正在编辑、镜头过渡、光学交互、遮罩或软件合成状态下会自动暂停预渲染。
-- Reference 3D 的密集 Normal 场景（通常超过 100 个绘制项）会在线程池中并行准备渲染计划，并在满足条件时并行栅格化独立瓦片；最终仍由单个 Direct2D 目标按原始深度顺序提交，以保留遮挡、透明度、渐变和光照结果。连续播放时，高密度 CPU 栅格会使用约 0.7 倍预览分辨率并以线性插值放大到舞台，减少每帧像素计算；暂停、停止和工作区预渲染仍使用完整分辨率。含复杂混合、畸变、组合遮罩、拖动预览或上下文图层时自动使用精确路径。连续播放时会跳过不会被下一帧复用的整帧 GPU 拷贝；停止播放后可用工作区预渲染缓存按帧直接回放。
+- Reference 3D 的密集 Normal 场景（通常超过 100 个绘制项）会在线程池中并行准备渲染计划，并在满足条件时并行栅格化独立瓦片；最终仍由单个 Direct2D 目标按原始深度顺序提交，以保留遮挡、透明度、渐变和光照结果。连续播放时，高密度 CPU 栅格可使用约 0.7 倍预览分辨率。播放中手动缩放后，本次播放会按舞台分辨率绘制，复杂画面的帧率可能下降。暂停、停止和工作区预渲染使用完整分辨率。含复杂混合、畸变、组合遮罩、拖动预览或上下文图层时自动使用精确路径。连续播放时会跳过不会被下一帧复用的整帧 GPU 拷贝；停止播放后可用工作区预渲染缓存按帧直接回放。
 - 精确布尔拓扑、填色边界和最终贝塞尔几何仍由 CPU 在提交阶段计算；GPU 负责缓存、变换、栅格化和交互反馈，因此预览提速不会降低最终矢量精度。
 - 非 `Normal` 混合模式使用软件合成，大画布和多层效果可能比全 Normal 慢。
 - Direct2D 创建失败时会自动回退到 GDI，功能仍可使用但性能可能下降。
@@ -3227,16 +3247,9 @@ FLA/XFL 解析窗口显示读取元件、检查引用、读取位图、转换元
 无灯光的正交前视图中，符合条件的路径场景会复用 GPU 矢量几何，连续缩放和平移不再逐帧重建全部路径；SVG 保持原有前后顺序，并按当前缩放解析纹理。屏幕外批次只暂停绘制，平移进入视野后正常显示。编辑内容、切帧、改变视角或重建设备会重新准备缓存；灯光、遮罩、滤镜及其他不适用的场景继续使用原渲染路径。
 
 
-快速导航预览：作为核心渲染功能默认启用，可在设置的常规选项中关闭。后续手动关闭会保存。适用的无灯光正交前视图会在连续缩放、平移时复用带外围余量的图像缓存，交互期间抗锯齿和 SVG 清晰度可能暂时有差异；停止输入 250 ms 后恢复完整矢量绘制。超出缓存覆盖区域时重新准备，编辑、切帧、改变视角、调整窗口或重建设备后缓存失效。首次准备和缓存重建仍可能停顿，此选项不保证所有操作稳定达到 200 FPS，不影响可编辑工程数据。
-Fast navigation preview is a core rendering feature enabled by default, with a switch in general Settings. Subsequent manual changes are saved. Eligible unlit orthographic front views reuse an expanded image during zoom and pan. Antialiasing and SVG sharpness may differ temporarily; native vector rendering returns after 250 ms without input. Leaving the cached area requires preparation again. Content, frame, view, window size and device changes invalidate the cache. Preparation can still stall; this option does not guarantee a sustained 200 FPS or change editable project data.
+**快速导航预览**默认启用，可在常规设置中关闭。无灯光的正交前视图会复用矢量绘制指令。只有在倍率一致且按整像素平移时，舞台才会直接复用带外围余量的图像。缩放或小数像素平移时按当前投影绘制，细线和文字在操作中即可看清。
 
-
-快速导航预览现在保留停止导航后仍有效的图像；同倍率平移超出外围余量时，以整数像素搬移重叠区域，只补画新露出的条带，提交绘制命令前按条带剔除无关批次，亚像素位移保留在显示变换中。双缓冲纹理复用，避免反复分配；预览倍率偏离缓存倍率超过两倍时重新准备。停止后仍完整绘制矢量，内容、窗口尺寸及设备变化会清除缓存。这些改进属于默认启用的快速导航功能，不代表所有帧都在 5 ms 内。
-Fast navigation preview retains useful images after navigation stops. At a fixed zoom, crossing the overscan boundary copies overlapping whole pixels and paints only exposed strips, culling unrelated batches before submission; fractional displacement stays in the display transform. Two textures are reused rather than allocated repeatedly. A zoom ratio outside 0.5–2 requires a fresh image. Settled frames still use native vector rendering; content, size and device changes clear cached resources. Fast navigation is enabled by default and does not guarantee a 5 ms frame budget.
-
-
-快速导航预览会检查完整矢量批次与 SVG 的保守边界。如果全部内容已包含在缓存中，平移进入周围空白区域无需再补画；边界不明确或仍有缓存外内容时保留增量补画。内容编辑、切帧及设备重建会重新判断。此优化用于默认启用的快速导航，停止后恢复完整矢量画质。
-Fast navigation preview checks conservative bounds for all retained vector batches and SVGs. When the image already contains all content, panning into surrounding empty space no longer triggers rasterization. Unknown bounds or uncached content retain incremental drawing. Content edits, frame changes and device recreation re-evaluate completeness. This optimization is part of default-enabled fast navigation; settled frames retain full vector quality.
+**Fast navigation preview** is on by default and can be turned off in General settings. Unlit orthographic front views reuse vector drawing commands. Only whole-pixel pans at the same scale can reuse a cached image directly. Zooming and fractional pans redraw the current projection so fine lines and text stay sharp during navigation.
 
 
 打开工程时显示进度窗口：元件、图片和场景阶段按实际数量显示进度及当前名称；恢复检查、清单读取、引用校验、文档还原和单文件工程解包显示阶段等待动画。计数分别对应各阶段，不代表整体百分比。读取在后台执行；取消会等待当前读取结束后丢弃结果并保留当前工程。校验成功后才将新工程绑定到工作台。
@@ -3251,8 +3264,8 @@ Projected scene selection skips locked layers, locked parent folders and locked 
 工程加载窗口显示当前阶段的数量与百分比、正在处理的元件或场景名称、文件相对路径，以及完整性校验、绘制数据解码、时间轴读取等子步骤。已用时间持续更新；单文件工程解包也显示文件数量和路径。百分比仅代表当前阶段，无法量化的校验和文档还原继续显示等待动画。
 Project loading shows counts and percentages for the current stage, the current symbol or scene, its relative file path, and checksum, drawing decoding or timeline reading steps. Elapsed time keeps updating. Package extraction also reports file counts and paths. Percentages describe the current stage only; unquantified validation and document restoration remain indeterminate.
 
-无灯光正交前视图中移动场景元件时，适用内容使用临时位移预览：按绘制顺序分离静态内容与移动内容，复用静态 GPU 图像，移动内容与选择轮廓缓存为带完整边界的局部图像，仅更新位移；隔离组乘色和透明度保留在原组边界。滤镜组使用原滤镜算法生成独立缓存，移动整组时复用；组内部分内容单独移动时沿用完整更新。拖动及导航时亚像素抗锯齿可能暂时不同，停止后恢复当前缩放的完整结果。拖动期间不反复重建场景组合和时间轴，松开后一次提交，取消恢复原位。首次缓存准备和松开后的提交仍可能耗时。遮罩、空间姿态、Alt 拖动复制或 GPU 回退等不适用情形沿用完整更新路径；关闭快速导航也关闭此缓存策略。
-Eligible scene-instance moves in unlit orthographic front views use a temporary translation preview. Static content and moving content stay in paint order, reusing static GPU images and bounded local images of moving content and selection outlines while preserving isolated colour and opacity groups. Filter groups cache the original filter algorithm's output and reuse it when moved as a whole; moving only part of a filtered group retains full updates. Subpixel antialiasing may differ during dragging and navigation; settling restores the full result at the current zoom. Dragging avoids repeated composition and timeline rebuilds; release commits once and cancel restores the original position. Initial preparation and release may still stall. Masks, spatial poses, Alt-drag duplication and GPU fallback retain full updates. Disabling fast navigation also disables this cache strategy.
+无灯光正交前视图中移动场景元件时，适用内容使用临时位移预览：按绘制顺序分离静态内容与移动内容，复用静态 GPU 图像，移动内容与选择轮廓缓存为带完整边界的局部图像，仅更新位移；隔离组乘色和透明度保留在原组边界。滤镜组使用原滤镜算法生成独立缓存，移动整组时复用；组内部分内容单独移动时沿用完整更新。拖动元件时亚像素抗锯齿可能暂时不同，停止后恢复当前缩放的完整结果。拖动期间不反复重建场景组合和时间轴，松开后一次提交，取消恢复原位。首次缓存准备和松开后的提交仍可能耗时。遮罩、空间姿态、Alt 拖动复制或 GPU 回退等不适用情形沿用完整更新路径；关闭快速导航也关闭此缓存策略。
+Eligible scene-instance moves in unlit orthographic front views use a temporary translation preview. Static content and moving content stay in paint order, reusing static GPU images and bounded local images of moving content and selection outlines while preserving isolated colour and opacity groups. Filter groups cache the original filter algorithm's output and reuse it when moved as a whole; moving only part of a filtered group retains full updates. Subpixel antialiasing may differ during instance dragging; settling restores the full result at the current zoom. Dragging avoids repeated composition and timeline rebuilds; release commits once and cancel restores the original position. Initial preparation and release may still stall. Masks, spatial poses, Alt-drag duplication and GPU fallback retain full updates. Disabling fast navigation also disables this cache strategy.
 
 场景编辑视口以 144 Hz 为刷新目标，静止时复用已绘制的底图，刷新请求合并且不累积补帧；隐藏或最小化窗口暂停呈现。编辑时不在 UI 线程预渲染不可见的场景帧，避免后台准备阻塞输入。实际帧率取决于当前内容、首次准备、GPU 和系统负载。
 The scene editor targets 144 Hz, reusing the rendered base image while idle and coalescing refresh requests without accumulating catch-up frames. Hidden or minimized windows pause presentation. Invisible scene frames are not speculatively rendered on the UI thread while editing, keeping that preparation from blocking input. Actual rates depend on content, initial preparation, GPU and system load.
@@ -3266,9 +3279,9 @@ During continuous wheel zoom, the status bar coalesces scale updates. When the z
 可编辑文字也支持场景导航和元件移动缓存。导入的短文本框在本机替代字体的行高不同时，若原布局无法生成任何字形，会恢复完整字形轮廓供显示和组合使用；原文字内容、字体设置和文本框数据保留。
 Editable text also supports cached scene navigation and instance movement. If an imported short text box produces no glyphs because a substituted font has different line metrics, glyph outlines are recovered for rendering and composition. Text content, font settings and stored layout data are preserved.
 
-缩放和平移预览超出缓存范围时，使用完整重绘的独立位图替换预览，避免连续搬移与分条补画残留；覆盖范围内仍复用预览，停止操作后恢复原始矢量画面。跨越缓存边界时需要重新绘制，耗时可能高于普通缓存复用。
+如果平移超出缓存范围，舞台会在独立图像中重绘。若缓存已经包括全部内容，平移到周围的空白区域时仍可复用。编辑内容、切帧、调整窗口大小或重建设备后，舞台会重新准备缓存。
 
-When zooming or panning exceeds the cached preview area, a fully redrawn separate bitmap replaces the preview to avoid scroll-copy and strip-repaint remnants. Covered views still reuse the preview; settled views return to native vectors. Crossing a cache boundary requires a redraw and may cost more than ordinary reuse.
+Panning beyond the cached area redraws the scene into a separate image. If the cache contains the entire scene, it also covers pans into surrounding empty space. Edits, frame changes, resizing and device recreation invalidate the cache.
 
 SVG 拆离直接生成可编辑的原生路径、贝塞尔曲线和描边，不再通过位图描摹生成色块。暂不支持的渐变、滤镜、裁剪或嵌入图像等内容会提示转换失败，并保留整个拆离操作前的对象。非均匀缩放的描边可能转为可编辑矢量轮廓。不同粗细的线段可以按中心线交点拆分，保留各段线宽、颜色和描边样式；图层、帧及最小片段长度等原有拓扑规则仍适用。
 

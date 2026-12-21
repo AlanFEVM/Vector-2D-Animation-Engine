@@ -202,9 +202,18 @@ internal sealed partial class Direct2DStageRenderer
     // composition at full resolution and upload only its final presentation.
     internal bool TryPresentSoftwareFrame(StageControl stage, Action<Graphics> drawFrame, bool preparedFrame = false)
     {
-        if (_disabled || stage.Width <= 0 || stage.Height <= 0
-            || (!preparedFrame && !stage.ShotWorkspacePreviewActive && !RequiresSoftwareLayerCompositing(stage)
-                && !RequiresSoftwareDistortion(stage, allowGpuBitmaps: false))) return false;
+        if (!preparedFrame && !stage.ShotWorkspacePreviewActive && !RequiresSoftwareLayerCompositing(stage)
+            && !RequiresSoftwareDistortion(stage, allowGpuBitmaps: false)) return false;
+        return TryUploadSoftwareFrame(stage, graphics =>
+        {
+            drawFrame(graphics);
+            return true;
+        });
+    }
+
+    internal bool TryUploadSoftwareFrame(StageControl stage, Func<Graphics, bool> tryDrawFrame)
+    {
+        if (_disabled || stage.Width <= 0 || stage.Height <= 0) return false;
         var drawing = false;
         try
         {
@@ -217,7 +226,10 @@ internal sealed partial class Direct2DStageRenderer
                     System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
             }
             var commandStarted = Stopwatch.GetTimestamp();
-            using (var graphics = Graphics.FromImage(_softwareFrameSurface)) drawFrame(graphics);
+            // A rejected or stale playback frame must fall through to normal
+            // rendering without uploading the previous surface contents.
+            using (var graphics = Graphics.FromImage(_softwareFrameSurface))
+                if (!tryDrawFrame(graphics)) return false;
             var data = _softwareFrameSurface.LockBits(stage.ClientRectangle, ImageLockMode.ReadOnly,
                 System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
             try

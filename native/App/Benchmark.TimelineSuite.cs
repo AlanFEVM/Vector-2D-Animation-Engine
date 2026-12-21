@@ -126,7 +126,15 @@ internal static partial class Benchmark
         RequireMethod(typeof(DubbingTrackView), "OnMouseDown").Invoke(rows, [pointer]);
         RequireMethod(typeof(DubbingTrackView), "OnMouseUp").Invoke(rows, [pointer]);
         AssertTimeline(strip.CurrentFrame == 26 && strip.AudioClipId == id, "Waveform clicks must seek the shared playhead.");
+        strip.IsPlaying = true;
+        strip.PresentPlaybackFrame();
+        var paintedFrame = -1;
+        strip.Paint += (_, _) => paintedFrame = strip.CurrentFrame;
         strip.CurrentFrame = 30;
+        strip.PresentPlaybackFrame();
+        AssertTimeline(paintedFrame == 30,
+            "Playback left the timeline waiting for an idle message loop to paint the new playhead.");
+        strip.IsPlaying = false;
         AssertTimeline((int)RequireField(typeof(DubbingTrackView), "_frame").GetValue(rows)! == 30,
             "The audio playhead did not follow an animation frame change.");
 
@@ -287,6 +295,8 @@ internal static partial class Benchmark
 
         RunFixedStepBatchRegression();
         RunPlaybackSchedulerCoalescingRegression();
+        RunPlaybackFrameHandoffRegression();
+        RunScenePlaybackLoopRegression();
         RunTimelinePaintClippingRegression();
         RunTimelineNativeResizeRegression();
         RunTimelineBottomEdgeRegression();
@@ -911,6 +921,83 @@ internal static partial class Benchmark
 
         Console.WriteLine($"timeline_playback_scheduler_interval_ms={MainForm.PlaybackSchedulerIntervalMilliseconds}");
         Console.WriteLine("timeline_playback_tick_gate=ok");
+    }
+
+    private static void RunPlaybackFrameHandoffRegression()
+    {
+        var ready = new Dictionary<int, bool> { [5] = true, [7] = true };
+        AssertTimeline(MainForm.LatestDuePlaybackFrame(ready, 4, 6, 4, 7, false) == 5
+            && MainForm.LatestDuePlaybackFrame(ready, 4, 7, 4, 7, false) == 7,
+            "Out-of-order preparation must select the latest due frame without presenting a future frame.");
+        AssertTimeline(MainForm.LatestDuePlaybackFrame(ready, 6, 4, 4, 7, true) == 7,
+            "A delayed loop start must still allow the last frame of the preceding cycle.");
+        ready.Remove(7);
+        AssertTimeline(MainForm.LatestDuePlaybackFrame(ready, 6, 4, 4, 7, true) == -1
+            && MainForm.LatestDuePlaybackFrame(ready, 5, 4, 4, 5, true) == -1,
+            "A loop miss must not consume an early frame or repeat the displayed frame.");
+        ready.Add(4, true);
+        AssertTimeline(MainForm.LatestDuePlaybackFrame(ready, 5, 4, 4, 5, true) == 4
+            && MainForm.PlaybackFrameDistance(6, 4, 4, 7) == 2
+            && MainForm.SceneLoopAdvance(2, 2) == 1
+            && MainForm.SceneLoopAdvance(5, 4) == 5
+            && MainForm.SceneLoopAdvance(1, 1) == 1,
+            "Loop wrap did not advance to the prepared first frame.");
+
+        var step = MainForm.PlaybackFrameStepSeconds(30m);
+        var late = MainForm.RemainingPlaybackTime(0.002, step, 1);
+        AssertTimeline(late >= step && Math.Abs(late - step - 0.002) < 1e-9
+            && Math.Abs(MainForm.RemainingPlaybackTime(0.002, step, 0) - 0.002) < 1e-9
+            && MainForm.RemainingPlaybackTime(0, step, 100) <= 0.1
+            && MainForm.RemainingPlaybackTime(0, 1, 1) == 1,
+            "A deferred frame must retry on the next tick with bounded catch-up, including at low FPS.");
+        Console.WriteLine("timeline_playback_frame_handoff=ok");
+    }
+
+    private static void RunScenePlaybackLoopRegression()
+    {
+        using var form = new MainForm { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+            Location = new Point(-32000, -32000), Size = new Size(1280, 900) };
+        var tabs = (WorkspaceTabs)RequireField(typeof(MainForm), "_workspaceTabs").GetValue(form)!;
+        var strip = (TimelineStrip)RequireField(typeof(MainForm), "_timeline").GetValue(form)!;
+        var stage = (StageControl)RequireField(typeof(MainForm), "_stage").GetValue(form)!;
+        var settings = (PlaybackSettingsPanel)RequireField(typeof(MainForm), "_playbackSettings").GetValue(form)!;
+        var simulate = RequireMethod(typeof(MainForm), "UpdateSimulation");
+        form.Show();
+        tabs.SelectedView = WorkspaceView.SceneEditor;
+        Application.DoEvents();
+        var timeline = strip.Context.Timeline;
+        timeline.SetTrackDuration(timeline.Tracks[0].Id, 2);
+        strip.RefreshTimeline();
+        settings.Fps = 30m;
+        settings.LoopPlayback = true;
+        settings.SetFrameRange(0, 1);
+        strip.CurrentFrame = 0;
+        var painted = -1;
+        strip.Paint += (_, _) => painted = strip.CurrentFrame;
+        RequireMethod(typeof(MainForm), "TogglePlayback").Invoke(form, null);
+        try
+        {
+            // Drive the real scene tick without pumping queued paints or
+            // scheduler messages. Each wrap needs a new worker handoff.
+            var preload = form.PlaybackCompositionPreloadActive;
+            AssertTimeline(preload || form.PlaybackCompositionPreloadStatus == "disabled_by_environment",
+                $"Scene loop prefetch failed to start: {form.PlaybackCompositionPreloadStatus}.");
+            foreach (var expected in new[] { 1, 0, 1, 0 })
+            {
+                if (preload)
+                    AssertTimeline(SpinWait.SpinUntil(() => form.PlaybackCompositionMetrics.ReadyFrames > 0,
+                        TimeSpan.FromSeconds(5)), $"Scene loop stalled before frame {expected}.");
+                painted = -1;
+                simulate.Invoke(form, [20, 1d / 300]);
+                AssertTimeline(painted == expected && strip.CurrentFrame == expected && stage.Frame == expected,
+                    $"Scene playback did not paint frame {expected} together with the stage and playhead.");
+            }
+        }
+        finally
+        {
+            RequireMethod(typeof(MainForm), "StopPlayback").Invoke(form, null);
+        }
+        Console.WriteLine("timeline_scene_loop_playhead=ok");
     }
 
     private static void RunTimelinePaintClippingRegression()

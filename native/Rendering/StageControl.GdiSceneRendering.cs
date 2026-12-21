@@ -156,6 +156,7 @@ internal sealed partial class StageControl : Control
         using var masks = maskPlan is null ? null : new SceneCompositionMaskRegions(
             scene, maskPlan, Frame, index => CreateCompositionMaskObjectPaths(scene, index));
         Region? LayerClip(int layer) => masks?.CreateLayerBoundaryClip(layer);
+        bool HasContent(int layer) => _renderOrder.GetLayerObjects(layer).Count > starts[layer];
         void DrawLayer(Graphics layerGraphics, int layer)
         {
             if (_underlayDrawingRange is { } range && (layer < range.Start || layer >= range.Start + range.Count)) return;
@@ -176,7 +177,12 @@ internal sealed partial class StageControl : Control
         {
             graphics.Flush(FlushIntention.Sync);
             using var clip = graphics.Clip;
-            compositor.CompositeRangeOnto(destinationSurface, scene, selectedRange.Start, selectedRange.Count, clip, DrawLayer, LayerClip);
+            // A host effect may consume pixels outside the cached frame.
+            Rectangle? output = null;
+            if (_underlayHostScene is { HasSymbolFilters: false } && scene.HasSymbolFilters)
+                output = Rectangle.Inflate(ClientRectangle, _gdiBaseFrameOverscan, _gdiBaseFrameOverscan);
+            compositor.CompositeRangeOnto(destinationSurface, scene, selectedRange.Start, selectedRange.Count,
+                clip, DrawLayer, LayerClip, HasContent, output);
         }
         else compositor.CompositeTo(graphics, scene, DrawLayer, LayerClip);
         return new RenderStats(_renderOrder.VisibleCount, drawn, _renderOrder.VisibleAtoms, 0, _renderOrder.ScannedCount, false);
@@ -215,15 +221,19 @@ internal sealed partial class StageControl : Control
         // allocating hundreds of megabytes.
         var budget = LayerFilterBounds.ApplyCompositeBudget(size, padding);
         var filterScale = ActiveViewZoom * budget.FilterScaleFactor;
-        if (_layerBlendCompositor is not null && _layerBlendCompositor.Size == size
-            && _layerBlendCompositor.FiltersEnabled == budget.FiltersEnabled
-            && PaddingReusable(_layerBlendCompositor.Padding, budget.Padding))
+        if (_layerBlendCompositor is not null && _layerBlendCompositor.Size == size)
         {
-            // Zoom only changes the filter sampling scale while the already reserved
-            // margin still covers the request. Keep the allocated surfaces and pixel
-            // buffers instead of rebuilding them for every wheel step.
-            _layerBlendCompositor.UpdateFilterPixelScale(filterScale);
-            return _layerBlendCompositor;
+            if (_layerBlendCompositor.FiltersEnabled == budget.FiltersEnabled
+                && PaddingReusable(_layerBlendCompositor.Padding, budget.Padding))
+            {
+                _layerBlendCompositor.UpdateFilterPixelScale(filterScale);
+                return _layerBlendCompositor;
+            }
+            if (!_layerBlendCompositor.FilterDeviceFailed)
+            {
+                _layerBlendCompositor.ConfigureSurfaces(budget.Padding, filterScale, budget.FiltersEnabled);
+                return _layerBlendCompositor;
+            }
         }
         _layerBlendCompositor?.Dispose();
         _layerBlendCompositor = new LayerBlendCompositor(size, budget.Padding, filterScale, budget.FiltersEnabled);

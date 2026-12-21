@@ -340,6 +340,7 @@ internal readonly record struct Reference3DPlaybackPreparationState(
 {
     public bool ExperimentalSceneLightingEnabled { get; init; }
     public bool Experimental3DEnabled { get; init; } = true;
+    public bool ReferenceZoomedDuringPlayback { get; init; }
     public SceneCanvasPresentation? CanvasPresentation { get; init; }
 }
 
@@ -362,7 +363,6 @@ internal sealed partial class StageControl
     private const float SpatialGizmoMinimumPlaneAltitudePixels = 3f;
     private const int MaximumReference3DRenderPlanCacheEntries = 64;
     private const long MaximumReference3DOpticalSurfaceCacheBytes = 128L * 1024 * 1024;
-    private const int Reference3DOpticalPreviewIdleMilliseconds = 120;
     internal const float SpatialGizmoMinimumPlaneRayDot = 0.06f;
 
     internal static Color Reference3DSelectionLineColor { get; } = Color.FromArgb(255, 104, 244, 214);
@@ -415,10 +415,6 @@ internal sealed partial class StageControl
             bool UsePrimaryContourQuad, Reference3DSourceContour[] SourceContours), Reference3DProjectiveTriangle[]> Meshes = new();
     }
     private bool _reference3DOpticalInteractionPreviewActive;
-    private readonly System.Windows.Forms.Timer _reference3DOpticalPreviewTimer = new()
-    {
-        Interval = Reference3DOpticalPreviewIdleMilliseconds
-    };
     private bool _reference3DGpuOpticsEnabled;
 
     private readonly record struct Reference3DRenderPlanCacheKey(
@@ -571,6 +567,7 @@ internal sealed partial class StageControl
         {
             ExperimentalSceneLightingEnabled = this.ExperimentalSceneLightingEnabled,
             Experimental3DEnabled = this.Experimental3DEnabled,
+            ReferenceZoomedDuringPlayback = this.ReferenceZoomedDuringPlayback,
             CanvasPresentation = this.CanvasPresentation
         };
 
@@ -628,12 +625,16 @@ internal sealed partial class StageControl
         ClearSceneCompositionMaskClipIndex();
         _reference3DSelectedObjects = [];
         Reference3DPlaybackActive = true;
+        ReferenceZoomedDuringPlayback = state.ReferenceZoomedDuringPlayback;
         PlaybackActive = true;
         InvalidateReference3DRenderPlanCache();
     }
 
     internal object? PrepareReference3DPlaybackRaster() =>
         _direct2DRenderer.PrepareReference3DPlaybackRaster(this);
+
+    internal object? PrepareFilteredPlaybackFrame() =>
+        _direct2DRenderer.PrepareFilteredPlaybackFrame(this);
 
     internal object? PrepareReference3DPlaybackRasterFrame(object? preparedRaster) =>
         _direct2DRenderer.PrepareReference3DPlaybackRasterFrame(this, preparedRaster);
@@ -739,29 +740,15 @@ internal sealed partial class StageControl
             ? 0
             : _reference3DOpticalInteractionPreviewActive
                 || ReferenceCameraTransitionActive
-                || Reference3DPlaybackActive
+                || Reference3DPlaybackActive && !ReferenceZoomedDuringPlayback
                 ? MaximumReference3DOpticalRasterLod
                 : 0;
 
-    internal void BeginReference3DOpticalInteractionPreview()
-    {
-        _reference3DOpticalPreviewTimer.Stop();
+    internal void BeginReference3DOpticalInteractionPreview() =>
         SetReference3DOpticalInteractionPreview(active: true);
-    }
 
-    internal void PulseReference3DOpticalInteractionPreview()
-    {
-        if (ReferenceDimension != SceneDimension.ThreeD) return;
-        SetReference3DOpticalInteractionPreview(active: true);
-        _reference3DOpticalPreviewTimer.Stop();
-        _reference3DOpticalPreviewTimer.Start();
-    }
-
-    internal void EndReference3DOpticalInteractionPreview()
-    {
-        _reference3DOpticalPreviewTimer.Stop();
+    internal void EndReference3DOpticalInteractionPreview() =>
         SetReference3DOpticalInteractionPreview(active: false);
-    }
 
     private void SetReference3DOpticalInteractionPreview(bool active)
     {
@@ -2826,9 +2813,11 @@ internal sealed partial class StageControl
             }
 
             var solid = GetReference3DProjectedSolid(objectIndex);
-            var planeKey = solid.HasExtrusion
+            // An outline substitutes the whole solid. Only a flat outline has
+            // a single plane, just like the fills and strokes in its batch.
+            var plane = solid.HasExtrusion
                 ? default
-                : GetReference3DSurfacePlaneKey(objectIndex, Vector3.Zero);
+                : GetReference3DSurfacePlane(objectIndex, Vector3.Zero);
             destination.Add(new Reference3DRenderItem(
                 objectIndex,
                 layer,
@@ -2837,10 +2826,11 @@ internal sealed partial class StageControl
                 AverageReference3DDepth(
                     solid.SelectionEdges,
                     GetReference3DObjectCenterDepth(objectIndex)),
-                planeKey,
+                CreateReference3DSurfacePlaneKey(plane),
                 objectSlot,
                 0)
             {
+                Plane = plane,
                 MaterialOpacity = materialOpacity
             });
         }
@@ -2978,10 +2968,10 @@ internal sealed partial class StageControl
         return result.ToArray();
     }
 
-    private static bool AreReference3DAxisAlignedFrontPlanes(IReadOnlyList<Reference3DRenderItem> items)
+    internal static bool AreReference3DAxisAlignedFrontPlanes(IReadOnlyList<Reference3DRenderItem> items)
     {
         return items.All(item => item.Kind is Reference3DRenderKind.FrontFill
-                or Reference3DRenderKind.FrontStroke or Reference3DRenderKind.Back
+                or Reference3DRenderKind.FrontStroke or Reference3DRenderKind.Back or Reference3DRenderKind.Outline
             && item.Plane.IsValid && item.PlaneKey.IsValid
             && item.Plane.Normal.X == 0f && item.Plane.Normal.Y == 0f && item.Plane.Normal.Z != 0f
             && item.FragmentClip is not { Length: > 0 } && item.SecondaryObjectIndex < 0);
@@ -4308,7 +4298,6 @@ internal sealed partial class StageControl
         _sceneLightGizmoSettings = default;
         _sceneLightGizmoHoveredHandle = SceneLightGizmoHandleHit.None;
         _sceneLightGizmoActiveHandle = SceneLightGizmoHandleHit.None;
-        _reference3DOpticalPreviewTimer.Stop();
         _reference3DOpticalInteractionPreviewActive = false;
     }
 
@@ -4750,15 +4739,6 @@ internal sealed partial class StageControl
         }
         transform = pose.FlatToScene;
         return true;
-    }
-
-    private Reference3DSurfacePlaneKey GetReference3DSurfacePlaneKey(
-        int objectIndex,
-        Vector3 sceneOffset,
-        bool reverseNormal = false)
-    {
-        return CreateReference3DSurfacePlaneKey(
-            GetReference3DSurfacePlane(objectIndex, sceneOffset, reverseNormal));
     }
 
     private Reference3DSurfacePlane GetReference3DSurfacePlane(

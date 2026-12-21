@@ -319,7 +319,11 @@ internal sealed partial class VectorScene
 
     // Resolve IDs once per traversal. The timeline can use the same links for filtering and
     // collapse without keeping a second hierarchy alive across edits or snapshot restores.
-    internal LayerHierarchy BuildLayerHierarchy()
+    internal LayerHierarchy BuildLayerHierarchy() => BuildLayerHierarchy(LayerMaskIds);
+
+    // Scene masks live on the scene definition. Supply their links for row
+    // layout without installing a second clip on the editable drawing.
+    internal LayerHierarchy BuildLayerHierarchy(string[] maskIds)
     {
         // Only folders and masks can own other rows. Flat drawings need just the output order.
         Dictionary<string, int>? indices = null;
@@ -344,7 +348,7 @@ internal sealed partial class VectorScene
         {
             parents[layer] = ResolveLink(LayerParentIds, layer, DrawingLayerKind.Folder);
             masks[layer] = GetLayerKind(layer) == DrawingLayerKind.Drawing
-                ? ResolveLink(LayerMaskIds, layer, DrawingLayerKind.Mask) : -1;
+                ? ResolveLink(maskIds, layer, DrawingLayerKind.Mask) : -1;
             var owner = masks[layer] >= 0 ? masks[layer] : parents[layer];
             if (owner >= 0) (children[owner] ??= []).Add(layer);
         }

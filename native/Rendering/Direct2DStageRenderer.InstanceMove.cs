@@ -21,8 +21,7 @@ internal sealed partial class Direct2DStageRenderer
         // Partitioning the same immutable scene for a drag does not change the
         // selection outline. Keep its prepared pixels through start/cancel.
         object key = (_referenceColorContentKey ?? _referenceNavigationKey, stage.Reference3DSelectedObjects);
-        if (!Equals(key, _instanceMoveSelectionKey)
-            || !stage.ReferenceNavigationPreviewActive && _instanceMoveSelectionZoom != stage.ReferenceZoomScale)
+        if (!Equals(key, _instanceMoveSelectionKey) || _instanceMoveSelectionZoom != stage.ReferenceZoomScale)
         {
             _instanceMoveSelectionImage?.Dispose();
             _instanceMoveSelectionImage = null;
@@ -70,10 +69,9 @@ internal sealed partial class Direct2DStageRenderer
         }
         var transform = context.Transform;
         var offset = stage.InstanceMovePreviewOffset;
-        var scale = stage.ReferenceZoomScale / _instanceMoveSelectionZoom;
-        context.Transform = Matrix3x2.CreateScale(scale) * Matrix3x2.CreateTranslation(
-            projectionOrigin.X + (_instanceMoveSelectionOrigin.X - _instanceMoveSelectionProjectionOrigin.X) * scale + offset.X,
-            projectionOrigin.Y + (_instanceMoveSelectionOrigin.Y - _instanceMoveSelectionProjectionOrigin.Y) * scale + offset.Y);
+        context.Transform = Matrix3x2.CreateTranslation(
+            _instanceMoveSelectionOrigin.X + (projectionOrigin.X - _instanceMoveSelectionProjectionOrigin.X) + offset.X,
+            _instanceMoveSelectionOrigin.Y + (projectionOrigin.Y - _instanceMoveSelectionProjectionOrigin.Y) + offset.Y);
         try { context.DrawBitmap(_instanceMoveSelectionImage); }
         finally { context.Transform = transform; }
         return true;

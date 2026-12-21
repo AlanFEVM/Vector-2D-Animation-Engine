@@ -607,6 +607,11 @@ internal sealed partial class Direct2DStageRenderer
 
         public RenderStats Stats { get; }
 
+        public SceneCompositionResult? FilteredComposition { get; init; }
+        public Bitmap? FilteredBitmap => FilteredComposition is null ? null : _bitmap;
+        public long ActiveContentRevision { get; init; }
+        public long LayerPresentationRevision { get; init; }
+
         public string MatchFailureReason { get; private set; } = "not_checked";
 
         public bool Matches(StageControl stage)
@@ -636,9 +641,23 @@ internal sealed partial class Direct2DStageRenderer
                 MatchFailureReason = "view";
                 return false;
             }
+            if (stage.ReferenceZoomedDuringPlayback && RasterScale != 1f)
+            {
+                MatchFailureReason = "resolution";
+                return false;
+            }
             if (Key.BackgroundKey != CreateReference3DPlaybackBackgroundKey(stage))
             {
                 MatchFailureReason = "background";
+                return false;
+            }
+            if (FilteredComposition is not null
+                && (!ReferenceEquals(FilteredComposition, stage.SceneCompositionResult)
+                    || !stage.UsesSpatialFrontProjection
+                    || stage.Scene.ActiveContentRevision != ActiveContentRevision
+                    || stage.Scene.LayerPresentationRevision != LayerPresentationRevision))
+            {
+                MatchFailureReason = "filtered_composition";
                 return false;
             }
 
@@ -1068,9 +1087,18 @@ internal sealed partial class Direct2DStageRenderer
         out Reference3DPlaybackRasterRequestKey key)
     {
         key = default;
+        // Only the full compositor includes isolated groups and their nested
+        // masks. Never enqueue those layers as a flat list of raster commands.
+        if (stage.Scene.RequiresIsolatedLayerCompositing)
+            return _reference3DPlaybackRasterFrame is { FilteredBitmap: not null } filtered
+                && stage.SceneCompositionMaskClips.Count == 0 && filtered.Matches(stage);
         if (RejectReference3DPlaybackRasterPreparation(stage)) return false;
         var worker = _reference3DPlaybackRasterWorker;
         if (_reference3DPlaybackRasterFrame?.Matches(stage) == true) return true;
+        // An asynchronous miss normally repeats the last presented image. After
+        // a manual zoom that image can belong to another camera. Let the live
+        // renderer draw this frame at display resolution instead.
+        if (stage.ReferenceZoomedDuringPlayback) return false;
         if (worker is null)
         {
             SetReference3DPlaybackRasterActive(stage, active: true);
@@ -1137,7 +1165,7 @@ internal sealed partial class Direct2DStageRenderer
         else if (!TryPrepareReference3DCpuRasterCommands(
                      stage,
                      renderItems,
-                     rasterScaleOverride: GetReference3DPlaybackRasterScale(renderItems.Length),
+                     rasterScaleOverride: GetReference3DPlaybackRasterScale(stage, renderItems.Length),
                      maxWorkers: 2,
                      buildFillScanlines: false,
                      buildGradientLookup: false,
@@ -1163,6 +1191,67 @@ internal sealed partial class Direct2DStageRenderer
         return true;
     }
 
+    internal object? PrepareFilteredPlaybackFrame(StageControl stage)
+    {
+        ResetReference3DCpuRasterMetrics();
+        var scene = stage.Scene;
+        if (!scene.HasSymbolFilters || !stage.UsesSpatialFrontProjection
+            || stage.SceneCompositionResult is not { } composition || stage.UsesSceneOpticsProjection
+            || stage.ReferenceCameraTransitionActive || stage.ShotWorkspacePreviewActive
+            || stage.BlockChunkGrid is not null || stage.CanvasEnvironment is not null
+            || stage.UnderlayScene is not null || stage.OnionSkinScene is not null || stage.DragPreviewScene is not null
+            || stage.SceneCompositionMaskClips.Count != 0 || stage.Reference3DGpuOpticsEnabled
+            || stage.SceneHasDistortionsForRendering(scene) || stage.Width <= 0 || stage.Height <= 0
+            || (long)stage.Width * stage.Height > LayerFilterBounds.MaximumCompositeSurfacePixels
+            || Environment.GetEnvironmentVariable("VECTOR_DISABLE_PLAYBACK_GDI_PRESENT") == "1")
+            return null;
+
+        // Keep externally owned image and SVG resources on their existing paths.
+        for (var index = 0; index < scene.ObjectCount; index++)
+            if (scene.ShapeKind[index] is ShapeKind.Bitmap or ShapeKind.ImportedSvg) return null;
+
+        // Render the exact base pass on the worker's own Stage, including group
+        // isolation and filter padding. Canvas borders and gizmos stay live.
+        Bitmap? bitmap = null;
+        try
+        {
+            var started = Stopwatch.GetTimestamp();
+            var key = new Reference3DPlaybackRasterRequestKey(0, scene, stage.Frame, stage.Width, stage.Height,
+                [], [], CreateReference3DPlaybackBackgroundKey(stage), CreateReference3DPlaybackViewKey(stage));
+            RenderStats stats;
+            // The command raster's background key covers the grid, camera and
+            // canvas, but not planar rotation. Each frame owns its own copy.
+            if (stage.PlanarCanvasRotation == 0f && stage.CanvasPresentation?.Image is null)
+            {
+                EnsureReference3DPlaybackBackground(stage);
+                bitmap = _reference3DPlaybackBackgroundBitmap!.Clone(
+                    new Rectangle(0, 0, stage.Width, stage.Height), PixelFormat.Format32bppPArgb);
+                stats = stage.DrawPlaybackSceneOnBackground(bitmap);
+            }
+            else
+            {
+                (bitmap, stats) = stage.RenderBaseBitmap();
+            }
+            LastReference3DPlaybackRasterMilliseconds = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+            var frame = new Reference3DPlaybackRasterFrame(key, null, bitmap, null,
+                stage.Width * stage.Height, stage.Width, stage.Height, 1f, stats.DrawnObjects,
+                1, 0, 0, LastReference3DPlaybackRasterMilliseconds, stats)
+            {
+                FilteredComposition = composition,
+                ActiveContentRevision = scene.ActiveContentRevision,
+                LayerPresentationRevision = scene.LayerPresentationRevision
+            };
+            bitmap = null;
+            return frame;
+        }
+        catch (Exception exception) when (exception is ArgumentException or ExternalException or OutOfMemoryException)
+        {
+            LastReference3DCpuRasterFallbackReason = "filtered_frame_unavailable";
+            return null;
+        }
+        finally { bitmap?.Dispose(); }
+    }
+
     internal object? PrepareReference3DPlaybackRaster(StageControl stage)
     {
         try
@@ -1185,7 +1274,7 @@ internal sealed partial class Direct2DStageRenderer
             if (!TryPrepareReference3DCpuRasterCommands(
                     stage,
                     renderItems,
-                    rasterScaleOverride: GetReference3DPlaybackRasterScale(renderItems.Length),
+                    rasterScaleOverride: GetReference3DPlaybackRasterScale(stage, renderItems.Length),
                     maxWorkers: 2,
                     buildFillScanlines: false,
                     buildGradientLookup: false,
@@ -1783,6 +1872,31 @@ internal sealed partial class Direct2DStageRenderer
         sourceGraphics.ResetTransform();
         sourceGraphics.ResetClip();
         var blitStarted = Stopwatch.GetTimestamp();
+        if (_gpuDevice is not null)
+        {
+            // BitBlt into an image-backed Graphics can lose the alpha channel
+            // required by the premultiplied Direct2D upload.
+            var state = graphics.Save();
+            try
+            {
+                graphics.CompositingMode = CompositingMode.SourceCopy;
+                if (sourceBitmap.Width == destinationWidth && sourceBitmap.Height == destinationHeight)
+                    graphics.DrawImageUnscaled(sourceBitmap, 0, 0);
+                else
+                {
+                    graphics.InterpolationMode = InterpolationMode.NearestNeighbor;
+                    graphics.PixelOffsetMode = PixelOffsetMode.Half;
+                    graphics.DrawImage(sourceBitmap, new Rectangle(0, 0, destinationWidth, destinationHeight),
+                        0, 0, sourceBitmap.Width, sourceBitmap.Height, GraphicsUnit.Pixel);
+                }
+                return true;
+            }
+            finally
+            {
+                graphics.Restore(state);
+                LastReference3DPlaybackBlitMilliseconds = Stopwatch.GetElapsedTime(blitStarted).TotalMilliseconds;
+            }
+        }
         var destinationHdc = IntPtr.Zero;
         var sourceHdc = IntPtr.Zero;
         try
