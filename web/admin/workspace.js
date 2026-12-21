@@ -82,7 +82,8 @@ export function showWorkspace(root, route, title, state) {
     for (const [key, label, value] of [
       ["feedback", "用户反馈", pending + " 条待处理"],
       ["packages", "打包管理", "发布管理器"],
-      ["releases", "版本日志", state.releases.length + " 个版本"],
+      ["releases", "版本日志", state.releases.length + " 个版本 · " +
+        state.releases.filter(row => row.url).length + " 个可下载"],
       ["wiki", "百科", "机制百科 · 词条与编辑"],
       ["manual", "用户手册", "图文手册 · 操作与示例"],
       ["plugins", "插件大全", state.plugins.length + " 个扩展"],

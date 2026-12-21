@@ -18,6 +18,7 @@ const version = (await read("../../Directory.Build.props")).match(
 )[1];
 await rm("public", { recursive: true, force: true });
 await cp("../site", "public", { recursive: true });
+const { historyRevision } = await import("./build-history.mjs");
 await cp("../admin/dist", "public/admin", { recursive: true });
 for (const folder of [
   "_astro",
@@ -82,6 +83,7 @@ await writeFile(
   JSON.stringify({
     version,
     adminVersion,
+    historyRevision,
     slugs: Object.values(sections)
       .flat()
       .map((item) => item.slug),

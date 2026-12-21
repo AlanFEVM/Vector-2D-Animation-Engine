@@ -72,6 +72,16 @@
       <section id="versions" class="wrap page" hidden>
         <h1>下载与版本</h1>
         <p>适用于 Windows x64。首次启动时，程序可能需要联网下载 .NET 运行环境。</p>
+        <div id="download-status" role="status"></div>
+        <div id="stable" class="row" hidden>
+          <div><strong>最新可下载版本</strong><h2></h2></div>
+          <a class="button"><b class="download" aria-hidden="true"></b>下载 Windows 版</a>
+        </div>
+        <div class="row history-heading">
+          <h2>版本记录 <small id="count"></small></h2>
+          <label><input id="available" type="checkbox" disabled> 仅看可下载版本</label>
+        </div>
+        <div id="history-status" role="status"></div>
         <div id="releases" aria-live="polite">正在获取版本…</div>
       </section>
 

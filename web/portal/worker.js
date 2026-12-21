@@ -10,7 +10,9 @@ import {
   authorized,
 } from "./security.js";
 import { changeCatalog } from "./catalog.js";
-import { adminVersion, slugs } from "./target.json";
+import { adminVersion, historyRevision, slugs } from "./target.json";
+import historyNotes from "./public/site-assets/history.json";
+import { mergeHistory } from "../site/site-assets/history.js";
 
 const sources = ["官网", "桌面软件"];
 const releases =
@@ -58,7 +60,7 @@ async function state(db, user, cursor) {
     (SELECT username FROM admins WHERE id=2) AS second`,
     )
     .first();
-  const next = JSON.stringify(version);
+  const next = JSON.stringify({ ...version, historyRevision });
   if (cursor === next) return { unchanged: true };
   const result = await db.batch([
     db.prepare("SELECT username FROM admins ORDER BY id"),
@@ -73,7 +75,7 @@ async function state(db, user, cursor) {
     admins: result[0].results.map((a) => a.username),
     feedback: result[1].results,
     plugins: result[2].results,
-    releases: result[3].results,
+    releases: mergeHistory(historyNotes, result[3].results),
   };
 }
 

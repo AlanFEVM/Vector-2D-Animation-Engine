@@ -25,10 +25,10 @@ function edit(isPlugin, row) {
       ? "编辑扩展"
       : "新增扩展"
     : row
-      ? "修改版本日志"
+      ? "修改版本摘要"
       : "发布新版本";
   $("#editor-title").textContent = title;
-  $("#description-label").textContent = plugin ? "扩展介绍" : "版本日志";
+  $("#description-label").textContent = plugin ? "扩展介绍" : "官网版本摘要";
   setupField("name", plugin, row?.name);
   setupField("version", true, row?.version, locked);
   setupField("url", true, row?.url, locked);
@@ -62,7 +62,9 @@ export function startCatalog(save) {
   };
   form.onsubmit = (event) => {
     event.preventDefault();
-    const values = { ...current };
+    const values = current && !plugin
+      ? { id: current.id, revision: current.revision }
+      : { ...current };
     for (const [name, value] of new FormData(form)) {
       if (!fields.namedItem(name).readOnly) values[name] = value.trim();
     }
@@ -143,8 +145,10 @@ export function showCatalog(root, header, route, state) {
     const term = search.value.trim().toLowerCase();
     list.replaceChildren();
     for (const row of overview ? items.slice(0, 3) : items) {
+      const sections = (row.sections || []).map(({heading, items}) =>
+        [heading, ...items.map(text => "• " + text)].join("\n"));
       if (
-        ![row.name, row.version, row.description]
+        ![row.name, "v" + row.version, row.description, ...sections]
           .join(" ")
           .toLowerCase()
           .includes(term)
@@ -154,12 +158,26 @@ export function showCatalog(root, header, route, state) {
       const summary = document.createElement("summary");
       summary.textContent =
         (isPlugin ? row.name + "  " : "") + "v" + row.version;
+      if (!isPlugin) {
+        const status = document.createElement("small");
+        status.className = row.url ? "downloadable" : "";
+        status.textContent = row.url ? "可下载" : "仅日志";
+        summary.append(status);
+      }
       const meta = document.createElement("span");
       meta.textContent = row.date || "";
       summary.append(meta);
       const content = document.createElement("pre");
-      content.textContent = row.description;
+      content.textContent = [row.description, ...sections].filter(Boolean).join("\n\n");
       item.append(summary, content);
+      if (!isPlugin && !row.id) {
+        const hint = document.createElement("p");
+        hint.className = "demo";
+        hint.textContent = "此版本尚未登记安装包。日志来自引擎源码，在发布管理器中维护。";
+        item.append(hint);
+        list.append(item);
+        continue;
+      }
       if (row.sha256) {
         const hash = document.createElement("code");
         hash.textContent = "SHA-256  " + row.sha256;
@@ -179,7 +197,7 @@ export function showCatalog(root, header, route, state) {
         }
       }
       const editButton = document.createElement("button");
-      editButton.textContent = isPlugin ? "编辑扩展" : "修改版本日志";
+      editButton.textContent = isPlugin ? "编辑扩展" : "修改版本摘要";
       editButton.onclick = () => edit(isPlugin, row);
       actions.append(editButton);
       item.append(actions);

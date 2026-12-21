@@ -1,3 +1,5 @@
+import { mergeHistory } from "./history.js";
+
 const $ = (selector) => document.querySelector(selector);
 const headings = {
   home: "二维矢量动画引擎",
@@ -25,6 +27,7 @@ function showPage() {
     else link.removeAttribute("aria-current");
   }
   window.scrollTo(0, 0);
+  if (page === "versions") loadHistory();
 }
 
 function append(parent, tag, content) {
@@ -58,18 +61,14 @@ function downloadUrl(value) {
   return null;
 }
 
-function renderPackage(container, entry, latest = false) {
+function renderPackage(container, entry) {
   const plugin = container.id === "plugins";
   const card = append(container, "article", "");
-  if (latest) {
-    card.className = "latest";
-    append(card, "strong", "最新版本");
-  }
   const row = append(card, "div", "");
   row.className = "row";
   const version = "v" + entry.version.replace(/^v/i, "");
   const title = append(row, "div", "");
-  append(title, "h2", plugin ? entry.name : "Vector 2D " + version);
+  append(title, plugin ? "h2" : "h3", plugin ? entry.name : "Vector 2D " + version);
   append(title, "small", plugin ? version : entry.date);
   const url = downloadUrl(entry.url);
   if (url) {
@@ -78,10 +77,66 @@ function renderPackage(container, entry, latest = false) {
     link.href = url;
     link.setAttribute("aria-label", "下载 " + (entry.name || "Vector 2D") + " " + version);
   } else {
-    append(row, "small", "暂无下载");
+    append(row, "small", !plugin && !packages ? (loading ? "查询中…" : "下载状态未知") : "暂无下载");
   }
   if (entry.description) append(card, "p", entry.description);
+  if (entry.sections?.length) {
+    const details = append(card, "details", "");
+    append(details, "summary", "查看更新日志");
+    for (const section of entry.sections) {
+      append(details, "h4", section.heading);
+      const list = append(details, "ul", "");
+      for (const item of section.items) append(list, "li", item);
+    }
+  }
   if (entry.sha256) append(card, "code", "SHA-256  " + entry.sha256);
+}
+
+let historyNotes;
+let packages;
+let fetchingHistory = false;
+const available = $("#available");
+available.onchange = filterHistory;
+
+function filterHistory() {
+  const cards = $("#releases").querySelectorAll("article");
+  let visible = 0;
+  for (const card of cards) {
+    card.hidden = available.checked && !card.querySelector("a");
+    if (!card.hidden) visible++;
+  }
+  $("#count").textContent = "共 " + visible + " 个版本";
+}
+
+function renderHistory() {
+  if (!historyNotes && !packages) return;
+  const releases = $("#releases");
+  releases.replaceChildren();
+  for (const entry of mergeHistory(historyNotes || [], packages || [])) {
+    renderPackage(releases, entry);
+  }
+  available.disabled = !packages?.length;
+  if (available.disabled) available.checked = false;
+  filterHistory();
+}
+
+async function loadHistory() {
+  if (historyNotes || fetchingHistory) return;
+  fetchingHistory = true;
+  const status = $("#history-status");
+  status.textContent = "正在读取更新日志…";
+  try {
+    const response = await fetch("/site-assets/history.json", {signal: AbortSignal.timeout(10000)});
+    if (!response.ok) throw new Error();
+    historyNotes = await response.json();
+    status.replaceChildren();
+    renderHistory();
+  } catch {
+    status.textContent = "暂时无法加载完整版本记录。";
+    append(status, "button", "重试").onclick = loadHistory;
+  } finally {
+    fetchingHistory = false;
+  }
 }
 
 let loading = false;
@@ -91,25 +146,35 @@ async function loadCatalog() {
   const releases = $("#releases");
   const plugins = $("#plugins");
   const download = $("#latest");
-  releases.textContent = "正在获取版本…";
+  $("#download-status").replaceChildren();
+  if (!historyNotes) releases.textContent = "正在获取版本…";
   plugins.textContent = "正在获取扩展…";
   try {
     const data = await request("catalog");
-    releases.replaceChildren();
     plugins.replaceChildren();
-    if (data.latest) renderPackage(releases, data.latest, true);
-    for (const entry of data.releases) {
-      if (entry.version !== data.latest?.version) renderPackage(releases, entry);
-    }
+    packages = data.releases;
+    renderHistory();
     for (const entry of data.plugins) renderPackage(plugins, entry);
-    if (!releases.childElementCount) releases.textContent = "暂时没有可下载的版本。";
     if (!plugins.childElementCount) plugins.textContent = "暂时没有已发布的扩展。";
     const url = downloadUrl(data.latest?.url);
+    $("#stable").hidden = !url;
+    if (url) {
+      $("#stable h2").textContent = "Vector 2D v" + data.latest.version;
+      $("#stable a").href = url;
+    }
     download.href = url || "#versions";
     $("#latest span").textContent = url ? "下载 Windows 版" : "查看下载";
     $("#current").textContent = url ? " · v" + data.latest.version.replace(/^v/i, "") : "";
   } catch {
-    for (const container of [releases, plugins]) {
+    loading = false;
+    packages = null;
+    $("#stable").hidden = true;
+    download.href = "#versions";
+    $("#latest span").textContent = "查看下载";
+    $("#current").textContent = "";
+    renderHistory();
+    if (!historyNotes) releases.replaceChildren();
+    for (const container of [$("#download-status"), plugins]) {
       container.replaceChildren();
       append(container, "p", "暂时无法获取列表，请检查网络后重试。").className = "error";
       const retry = append(container, "button", "重新加载");

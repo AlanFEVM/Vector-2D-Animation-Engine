@@ -100,8 +100,21 @@ article p, #track p { white-space: pre-wrap; overflow-wrap: anywhere; margin: 14
 article h2 { overflow-wrap: anywhere }
 article small { color: var(--muted); font-size: 14px }
 article .button { flex-shrink: 0; min-height: 42px; padding-inline: 18px; font-size: 15px }
-article:first-child.latest { background: #eef9f7; border-color: #9ed5ce }
-article:first-child.latest strong { display: block; font-size: 14px; color: var(--teal) }
+#stable { background: #eef9f7; border: 1px solid #9ed5ce; border-radius: 14px; padding: 22px 28px; flex-wrap: wrap }
+#stable strong, #releases summary { font-size: 14px; color: var(--teal); font-weight: 650 }
+.history-heading { margin: 32px 0 16px; flex-wrap: wrap }
+.history-heading label, .history-heading small { font-size: 14px; font-weight: 500; color: var(--muted); margin: 0 }
+.history-heading label { display: flex; align-items: center; gap: 7px; cursor: pointer }
+#available { width: 16px; height: 16px; accent-color: var(--teal); margin: 0 }
+#history-status:not(:empty) { margin-bottom: 16px }
+#history-status button { color: var(--teal); margin-left: 12px; text-decoration: underline }
+#releases h3 { margin: 0; font-size: 19px }
+#releases .row > small { flex-shrink: 0 }
+#releases summary { cursor: pointer; width: fit-content }
+#releases h4 { margin: 18px 0 4px }
+#releases ul { padding-left: 1.3em; margin: 0; color: var(--muted); overflow-wrap: anywhere }
+#releases li + li { margin-top: 6px }
+#releases code { margin-top: 16px }
 code { display: block; color: #304954; font: 14px/1.7 "IBM Plex Mono", Consolas, monospace; overflow-wrap: anywhere; user-select: all }
 #support { max-width: 690px }
 .tabs { border-bottom: 1px solid var(--line); margin-bottom: 25px }
@@ -142,6 +155,6 @@ form .button { margin: 16px 0 }
   .resources { padding-block: 30px }
   .page { padding-block: 34px 58px }
   .page h1 { font-size: 30px }
-  article, #sent { padding: 16px }
+  article, #sent, #stable { padding: 16px }
   footer .wrap { gap: 8px; font-size: 12px; flex-wrap: wrap }
 }

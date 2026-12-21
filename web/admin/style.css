@@ -470,6 +470,20 @@ a {
 .catalog button {
   margin-bottom: 20px;
 }
+.catalog summary small {
+  display: inline-block;
+  margin-left: 12px;
+  padding: 2px 8px;
+  border-radius: 5px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #526174;
+  background: #f0f3f8;
+}
+.catalog summary small.downloadable {
+  color: #006d68;
+  background: #e4f6f3;
+}
 details + details {
   border-top: 1px solid var(--line);
 }
