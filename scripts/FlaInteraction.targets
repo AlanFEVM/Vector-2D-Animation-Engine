@@ -1,0 +1,9 @@
+<Project>
+  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'VectorAnimationEngine.Native'">
+    <StartupObject>VectorAnimationEngine.MainForm</StartupObject>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'VectorAnimationEngine.Native'">
+    <Compile Include="$(MSBuildThisFileDirectory)FlaInteraction.cs" />
+  </ItemGroup>
+</Project>
