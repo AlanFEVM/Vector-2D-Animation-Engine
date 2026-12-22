@@ -383,17 +383,18 @@ internal sealed partial class MainForm
 
     private void BeginPlaybackTimerResolution()
     {
-        if (_playbackTimerResolutionActive || !OperatingSystem.IsWindows()) return;
-        if (timeBeginPeriod(PlaybackTimerResolutionMilliseconds) == 0)
-        {
-            _playbackTimerResolutionActive = true;
-        }
+        if (!_playbackTimerResolutionActive) _playbackTimerResolutionActive = TryRequestPlaybackResolution();
     }
+
+    internal static bool TryRequestPlaybackResolution() =>
+        OperatingSystem.IsWindows() && timeBeginPeriod(PlaybackTimerResolutionMilliseconds) == 0;
+
+    internal static void ReleasePlaybackResolution() => timeEndPeriod(PlaybackTimerResolutionMilliseconds);
 
     private void EndPlaybackTimerResolution()
     {
         if (!_playbackTimerResolutionActive) return;
-        timeEndPeriod(PlaybackTimerResolutionMilliseconds);
+        ReleasePlaybackResolution();
         _playbackTimerResolutionActive = false;
     }
 

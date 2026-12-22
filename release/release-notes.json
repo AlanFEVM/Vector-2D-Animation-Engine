@@ -2,6 +2,93 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "0.4.1",
+      "releaseDate": "2026-12-22",
+      "showInApplication": true,
+      "locales": {
+        "en": {
+          "title": "Version 0.4.1",
+          "summary": "Preview animations in V2D Player with synced audio, full-screen playback and frame stepping. This release also improves camera previews and playback in complex scenes. The redesigned feedback dialogs keep an encrypted local history of reports and replies.",
+          "sections": [
+            {
+              "heading": "V2D Player",
+              "items": [
+                "Press Ctrl+Enter to preview the full animation in a separate window without exporting a video. Ctrl+Shift+Enter opens settings for the playback range, resolution, framing and background.",
+                "Play full screen, loop a range, drag the playhead or step through individual frames. The player shows the frame number and both measured and target frame rates.",
+                "Listen to scene audio in sync with playback while the editor playhead stays in place."
+              ]
+            },
+            {
+              "heading": "Two preview modes",
+              "items": [
+                "Quick preview starts as soon as the first frame is ready and renders the rest on demand. Use it to check timing while you work.",
+                "Pre-render frames caches every frame losslessly before playback. For complex scenes, minimize the player to keep working while it renders. Closing the player clears temporary frames. Neither mode requires FFmpeg."
+              ]
+            },
+            {
+              "heading": "Playback and cameras",
+              "items": [
+                "The camera monitor refreshes after each capture during timeline playback. Scenes with both blocks and artwork can reuse the Stage background while the camera moves."
+              ]
+            },
+            {
+              "heading": "Feedback history",
+              "items": [
+                "The redesigned feedback dialogs save submitted reports and receipts under your Windows account using encryption. Read saved reports and previously retrieved replies offline.",
+                "Check the latest status online, copy a receipt or remove a local record. Removing a local record leaves the report on the server."
+              ]
+            },
+            {
+              "heading": "Updating",
+              "items": [
+                "This version uses the existing project format and settings location. Save your work and close the editor before replacing the EXE."
+              ]
+            }
+          ]
+        },
+        "zh-CN": {
+          "title": "版本 0.4.1",
+          "summary": "全新内置 V2D Player 动画播放器，支持快速预览、逐帧预渲染、全屏播放、配音同步及逐帧检查。优化相机预览与复杂场景播放体验，重新设计反馈界面，新增本地加密反馈记录及历史回复查询。",
+          "sections": [
+            {
+              "heading": "全新 V2D Player",
+              "items": [
+                "按 Ctrl+Enter 在独立窗口快速预览完整动画，无需导出视频。按 Ctrl+Shift+Enter 打开预览设置，自定义播放范围、分辨率、取景及背景。",
+                "支持全屏播放、循环播放、进度拖动和逐帧查看。播放器实时显示画面序号、实际播放帧率和目标帧率。",
+                "场景配音随画面同步播放，预览时编辑器的播放头保持原位。"
+              ]
+            },
+            {
+              "heading": "两种动画预览模式",
+              "items": [
+                "快速预览在首帧准备好后开始播放，后续画面按需绘制，适合日常动画制作与动作节奏检查。",
+                "逐帧预渲染会先生成全部画面并写入无损缓存，适合实时播放卡顿的复杂场景。最小化播放器后可继续工作，关闭播放器后自动清理临时帧。两种模式均无需安装 FFmpeg。"
+              ]
+            },
+            {
+              "heading": "播放与相机优化",
+              "items": [
+                "播放时间轴时，相机预览小窗在每次取景完成后立即刷新。方块与普通图稿混合的场景可以在镜头运动时复用舞台底图。"
+              ]
+            },
+            {
+              "heading": "用户反馈系统升级",
+              "items": [
+                "重新设计反馈提交与查询界面。提交成功后，反馈内容和回执码会自动加密保存在当前 Windows 账户下，可离线查看历史反馈和已获取的官方回复。",
+                "支持联网查询最新处理进度、复制回执码及删除本机记录。删除本机记录不会撤回已提交的反馈。"
+              ]
+            },
+            {
+              "heading": "更新说明",
+              "items": [
+                "本次更新沿用现有工程格式和用户设置存储方式。更新前请保存正在编辑的工程，关闭旧版引擎后替换 EXE 即可。"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
       "version": "0.4.0",
       "releaseDate": "2026-12-16",
       "showInApplication": true,

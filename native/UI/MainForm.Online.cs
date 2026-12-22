@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Json;
-using System.Runtime.InteropServices;
 using System.Text.Json;
 using static VectorAnimationEngine.UiLocalization;
 
@@ -55,13 +54,13 @@ internal sealed partial class MainForm
         help.DropDownItems.Add("Visit Website", null, (_, _) => OpenProductWebsite(this));
         help.DropDownItems.Add("Submit Feedback…", null, (_, _) =>
         {
-            using var dialog = new OnlineDialog("Submit Feedback…", 550);
+            using var dialog = new OnlineDialog("Submit feedback", 570);
             dialog.BuildFeedbackForm();
             dialog.ShowDialog(this);
         });
         help.DropDownItems.Add("Track Feedback…", null, (_, _) =>
         {
-            using var dialog = new OnlineDialog("Track Feedback…", 390);
+            using var dialog = new OnlineDialog("Feedback history", 570);
             dialog.BuildFeedbackLookup();
             dialog.ShowDialog(this);
         });
@@ -81,7 +80,7 @@ internal sealed partial class MainForm
         }
     }
 
-    private sealed class OnlineDialog : ModernDialogForm
+    private sealed partial class OnlineDialog : ModernDialogForm
     {
         private sealed record Catalog([property: System.Text.Json.Serialization.JsonRequired] OnlineRelease? Latest);
         private sealed record OnlineRelease(string Version, string Description, string Url, string Sha256);
@@ -102,7 +101,7 @@ internal sealed partial class MainForm
         private readonly CancellationTokenSource _lifetime = new();
         private readonly TableLayoutPanel _fields = new()
         {
-            Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 0,
+            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 0,
             BackColor = Theme.Panel, Margin = Padding.Empty
         };
         private readonly TextBox _result = new()
@@ -116,7 +115,6 @@ internal sealed partial class MainForm
         public OnlineDialog(string title, int height) : base(T(title), new Size(600, height))
         {
             MinimumSize = new Size(480, height - 40);
-            _fields.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 148));
             _fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             DialogContent.Controls.Add(_fields);
             CancelButton = AddDialogAction(T("Close"), DialogResult.Cancel);
@@ -153,108 +151,6 @@ internal sealed partial class MainForm
             });
         }
 
-        public void BuildFeedbackForm()
-        {
-            var type = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
-            type.Items.AddRange([T("Bug report"), T("Feature request"), T("Usage question")]);
-            type.SelectedIndex = 0;
-            Theme.StyleComboBox(type);
-            AddField("Feedback type", type);
-            var subject = new ModernTextInput { MaxLength = 120 };
-            AddField("Subject", subject);
-            var details = new TextBox { Multiline = true, MaxLength = 4000, ScrollBars = ScrollBars.Vertical, AcceptsReturn = true };
-            Theme.StyleTextBox(details);
-            AddField("Feedback details", details, 132);
-            var contact = new ModernTextInput { MaxLength = 160 };
-            AddField("Contact (optional)", contact);
-            var version = ReleaseNotesCatalog.CurrentVersion.ToString();
-            AddResult(string.Format(T("Your feedback includes the desktop app version ({0})."), version));
-            _action.Text = T("Submit feedback");
-            string? receipt = null;
-            string? requestId = null;
-            void ResetRequest(object? sender, EventArgs e) => requestId = null;
-            subject.TextChanged += ResetRequest;
-            details.TextChanged += ResetRequest;
-            contact.TextChanged += ResetRequest;
-            type.SelectedIndexChanged += ResetRequest;
-            _action.Click += async (_, _) =>
-            {
-                if (receipt is not null)
-                {
-                    try { Clipboard.SetText(receipt); }
-                    catch (ExternalException) { _result.Focus(); _result.SelectAll(); }
-                    return;
-                }
-                var title = subject.Text.Trim();
-                var text = details.Text.Trim();
-                if (title.Length == 0 || text.Length == 0)
-                {
-                    _result.Text = T("Include a subject and feedback details.");
-                    return;
-                }
-                // If a response was lost, retry the same submission without filing a second report.
-                requestId ??= Guid.NewGuid().ToString("N");
-                var body = new { requestId, title, text, contact = contact.Text.Trim(), type = type.SelectedIndex, source = "桌面软件", version };
-                await RunAsync(async token =>
-                {
-                    var submission = await RequestAsync<Submission>("api/feedback", body, token);
-                    if (!IsReceipt(submission.Receipt)) throw new JsonException();
-                    receipt = submission.Receipt;
-                    return T("Feedback submitted. Save this private receipt to check for replies.") + "\r\n" + receipt;
-                });
-                if (receipt is null || IsDisposed) return;
-                _action.Text = T("Copy receipt");
-                subject.ReadOnly = details.ReadOnly = contact.ReadOnly = true;
-                type.Enabled = false;
-            };
-        }
-
-        public void BuildFeedbackLookup()
-        {
-            var receipt = new ModernTextInput();
-            AddField("Receipt code", receipt);
-            AddResult(T("Feedback status"));
-            _action.Text = T("Check status");
-            AcceptButton = _action;
-            _action.Click += async (_, _) =>
-            {
-                var code = receipt.Text.Trim().ToLowerInvariant();
-                if (!IsReceipt(code))
-                {
-                    _result.Text = T("Enter the 32-character receipt code.");
-                    return;
-                }
-                await RunAsync(async token =>
-                {
-                    var progress = await RequestAsync<FeedbackProgress>("api/track", new { receipt = code }, token);
-                    var status = progress.Status switch
-                    {
-                        1 => T("Awaiting review"),
-                        2 => T("Being reviewed"),
-                        3 => T("Resolved"),
-                        _ => throw new JsonException()
-                    };
-                    return status + "\r\n\r\n" + progress.Reply;
-                }, tracking: true);
-            };
-        }
-
-        private static bool IsReceipt(string? value) => value is { Length: 32 } && value.All(Uri.IsHexDigit);
-
-        private void AddField(string label, Control field, int height = 42)
-        {
-            var row = _fields.RowCount++;
-            _fields.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
-            field.Dock = DockStyle.Fill;
-            field.AccessibleName = T(label);
-            _fields.Controls.Add(new Label
-            {
-                Dock = DockStyle.Fill, Text = T(label), ForeColor = Theme.Text,
-                TextAlign = ContentAlignment.MiddleLeft
-            }, 0, row);
-            _fields.Controls.Add(field, 1, row);
-        }
-
         private void AddResult(string title)
         {
             var row = _fields.RowCount++;
@@ -265,10 +161,8 @@ internal sealed partial class MainForm
                 TextAlign = ContentAlignment.MiddleLeft
             };
             _fields.Controls.Add(label, 0, row);
-            _fields.SetColumnSpan(label, 2);
             _fields.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             _fields.Controls.Add(_result, 0, _fields.RowCount++);
-            _fields.SetColumnSpan(_result, 2);
         }
 
         private static async Task<TResponse> RequestAsync<TResponse>(string path, object? body, CancellationToken token)
@@ -310,7 +204,11 @@ internal sealed partial class MainForm
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) _lifetime.Dispose();
+            if (disposing)
+            {
+                if (!_lifetime.IsCancellationRequested) _lifetime.Cancel();
+                _lifetime.Dispose();
+            }
             base.Dispose(disposing);
         }
     }

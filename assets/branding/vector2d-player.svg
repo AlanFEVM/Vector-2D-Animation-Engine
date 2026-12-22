@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 128 128">
+  <title>V2D Player</title>
+  <defs>
+    <linearGradient id="film" x2="0.35" y2="1">
+      <stop stop-color="#304952"/><stop offset="1" stop-color="#14252e"/>
+    </linearGradient>
+    <linearGradient id="frame" x2="0.25" y2="1">
+      <stop stop-color="#a4f5ea"/><stop offset="1" stop-color="#50c4cb"/>
+    </linearGradient>
+    <g id="holes" fill="#b4d4d9">
+      <rect width="9" height="11" rx="2"/>
+      <rect y="18" width="9" height="11" rx="2"/>
+      <rect y="36" width="9" height="11" rx="2"/>
+      <rect y="54" width="9" height="11" rx="2"/>
+      <rect y="72" width="9" height="11" rx="2"/>
+      <rect y="90" width="9" height="11" rx="2"/>
+    </g>
+  </defs>
+  <rect x="7" y="5" width="114" height="118" rx="10" fill="url(#film)" stroke="#62828e" stroke-width="2"/>
+  <use href="#holes" x="15" y="14"/><use href="#holes" x="104" y="14"/>
+  <rect x="30" y="14" width="68" height="70" rx="5" fill="url(#frame)"/>
+  <g transform="translate(35 27) scale(.324 .35) translate(-39 -62)">
+    <path d="M39 64h42l41 76 32-58-13-20 77 37-52 67-3-18-27 49h-29Z M175 97l-17 32 40-20Z" fill="#203741" fill-rule="evenodd"/>
+    <path d="M39 64h42l41 76-14 25Z" fill="#277f89"/>
+  </g>
+  <path transform="translate(36 92) scale(.72)" fill="#f7ffff" fill-rule="evenodd"
+    d="M0 0H7L13 18 19 0H26L16 26H10Z M28 8Q28 0 38 0Q48 0 48 8Q48 13 42 17L37 21H48V26H28V21L39 12Q42 10 42 8Q42 5 38 5Q34 5 34 8Z M53 0H64Q77 0 77 13Q77 26 64 26H53Z M59 5V21H64Q71 21 71 13Q71 5 64 5Z"/>
+</svg>

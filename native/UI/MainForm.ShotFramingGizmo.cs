@@ -856,7 +856,7 @@ internal sealed partial class MainForm
             else
             {
                 _stage.SetShotMonitorScrubbing(false);
-                _shotPreviewOverlay.SetPreview(bitmap, caption);
+                _shotPreviewOverlay.SetPreview(bitmap, caption, presentNow: _playing);
             }
             _stage.ExpandedShotPreviewVisible = _shotPreviewOverlay.Expanded;
             return;

@@ -41,8 +41,7 @@ internal sealed partial class Direct2DStageRenderer
             snapshot = snapshot with { Content = snapshot.Content with { EnvironmentSeconds = 0 } };
             var source = (snapshot, stage.ShotPreviewMode, corners[0], corners[2]);
             if (_shotWorkspaceFrameSource != source || _shotWorkspaceBitmapSources is { } sources
-                && sources.Any(pair => !stage.TryGetBitmapImageKey(pair.Key, out var key)
-                    || pair.Value != (key, stage.BitmapImageSampling(pair.Key))))
+                && !ShotBitmapSourcesMatch(stage, sources))
             {
                 ClearShotWorkspaceFrames();
                 _shotWorkspaceFrameSource = source;
@@ -156,6 +155,15 @@ internal sealed partial class Direct2DStageRenderer
             context.Target = previousTarget;
             context.Transform = Matrix3x2.Identity;
         }
+    }
+
+    private static bool ShotBitmapSourcesMatch(StageControl stage,
+        Dictionary<string, (BitmapImageRasterKey Key, BitmapSampling Sampling)> sources)
+    {
+        foreach (var (asset, source) in sources)
+            if (!stage.TryGetBitmapImageKey(asset, out var key)
+                || source != (key, stage.BitmapImageSampling(asset))) return false;
+        return true;
     }
 
     private static Dictionary<string, (BitmapImageRasterKey, BitmapSampling)>? GetShotWorkspaceBitmapSources(StageControl stage)

@@ -28,11 +28,15 @@ internal sealed class AnimationExportDialog : ModernDialogForm
     private readonly Label _summary = ValueLabel();
     private readonly ProgressBar _progress = new() { Dock = DockStyle.Bottom, Height = 6, Margin = Padding.Empty };
     private readonly TableLayoutPanel _settings;
+    private int _expandedHeight;
     private readonly TableLayoutPanel _dimensions;
     private readonly TableLayoutPanel _encodingFields;
     private readonly Button _export;
     private readonly Button _cancel;
     private readonly Func<AnimationExportSettings, string, bool, Action<int>, CancellationToken, Task<string>> _runExport;
+    private bool IsPreview { get; }
+    private const int PreviewHeight = 394;
+    internal bool PreRender { get; private set; }
     private readonly string _name;
     private readonly string _initialDirectory;
     private AnimationExportFormat _format;
@@ -42,10 +46,12 @@ internal sealed class AnimationExportDialog : ModernDialogForm
 
     public AnimationExportDialog(string name, int frames, SceneCanvasSettings canvas, decimal fps,
         IReadOnlyList<SceneShotDefinition> cameras, string initialDirectory, string? encoderPath,
-        Func<AnimationExportSettings, string, bool, Action<int>, CancellationToken, Task<string>> runExport)
-        : base("Export Animation…", new Size(488, 524))
+        Func<AnimationExportSettings, string, bool, Action<int>, CancellationToken, Task<string>> runExport,
+        bool preview = false)
+        : base(preview ? "Render preview" : "Export Animation…", new Size(488, preview ? PreviewHeight : 524))
     {
-        MinimumSize = new Size(456, 448);
+        MinimumSize = new Size(456, preview ? PreviewHeight : 448);
+        IsPreview = preview;
         _name = name;
         _initialDirectory = initialDirectory;
         _runExport = runExport;
@@ -64,8 +70,8 @@ internal sealed class AnimationExportDialog : ModernDialogForm
         _camera.SelectedIndex = 0;
         _camera.Enabled = cameras.Count > 0;
 
-        _settings = SettingsPageLayout.CreateContent(28, 0, 36, 0);
-        _settings.RowStyles[1].SizeType = _settings.RowStyles[3].SizeType = SizeType.AutoSize;
+        _settings = IsPreview ? SettingsPageLayout.CreateContent(36, 48, 0, 0, 0)
+            : SettingsPageLayout.CreateContent(28, 0, 36, 0);
         DialogContent.Padding = Padding.Empty;
         var scroll = new ThemedScrollPanel
         {
@@ -74,24 +80,40 @@ internal sealed class AnimationExportDialog : ModernDialogForm
         DialogContent.Controls.Add(scroll);
         scroll.Content.Controls.Add(_settings);
 
-        SetItems(_formats, FormatNames.Select(UiLocalization.T));
         Theme.UpdateComboBoxDropDownHeight(_camera);
         Theme.StyleStandardButton(_encoder);
         _encoder.Click += (_, _) => ChooseEncoder();
-        SettingsPageLayout.AddHeading(_settings, 0, "Frame settings");
-        _settings.Controls.Add(CreateFields(("Framing", _camera),
-            ("Frame range", PairedEditors(_first, "First frame", "–", _last, "Last frame")),
-            ("Include canvas background", _background)), 0, 1);
-        SettingsPageLayout.AddHeading(_settings, 2, "Output settings");
+        var range = PairedEditors(_first, "First frame", "–", _last, "Last frame");
         _dimensions = CreateFields(("Output size (px)", PairedEditors(_width, "Width (px)", "×", _height, "Height (px)")));
         _encodingFields = CreateFields(("Frame rate", _fps), ("Encoding quality", _quality), ("FFmpeg", _encoder));
-        var outputFields = CreateColumn(3);
-        outputFields.AutoSize = true;
-        outputFields.Dock = DockStyle.Top;
-        outputFields.Controls.Add(CreateFields(("Export format", _formats), ("Render resolution", _resolution)), 0, 0);
-        outputFields.Controls.Add(_dimensions, 0, 1);
-        outputFields.Controls.Add(_encodingFields, 0, 2);
-        _settings.Controls.Add(outputFields, 0, 3);
+        if (IsPreview)
+        {
+            AddPreviewModes();
+            for (var i = 2; i < _settings.RowCount; i++) _settings.RowStyles[i].SizeType = SizeType.AutoSize;
+            _settings.Controls.Add(CreateFields(("Framing", _camera), ("Frame range", range),
+                ("Render resolution", _resolution)), 0, 2);
+            _settings.Controls.Add(_dimensions, 0, 3);
+            _settings.Controls.Add(CreateFields(("Include canvas background", _background)), 0, 4);
+            // These export-only controls still own the shared frame rate and quality values.
+            _encodingFields.Visible = _formats.Visible = false;
+            DialogContent.Controls.AddRange([_encodingFields, _formats]);
+        }
+        else
+        {
+            SetItems(_formats, FormatNames.Select(UiLocalization.T));
+            _settings.RowStyles[1].SizeType = _settings.RowStyles[3].SizeType = SizeType.AutoSize;
+            SettingsPageLayout.AddHeading(_settings, 0, "Frame settings");
+            _settings.Controls.Add(CreateFields(("Framing", _camera), ("Frame range", range),
+                ("Include canvas background", _background)), 0, 1);
+            SettingsPageLayout.AddHeading(_settings, 2, "Output settings");
+            var outputFields = CreateColumn(3);
+            outputFields.AutoSize = true;
+            outputFields.Dock = DockStyle.Top;
+            outputFields.Controls.Add(CreateFields(("Export format", _formats), ("Render resolution", _resolution)), 0, 0);
+            outputFields.Controls.Add(_dimensions, 0, 1);
+            outputFields.Controls.Add(_encodingFields, 0, 2);
+            _settings.Controls.Add(outputFields, 0, 3);
+        }
 
         var footer = DialogActions.Parent!;
         DialogActions.Dock = DockStyle.Right;
@@ -105,9 +127,11 @@ internal sealed class AnimationExportDialog : ModernDialogForm
         exportInfo.BringToFront();
         _progress.Visible = false;
 
-        _export = AddDialogAction("Export…", DialogResult.None, DialogActionStyle.Primary, () =>
+        _export = AddDialogAction(IsPreview ? "Preview" : "Export…", DialogResult.None, DialogActionStyle.Primary, () =>
         {
-            if (CommitNumericDrafts(DialogContent)) _ = ExportAsync();
+            if (!CommitNumericDrafts(DialogContent)) return false;
+            if (IsPreview) RequestDialogResult(DialogResult.OK);
+            else _ = ExportAsync();
             return false;
         });
         _cancel = AddDialogAction("Cancel", DialogResult.Cancel);
@@ -115,7 +139,7 @@ internal sealed class AnimationExportDialog : ModernDialogForm
         CancelButton = _cancel;
         _formats.SelectedIndexChanged += (_, _) =>
         {
-            if (_formats.SelectedIndex >= 0) SelectFormat((AnimationExportFormat)_formats.SelectedIndex);
+            if (_formats.SelectedIndex >= 0 && !IsPreview) SelectFormat((AnimationExportFormat)_formats.SelectedIndex);
         };
         _resolution.SelectedIndexChanged += (_, _) =>
         {
@@ -133,8 +157,42 @@ internal sealed class AnimationExportDialog : ModernDialogForm
             };
         AutoScaleDimensions = new SizeF(96, 96);
         UiLocalization.Watch(this);
-        _formats.SelectedIndex = (int)AnimationExportFormat.Mp4;
-        RefreshResolutions(2);
+        if (!IsPreview) _formats.SelectedIndex = 0;
+        else _format = AnimationExportFormat.PngSequence;
+        RefreshResolutions(IsPreview ? 1 : 2);
+    }
+
+    private void AddPreviewModes()
+    {
+        var quick = new SegmentedButton { Text = "Quick preview", ShowSelectionIndicator = true };
+        var cached = new SegmentedButton { Text = "Pre-render frames", ShowSelectionIndicator = true };
+        var modes = SettingsPageLayout.CreateChoiceField(quick, cached);
+        modes.Dock = DockStyle.Fill;
+        modes.AccessibleName = UiLocalization.T("Render preview");
+        var hint = ValueLabel();
+        hint.Padding = new Padding(0, 0, 0, Theme.GapXs);
+        hint.Paint += (_, e) => InspectorModuleStyle.DrawDivider(hint, e.Graphics, hint.Height - 8 * hint.DeviceDpi / 96f);
+        _settings.Controls.Add(modes, 0, 0);
+        _settings.Controls.Add(hint, 0, 1);
+        quick.Click += (_, _) => SelectMode(false);
+        cached.Click += (_, _) => SelectMode(true);
+        SelectMode(false);
+
+        void SelectMode(bool preRender)
+        {
+            PreRender = preRender;
+            Theme.StyleSegmentedButton(quick, !preRender);
+            Theme.StyleSegmentedButton(cached, preRender);
+            UiLocalization.SetDataText(hint, () => UiLocalization.T(PreRender
+                ? "Cache all frames first for smoother playback."
+                : "Start immediately and draw frames during playback."));
+        }
+    }
+
+    internal void SelectRange((int Start, int End) range)
+    {
+        _first.Value = Math.Clamp(range.Start, 0, _first.Maximum);
+        _last.Value = Math.Clamp(range.End, _first.Value, _last.Maximum);
     }
 
     public string? EncoderPath { get; private set; }
@@ -147,9 +205,9 @@ internal sealed class AnimationExportDialog : ModernDialogForm
 
     private SceneShotDefinition? SelectedShot => (_camera.SelectedItem as CameraChoice)?.Shot;
 
-    private AnimationExportSettings ReadSettings() => new(_format, new Size((int)_width.Value, (int)_height.Value),
+    internal AnimationExportSettings ReadSettings() => new(_format, new Size((int)_width.Value, (int)_height.Value),
         (int)_first.Value, (int)_last.Value, _fps.Value, _background.Checked, _quality.SelectedIndex,
-        EncoderPath, SelectedShot?.Id, _timelineFps);
+        EncoderPath, SelectedShot?.Id, _timelineFps) { IsPreview = IsPreview };
 
     private void SelectFormat(AnimationExportFormat format)
     {
@@ -172,7 +230,8 @@ internal sealed class AnimationExportDialog : ModernDialogForm
         var shot = SelectedShot;
         var aspect = shot?.Settings.ResolveAspectRatio(_canvasSize.Width, _canvasSize.Height)
             ?? _canvasSize.Width / (float)_canvasSize.Height;
-        var choices = ResolutionPresets.Select(preset => new ResolutionChoice(
+        var presets = IsPreview ? ResolutionPresets.Append((Name: "480p", Bounds: (Size?)new Size(854, 480))) : ResolutionPresets;
+        var choices = presets.Select(preset => new ResolutionChoice(
             UiLocalization.T(preset.Name), preset.Bounds is { } bounds ? FitResolution(bounds, aspect) : null));
         SetItems(_resolution, choices);
         _resolution.SelectedIndex = selection;
@@ -197,6 +256,21 @@ internal sealed class AnimationExportDialog : ModernDialogForm
         if (_resolution.SelectedItem is not ResolutionChoice choice) return;
         _updating = true;
         _dimensions.Visible = choice.Size is null;
+        if (IsPreview && IsHandleCreated && WindowState == FormWindowState.Normal)
+        {
+            var expanded = LogicalToDeviceUnits(PreviewHeight + FieldRowHeight);
+            if (choice.Size is null && Height < expanded)
+            {
+                var room = Screen.FromControl(this).WorkingArea.Bottom - Top;
+                _expandedHeight = Math.Max(0, Math.Min(expanded, room) - Height);
+                Height += _expandedHeight;
+            }
+            else if (choice.Size is not null && _expandedHeight > 0)
+            {
+                Height -= _expandedHeight;
+                _expandedHeight = 0;
+            }
+        }
         if (choice.Size is { } size)
         {
             _width.Value = size.Width;
@@ -218,8 +292,11 @@ internal sealed class AnimationExportDialog : ModernDialogForm
         else if (!settings.IsSequence && !hasEncoder)
             issue = "FFmpeg not found. Use Choose FFmpeg… to enable export.";
         _encoder.AccessibleDescription = EncoderPath;
-        _summary.ForeColor = issue is null ? Theme.SecondaryText : Theme.Text;
-        _summary.Text = issue is not null ? UiLocalization.T(issue) : settings.IsSequence
+        _summary.ForeColor = issue is null ? Theme.SecondaryText : IsPreview ? Theme.Warning : Theme.Text;
+        _summary.Text = issue is not null ? UiLocalization.T(issue) : IsPreview
+            ? string.Format(UiLocalization.T("{0} frames · {1:0.##} s · {2:0.##} FPS"),
+                settings.FrameCount, settings.FrameCount / settings.Fps, settings.Fps)
+            : settings.IsSequence
             ? string.Format(UiLocalization.T("{0} PNG images · {1} × {2} px"), settings.FrameCount, settings.Size.Width, settings.Size.Height)
             : string.Format(UiLocalization.T("{0} frames · {1:0.##} s · {2} × {3} px"), settings.FrameCount,
                 settings.FrameCount / settings.Fps, settings.Size.Width, settings.Size.Height);
@@ -250,8 +327,8 @@ internal sealed class AnimationExportDialog : ModernDialogForm
         using var cancellation = new CancellationTokenSource();
         _cancellation = cancellation;
         _settings.Enabled = _export.Enabled = false;
-        _progress.Maximum = settings.FrameCount;
         _progress.Value = 0;
+        _progress.Maximum = settings.FrameCount;
         _progress.Visible = true;
         _summary.Text = UiLocalization.T("Preparing animation…");
         SetCancelText("Cancel export");
@@ -259,6 +336,7 @@ internal sealed class AnimationExportDialog : ModernDialogForm
         try
         {
             await Task.Yield();
+            cancellation.Token.ThrowIfCancellationRequested();
             savedPath = await _runExport(settings, destination, overwrite, done =>
             {
                 if (!ReferenceEquals(_cancellation, cancellation) || cancellation.IsCancellationRequested) return;
@@ -358,15 +436,15 @@ internal sealed class AnimationExportDialog : ModernDialogForm
         return column;
     }
 
-    private static TableLayoutPanel CreateFields(params (string Label, Control Editor)[] fields)
+    private TableLayoutPanel CreateFields(params (string Label, Control Editor)[] fields)
     {
         var rows = new TableLayoutPanel
         {
             Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
             RowCount = fields.Length, ColumnCount = 2, Margin = Padding.Empty
         };
-        rows.ColumnStyles.Add(new(SizeType.Absolute, FieldLabelWidth));
-        rows.ColumnStyles.Add(new(SizeType.Percent, 100));
+        rows.ColumnStyles.Add(IsPreview ? new ColumnStyle(SizeType.Percent, 48) : new ColumnStyle(SizeType.Absolute, FieldLabelWidth));
+        rows.ColumnStyles.Add(new(SizeType.Percent, IsPreview ? 52 : 100));
         for (var index = 0; index < fields.Length; index++)
         {
             var (label, editor) = fields[index];
@@ -379,7 +457,8 @@ internal sealed class AnimationExportDialog : ModernDialogForm
                 Button => 144,
                 _ => SettingsPageLayout.ChoiceFieldWidth
             };
-            SettingsPageLayout.AddField(rows, index, InspectorModuleStyle.CreateFieldLabel(label), editor, width);
+            SettingsPageLayout.AddField(rows, index, InspectorModuleStyle.CreateFieldLabel(label), editor,
+                IsPreview && editor is ComboBox or TableLayoutPanel ? 0 : width);
         }
         return rows;
     }

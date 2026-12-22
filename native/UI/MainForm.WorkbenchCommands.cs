@@ -3341,6 +3341,13 @@ internal sealed partial class MainForm : Form
                 return true;
             }
         }
+        if (!focusedEditor && !IsTextEditActive() && _materialEditSession is null
+            && keyData is (Keys.Control | Keys.Enter) or (Keys.Control | Keys.Shift | Keys.Enter))
+        {
+            var useRange = keyData.HasFlag(Keys.Shift);
+            ShowRenderPreview(useRange, playOnOpen: !useRange);
+            return true;
+        }
         var canvasShortcutsEnabled = _materialEditSession is null
             && !focusedEditor
             && !IsShotDirectorContext()

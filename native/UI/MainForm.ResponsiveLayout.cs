@@ -331,7 +331,9 @@ internal sealed partial class MainForm
                 menuLeft = mark.Right;
             }
             // Reserve the window controls first; MenuStrip otherwise docks over this entire row.
-            var contentRight = _settingsWindowButton.Left - gap;
+            var previewWidth = ScaleResponsive(36, scale);
+            _renderPreviewButton.SetBounds(_settingsWindowButton.Left - previewWidth, 0, previewWidth, rowHeight - 1);
+            var contentRight = _renderPreviewButton.Left - gap;
             // A language change can move items out of overflow and update their preferred widths.
             // Measure once more after layout so the final category is visible when space allows.
             for (var pass = 0; pass < 2; pass++)
@@ -345,7 +347,7 @@ internal sealed partial class MainForm
                     Math.Min(menuWidth, availableWidth), _menuBar.Height);
                 _menuBar.PerformLayout();
             }
-            PositionTopPlaybackFpsControls(rowHeight, _settingsWindowButton, _topPlaybackFpsLabel, _topPlaybackFps);
+            PositionTopPlaybackFpsControls(rowHeight, _renderPreviewButton, _topPlaybackFpsLabel, _topPlaybackFps);
             var dragSpace = ScaleResponsive(80, scale);
             var fpsFits = _menuBar.Right + gap + dragSpace <= _topPlaybackFpsLabel.Left;
             _topPlaybackFps.Visible = _topPlaybackFpsLabel.Visible = fpsFits;

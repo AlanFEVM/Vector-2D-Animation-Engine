@@ -230,13 +230,17 @@ Camera framing can be resized below 1920 x 1080 scene units while preserving its
 
 随时可用 **帮助 → 检查更新…** 查看当前版本和最新可下载版本。官网「下载与版本」列出完整更新日志，勾选「仅看可下载版本」即可筛选有安装包的记录并核对 SHA-256。只有日志、尚无安装包的版本不会触发更新提示。**帮助 → 访问官网** 可进入 Wiki、图文手册及扩展大全。
 
-**帮助 → 提交反馈…** 和官网表单共用反馈服务。提交会发送分类、标题、正文、来源、选填的联系方式及桌面软件版本。保存返回的 32 位回执码，在 **帮助 → 查询反馈…** 或官网查询处理状态及公开回复。持有码的人可以查看回复，请妥善保管。联网失败时可稍后重试。
+**帮助 → 提交反馈…** 和官网表单共用反馈服务。提交会发送分类、标题、正文、来源、选填的联系方式及引擎版本。提交成功后，引擎会在当前 Windows 账户下加密保存反馈原文、分类、版本、时间和回执码，不另存联系方式。若本机保存失败，请复制并妥善保管 32 位回执码，持有码的人可查看回复。
+
+**帮助 → 查询反馈…** 可离线查看本机记录和上次查询的回复。选择记录或粘贴其他回执码，点击 **查询进度** 联网更新处理状态和公开回复。其他设备或官网提交的反馈只能查询状态和回复。**删除本机记录** 不会撤回已提交的反馈。
 
 The editor checks for updates in the background when the workspace opens. Select **Update available** on the menu bar to visit the downloads page when a newer Windows x64 package is available. The editor never downloads a package automatically. You can continue working offline.
 
 Use **Help → Check for Updates…** at any time to compare the installed version with the latest download. The website lists the full changelog and lets you filter for downloadable versions with SHA-256 checksums. Entries without packages never trigger an update prompt. **Help → Visit Website** opens the site with the wiki, illustrated manual and extensions.
 
-**Help → Submit Feedback…** sends the category, subject, description, source, optional contact and desktop version. Keep the 32-character receipt private. Anyone with it can view the status and public reply through **Help → Track Feedback…** or the website.
+**Help → Submit Feedback…** sends the category, subject, description, source, optional contact and desktop version. After submission, the editor encrypts the report, category, version, date and receipt under your Windows account. The local record omits the contact field. If saving fails, copy the 32-character receipt and keep it private. Anyone with it can view the reply.
+
+**Help → Track Feedback…** shows saved reports and previously retrieved replies offline. Select a report or paste another receipt and choose **Check status** to update the status and public reply online. Receipts from the website or another device provide only the status and reply. **Remove locally** deletes the local copy and leaves the submitted report on the server.
 
 正式版本只有一个文件：
 
@@ -1588,6 +1592,10 @@ During 2D camera playback, eligible flat block terrain is drawn in chunks. For s
 
 When scrubbing a block scene in the All group, the Stage reuses terrain chunks and composed symbols within the same exposure. Crossing a blank Cel or another keyframe updates the artwork to the destination frame.
 
+播放时间轴时，相机小窗会在每次取景完成后立即刷新。在「观察相机」模式下，方块和图稿混合的图层在同一曝光内可复用舞台底图，取景框和小窗画面仍跟随镜头运动。
+
+During timeline playback, the compact camera monitor refreshes as each capture finishes. In Observe Camera, the Stage can reuse the background for layers containing both blocks and artwork within a held exposure. The framing outline and monitor still follow the moving camera.
+
 展开的 2D 相机监视器可使用舞台的 GPU 设备直接显示镜头画面。拖动播放头时，监视器按显示时钟更新，松手后舞台恢复绘制。需要软件合成或硬件不可用时，监视器使用位图预览。
 
 The expanded 2D camera monitor can present directly on the Stage GPU device. While scrubbing, the monitor updates on the display clock, and the Stage resumes drawing when the playhead is released. The monitor uses bitmap previews when software compositing is required or hardware is unavailable.
@@ -2409,6 +2417,34 @@ Choose **Control → Dubbing and Audio Tracks…** on the scene timeline. Click 
 **Import audio…** places all selected files at the playhead. Overlapping takes or imports create additional tracks. Mono and stereo PCM or 32-bit float WAV files open directly. MP3, FLAC, OGG, M4A and AAC use the same FFmpeg as video export. Choose `ffmpeg.exe` if prompted. Drag clips between tracks or along the ruler, trim either edge, or **Split** at the playhead. Clips on one track cannot overlap. Each track has a name, volume, mute and solo. Mute takes priority over solo. Use `Ctrl+Z` and `Ctrl+Y` while editing. **Apply** commits one undoable edit. Save the project to keep the source audio. Projects containing tracks require an audio-aware version of V2D.
 
 Scene playback follows the mix. **Export WAV…** includes the full timeline through the last clip. MP4 (AAC) and WebM (libopus) include audible scene audio in the selected frame range. Clips do not extend the animation. Symbol exports, PNG sequences and animated WebP are silent. Audio uses 44.1 kHz, 16-bit mono PCM. Each scene allows 64 tracks, 4,096 clips, 30 minutes and 256 MiB of source audio. Each decoded source can occupy up to 32 MiB (about 6 minutes 20 seconds). Recording stops at the applicable limit. Check synchronization after a frame-rate change.
+
+### V2D Player 快速预览与逐帧预渲染 / Quick preview and pre-rendering
+
+按 **Ctrl+Enter** 直接在内置 V2D Player 中快速预览全片，默认分辨率为 720p。编辑文字时该快捷键仍用于提交文字。点击右上角设置旁的三角形，在弹窗顶部切换预览方式，再选择取景、帧范围、分辨率和画布背景。底部汇总输出帧数、时长和目标帧率。**Ctrl+Shift+Enter** 打开设置并填入当前播放范围。
+
+- **快速预览** 从工程快照按需绘制画面，首帧准备好后开始播放，无需先生成整片图片。大工程仍需时间准备快照、素材和配音。
+- **逐帧预渲染** 先将全部画面写入临时无损缓存，再播放。适合实时绘制卡顿的场景。关闭播放器后清理临时帧。磁盘空间有限时可选择较短的区间或 480p。两种方式均无需 FFmpeg。
+
+场景优先使用当前镜头。只有一个可用镜头时自动选用它，多个镜头均未选中时使用画布。后期工作区沿用后期镜头。画布按项目帧率播放，镜头按自己的帧率采样。起止帧仍按项目时间轴填写。例如 30 FPS 项目的第 0 至 59 帧在 60 FPS 镜头下生成 120 个画面，时长仍为 2 秒。
+
+Windows 启用任务栏按钮合并时，**V2D Player** 与编辑器共用一个任务栏图标。把鼠标悬停在引擎图标上，选择带胶片图标的播放器缩略图即可切换窗口。最小化后，逐帧预渲染会继续，你可以回到编辑器工作。若完成时窗口仍在最小化，恢复播放器后会从第一帧开始播放。渲染中关闭窗口会取消本次预览。再次按 **Ctrl+Enter** 或点击预览按钮可回到已有窗口。要查看后续编辑的效果，请关闭旧预览后重新打开。
+
+播放器标题栏显示预览方式和分辨率。底栏显示当前画面序号和总数，并将实测帧率与目标帧率并排显示。播放约一秒后开始显示实测值，按窗口每秒绘制的新帧数计算，同一帧重复重绘只计一次。绘制或解码跟不上时可能跳帧。底栏右侧的循环图标可切换循环播放。
+
+空格暂停或继续，左右方向键逐帧查看，拖动进度条会暂停。按 **F11** 或双击画面切换全屏。**Esc** 先退出全屏，再关闭播放器。预览使用选定区间的场景配音，不移动编辑器播放头。
+
+Press **Ctrl+Enter** to start a 720p quick preview of the entire animation in V2D Player. While editing text, the shortcut still commits text. Click the triangle beside Settings, select the preview mode at the top, then choose framing, range, resolution and background. The footer shows the output frame count, duration and target FPS. **Ctrl+Shift+Enter** opens these settings with the current playback range.
+
+- **Quick preview** draws frames on demand from a project snapshot. Playback starts when the first frame is ready. Large projects may need time to prepare assets and audio.
+- **Pre-render frames** writes all frames to a temporary lossless cache before playback. Try this if live drawing stutters. Closing the player clears these files. Choose a shorter range or 480p to reduce disk usage. Neither mode requires FFmpeg.
+
+Scene preview uses the active camera or the only available camera. With multiple cameras and no selection it uses the canvas. Post uses its own camera selection. The canvas follows project FPS and cameras follow their own rates. Enter ranges in project frames. Frames 0–59 at 30 FPS produce 120 samples with a 60 FPS camera and still last two seconds.
+
+When Windows combines taskbar buttons, **V2D Player** and the editor share one taskbar button. Hover over the engine icon and choose the player thumbnail with the filmstrip icon. You can minimize it and keep editing while frames render. If rendering finishes while minimized, restore the player to start playback at the first frame. Closing the window during rendering cancels the preview. Press **Ctrl+Enter** or click Preview again to return to the existing window. Close it and start a new preview to see later edits.
+
+The title bar shows the preview mode and resolution. The bottom bar shows the current sample number, total and measured FPS alongside target FPS. Measurement starts displaying after about one second of playback and counts new frames painted per second, ignoring repeated paints of the same frame. Slow drawing or decoding may skip samples. Use the loop icon on the right to toggle repeating playback.
+
+Space pauses or resumes. Left and Right step through samples. Seeking pauses playback. Press **F11** or double-click the picture to toggle full screen. **Esc** exits full screen first, then closes the player. Preview uses the scene mix for the selected range and leaves the editor playhead in place.
 
 ### 导出动画 / Export Animation
 

@@ -273,6 +273,10 @@ internal sealed partial class MainForm : Form, IMessageFilter
         Environment.GetEnvironmentVariable("V2D_DEV_TOOLS") == "1";
     private Panel? _topBar;
     private Label? _topPlaybackFpsLabel;
+    private readonly SvgIconButton _renderPreviewButton = new(SvgIconKind.TimelinePlay)
+    {
+        IsHeaderAction = true, LogicalIconSize = 20, AccessibleName = "Render preview"
+    };
     private WindowChromeButton? _settingsWindowButton;
     private WindowChromeButton? _minimizeWindowButton;
     private WindowChromeButton? _maximizeButton;
@@ -1390,6 +1394,11 @@ internal sealed partial class MainForm : Form, IMessageFilter
         Theme.StyleNumeric(_topPlaybackFps);
         top.Controls.Add(playbackFpsLabel);
         top.Controls.Add(_topPlaybackFps);
+        Theme.StyleToolbarButton(_renderPreviewButton);
+        _renderPreviewButton.Click += (_, _) => ShowRenderPreview();
+        _renderPreviewButton.MouseEnter += (_, _) => _toolTip.ShowFor(_renderPreviewButton, "Quick preview (Ctrl+Enter)");
+        _renderPreviewButton.MouseLeave += (_, _) => _toolTip.HideTip();
+        top.Controls.Add(_renderPreviewButton);
         var settings = CreateWindowButton(WindowChromeButtonKind.Settings, "Settings");
         _settingsWindowButton = settings;
         settings.Click += (_, _) => ShowSettings();
@@ -2704,7 +2713,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
             e.Cancel = true;
             return;
         }
-        if (!_restartRequested && e.CloseReason == CloseReason.UserClosing)
+        if (!_restartRequested && !_closingAfterPreview && e.CloseReason == CloseReason.UserClosing)
         {
             FinishProjectTabInteraction();
             if (!TryCloseAllProjectTabs())
@@ -2717,6 +2726,13 @@ internal sealed partial class MainForm : Form, IMessageFilter
 
         CancelRandomFracturePreview();
         StopPlayback();
+        if (!_previewTask.IsCompleted && e.CloseReason == CloseReason.UserClosing)
+        {
+            // Keep the UI loop alive until the last frame read and cache cleanup finish.
+            e.Cancel = true;
+            _ = CloseAfterPreviewAsync();
+            return;
+        }
         base.OnFormClosing(e);
     }
 
@@ -2761,6 +2777,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
             _mainMenu.Dispose();
             _menuBar.Dispose();
             _hierarchyWindow?.Dispose();
+            _previewWindow?.Close();
             _toolTip.Dispose();
             _textEditorOwnedFont?.Dispose();
             _applicationIcon.Dispose();

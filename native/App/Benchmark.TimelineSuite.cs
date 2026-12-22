@@ -325,6 +325,7 @@ internal static partial class Benchmark
         RunTimelineTabGroupOrderRegression();
         RunSceneShotRegression();
         RunSceneShotTimelineRegression();
+        RunV2DPlayerRegression();
         RunShotFramingGizmoRegression();
         RunShotCameraKindRegression();
         RunWorkspaceZoomReadoutRegression();
@@ -7333,6 +7334,26 @@ internal static partial class Benchmark
         overlay.SetPreview(null);
         AssertTimeline(!overlay.HasPreview, "Clearing the shot preview did not remove it from the overlay.");
 
+        // A busy playback queue may deliver another capture before a deferred WM_PAINT.
+        // Submit consecutive frames without pumping messages between them.
+        using (var monitorHost = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+            Location = new Point(-30000, -30000) })
+        {
+            monitorHost.Controls.Add(overlay);
+            overlay.Visible = true;
+            monitorHost.Show();
+            var picture = overlay.Controls.OfType<PictureBox>().Single();
+            Image? presented = null;
+            picture.Paint += (_, _) => presented = picture.Image;
+            for (var index = 0; index < 3; index++)
+            {
+                var sample = new Bitmap(24, 14);
+                overlay.SetPreview(sample, "Playback", presentNow: true);
+                AssertTimeline(ReferenceEquals(presented, sample),
+                    "The compact camera monitor replaced a playback sample before painting it.");
+            }
+        }
+
         // The optical handle is a screen-space drag, and its axis must track the handle that is
         // actually drawn. A frozen press-time axis makes the yellow lens diamond run away from the
         // pointer as soon as the camera itself moves during the same drag.
@@ -9017,6 +9038,63 @@ internal static partial class Benchmark
         AssertTimeline(
             !timeline.HasShotFilter,
             "Leaving the scene workspaces kept the camera-only timeline filter active.");
+    }
+
+    private static void RunV2DPlayerRegression()
+    {
+        var png = new AnimationExportSettings(AnimationExportFormat.PngSequence, new Size(320, 180),
+            10, 39, 60m, true, 0, null, "camera", 30m);
+        var preview = png with { IsPreview = true };
+        var (frame, elapsed) = preview.GetTimelineSample(1);
+        AssertTimeline(png.FrameCount == 30 && png.GetTimelineSample(1) == (11, 0d)
+            && preview.FrameCount == 60 && frame == 10 && Math.Abs(elapsed - 1d / 60) < 1e-10
+            && preview.GetTimelineSample(59).Frame == 39
+            && (preview with { Fps = 12m }).FrameCount == 12
+            && (preview with { CameraId = null, Fps = 30m }).FrameCount == 30,
+            "The player must sample the selected camera rate without retiming source PNG exports.");
+
+        var drawn = new List<int>();
+        var session = new V2DPlayerSession(player => AnimationExport.RunOnStaAsync(() =>
+            player.Serve(index =>
+            {
+                drawn.Add(index);
+                var bitmap = new Bitmap(1, 1);
+                bitmap.SetPixel(0, 0, Color.FromArgb(255, index, 0, 0));
+                return bitmap;
+            }, null), CancellationToken.None, interactive: true));
+        try
+        {
+            foreach (var index in new[] { 0, 59, 1, 0 })
+            {
+                using var bitmap = session.ReadAsync(index).WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+                AssertTimeline(bitmap.GetPixel(0, 0).R == index, "V2D Player returned a stale frame after seeking.");
+            }
+        }
+        finally { session.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult(); }
+        AssertTimeline(drawn.SequenceEqual([0, 59, 1, 0]), "Quick preview rendered unrequested frames.");
+
+        var directory = Directory.CreateTempSubdirectory("v2d-player-test-");
+        try
+        {
+            // Odd dimensions exercise a shorter final band. A discarded seek must
+            // not let the next decode overwrite the still-visible bitmap.
+            var size = new Size(513, 257);
+            var cache = new PreviewFrameCache(directory.FullName, size);
+            using var source = new Bitmap(size.Width, size.Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+            var colors = new[] { Color.FromArgb(128, 255, 0, 0), Color.Blue, Color.Lime };
+            for (var i = 0; i < colors.Length; i++)
+            {
+                source.SetPixel(512, 256, colors[i]);
+                cache.Write(i, source, CancellationToken.None);
+            }
+            using var front = cache.ReadAsync(0, null).GetAwaiter().GetResult();
+            cache.ReadAsync(1, front).GetAwaiter().GetResult().Dispose();
+            using var next = cache.ReadAsync(2, front).GetAwaiter().GetResult();
+            AssertTimeline(front.GetPixel(512, 256).ToArgb() == colors[0].ToArgb()
+                && next.GetPixel(512, 256).ToArgb() == colors[2].ToArgb()
+                && next.GetPixel(0, 0).A == 0, "Preview cache corrupted alpha or reused the displayed frame.");
+        }
+        finally { directory.Delete(recursive: true); }
     }
 
     private static void RunSceneShotTimelineRegression()

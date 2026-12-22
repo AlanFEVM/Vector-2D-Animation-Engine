@@ -12,20 +12,23 @@ internal readonly record struct AnimationExportSettings(
     AnimationExportFormat Format, Size Size, int FirstFrame, int LastFrame, decimal Fps,
     bool IncludeBackground, int Quality, string? EncoderPath, string? CameraId, decimal TimelineFps)
 {
+    // A PNG export preserves Cel numbering. Preview files are numbered by output sample.
+    internal bool IsPreview { get; init; }
+    private bool PreserveTimelineFrames => IsSequence && !IsPreview;
     public const int MaximumDimension = 4096;
     public int FrameCount
     {
         get
         {
             var timelineFrames = LastFrame - FirstFrame + 1;
-            if (IsSequence || timelineFrames <= 0) return timelineFrames;
+            if (PreserveTimelineFrames || timelineFrames <= 0) return timelineFrames;
             return Math.Max(1, (int)Math.Round(timelineFrames * Fps / TimelineFps, MidpointRounding.AwayFromZero));
         }
     }
 
     public (int Frame, double SecondsIntoFrame) GetTimelineSample(int outputIndex)
     {
-        if (IsSequence) return (FirstFrame + outputIndex, 0);
+        if (PreserveTimelineFrames) return (FirstFrame + outputIndex, 0);
 
         var timelinePosition = outputIndex * TimelineFps / Fps;
         var frameOffset = (int)timelinePosition;
@@ -71,10 +74,10 @@ internal static class AnimationExport
         return null;
     }
 
-    // The export Stage and its GDI resources stay on the same thread for the entire job.
-    internal static Task<string> RunOnStaAsync(Func<string> export, CancellationToken cancellation)
+    // The off-screen Stage and its graphics resources stay on one thread for the whole session.
+    internal static Task<T> RunOnStaAsync<T>(Func<T> export, CancellationToken cancellation, bool interactive = false)
     {
-        var completion = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var completion = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
         var thread = new Thread(() =>
         {
             WindowsFormsSynchronizationContext.AutoInstall = false;
@@ -88,7 +91,12 @@ internal static class AnimationExport
                 completion.SetCanceled(cancellation);
             }
             catch (Exception exception) { completion.SetException(exception); }
-        }) { Name = "Animation export", IsBackground = true, Priority = ThreadPriority.BelowNormal };
+        })
+        {
+            Name = interactive ? "V2D Player" : "Animation export",
+            IsBackground = true,
+            Priority = interactive ? ThreadPriority.Normal : ThreadPriority.BelowNormal
+        };
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
         return completion.Task;
@@ -107,13 +115,13 @@ internal static class AnimationExport
         {
             if (settings.IsSequence)
             {
+                var preview = settings.IsPreview ? new PreviewFrameCache(work, settings.Size) : null;
                 for (var index = 0; index < settings.FrameCount; index++)
                 {
                     cancellation.ThrowIfCancellationRequested();
-                    var frame = settings.FirstFrame + index;
                     using var bitmap = render(index);
-                    var path = Path.Combine(work, $"frame_{frame:D6}.png");
-                    bitmap.Save(path, ImageFormat.Png);
+                    if (preview is not null) preview.Write(index, bitmap, cancellation);
+                    else bitmap.Save(Path.Combine(work, $"frame_{settings.FirstFrame + index:D6}.png"), ImageFormat.Png);
                     progress(index + 1);
                 }
                 cancellation.ThrowIfCancellationRequested();

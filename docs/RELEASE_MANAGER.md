@@ -80,7 +80,7 @@ scripts\publish-release-manager.ps1
 1. 校验源码版本、公告版本和四个程序集版本属性一致。
 2. 构建编辑器并实际加载嵌入的 Release Notes 清单。
 3. 构建引导程序，校验应用 DLL 与引导 EXE 的产品版本和文件版本。
-4. 引擎使用 Windows LZMS 整体压缩内嵌的 ZIP。启动器自检会解压并检查完整的应用目录，包括 `Vector2D.ExtensionContracts.dll`。发布脚本强制检查 EXE 小于 5 MiB。扩展包仍使用普通 ZIP。
+4. 引擎使用 Windows LZMS 以 16 MiB 的块压缩内嵌的 ZIP，使引擎与依赖可共享压缩字典。启动器自检会解压并检查完整的应用目录，包括 `Vector2D.ExtensionContracts.dll`。发布脚本强制检查 EXE 小于 5 MiB。扩展包仍使用普通 ZIP。
 5. 生成唯一的 `VectorAnimationEngine-<version>-win-x64.exe`，再校验路径、大小和 SHA-256。
 
 默认输出为 `artifacts\release`。自定义输出目录必须为空；仓库根目录始终被拒绝，因为根目录 `VectorAnimationEngine.exe` 只属于源码开发启动器。

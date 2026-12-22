@@ -15,10 +15,15 @@ internal sealed partial class Direct2DStageRenderer
     private SkyFrame? _skyFrame;
     private Bitmap? _skySurface;
     private ID2D1Bitmap? _skyBitmap;
+    private SkyFrame? _fixedSkyFrame;
+    private Bitmap? _fixedSky;
 
     internal void ClearEnvironmentSurface()
     {
         _skyFrame = null;
+        _fixedSkyFrame = null;
+        _fixedSky?.Dispose();
+        _fixedSky = null;
         _skySurface?.Dispose();
         _skySurface = null;
         _skyBitmap?.Dispose();
@@ -51,7 +56,32 @@ internal sealed partial class Direct2DStageRenderer
                 _skySurface = new Bitmap(visible.Width, visible.Height, PixelFormat.Format32bppPArgb);
             }
             _skyFrame = null;
-            using (var graphics = Graphics.FromImage(_skySurface))
+            // For a fixed time of day, the sky and celestial bodies do not depend on
+            // camera parallax. Keep the original full-size GDI pixels underneath
+            // moving clouds. Textured rain/snow is still drawn after the artwork.
+            if (_capturingShotPreview && shot is not null && bounds == new RectangleF(PointF.Empty, visible.Size)
+                && environment is { Dimension: EnvironmentDimension.Overworld, AutoCycle: false,
+                    Clouds: true, CloudOpacity: > 0, Weather: not EnvironmentWeather.Thunder }
+                && environment.TimeKeys.IsEmpty && (overlay || environment.Weather == EnvironmentWeather.Clear))
+            {
+                var fixedFrame = frame with { Camera = PointF.Empty, Seconds = 0, Surface = null };
+                if (_fixedSkyFrame != fixedFrame)
+                {
+                    _fixedSkyFrame = null;
+                    _fixedSky ??= new Bitmap(visible.Width, visible.Height, PixelFormat.Format32bppPArgb);
+                    using var sky = Graphics.FromImage(_fixedSky);
+                    sky.Clear(Color.Transparent);
+                    SceneEnvironmentPainter.Draw(sky, bounds, environment with { Clouds = false },
+                        environment.Minutes, 0, PointF.Empty, frame.MoonTexture, surface);
+                    _fixedSkyFrame = fixedFrame;
+                }
+                using var graphics = Graphics.FromImage(_skySurface);
+                graphics.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
+                graphics.DrawImageUnscaled(_fixedSky!, 0, 0);
+                SceneEnvironmentPainter.Draw(graphics, bounds, environment, environment.Minutes,
+                    stage.EnvironmentSeconds, frame.Camera, cloudsOnly: true);
+            }
+            else using (var graphics = Graphics.FromImage(_skySurface))
             {
                 graphics.Clear(Color.Transparent);
                 graphics.TranslateTransform(-visible.X, -visible.Y);

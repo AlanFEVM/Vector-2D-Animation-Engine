@@ -62,6 +62,7 @@ internal class SvgIconButton : Button
     public bool IsInspectorPageHeader { get; set; }
 
     internal bool IsHeaderAction { get; set; }
+    internal int LogicalIconSize { get; init; }
     public bool IsOverlayIcon { get; set; }
 
     protected override AccessibleObject CreateAccessibilityInstance() => new ButtonStateAccessibleObject(this);
@@ -198,9 +199,9 @@ internal class SvgIconButton : Button
             var iconSize = Math.Min(Math.Max(1, Width), Math.Min(ScaleLogical(30), Math.Max(1, Height - ScaleLogical(22))));
             iconBounds = new Rectangle((Width - iconSize) / 2, ScaleLogical(2), iconSize, iconSize);
         }
-        if (IsInspectorSubpage)
+        if (IsInspectorSubpage || LogicalIconSize > 0)
         {
-            var iconSize = Math.Min(ScaleLogical(20), Math.Min(Width, Height));
+            var iconSize = Math.Min(ScaleLogical(LogicalIconSize > 0 ? LogicalIconSize : 20), Math.Min(Width, Height));
             iconBounds = new Rectangle((Width - iconSize) / 2, (Height - iconSize) / 2, iconSize, iconSize);
         }
         var iconPadding = ShowsLabelBelowIcon

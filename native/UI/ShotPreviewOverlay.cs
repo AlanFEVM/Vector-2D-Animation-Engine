@@ -158,7 +158,7 @@ internal sealed class ShotPreviewOverlay : UserControl
     /// Presents a captured framed viewport. Ownership of <paramref name="bitmap"/> transfers to the
     /// overlay, which disposes the previous frame.
     /// </summary>
-    internal void SetPreview(Bitmap? bitmap, string caption = "")
+    internal void SetPreview(Bitmap? bitmap, string caption = "", bool presentNow = false)
     {
         caption ??= "";
         var imageChanged = GpuPreviewActive || !ReferenceEquals(_bitmap, bitmap);
@@ -188,6 +188,9 @@ internal sealed class ShotPreviewOverlay : UserControl
         if (imageChanged && bitmap is not null) FrameRevision++;
         if (visibilityChanged) PerformLayout();
         _picture.Invalidate();
+        // Playback and capture ticks can keep WM_PAINT queued until the next
+        // capture has already replaced this bitmap. Present only the monitor.
+        if (presentNow && bitmap is not null) _picture.Update();
     }
 
     internal void SetPreviewCaption(string caption)

@@ -41,6 +41,8 @@
                       LogicalName="VectorAnimationEngine.ReleaseNotes.release-notes.json" />
     <EmbeddedResource Include="..\assets\branding\vector2d-project.ico"
                       LogicalName="$(RootNamespace).ProjectFile.ico" />
+    <EmbeddedResource Include="..\assets\branding\vector2d-player.ico"
+                      LogicalName="$(RootNamespace).Player.ico" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Clipper2" Version="2.0.0" />

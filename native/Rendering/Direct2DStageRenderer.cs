@@ -98,6 +98,8 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
     private Reference3DBaseFrameRenderState? _previousFrameRenderState;
     private RenderStats _baseFrameStats;
     private RenderStats _baseFrameEditableStats;
+    private (BlockTileCache Tiles, BlockTileKey Key,
+        Dictionary<string, (BitmapImageRasterKey Key, BitmapSampling Sampling)> Sources)? _heldMixedFrame;
     private int _consecutiveFailures;
     private bool _disabled;
     private VectorScene? _cachedEditableScene;
@@ -758,6 +760,16 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
             var blockScale = 0f;
             if (blockTiles is not null && !TryGetBlockTileView(stage, blockTiles, out blockOrigin, out blockScale))
                 blockTiles = null;
+            // A mixed slab contains ordinary artwork as well as native tiles.
+            // PrepareBlockTiles still validates the terrain on every presentation.
+            // Only reuse the editor backdrop, never the moving camera capture or outline.
+            var heldMixedTiles = blockTiles?.ShotTerrainRuns is not null && fastPlayback
+                && stage.HeldBlockPlaybackFrame is not null && stage.CanPreviewPlanarShot
+                && !stage.BlockChunkIsolationActive && stage.CanvasEnvironment is not { IsAnimated: true }
+                ? blockTiles : null;
+            if (_heldMixedFrame is { } held && (heldMixedTiles is null || held.Tiles != heldMixedTiles
+                || held.Key != heldMixedTiles.Key || !ShotBitmapSourcesMatch(stage, held.Sources)))
+                ClearBaseFrameCache();
             var cacheMaintenanceStarted = Stopwatch.GetTimestamp();
             if (blockTiles is null && !fastPlayback && !stage.ShotWorkspacePreviewActive)
                 PrepareReference3DWorkspaceFrameCache(stage);
@@ -811,7 +823,8 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
             {
                 var heldTerrainBlends = drawTerrainReferenceBlends
                     && (stage.HeldBlockScrubFrame is not null || stage.HeldBlockPlaybackFrame is not null);
-                if (blockTiles is null && stage.InstanceMovePreviewObjects is null && CanReuseBaseFrame(stage, heldTerrainBlends))
+                if ((blockTiles is null || _heldMixedFrame.HasValue) && stage.InstanceMovePreviewObjects is null
+                    && CanReuseBaseFrame(stage, heldTerrainBlends || heldMixedTiles is not null))
                 {
                     DrawBaseFrame();
                     ReplayBaseScenePassOrder(stage);
@@ -843,7 +856,12 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
                     else stats = DrawReference3DScene(stage);
                     LastReference3DSceneMilliseconds +=
                         Stopwatch.GetElapsedTime(referenceSceneStarted).TotalMilliseconds;
-                    if (heldTerrainBlends) StoreBaseFrame(stage, stats, stats, useHeldExposure: true);
+                    if (heldMixedTiles is not null && GetShotWorkspaceBitmapSources(stage) is { } sources)
+                    {
+                        StoreBaseFrame(stage, stats, stats, useHeldExposure: true);
+                        if (LastBaseFrameCacheBuilds != 0) _heldMixedFrame = (heldMixedTiles, heldMixedTiles.Key, sources);
+                    }
+                    else if (heldTerrainBlends) StoreBaseFrame(stage, stats, stats, useHeldExposure: true);
                     else if (blockTiles is not null || stage.InstanceMovePreviewObjects is not null || _reference3DCpuRasterUsedThisFrame
                         || stage.Reference3DPlaybackActive)
                     {
@@ -1311,6 +1329,7 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
 
     private void ClearBaseFrameCache()
     {
+        _heldMixedFrame = null;
         _baseFrameBitmap?.Dispose();
         _baseFrameBitmap = null;
         _currentWorkspaceFrame = null;

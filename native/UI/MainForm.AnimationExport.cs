@@ -5,8 +5,38 @@ namespace VectorAnimationEngine;
 internal sealed partial class MainForm
 {
     private string? _animationEncoderPath;
+    private RenderPreviewWindow? _previewWindow;
+    private Task _previewTask = Task.CompletedTask;
+    private bool _closingAfterPreview;
 
-    private void ShowAnimationExport()
+    private async Task CloseAfterPreviewAsync()
+    {
+        if (_closingAfterPreview) return;
+        _closingAfterPreview = true;
+        Enabled = false;
+        _previewWindow?.Close();
+        await _previewTask;
+        if (IsDisposed || Disposing) return;
+        Enabled = true;
+        Close();
+        _closingAfterPreview = false;
+    }
+
+    private void ShowAnimationExport() => ShowAnimationDialog(false, false);
+
+    private void ShowRenderPreview(bool useRange = false, bool playOnOpen = false)
+    {
+        if (HasActiveCanvasPointerInteraction() || IsTextEditActive() || _materialEditSession is not null) return;
+        if (_previewWindow is { IsDisposed: false } player)
+        {
+            if (player.WindowState == FormWindowState.Minimized) player.WindowState = FormWindowState.Normal;
+            player.Activate();
+            return;
+        }
+        if (_previewTask.IsCompleted) ShowAnimationDialog(true, useRange, playOnOpen);
+    }
+
+    private void ShowAnimationDialog(bool preview, bool useRange, bool playOnOpen = false)
     {
         var scene = IsSceneWorkspaceSelected ? ActiveScene() : null;
         var symbol = scene is null ? ActiveDrawingObject() : null;
@@ -24,34 +54,99 @@ internal sealed partial class MainForm
         var canvasPresentation = _stage.CanvasPresentation;
         var projectFps = _playbackSettings.Fps;
         var cameras = scene?.Shots.Where(IsSceneShotAllowed).ToArray() ?? [];
-        var encoder = File.Exists(_animationEncoderPath) ? _animationEncoderPath : AnimationExport.FindEncoder();
+        var encoder = preview || File.Exists(_animationEncoderPath) ? _animationEncoderPath : AnimationExport.FindEncoder();
         using var dialog = new AnimationExportDialog(name, frameCount, canvas, projectFps,
-            cameras, ExportInitialDirectory(), encoder, RunExportAsync);
+            cameras, preview ? string.Empty : ExportInitialDirectory(), encoder, RunExportAsync, preview);
+        if (preview && useRange) dialog.SelectRange(GetActivePlaybackRange());
+        if (preview && !post) dialog.SelectCamera(cameras.Length == 1 ? cameras[0] : scene?.FindShot(_activeShotId));
         if (post) dialog.SelectCamera(_timeline.PostCamera?.Invoke());
-        dialog.ShowDialog(this);
+        var accepted = playOnOpen || dialog.ShowDialog(this) == DialogResult.OK;
         _animationEncoderPath = dialog.EncoderPath;
+        if (preview && accepted)
+            _previewTask = RunPreviewAsync(dialog.ReadSettings(), dialog.PreRender, CaptureSource, scene?.Dubbing);
+
+        // Capture document state and resolve asset paths on the editor thread only.
+        AnimationSource CaptureSource() => new(_project.CreateRestartSnapshot(), scene?.Id, symbol?.Id,
+            canvas, canvasPresentation, _project.ImageAssets.ToDictionary(asset => asset.Id, ResolveImageAssetPath,
+                StringComparer.Ordinal), _stage.Experimental3DEnabled, _stage.ExperimentalSceneLightingEnabled, post);
 
         Task<string> RunExportAsync(AnimationExportSettings settings, string destination, bool overwrite,
             Action<int> progress, CancellationToken cancellation)
         {
-            var snapshot = _project.CreateRestartSnapshot();
-            var sceneId = scene?.Id;
-            var symbolId = symbol?.Id;
-            var imagePaths = _project.ImageAssets.ToDictionary(asset => asset.Id, ResolveImageAssetPath, StringComparer.Ordinal);
-            var experimental3D = _stage.Experimental3DEnabled;
-            var experimentalLighting = _stage.ExperimentalSceneLightingEnabled;
-            IProgress<int> uiProgress = new Progress<int>(progress);
-            return AnimationExport.RunOnStaAsync(() => ExportSnapshot(settings, destination, overwrite,
-                snapshot, sceneId, symbolId, canvas, canvasPresentation, imagePaths,
-                experimental3D, experimentalLighting, uiProgress, cancellation, post), cancellation);
+            return ExportFramesAsync(settings, CaptureSource(), destination, overwrite, progress, cancellation);
         }
     }
 
-    private static string ExportSnapshot(AnimationExportSettings settings, string destination, bool overwrite,
-        ProjectRestartSnapshot snapshot, string? sceneId, string? symbolId, SceneCanvasSettings canvas,
-        SceneCanvasPresentation? canvasPresentation, IReadOnlyDictionary<string, string?> imagePaths,
-        bool experimental3D, bool experimentalLighting, IProgress<int> progress, CancellationToken cancellation, bool post)
+    private async Task RunPreviewAsync(AnimationExportSettings settings, bool preRender,
+        Func<AnimationSource> captureSource, DubbingTimeline? dubbing)
     {
+        using var cancellation = new CancellationTokenSource();
+        var token = cancellation.Token;
+        string? directory = null;
+        try
+        {
+            using var player = new RenderPreviewWindow(settings, preRender);
+            _previewWindow = player;
+            var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            player.FormClosed += (_, _) =>
+            {
+                cancellation.Cancel();
+                closed.TrySetResult();
+            };
+            player.Show();
+            player.Update();
+            // Capture before yielding to the editor so later edits cannot change this preview.
+            var source = captureSource();
+            await using var live = preRender ? null : new V2DPlayerSession(session => AnimationExport.RunOnStaAsync(
+                () => WithAnimationFrames(settings, source, token, session.Serve), token, interactive: true));
+            if (preRender)
+            {
+                var destination = Path.Combine(Path.GetTempPath(), $"v2d-preview-{Guid.NewGuid():N}");
+                directory = await ExportFramesAsync(settings, source, destination, false, player.ReportProgress, token);
+            }
+            var mix = await Task.Run(() => RenderPreviewWindow.Mix(dubbing, settings, token), token);
+            token.ThrowIfCancellationRequested();
+            player.BeginPlayback(mix, live is null ? null : live.ReadAsync, directory);
+            await closed.Task;
+            await player.FinishAsync();
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            AppLog.Error("V2D Player failed.", ex);
+            if (!_closingAfterPreview && !IsDisposed && !Disposing)
+                ModernMessageDialog.Show(this, $"{UiLocalization.T("Preview unavailable")}\n\n{ex.Message}",
+                    "V2D Player", icon: MessageBoxIcon.Error);
+        }
+        finally
+        {
+            _previewWindow = null;
+            if (directory is not null)
+            {
+                try { Directory.Delete(directory, recursive: true); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { AppLog.Warn(ex.Message); }
+            }
+        }
+    }
+
+    private sealed record AnimationSource(ProjectRestartSnapshot Snapshot, string? SceneId, string? SymbolId,
+        SceneCanvasSettings Canvas, SceneCanvasPresentation? Presentation, IReadOnlyDictionary<string, string?> ImagePaths,
+        bool Experimental3D, bool ExperimentalLighting, bool Post);
+
+    private static Task<string> ExportFramesAsync(AnimationExportSettings settings, AnimationSource source,
+        string destination, bool overwrite, Action<int> progress, CancellationToken cancellation)
+    {
+        IProgress<int> uiProgress = new Progress<int>(progress);
+        return AnimationExport.RunOnStaAsync(() => WithAnimationFrames(settings, source, cancellation,
+            (render, dubbing) => AnimationExport.Write(settings, destination, overwrite, render,
+                uiProgress.Report, cancellation, dubbing)), cancellation);
+    }
+
+    private static T WithAnimationFrames<T>(AnimationExportSettings settings, AnimationSource input,
+        CancellationToken cancellation, Func<Func<int, Bitmap>, DubbingTimeline?, T> consume)
+    {
+        var (snapshot, sceneId, symbolId, canvas, canvasPresentation, imagePaths, experimental3D, experimentalLighting, post) = input;
+        cancellation.ThrowIfCancellationRequested();
         var project = VectorProject.RestoreRestartSnapshot(snapshot);
         var scene = sceneId is null ? null : project.Scenes.FirstOrDefault(item => item.Id == sceneId);
         var symbol = symbolId is null ? null : project.DrawingObjects.FirstOrDefault(item => item.Id == symbolId);
@@ -104,7 +199,11 @@ internal sealed partial class MainForm
             scene));
         // A terrain exposure can be held while the director animates its camera. Reuse the artwork
         // only for scenes whose visible drawing can change exclusively at Cel boundaries.
-        var reuseHeldArtwork = scene is { BlockGrid: not null, Instances.Count: 0, Lights.Count: 0 }
+        var reuseHeldArtwork = scene is { BlockGrid: not null, Lights.Count: 0 }
+            && (scene.Instances.Count == 0 || settings.IsPreview && camera?.Settings.Kind == SceneShotCameraKind.TwoD
+                && scene.Instances.All(instance => instance.StateKeyframes.Count == 0
+                    && (instance.PlaybackMode == DrawingObjectPlaybackMode.HoldFrame
+                        || project.DrawingObjects.Any(item => item.Id == instance.DrawingObjectId && item.FrameCount == 1))))
             && scene.Layers.All(layer => layer.MaskScene is null && string.IsNullOrEmpty(layer.MaskLayerId)
                 && scene.DrawingScene.Timeline.FindTrackByTargetId(layer.Id) is not { Tweens.Count: > 0 });
         int? previousExposure = null;
@@ -144,7 +243,7 @@ internal sealed partial class MainForm
             {
                 var framing = scene!.TryEvaluateShotPlaybackSettings(camera.Id, cameraFrame.Value, secondsIntoFrame, projectFps,
                     out var evaluated) ? evaluated : camera.Settings;
-                var usePlanarTarget = scene.BlockGrid is not null && stage.UsesPlanarShotCapture(framing);
+                var usePlanarTarget = (settings.IsPreview || scene.BlockGrid is not null) && stage.UsesPlanarShotCapture(framing);
                 stage.HeldBlockPlaybackFrame = usePlanarTarget && reuseHeldArtwork ? exposure : null;
                 if (usePlanarTarget)
                 {
@@ -164,7 +263,7 @@ internal sealed partial class MainForm
             return (Bitmap)output.Clone();
         }
 
-        try { return AnimationExport.Write(settings, destination, overwrite, Render, progress.Report, cancellation, scene?.Dubbing); }
+        try { return consume(Render, scene?.Dubbing); }
         finally { heldCanvas?.Dispose(); }
     }
 

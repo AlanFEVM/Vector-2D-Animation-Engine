@@ -21,7 +21,8 @@ internal static class SceneEnvironmentPainter
     }
 
     internal static void Draw(Graphics graphics, RectangleF bounds, SceneEnvironmentSettings settings,
-        double minutes, double seconds, PointF cameraOffset, BitmapImageRaster? moonTexture = null, SurfaceProjection? surface = null)
+        double minutes, double seconds, PointF cameraOffset, BitmapImageRaster? moonTexture = null,
+        SurfaceProjection? surface = null, bool cloudsOnly = false)
     {
         if (bounds.Width <= 0 || bounds.Height <= 0) return;
         var state = graphics.Save();
@@ -65,12 +66,15 @@ internal static class SceneEnvironmentPainter
             sky = Blend(sky, grey, overcast);
             fog = Blend(Blend(fog, Color.FromArgb(255, 155, 96), twilight), grey, overcast);
             clouds = Blend(Blend(clouds, Color.FromArgb(255, 204, 159), twilight), grey, overcast);
-            DrawGradient(graphics, width, height, horizon, sky, fog);
-            if (settings.Stars) DrawStars(graphics, width, height, (1 - daylight) * (1 - overcast), angle);
-            DrawCelestial(graphics, width, height, horizon, angle, settings, twilight, 1 - overcast, moonTexture);
+            if (!cloudsOnly)
+            {
+                DrawGradient(graphics, width, height, horizon, sky, fog);
+                if (settings.Stars) DrawStars(graphics, width, height, (1 - daylight) * (1 - overcast), angle);
+                DrawCelestial(graphics, width, height, horizon, angle, settings, twilight, 1 - overcast, moonTexture);
+            }
             if (settings.Clouds && settings.CloudOpacity > 0)
                 DrawClouds(graphics, width, height, settings, clouds, seconds, cameraOffset);
-            if (settings.Weather != EnvironmentWeather.Clear)
+            if (!cloudsOnly && settings.Weather != EnvironmentWeather.Clear)
                 DrawWeather(graphics, width, height, settings.Weather, seconds, surface);
         }
         finally

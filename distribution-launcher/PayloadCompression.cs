@@ -9,6 +9,8 @@ namespace VectorAnimationEngine.DistributionLauncher
     public static class PayloadCompression
     {
         private const uint Lzms = 5;
+        private const int CompressBlockSize = 1;
+        private const uint ArchiveBlockBytes = 16 * 1024 * 1024;
         private const int InsufficientBuffer = 122;
         private const int MaximumArchiveBytes = 68 * 1024 * 1024;
 
@@ -20,6 +22,11 @@ namespace VectorAnimationEngine.DistributionLauncher
             if (!CreateCompressor(Lzms, IntPtr.Zero, out handle)) throw new Win32Exception();
             try
             {
+                // Keep the editor and its dependencies in a shared LZMS block.
+                // The Windows compression stream carries the block size for the reader.
+                uint blockBytes = ArchiveBlockBytes;
+                if (!SetCompressorInformation(handle, CompressBlockSize, ref blockBytes, (UIntPtr)sizeof(uint)))
+                    throw new Win32Exception();
                 UIntPtr length = (UIntPtr)archive.Length;
                 UIntPtr required;
                 if (Compress(handle, archive, length, new byte[0], UIntPtr.Zero, out required)
@@ -60,6 +67,9 @@ namespace VectorAnimationEngine.DistributionLauncher
 
         [DllImport("cabinet.dll", SetLastError = true)]
         private static extern bool CreateCompressor(uint algorithm, IntPtr allocator, out IntPtr handle);
+        [DllImport("cabinet.dll", SetLastError = true)]
+        private static extern bool SetCompressorInformation(IntPtr handle, int informationClass,
+            ref uint value, UIntPtr size);
         [DllImport("cabinet.dll", SetLastError = true)]
         private static extern bool CreateDecompressor(uint algorithm, IntPtr allocator, out IntPtr handle);
         [DllImport("cabinet.dll", SetLastError = true)]
