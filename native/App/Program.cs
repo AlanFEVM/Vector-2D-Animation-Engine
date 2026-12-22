@@ -77,7 +77,7 @@ internal static class Program
                     Action? completeRestartHandoff = restartPrepared
                         ? () => EditorRestartStore.CompletePreparedConsume(restartToken)
                         : null;
-                    Application.Run(new AppHost(restartState, completeRestartHandoff, startupProjectPath));
+                    Application.Run(new AppHost(restartState, completeRestartHandoff, startupProjectPath, settings.StartupScreen));
                 }
                 finally
                 {

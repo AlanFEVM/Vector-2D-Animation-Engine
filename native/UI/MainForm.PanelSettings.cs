@@ -11,6 +11,7 @@ internal sealed partial class MainForm
             ActiveShortcutProfileId = dialog.SelectedShortcutProfileId,
             CustomShortcutProfiles = profiles,
             Language = dialog.SelectedLanguage,
+            StartupScreen = dialog.SelectedStartupScreen,
             ColorTheme = dialog.SelectedColorTheme,
             WorkspaceColorArgb = dialog.SelectedWorkspaceColor.ToArgb(),
             SymbolEditingVeilOpacityPercent = dialog.SymbolEditingVeilOpacityPercent,

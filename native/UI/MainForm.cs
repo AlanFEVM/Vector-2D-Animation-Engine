@@ -2168,6 +2168,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
             _applicationSettings.SimpleSelectionHighlightEnabled,
             _applicationSettings.WindowCornerStyle,
             _applicationSettings.Experimental3DEnabled);
+        dialog.SelectedStartupScreen = _applicationSettings.StartupScreen;
         dialog.ExperimentalSceneLightingEnabled = _applicationSettings.ExperimentalSceneLightingEnabled;
         dialog.NavigationPreviewEnabled = _applicationSettings.NavigationPreviewEnabled;
         dialog.ImageImportAutoPlaceLimit = _applicationSettings.ImageImportAutoPlaceLimit;

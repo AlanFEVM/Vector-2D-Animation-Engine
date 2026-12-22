@@ -23,7 +23,8 @@ internal sealed class AppHost : ApplicationContext
     public AppHost(
         EditorRestartState? restartState = null,
         Action? completeRestartHandoff = null,
-        string? startupProjectPath = null)
+        string? startupProjectPath = null,
+        StartupArtwork startupScreen = StartupArtwork.Random)
     {
         _codexBridge = new CodexBridgeServer((name, arguments, cancellation) =>
         {
@@ -36,7 +37,7 @@ internal sealed class AppHost : ApplicationContext
         _startupProjectPath = startupProjectPath;
         Current = this;
         AppLog.Info("Creating application host");
-        _startupBanner = new StartupBannerForm();
+        _startupBanner = new StartupBannerForm(startupScreen);
         _startupBanner.Show();
         Application.DoEvents();
         ShowMainForm(restartState, startupProjectPath);
@@ -221,6 +222,7 @@ internal sealed class AppHost : ApplicationContext
             ? new VectorAnimationEngine.MainForm()
             : VectorAnimationEngine.MainForm.CreateForRestart(restartState);
         _startupProjectPath ??= startupProjectPath;
+        _startupBanner?.WorkspaceCreated();
         AppLog.Info("Showing main form");
         MainForm = form;
         _mainForm = form;

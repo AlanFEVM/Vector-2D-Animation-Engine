@@ -37,13 +37,31 @@ internal sealed class StartupBannerForm : Form
     private readonly StartupTip _tip;
     private readonly string _versionText;
 
-    public StartupBannerForm()
+    private readonly Bitmap? _artwork;
+    private readonly StartupArtwork _scene;
+    private int _stage;
+
+    public StartupBannerForm() : this(StartupArtwork.Random) { }
+
+    public StartupBannerForm(StartupArtwork scene)
     {
         AutoScaleDimensions = new SizeF(96f, 96f);
         AutoScaleMode = AutoScaleMode.Dpi;
         AutoSize = false;
         BackColor = Theme.App;
-        ClientSize = new Size(BannerWidth, BannerHeight);
+        _scene = scene == StartupArtwork.Random
+            ? Random.Shared.GetItems<StartupArtwork>([StartupArtwork.Dusk, StartupArtwork.Coast, StartupArtwork.Snow], 1)[0]
+            : scene;
+        if (_scene != StartupArtwork.Tips)
+        {
+            using var stream = typeof(StartupBannerForm).Assembly.GetManifestResourceStream($"Startup.{_scene}.png");
+            if (stream != null)
+            {
+                using var image = Image.FromStream(stream);
+                _artwork = new Bitmap(image);
+            }
+        }
+        ClientSize = _artwork == null ? new Size(BannerWidth, BannerHeight) : new Size(800, 450);
         DoubleBuffered = true;
         ResizeRedraw = true;
         FormBorderStyle = FormBorderStyle.None;
@@ -61,7 +79,9 @@ internal sealed class StartupBannerForm : Form
             System.Globalization.CultureInfo.CurrentCulture,
             UiLocalization.T("Version {0}"),
             ApplicationVersion);
-        AccessibleDescription = $"{_versionText}. {_tip.For(UiLocalization.CurrentLanguage)}";
+        AccessibleDescription = _artwork == null
+            ? $"{_versionText}. {_tip.For(UiLocalization.CurrentLanguage)}"
+            : $"{_versionText}. {UiLocalization.T("Preparing workspace")}";
         _dismissTimer.Tick += (_, _) =>
         {
             _dismissTimer.Stop();
@@ -69,9 +89,27 @@ internal sealed class StartupBannerForm : Form
         };
     }
 
+    public void WorkspaceCreated() => ShowStage(1);
+
+    private void ShowStage(int stage)
+    {
+        if (_artwork == null || IsDisposed) return;
+        _stage = stage;
+        AccessibleDescription = $"{_versionText}. {StageText}";
+        Refresh();
+    }
+
+    private string StageText => UiLocalization.T(_stage switch
+    {
+        0 => "Preparing workspace",
+        1 => "Starting workspace",
+        _ => "Workspace ready"
+    });
+
     public void DismissWhenReady()
     {
         if (IsDisposed || _dismissTimer.Enabled) return;
+        ShowStage(2);
         var remaining = MinimumVisibleMilliseconds - (int)_visibleFor.ElapsedMilliseconds;
         if (remaining <= 0)
         {
@@ -97,6 +135,11 @@ internal sealed class StartupBannerForm : Form
         base.OnPaint(e);
         var graphics = e.Graphics;
         graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        if (_artwork != null)
+        {
+            DrawScene(graphics, _artwork);
+            return;
+        }
         graphics.Clear(BackColor);
 
         var background = Theme.EffectiveBackground(this, BackColor);
@@ -159,6 +202,34 @@ internal sealed class StartupBannerForm : Form
         graphics.FillEllipse(accent, markerX - Scale(6), lineY - Scale(6), Scale(12), Scale(12));
     }
 
+    private void DrawScene(Graphics graphics, Bitmap image)
+    {
+        var width = ClientSize.Width;
+        var height = ClientSize.Height;
+        graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        graphics.DrawImage(image, ClientRectangle);
+        var ink = Color.FromArgb(16, 49, 58);
+        var footer = _scene == StartupArtwork.Snow ? ink : Color.White;
+        var header = _scene == StartupArtwork.Dusk ? Color.White : ink;
+        using var font = CreateBannerFont(9);
+        using var mono = new Font("Consolas", width * .015f, FontStyle.Regular, GraphicsUnit.Pixel);
+        const TextFormatFlags flags = TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix
+            | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter;
+        var left = (int)(width * .06);
+        var bounds = new Rectangle(left, (int)(height * .88), width - 2 * left, (int)(height * .05));
+        TextRenderer.DrawText(graphics, StageText, font, bounds, footer, flags);
+        TextRenderer.DrawText(graphics, $"v{ApplicationVersion}", mono, bounds, footer, flags | TextFormatFlags.Right);
+        var label = "V E C T O R  2 D    /    " + UiLocalization.T("Drawing & Animation");
+        TextRenderer.DrawText(graphics, label, font,
+            new Rectangle((int)(width * .13), height / 10, width / 2, (int)(height * .107)), header, flags);
+        var line = new Rectangle(left, (int)(height * .945), bounds.Width, Math.Max(2, height / 300));
+        using var track = new SolidBrush(Color.FromArgb(60, footer));
+        using var progress = new SolidBrush(_scene == StartupArtwork.Snow ? Color.FromArgb(231, 86, 50) : Color.FromArgb(255, 180, 112));
+        graphics.FillRectangle(track, line);
+        line.Width = line.Width * (_stage + 1) / 3;
+        graphics.FillRectangle(progress, line);
+    }
+
     private Font CreateBannerFont(float pointSize, FontStyle style = FontStyle.Regular)
     {
         // GDI text needs explicit pixel sizing to follow the same per-monitor DPI as the layout.
@@ -188,7 +259,11 @@ internal sealed class StartupBannerForm : Form
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) _dismissTimer.Dispose();
+        if (disposing)
+        {
+            _dismissTimer.Dispose();
+            _artwork?.Dispose();
+        }
         base.Dispose(disposing);
     }
 }

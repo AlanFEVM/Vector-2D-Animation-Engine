@@ -16,6 +16,8 @@ internal enum ToolbarPosition
     Bottom
 }
 
+internal enum StartupArtwork { Random, Dusk, Coast, Snow, Tips }
+
 internal enum ApplicationColorTheme
 {
     Dark,
@@ -65,6 +67,7 @@ internal sealed record ApplicationSettings
     public BrushPreset[] BrushPresets { get; init; } = [];
     public const decimal MinimumBrushSizePoints = 0.1m;
     public const decimal MaximumBrushSizePoints = 128m;
+    public StartupArtwork StartupScreen { get; init; }
     public UiLanguage Language { get; init; } = UiLanguage.English;
     public ToolbarPosition ToolbarPosition { get; init; } = ToolbarPosition.Bottom;
     public ApplicationColorTheme ColorTheme { get; init; } = ApplicationColorTheme.Dark;
@@ -223,6 +226,7 @@ internal static class ApplicationSettingsStore
             BrushSizePresets = [],
             BrushPresets = NormalizeBrushPresets(settings),
             Language = language,
+            StartupScreen = Enum.IsDefined(settings.StartupScreen) ? settings.StartupScreen : StartupArtwork.Random,
             ToolbarPosition = ToolbarPosition.Bottom,
             ColorTheme = colorTheme,
             ThemeHueDegrees = NormalizeHueDegrees(settings.ThemeHueDegrees),

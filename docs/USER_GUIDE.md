@@ -258,7 +258,9 @@ The release executable, first-run setup window, editor, and taskbar share an emb
 
 In Windows File Explorer, `.v2d` and `.v2dProject` files use a charcoal document icon with a folded corner. At small sizes, a larger V replaces the logo and V2D lettering.
 
-编辑器启动横幅会显示当前软件版本，并在每次启动时随机展示一条从本指南提炼的操作技巧。提示随应用语言显示为中文或英文，沿用当前主题；同一次启动期间提示保持不变，工作区准备好后横幅自动关闭。
+启动画面默认随机显示暮山、海岸城或雪原灯塔。在「设置 → 常规 → 启动画面」选择固定插画，或选择「操作技巧」恢复原有技巧横幅。保存后下次启动生效。插画下方显示版本和工作区准备阶段，工作区就绪后自动关闭。
+
+The startup screen randomly displays Dusk, Coast or Lighthouse. Choose a scene or Tips under Settings → General → Startup screen and save for the next launch. The artwork shows the version and startup stages until the workspace is ready.
 
 更新时先关闭软件，再用新版 EXE 启动即可。新版会从自身重新部署 `.V2DEngine`，但保留 `.Runtime`、工程、日志和用户数据。不要把正式 EXE 改名为源码仓库根目录的 `VectorAnimationEngine.exe`，该文件只用于源码开发。
 

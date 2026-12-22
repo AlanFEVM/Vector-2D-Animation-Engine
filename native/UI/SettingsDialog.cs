@@ -245,9 +245,22 @@ internal sealed partial class SettingsDialog : ModernDialogForm
         SelectedShortcutProfileId,
         CustomShortcutProfiles);
 
+    private readonly Dictionary<StartupArtwork, Button> _startupButtons = [];
+    private StartupArtwork _startupScreen;
+    internal StartupArtwork SelectedStartupScreen
+    {
+        get => _startupScreen;
+        set
+        {
+            _startupScreen = Enum.IsDefined(value) ? value : StartupArtwork.Random;
+            foreach (var (key, button) in _startupButtons)
+                Theme.StyleSegmentedButton(button, active: key == _startupScreen);
+        }
+    }
+
     private Control BuildGeneralPage()
     {
-        var content = SettingsPageLayout.CreateContent(28, 40, 40, 36, 40, 36, 36);
+        var content = SettingsPageLayout.CreateContent(28, 40, 40, 36, 40, 36, 36, 40, 42);
         SettingsPageLayout.AddHeading(content, 0, "Language");
         var languageSelector = CreateSegmentedSelector();
         ConfigureSelectionButton(_englishLanguage, "Use the English interface");
@@ -270,6 +283,23 @@ internal sealed partial class SettingsDialog : ModernDialogForm
         content.Controls.Add(_experimental3D, 0, 5);
         _experimentalLighting.Dock = DockStyle.Fill;
         content.Controls.Add(_experimentalLighting, 0, 6);
+        SettingsPageLayout.AddHeading(content, 7, "Startup screen");
+        var selector = CreateSegmentedSelector(5);
+        foreach (var (key, label) in new[]
+        {
+            (StartupArtwork.Random, "Random"), (StartupArtwork.Dusk, "Dusk"),
+            (StartupArtwork.Coast, "Coast"), (StartupArtwork.Snow, "Lighthouse"),
+            (StartupArtwork.Tips, "Tips")
+        })
+        {
+            var button = new SegmentedButton { Text = label, Margin = new Padding(1, 0, 1, 0) };
+            ConfigureSelectionButton(button, label);
+            button.Click += (_, _) => SelectedStartupScreen = key;
+            selector.Controls.Add(button, _startupButtons.Count, 0);
+            _startupButtons.Add(key, button);
+        }
+        SelectedStartupScreen = StartupArtwork.Random;
+        content.Controls.Add(selector, 0, 8);
         return CreateSettingsScroll("General", content);
     }
 

@@ -34,6 +34,8 @@
     <None Remove="Extensions\MinecraftScene\Textures\**\*" />
   </ItemGroup>
   <ItemGroup>
+    <EmbeddedResource Include="..\assets\branding\startup\*.png"
+                      LogicalName="Startup.%(Filename).png" />
     <EmbeddedResource Include="$(BrandingIcon)"
                       LogicalName="$(RootNamespace).Application.ico" />
     <EmbeddedResource Include="..\release\release-notes.json"
