@@ -156,7 +156,9 @@ internal sealed partial class StageControl : Control
         using var masks = maskPlan is null ? null : new SceneCompositionMaskRegions(
             scene, maskPlan, Frame, index => CreateCompositionMaskObjectPaths(scene, index));
         Region? LayerClip(int layer) => masks?.CreateLayerBoundaryClip(layer);
-        bool HasContent(int layer) => _renderOrder.GetLayerObjects(layer).Count > starts[layer];
+        bool HasContent(int layer) => _renderOrder.GetLayerObjects(layer).Count > starts[layer]
+            && scene.ShouldRenderLayerContent(layer)
+            && (maskPlan is null || !IsCompositionMaskArtworkHidden(scene, maskPlan, layer));
         void DrawLayer(Graphics layerGraphics, int layer)
         {
             if (_underlayDrawingRange is { } range && (layer < range.Start || layer >= range.Start + range.Count)) return;
@@ -181,11 +183,77 @@ internal sealed partial class StageControl : Control
             Rectangle? output = null;
             if (_underlayHostScene is { HasSymbolFilters: false } && scene.HasSymbolFilters)
                 output = Rectangle.Inflate(ClientRectangle, _gdiBaseFrameOverscan, _gdiBaseFrameOverscan);
+            // The compositor applies the mask after the layer has been drawn.
+            var bounded = clip.IsInfinite(graphics) && PlanarCanvasRotation == 0 && CanvasRotation == 0
+                && !RenderingPlanarShot && (!RendersReferenceProjection || UsesSpatialFrontProjection && !_referenceCameraTransitionActive)
+                && !SelectionMoveFeedbackActive && InstanceMovePreviewObjects is null;
+            var retain = compositor.RetainVectorLayers && !RenderingCanvasOutput && !SelectionFillDragFrontActive
+                && !HasSceneCompositionMaskClips(scene);
             compositor.CompositeRangeOnto(destinationSurface, scene, selectedRange.Start, selectedRange.Count,
-                clip, DrawLayer, LayerClip, HasContent, output);
+                clip, DrawLayer, LayerClip, HasContent, output, bounded ? VectorBounds : null, retain ? DescribeVector : null);
         }
-        else compositor.CompositeTo(graphics, scene, DrawLayer, LayerClip);
+        else
+        {
+            compositor.BeginVectorFrame(CameraX, CameraY, Zoom, Frame,
+                settled: IsUnderlayHostScene(scene) && !PlaybackActive && !RenderingCanvasOutput
+                    && !RenderingPlanarShot && !RendersReferenceProjection && !ZoomLodPreviewActive
+                    && !_gdiRasterZoomPreviewActive && !VectorPreviewActive);
+            compositor.CompositeTo(graphics, scene, DrawLayer, LayerClip);
+        }
         return new RenderStats(_renderOrder.VisibleCount, drawn, _renderOrder.VisibleAtoms, 0, _renderOrder.ScannedCount, false);
+
+        bool DescribeVector(int layer, List<int> key)
+        {
+            if (_underlayDrawingRange is { } range && (layer < range.Start || layer >= range.Start + range.Count)) return false;
+            if (!scene.ShouldRenderLayerContent(layer) || maskPlan is null && scene.TryGetMaskLayerIndex(layer, out _)
+                || !scene.GetEffectiveLayerOutlineColor(layer).IsEmpty
+                || maskPlan is not null && IsCompositionMaskArtworkHidden(scene, maskPlan, layer)) return false;
+            var objects = _renderOrder.GetLayerObjects(layer);
+            key.Add(Width);
+            key.Add(Height);
+            key.Add(layer);
+            key.Add(objects.Count - starts[layer]);
+            for (var i = starts[layer]; i < objects.Count; i++)
+            {
+                var index = objects[i];
+                if (IsObjectHiddenForRendering(scene, index) || !VectorLayerCache.AppendPaint(key, scene, index)
+                    || scene.GetHiddenBoundaryStrokeParts(index) is not null) return false;
+                key.Add(scene.IsPathOpen(index) ? 1 : 0);
+                if (!VectorLayerCache.AppendObject(key, scene, index, wordLimit: 1024 * 1024, allowPolygons: true)) return false;
+            }
+            return true;
+        }
+
+        Rectangle? VectorBounds(int layer) => FilterSourceBounds(scene, _renderOrder,
+            _renderOrder.GetLayerObjects(layer), starts[layer], compositor);
+    }
+
+    internal Rectangle? FilterSourceBounds(VectorScene scene, SceneRenderOrderBuffer order,
+        IReadOnlyList<int> objects, int start, LayerBlendCompositor compositor)
+    {
+        var area = RectangleF.Empty;
+        for (var i = start; i < objects.Count; i++)
+        {
+            var index = objects[i];
+            if (scene.ShapeKind[index] is not (ShapeKind.Path or ShapeKind.Freeform)
+                || TryGetObjectDistortionsForRendering(scene, index, out _)) return null;
+            var box = order.CollectedWorldBounds(index);
+            var first = WorldToScreen(box.Left, box.Top);
+            var last = WorldToScreen(box.Right, box.Bottom);
+            var pixels = RectangleF.FromLTRB(first.X, first.Y, last.X, last.Y);
+            // Include AA, the minimum screen pen, square caps and long miter joins.
+            var join = scene.GetSvgStrokeStyle(index) is { Join: SvgNativeJoin.Miter } style
+                ? style.MiterLimit : 1f;
+            var margin = 4 + Math.Max(1.5f, WorldLengthToScreen(scene.Stroke[index])) * join;
+            pixels.Inflate(margin, margin);
+            if (!float.IsFinite(pixels.Left + pixels.Top + pixels.Right + pixels.Bottom)) return null;
+            area = area.IsEmpty ? pixels : RectangleF.Union(area, pixels);
+        }
+        var padding = compositor.Padding;
+        area.Intersect(new RectangleF(-padding.Left, -padding.Top, compositor.SurfaceSize.Width, compositor.SurfaceSize.Height));
+        if (area.IsEmpty) return null;
+        return Rectangle.FromLTRB((int)MathF.Floor(area.Left), (int)MathF.Floor(area.Top),
+            (int)MathF.Ceiling(area.Right), (int)MathF.Ceiling(area.Bottom));
     }
 
     private LayerBlendCompositor LayerCompositor()
@@ -849,6 +917,11 @@ internal sealed partial class StageControl : Control
             using var path = CreateObjectBoundaryPath(scene, i);
             if (pass == SceneRenderPass.Fill)
             {
+                if (_layerBlendCompositor is { RetainVectorLayers: true } compositor
+                    && ReferenceEquals(compositor.CurrentLayerGraphics, g)
+                    && compositor.CurrentLayerSurface is { } surface && IsUnderlayHostScene(scene)
+                    && !RenderingCanvasOutput && !RenderingPlanarShot && path.PointCount > 0
+                    && compositor.Gradients.TryDrawSolid(surface, g, i, path, brush)) return;
                 DrawPathObject(g, path, brush, strokeColor, scene.Stroke[i], screenStroke, pass);
                 return;
             }
@@ -1768,16 +1841,19 @@ internal sealed partial class StageControl : Control
         {
             if (contour.Length < 3) continue;
             path.StartFigure();
+            // Submit a connected cubic run in one native call. Preserve the
+            // explicit closing segment and the independent even-odd figures.
+            var points = new PointF[checked(1 + 3 * contour.Length)];
+            points[0] = WorldToScreen(contour[0].Anchor);
             for (var nodeIndex = 0; nodeIndex < contour.Length; nodeIndex++)
             {
-                var current = contour[nodeIndex];
                 var next = contour[(nodeIndex + 1) % contour.Length];
-                path.AddBezier(
-                    WorldToScreen(current.Anchor),
-                    WorldToScreen(current.OutgoingControl),
-                    WorldToScreen(next.IncomingControl),
-                    WorldToScreen(next.Anchor));
+                var offset = 3 * nodeIndex;
+                points[offset + 1] = WorldToScreen(contour[nodeIndex].OutgoingControl);
+                points[offset + 2] = WorldToScreen(next.IncomingControl);
+                points[offset + 3] = WorldToScreen(next.Anchor);
             }
+            path.AddBeziers(points);
             path.CloseFigure();
         }
     }
@@ -1949,6 +2025,17 @@ internal sealed partial class StageControl : Control
         var center = WorldToScreen(scene.GetGradientStart(objectIndex));
         var radiusPoint = WorldToScreen(scene.GetGradientEnd(objectIndex));
         var radius = Math.Max(1f, Distance(center, radiusPoint));
+        if (_layerBlendCompositor is { RetainVectorLayers: true } compositor
+            && ReferenceEquals(compositor.CurrentLayerGraphics, g)
+            && compositor.CurrentLayerSurface is { } surface && !RenderingCanvasOutput && !RenderingPlanarShot
+            && compositor.Gradients.TryDraw(surface, g, objectIndex, path, center, radius, stops,
+                () => DrawGradientRings(g, path, center, radius, stops))) return;
+        DrawGradientRings(g, path, center, radius, stops);
+    }
+
+    internal static void DrawGradientRings(Graphics g, GraphicsPath path, PointF center, float radius,
+        IReadOnlyList<GradientStop> stops)
+    {
         using var outer = new SolidBrush(Color.FromArgb(stops[^1].Argb));
         g.FillPath(outer, path);
         var state = g.Save();

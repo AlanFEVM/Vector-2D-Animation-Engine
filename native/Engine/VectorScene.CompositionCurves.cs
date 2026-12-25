@@ -1,0 +1,68 @@
+namespace VectorAnimationEngine;
+
+internal sealed partial class VectorScene
+{
+    // Attached only while rebuilding the editor's derived scene. A destination
+    // index is a lookup hint, never an identity or a substitute for comparison.
+    internal CompositionCurveCache? CompositionCurves { get; set; }
+
+    internal sealed class CompositionCurveCache
+    {
+        private const long Capacity = 16 * 1024 * 1024;
+        private readonly Dictionary<int, Entry> _entries = [];
+        private long _bytes;
+        internal int Hits { get; private set; }
+
+        private sealed record Entry(PathBezierNode[][] World, PathBezierNode[][] Local, PointF[][] Samples,
+            PointF Center, SizeF Size, float Stroke, bool Open, long Bytes);
+
+        internal bool TryAppend(VectorScene scene, int layer, PathBezierNode[][]? contours, PathBezierNode[]? line,
+            float stroke, Color fill, Color outline, uint atoms, out int index)
+        {
+            index = -1;
+            if (!_entries.TryGetValue(scene.ObjectCount, out var item) || item.Open != (line != null)
+                || item.Stroke != stroke || item.World.Length != (contours?.Length ?? 1)) return false;
+            for (var i = 0; i < item.World.Length; i++)
+                if (!item.World[i].AsSpan().SequenceEqual(line ?? contours![i])) return false;
+
+            // Keep the normal append path for layer, exposure, paint, order and
+            // atom accounting. Editing the result must never mutate this cache.
+            index = scene.AppendObject(layer, item.Center, item.Size, 0,
+                item.Open ? Math.Max(VectorUnits.MinimumStrokeUnits, stroke) : stroke,
+                item.Open ? Color.FromArgb(0, outline) : fill, outline, item.Open ? Math.Max(3u, atoms) : atoms,
+                item.Open ? VectorAnimationEngine.ShapeKind.Freeform : VectorAnimationEngine.ShapeKind.Path);
+            if (item.Open)
+            {
+                // StorePreparedFreehandBezierNodes retains fractional stroke extents.
+                scene.Width[index] = item.Size.Width;
+                scene.Height[index] = item.Size.Height;
+                scene._legacyFreehandBezierNodeCache.Remove(index);
+                scene._freehandBezierLocalNodes[index] = item.Local[0].ToArray();
+                scene._freehandLocalPoints[index] = item.Samples[0].ToArray();
+            }
+            else
+            {
+                scene._pathBezierLocalContours[index] = CloneBezierContours(item.Local);
+                scene._pathLocalContours[index] = CloneContours(item.Samples);
+            }
+            Hits++;
+            return true;
+        }
+
+        internal void Remember(VectorScene scene, int index, PathBezierNode[][]? contours, PathBezierNode[]? line, float stroke)
+        {
+            if (_entries.Remove(index, out var old)) _bytes -= old.Bytes;
+            var open = line is not null;
+            var local = open ? [scene._freehandBezierLocalNodes[index]] : scene._pathBezierLocalContours[index];
+            var samples = open ? [scene._freehandLocalPoints[index]] : scene._pathLocalContours[index];
+            long bytes = 256 + 128L * local.Length;
+            for (var i = 0; i < local.Length; i++)
+                bytes += 48L * local[i].Length + 8L * samples[i].Length;
+            if (bytes > Capacity - _bytes) return;
+            _entries[index] = new(open ? [line!.ToArray()] : CloneBezierContours(contours!),
+                CloneBezierContours(local), CloneContours(samples), new(scene.X[index], scene.Y[index]),
+                new(scene.Width[index], scene.Height[index]), stroke, open, bytes);
+            _bytes += bytes;
+        }
+    }
+}

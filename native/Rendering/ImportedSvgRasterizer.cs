@@ -87,7 +87,8 @@ internal static partial class ImportedSvgRasterizer
     private static readonly UTF8Encoding StrictUtf8 = new(
         encoderShouldEmitUTF8Identifier: false,
         throwOnInvalidBytes: true);
-    private static readonly ConditionalWeakTable<string, SourceDescriptor> SourceDescriptors = new();
+    private static ConditionalWeakTable<string, SourceDescriptor> SourceDescriptors = new();
+    private static readonly Dictionary<string, Lazy<SourceDescriptor>> Parsing = new(StringComparer.Ordinal);
     private static readonly Dictionary<ImportedSvgRasterKey, CacheEntry> RasterCache = new();
     private static readonly object CacheSync = new();
     private static long _rasterCacheBytes;
@@ -233,86 +234,10 @@ internal static partial class ImportedSvgRasterizer
             var descriptor = DescribeSource(source);
             var size = QuantizeRasterSize(requestedPixelWidth, requestedPixelHeight);
             var key = new ImportedSvgRasterKey(descriptor.ContentSha256, size.Width, size.Height);
-            lock (CacheSync)
-            {
-                if (RasterCache.TryGetValue(key, out var cached))
-                {
-                    Interlocked.Increment(ref _rasterCacheHitCount);
-                    cached.LastUse = ++_useSequence;
-                    return cached.Raster;
-                }
-
-                // A larger raster is safe to reuse because every bitmap caller uses the
-                // returned raster's actual dimensions for source rectangles and UV transforms.
-                CacheEntry? larger = null;
-                var sameContent = false;
-                foreach (var candidate in RasterCache.Values)
-                {
-                    if (!string.Equals(
-                            candidate.Raster.Key.ContentSha256,
-                            key.ContentSha256,
-                            StringComparison.Ordinal))
-                    {
-                        continue;
-                    }
-
-                    sameContent = true;
-                    if (candidate.Raster.PixelWidth < key.PixelWidth
-                        || candidate.Raster.PixelHeight < key.PixelHeight
-                        || !HasCompatibleRasterAspect(
-                            requestedPixelWidth,
-                            requestedPixelHeight,
-                            candidate.Raster.Key))
-                    {
-                        continue;
-                    }
-
-                    if (larger is null
-                        || IsSmallerRaster(candidate.Raster, larger.Raster))
-                    {
-                        larger = candidate;
-                    }
-                }
-
-                if (larger is not null)
-                {
-                    Interlocked.Increment(ref _rasterCacheHitCount);
-                    Interlocked.Increment(ref _rasterCacheLargerHitCount);
-                    larger.LastUse = ++_useSequence;
-                    return larger.Raster;
-                }
-
-                Interlocked.Increment(ref _rasterCacheMissCount);
-                if (sameContent)
-                {
-                    Interlocked.Increment(ref _rasterCacheSameContentDifferentSizeMissCount);
-                }
-                else
-                {
-                    Interlocked.Increment(ref _rasterCacheNewContentMissCount);
-                }
-
-                var raster = new ImportedSvgRaster(key);
-                if (!descriptor.Document.TryGetTarget(out var document))
-                {
-                    document = ParseDocument(StrictUtf8.GetBytes(source));
-                    descriptor.Document.SetTarget(document);
-                }
-                using (var rendered = document.Draw(raster.PixelWidth, raster.PixelHeight))
-                using (var bitmap = raster.AcquireBitmap())
-                using (var graphics = Graphics.FromImage(bitmap.Bitmap))
-                {
-                    graphics.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
-                    graphics.DrawImageUnscaled(rendered, 0, 0);
-                }
-                ApplyMultiplyTint(raster.Pixels, descriptor.MultiplyTintArgb);
-
-                var cacheBytes = raster.Pixels.LongLength;
-                EvictFor(cacheBytes);
-                RasterCache[key] = new CacheEntry(raster, ++_useSequence);
-                _rasterCacheBytes += cacheBytes;
-                return raster;
-            }
+            // Serialize only users of the same mutable SVG.NET document. A slow
+            // draw must not prevent a different asset from using a cached image.
+            lock (descriptor)
+                return RasterizeDocument(source, descriptor, key, requestedPixelWidth, requestedPixelHeight);
         }
         finally
         {
@@ -322,11 +247,107 @@ internal static partial class ImportedSvgRasterizer
         }
     }
 
+    private static ImportedSvgRaster RasterizeDocument(string source, SourceDescriptor descriptor,
+        ImportedSvgRasterKey key, float requestedPixelWidth, float requestedPixelHeight)
+    {
+        lock (CacheSync)
+        {
+            if (RasterCache.TryGetValue(key, out var cached))
+            {
+                Interlocked.Increment(ref _rasterCacheHitCount);
+                cached.LastUse = ++_useSequence;
+                return cached.Raster;
+            }
+
+            // A larger raster is safe to reuse because every bitmap caller uses the
+            // returned raster's actual dimensions for source rectangles and UV transforms.
+            CacheEntry? larger = null;
+            var sameContent = false;
+            foreach (var candidate in RasterCache.Values)
+            {
+                if (!string.Equals(
+                        candidate.Raster.Key.ContentSha256,
+                        key.ContentSha256,
+                        StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                sameContent = true;
+                if (candidate.Raster.PixelWidth < key.PixelWidth
+                    || candidate.Raster.PixelHeight < key.PixelHeight
+                    || !HasCompatibleRasterAspect(
+                        requestedPixelWidth,
+                        requestedPixelHeight,
+                        candidate.Raster.Key))
+                {
+                    continue;
+                }
+
+                if (larger is null
+                    || IsSmallerRaster(candidate.Raster, larger.Raster))
+                {
+                    larger = candidate;
+                }
+            }
+
+            if (larger is not null)
+            {
+                Interlocked.Increment(ref _rasterCacheHitCount);
+                Interlocked.Increment(ref _rasterCacheLargerHitCount);
+                larger.LastUse = ++_useSequence;
+                return larger.Raster;
+            }
+
+            Interlocked.Increment(ref _rasterCacheMissCount);
+            if (sameContent)
+            {
+                Interlocked.Increment(ref _rasterCacheSameContentDifferentSizeMissCount);
+            }
+            else
+            {
+                Interlocked.Increment(ref _rasterCacheNewContentMissCount);
+            }
+        }
+
+        var raster = new ImportedSvgRaster(key);
+        if (!descriptor.Document.TryGetTarget(out var document))
+        {
+            document = ParseDocument(StrictUtf8.GetBytes(source), out _);
+            descriptor.Document.SetTarget(document);
+        }
+        using (var rendered = document.Draw(raster.PixelWidth, raster.PixelHeight))
+        using (var bitmap = raster.AcquireBitmap())
+        using (var graphics = Graphics.FromImage(bitmap.Bitmap))
+        {
+            graphics.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
+            graphics.DrawImageUnscaled(rendered, 0, 0);
+        }
+        ApplyMultiplyTint(raster.Pixels, descriptor.MultiplyTintArgb);
+        lock (CacheSync)
+        {
+            if (!SourceDescriptors.TryGetValue(source, out var active) || !ReferenceEquals(active, descriptor))
+                return raster;
+            RetainDocument(source, descriptor, document);
+            if (RasterCache.TryGetValue(key, out var existing)) return existing.Raster;
+            EvictFor(raster.Pixels.LongLength);
+            RasterCache.Add(key, new CacheEntry(raster, ++_useSequence));
+            _rasterCacheBytes += raster.Pixels.LongLength;
+        }
+        return raster;
+    }
+
     internal static void ClearCache()
     {
         lock (CacheSync)
         {
             RasterCache.Clear();
+            Documents.Clear();
+            foreach (var entry in RecentDocuments) entry.Descriptor.Resident = null;
+            RecentDocuments.Clear();
+            Parsing.Clear();
+            SourceDescriptors = new();
+            _documentBytes = 0;
             _rasterCacheBytes = 0;
         }
     }
@@ -336,7 +357,7 @@ internal static partial class ImportedSvgRasterizer
         Interlocked.Increment(ref _descriptorLookupCount);
         try
         {
-            return SourceDescriptors.GetValue(source, CreateSourceDescriptor);
+            return ResolveDocument(source);
         }
         catch (InvalidDataException)
         {
@@ -346,6 +367,84 @@ internal static partial class ImportedSvgRasterizer
         {
             throw new InvalidDataException("The imported SVG could not be parsed.", exception);
         }
+    }
+
+    // Equal payloads can come from unrelated strings after a composition
+    // rebuild. Keep the validated source independent of raster dimensions.
+    // A descriptor only holds a weak reference. The LRU owns the strong lease.
+    private sealed record DocumentEntry(string Source, SourceDescriptor Descriptor, SvgDocument Document, long Cost);
+    private static readonly Dictionary<string, LinkedListNode<DocumentEntry>> Documents = new(StringComparer.Ordinal);
+    private static readonly LinkedList<DocumentEntry> RecentDocuments = new();
+    private static long _documentBytes;
+
+    private static SourceDescriptor ResolveDocument(string source)
+    {
+        Lazy<SourceDescriptor> pending;
+        ConditionalWeakTable<string, SourceDescriptor> generation;
+        lock (CacheSync)
+        {
+            generation = SourceDescriptors;
+            if (SourceDescriptors.TryGetValue(source, out var known))
+            {
+                if (known.Resident is { } resident)
+                {
+                    RecentDocuments.Remove(resident);
+                    RecentDocuments.AddFirst(resident);
+                }
+                return known;
+            }
+            if (Documents.TryGetValue(source, out var hit))
+            {
+                RecentDocuments.Remove(hit);
+                RecentDocuments.AddFirst(hit);
+                SourceDescriptors.Add(source, hit.Value.Descriptor);
+                return hit.Value.Descriptor;
+            }
+            if (!Parsing.TryGetValue(source, out pending!))
+                Parsing.Add(source, pending = new(() => CreateSourceDescriptor(source)));
+        }
+        try
+        {
+            var descriptor = pending.Value;
+            lock (CacheSync)
+            {
+                if (generation != SourceDescriptors) return descriptor;
+                if (Parsing.GetValueOrDefault(source) == pending)
+                {
+                    Parsing.Remove(source);
+                    if (descriptor.Document.TryGetTarget(out var parsed))
+                        RetainDocument(source, descriptor, parsed);
+                }
+                return generation.GetValue(source, _ => descriptor);
+            }
+        }
+        catch
+        {
+            lock (CacheSync)
+                if (Parsing.GetValueOrDefault(source) == pending) Parsing.Remove(source);
+            throw;
+        }
+    }
+
+    private static void RetainDocument(string source, SourceDescriptor descriptor, SvgDocument parsed)
+    {
+        if (descriptor.Resident != null || Documents.ContainsKey(source)) return;
+        // Estimate the XML tree and count actual sampled bitmap buffers. Large documents
+        // still use the weak lifetime of the ordinary per-source descriptor.
+        const long limit = 96L * 1024 * 1024;
+        long cost = 1024L + source.Length * 6L + descriptor.BitmapBytes;
+        if (cost > limit) return;
+        while (RecentDocuments.Count >= 128 || _documentBytes + cost > limit)
+        {
+            var victim = RecentDocuments.Last!.Value;
+            victim.Descriptor.Resident = null;
+            Documents.Remove(victim.Source);
+            RecentDocuments.RemoveLast();
+            _documentBytes -= victim.Cost;
+        }
+        descriptor.Resident = RecentDocuments.AddFirst(new DocumentEntry(source, descriptor, parsed, cost));
+        Documents.Add(source, descriptor.Resident);
+        _documentBytes += cost;
     }
 
     private static SourceDescriptor CreateSourceDescriptor(string source)
@@ -358,7 +457,7 @@ internal static partial class ImportedSvgRasterizer
         }
 
         var multiplyTintArgb = ValidateXml(source);
-        var document = ParseDocument(sourceBytes);
+        var document = ParseDocument(sourceBytes, out var bitmapBytes);
 
         var intrinsicSize = document.GetDimensions();
         if (!float.IsFinite(intrinsicSize.Width)
@@ -370,17 +469,17 @@ internal static partial class ImportedSvgRasterizer
         }
 
         var contentSha256 = Convert.ToHexString(SHA256.HashData(sourceBytes)).ToLowerInvariant();
-        return new SourceDescriptor(new WeakReference<SvgDocument>(document), intrinsicSize, contentSha256, multiplyTintArgb);
+        return new SourceDescriptor(new WeakReference<SvgDocument>(document), intrinsicSize, contentSha256, multiplyTintArgb, bitmapBytes);
     }
 
-    private static SvgDocument ParseDocument(byte[] sourceBytes)
+    private static SvgDocument ParseDocument(byte[] sourceBytes, out long bitmapBytes)
     {
         try
         {
             using var stream = new MemoryStream(sourceBytes, writable: false);
             var document = SvgDocument.Open<SvgDocument>(stream, new SvgOptions())
                 ?? throw new InvalidDataException("The imported SVG document is empty.");
-            PrepareBitmapPaintServers(document, sourceBytes);
+            bitmapBytes = PrepareBitmapPaintServers(document, sourceBytes);
             PrepareGeometryMasks(document);
             return document;
         }
@@ -539,7 +638,11 @@ internal static partial class ImportedSvgRasterizer
         WeakReference<SvgDocument> Document,
         SizeF IntrinsicSize,
         string ContentSha256,
-        int MultiplyTintArgb);
+        int MultiplyTintArgb,
+        long BitmapBytes)
+    {
+        internal LinkedListNode<DocumentEntry>? Resident;
+    }
 
     private sealed class CacheEntry(ImportedSvgRaster raster, long lastUse)
     {

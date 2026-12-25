@@ -19,7 +19,7 @@ internal sealed partial class VectorScene
         TransformObjectsCore(targets, linkedBoundaries, transform, convertPrimitivesToPaths: false, rebuildGeometryIndex);
     }
 
-    internal TransformSession BeginTransformSession(IEnumerable<int> objectIndices)
+    internal TransformSession BeginTransformSession(IEnumerable<int> objectIndices, bool wholeInstance = false)
     {
         ArgumentNullException.ThrowIfNull(objectIndices);
         var targets = objectIndices
@@ -39,7 +39,69 @@ internal sealed partial class VectorScene
             this,
             source,
             targets,
-            CaptureLinkedFillBoundariesForTransform(targets));
+            // Whole-instance previews already include every member. A coincident
+            // stroke must never pull a fill belonging to another instance.
+            wholeInstance ? [] : CaptureLinkedFillBoundariesForTransform(targets));
+    }
+
+    // Only the most recent, contiguous preview edit can be applied to an
+    // existing bounds buffer. Never keep a session (and its source scene) alive.
+    private long _previewBoundsRevision = -1;
+    private long _previewBoundsStart = -1;
+    private int[] _previewBoundsObjects = [];
+
+    internal ReadOnlySpan<int> PreviewBoundsChangesSince(long revision) =>
+        GeometryRevision == _previewBoundsRevision && revision == _previewBoundsStart
+            ? _previewBoundsObjects : [];
+
+    private long _rigidPreviewRevision = -1;
+    internal ReadOnlySpan<int> RigidPreviewChangesSince(long revision) =>
+        GeometryRevision == _rigidPreviewRevision ? PreviewBoundsChangesSince(revision) : [];
+
+    private void AdvancePreviewGeometry(TransformSession? session, bool rigid = false)
+    {
+        GeometryRevision++;
+        if (session is null || session.LinkedBoundaries.Length != 0) return;
+        _previewBoundsStart = GeometryRevision - 1;
+        _previewBoundsRevision = GeometryRevision;
+        if (rigid && !session.LocalGeometryReplaced) _rigidPreviewRevision = GeometryRevision;
+        _previewBoundsObjects = session.ObjectIndices;
+    }
+
+    // A multi-instance drag advances the geometry revision once per member.
+    // Publish the union only after every mutation in the batch proved rigid.
+    internal void PublishRigidPreviewBatch(long start, int[] objects)
+    {
+        if (start >= GeometryRevision || _rigidPreviewRevision != GeometryRevision) return;
+        _previewBoundsStart = start;
+        _previewBoundsObjects = objects;
+    }
+
+    // The composed scene is a transient preview. For rigid planar rotation its
+    // path controls, pen widths and fill rules stay in their original local space.
+    // Updating only the pose lets Direct2D retain the tessellation across samples.
+    internal bool TryPreviewPathRotation(TransformSession session, Func<PointF, PointF> transform, float radians)
+    {
+        if (!ReferenceEquals(session.Owner, this) || session.LinkedBoundaries.Length != 0
+            || session.LocalGeometryReplaced || !float.IsFinite(radians) || session.ObjectIndices.Length == 0) return false;
+        var source = session.Source;
+        for (var i = 0; i < session.ObjectIndices.Length; i++)
+        {
+            var target = session.ObjectIndices[i];
+            if ((uint)target >= ObjectCount || source.ShapeKind[i] != ShapeKind[target]
+                || ShapeKind[target] is not (VectorAnimationEngine.ShapeKind.Path or VectorAnimationEngine.ShapeKind.Freeform)
+                || source.HasGradient(i) || source._objectDistortions.ContainsKey(i)) return false;
+        }
+        for (var i = 0; i < session.ObjectIndices.Length; i++)
+        {
+            var target = session.ObjectIndices[i];
+            var center = transform(new PointF(source.X[i], source.Y[i]));
+            X[target] = center.X;
+            Y[target] = center.Y;
+            Angle[target] = source.Angle[i] + radians;
+        }
+        AdvancePreviewGeometry(session, rigid: true);
+        return true;
     }
 
     internal void ApplyTransformSession(
@@ -65,6 +127,7 @@ internal sealed partial class VectorScene
 
             CopyObjectDataFrom(session.Source, sourceObject, targetObject);
         }
+        session.LocalGeometryReplaced = true;
 
         TransformObjectsCore(
             session.ObjectIndices,
@@ -79,7 +142,8 @@ internal sealed partial class VectorScene
         TransformSession session,
         float dx,
         float dy,
-        bool synchronizeLinkedFills = true)
+        bool synchronizeLinkedFills = true,
+        bool composedInstance = false)
     {
         ArgumentNullException.ThrowIfNull(session);
         if (!ReferenceEquals(session.Owner, this))
@@ -87,6 +151,11 @@ internal sealed partial class VectorScene
             throw new ArgumentException("The transform session belongs to another scene.", nameof(session));
         }
         if (!float.IsFinite(dx) || !float.IsFinite(dy)) return false;
+
+        // The edited instance already has its final timeline position. Its flattened
+        // children may have fractional coordinates. Rounding each child independently
+        // would move the mask, gradient and path by different amounts.
+        float Coordinate(float value) => composedInstance ? value : VectorUnits.Quantize(value);
 
         var source = session.Source;
         var changed = false;
@@ -98,27 +167,29 @@ internal sealed partial class VectorScene
                 throw new InvalidOperationException("The scene structure changed during the transform session.");
             }
 
-            var nextX = VectorUnits.Quantize(source.X[sourceObject] + dx);
-            var nextY = VectorUnits.Quantize(source.Y[sourceObject] + dy);
-            var nextControlX = VectorUnits.Quantize(source.CurveControlX[sourceObject] + dx);
-            var nextControlY = VectorUnits.Quantize(source.CurveControlY[sourceObject] + dy);
-            var nextControl2X = VectorUnits.Quantize(source.CurveControl2X[sourceObject] + dx);
-            var nextControl2Y = VectorUnits.Quantize(source.CurveControl2Y[sourceObject] + dy);
-            var hasGradient = source.HasGradient(sourceObject);
-            var nextGradientStartX = hasGradient
-                ? VectorUnits.Quantize(source.GradientStartX[sourceObject] + dx)
-                : GradientStartX[targetObject];
-            var nextGradientStartY = hasGradient
-                ? VectorUnits.Quantize(source.GradientStartY[sourceObject] + dy)
-                : GradientStartY[targetObject];
-            var nextGradientEndX = hasGradient
-                ? VectorUnits.Quantize(source.GradientEndX[sourceObject] + dx)
-                : GradientEndX[targetObject];
-            var nextGradientEndY = hasGradient
-                ? VectorUnits.Quantize(source.GradientEndY[sourceObject] + dy)
-                : GradientEndY[targetObject];
+            var nextX = Coordinate(source.X[sourceObject] + dx);
+            var nextY = Coordinate(source.Y[sourceObject] + dy);
             var translationX = nextX - source.X[sourceObject];
             var translationY = nextY - source.Y[sourceObject];
+            var offsetX = composedInstance ? translationX : dx;
+            var offsetY = composedInstance ? translationY : dy;
+            var nextControlX = Coordinate(source.CurveControlX[sourceObject] + offsetX);
+            var nextControlY = Coordinate(source.CurveControlY[sourceObject] + offsetY);
+            var nextControl2X = Coordinate(source.CurveControl2X[sourceObject] + offsetX);
+            var nextControl2Y = Coordinate(source.CurveControl2Y[sourceObject] + offsetY);
+            var hasGradient = source.HasGradient(sourceObject);
+            var nextGradientStartX = hasGradient
+                ? Coordinate(source.GradientStartX[sourceObject] + offsetX)
+                : GradientStartX[targetObject];
+            var nextGradientStartY = hasGradient
+                ? Coordinate(source.GradientStartY[sourceObject] + offsetY)
+                : GradientStartY[targetObject];
+            var nextGradientEndX = hasGradient
+                ? Coordinate(source.GradientEndX[sourceObject] + offsetX)
+                : GradientEndX[targetObject];
+            var nextGradientEndY = hasGradient
+                ? Coordinate(source.GradientEndY[sourceObject] + offsetY)
+                : GradientEndY[targetObject];
             var nextDistortions = source._objectDistortions.TryGetValue(sourceObject, out var sourceDistortions)
                 ? TranslateDistortionStack(sourceDistortions, translationX, translationY)
                 : [];
@@ -162,7 +233,7 @@ internal sealed partial class VectorScene
         var linkedBoundariesChanged = synchronizeLinkedFills && UpdateFillBoundaryLineLinks(
             session.LinkedBoundaries,
             rebuildGeometryIndex: false);
-        if (changed && !linkedBoundariesChanged) GeometryRevision++;
+        if (!linkedBoundariesChanged) AdvancePreviewGeometry(session, rigid: true);
         return true;
     }
 
@@ -203,7 +274,7 @@ internal sealed partial class VectorScene
         UpdateFillBoundaryLineLinks(linkedBoundaries, rebuildGeometryIndex: false);
         if (!rebuildGeometryIndex)
         {
-            if (targets.Count > 0) GeometryRevision++;
+            if (targets.Count > 0) AdvancePreviewGeometry(session);
             return;
         }
         RebuildGeometryIndex();

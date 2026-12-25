@@ -59,11 +59,15 @@ internal sealed partial class StageControl
         var objects = LayerContentHighlightObjects;
         if (objects.Count == 0 && LayerHighlightUnderlayContours.Length == 0
             && !LayerHighlightChunkBounds.Any()) return false;
-        return !NavigationPreviewEnabled || !PlanarNavigationHighlightPreviewActive || !HasDenseBitmapLayerHighlight();
+        return !NavigationPreviewEnabled || !PlanarNavigationHighlightPreviewActive || !HasDenseLayerHighlight();
     }
 
-    private bool HasDenseBitmapLayerHighlight()
+    private bool HasDenseLayerHighlight()
     {
+        // Outlines of nested instances are projected and stroked separately
+        // from the cached artwork, even on a pure camera translation.
+        if (LayerHighlightUnderlayContours.Length >= 512
+            && !_direct2DRenderer.HasResidentOutlines(LayerHighlightUnderlayContours)) return true;
         var objects = LayerContentHighlightObjects;
         if (objects.Count < DenseBitmapLayerHighlightThreshold) return false;
         // Bitmap highlight masks are screen-aligned. The idle paint restores

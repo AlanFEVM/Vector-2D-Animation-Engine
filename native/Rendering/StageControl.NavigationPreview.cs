@@ -8,6 +8,9 @@ internal sealed partial class StageControl
     private long _planarZoomLodSettleDeadline;
     private long _planarHighlightSettleDeadline;
     private bool _planarHighlightPreviewActive;
+    internal bool VectorPreviewActive { get; private set; }
+    internal bool VectorTransformPreviewActive => VectorPreviewActive && _vectorTransformPreview;
+    private bool _vectorTransformPreview;
     private long _lastPlanarNavigationInput;
     private long _lastSlowBlockNavigationLog;
     internal bool ReferenceNavigationPreviewActive => _referenceNavigationPreviewActive;
@@ -20,6 +23,8 @@ internal sealed partial class StageControl
         {
             if (_navigationPreviewEnabled == value) return;
             _navigationPreviewEnabled = value;
+            VectorPreviewActive = false;
+            _direct2DRenderer.ClearVectorGroups();
             _referenceNavigationPreviewActive = false;
             _direct2DRenderer.ClearReferenceNavigationPreview();
             RequestStageFrame(basePresentationChanged: true);
@@ -35,11 +40,21 @@ internal sealed partial class StageControl
 
     private void PulsePlanarZoomLodPreview() => _planarZoomLodSettleDeadline = PulseZoomLodIdleTimer();
 
+    internal void PulseVectorPreview(bool transforming = false)
+    {
+        _vectorTransformPreview = transforming;
+        if (!NavigationPreviewEnabled || !GpuAccelerationActive || RendersReferenceProjection || PlaybackActive
+            || _underlayHostScene is null || UnderlayScene is not { ObjectCount: >= 512 } scene
+            || Array.FindIndex(scene.ShapeKind, 0, scene.ObjectCount, static kind => kind is ShapeKind.Path or ShapeKind.Freeform) < 0) return;
+        VectorPreviewActive = true;
+        PulsePlanarZoomLodPreview();
+    }
+
     private void PulsePlanarHighlightPreview()
     {
         if (!NavigationPreviewEnabled || RendersReferenceProjection
             || !_planarHighlightPreviewActive && !LayerContentHighlightVisible) return;
-        if (!_planarHighlightPreviewActive && !HasDenseBitmapLayerHighlight()) return;
+        if (!_planarHighlightPreviewActive && !HasDenseLayerHighlight()) return;
         _planarHighlightPreviewActive = true;
         _planarHighlightSettleDeadline = PulseZoomLodIdleTimer();
     }
@@ -94,7 +109,7 @@ internal sealed partial class StageControl
             return;
         }
         var deadline = _referenceNavigationPreviewActive ? _referenceNavigationSettleDeadline : 0;
-        if (_zoomLodPreviewActive || _distortZoomPreviewActive || _selectionZoomPreviewActive)
+        if (_zoomLodPreviewActive || _distortZoomPreviewActive || _selectionZoomPreviewActive || VectorPreviewActive)
             deadline = Math.Max(deadline, _planarZoomLodSettleDeadline);
         if (_planarHighlightPreviewActive)
             deadline = Math.Max(deadline, _planarHighlightSettleDeadline);

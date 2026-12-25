@@ -30,14 +30,14 @@ internal static class SymbolFilterRasterizer
                 horizontal = checked(horizontal + BlurSupport(item, item.BlurX, pixelScale));
                 vertical = checked(vertical + BlurSupport(item, item.BlurY, pixelScale));
             }
-        if (Visible(filters.Glow.Enabled, filters.Glow.Strength, filters.Glow.Opacity, filters.Glow.ColorArgb))
+        if (!filters.Glow.QuantizedBlur && Visible(filters.Glow.Enabled, filters.Glow.Strength, filters.Glow.Opacity, filters.Glow.ColorArgb))
         {
             horizontal = checked(horizontal + Support(filters.Glow.BlurX, pixelScale, filters.Glow.Quality));
             vertical = checked(vertical + Support(filters.Glow.BlurY, pixelScale, filters.Glow.Quality));
         }
 
         int left = horizontal, right = horizontal, top = vertical, bottom = vertical;
-        if (Visible(filters.Shadow.Enabled, filters.Shadow.Strength, filters.Shadow.Opacity, filters.Shadow.ColorArgb))
+        if (!filters.Shadow.QuantizedBlur && Visible(filters.Shadow.Enabled, filters.Shadow.Strength, filters.Shadow.Opacity, filters.Shadow.ColorArgb))
         {
             (double dx, double dy) = ShadowOffset(filters.Shadow, pixelScale);
             int spreadX = Support(filters.Shadow.BlurX, pixelScale, filters.Shadow.Quality);
@@ -60,11 +60,15 @@ internal static class SymbolFilterRasterizer
             left = checked(left + x); right = checked(right + x);
             top = checked(top + y); bottom = checked(bottom + y);
         }
+        if (filters.Glow.QuantizedBlur) AddPadding(filters.Glow.QuantizedEffect);
+        if (filters.Shadow.QuantizedBlur) AddPadding(filters.Shadow.QuantizedEffect);
         if (filters.FlashFilters is { } flash)
-            for (int i = 0; i < flash.Count; i++)
-            {
-                var item = flash[i];
-                if (!item.Enabled || item.Kind == SymbolFlashFilterKind.AdjustColor) continue;
+            for (int i = 0; i < flash.Count; i++) AddPadding(flash[i]);
+        return new(left, top, right, bottom);
+
+        void AddPadding(SymbolFlashFilter item)
+        {
+                if (!item.Enabled || item.Kind == SymbolFlashFilterKind.AdjustColor) return;
                 int x = BlurSupport(item.Blur, item.BlurX, pixelScale);
                 int y = BlurSupport(item.Blur, item.BlurY, pixelScale);
                 double angle = item.Angle * Math.PI / 180;
@@ -74,14 +78,13 @@ internal static class SymbolFilterRasterizer
                 right = checked(right + x + (int)Math.Max(0, Math.Ceiling(dx)));
                 top = checked(top + y + (int)Math.Max(0, -Math.Floor(dy)));
                 bottom = checked(bottom + y + (int)Math.Max(0, Math.Ceiling(dy)));
-            }
-        return new(left, top, right, bottom);
+        }
     }
 
     // Null means no filter ran; an empty rectangle is a fully transparent group.
     // Otherwise the returned region contains every nontransparent output pixel.
     internal static Rectangle? Apply(Bitmap surface, SymbolFilters filters, float pixelScale = 1f,
-        SymbolFilterGpuRasterizer? accelerator = null)
+        SymbolFilterGpuRasterizer? accelerator = null, Rectangle? sourceRegion = null)
     {
         ArgumentNullException.ThrowIfNull(surface);
         var padding = GetPadding(filters, pixelScale); // Also validates scaled support/offset overflow.
@@ -90,13 +93,15 @@ internal static class SymbolFilterRasterizer
                 "Symbol filters require a Format32bppPArgb bitmap.", nameof(surface));
         bool blur = filters.Blur.Enabled && (filters.Blur.BlurX > 0 || filters.Blur.BlurY > 0);
         blur |= filters.AdditionalBlurs?.HasEnabled == true;
-        bool glow = Visible(filters.Glow.Enabled, filters.Glow.Strength, filters.Glow.Opacity, filters.Glow.ColorArgb);
-        bool shadow = Visible(filters.Shadow.Enabled, filters.Shadow.Strength, filters.Shadow.Opacity, filters.Shadow.ColorArgb);
+        bool glow = filters.Glow.QuantizedBlur ? filters.Glow.Enabled :
+            Visible(filters.Glow.Enabled, filters.Glow.Strength, filters.Glow.Opacity, filters.Glow.ColorArgb);
+        bool shadow = filters.Shadow.QuantizedBlur ? filters.Shadow.Enabled :
+            Visible(filters.Shadow.Enabled, filters.Shadow.Strength, filters.Shadow.Opacity, filters.Shadow.ColorArgb);
         if (!filters.ColorTransform.Enabled && !blur && !glow && !shadow && !filters.HasEdgeEffects && filters.FlashFilters?.HasEnabled != true) return null;
 
         // Read alpha without allocating a viewport-sized pixel array. Every
         // nonzero alpha (including 1/255) contributes to the exact content bounds.
-        var content = FindAlphaBounds(surface);
+        var content = FindAlphaBounds(surface, sourceRegion ?? new Rectangle(Point.Empty, surface.Size));
         if (content.IsEmpty) return Rectangle.Empty;
         // GetPadding covers every intermediate blur as well as the translated
         // shadow. Outside this region the input and all finite-support outputs
@@ -123,6 +128,13 @@ internal static class SymbolFilterRasterizer
         // A failed readback may have copied some rows into bytes. CPU fallback
         // must start from the original, still untouched bitmap.
         if (accelerator?.LastFailure is not null) CopyPixels(surface, bounds, bytes, rowBytes, write: false);
+
+        if (accelerator?.TryRestoreRaster(bytes, width, height, filters, pixelScale, cpu: true) == true)
+        {
+            CopyPixels(surface, bounds, bytes, rowBytes, write: true);
+            return bounds;
+        }
+        var pendingRaster = accelerator?.BeginRaster(bytes, width, height, filters, pixelScale, cpu: true);
 
         // A vertical-only filter never reads a neighbouring column. Wide
         // horizontal strokes often have byte-identical columns all the way
@@ -184,6 +196,7 @@ internal static class SymbolFilterRasterizer
         }
         if (kind == SymbolFilterKind.Glow && glow)
         {
+            if (filters.Glow.QuantizedBlur) { ApplyQuantized(filters.Glow.QuantizedEffect); continue; }
             ExtractAlpha(pixels, plane, count);
             Blur(ref plane, ref scratch, width, height,
                 filters.Glow.BlurX, filters.Glow.BlurY, pixelScale, filters.Glow.Quality);
@@ -193,6 +206,7 @@ internal static class SymbolFilterRasterizer
 
         if (kind == SymbolFilterKind.Shadow && shadow)
         {
+            if (filters.Shadow.QuantizedBlur) { ApplyQuantized(filters.Shadow.QuantizedEffect); continue; }
             // Each effect reads the complete result of the preceding effects.
             ExtractAlpha(pixels, plane, count);
             Blur(ref plane, ref scratch, width, height,
@@ -233,6 +247,11 @@ internal static class SymbolFilterRasterizer
                     }
                     continue;
                 }
+                ApplyQuantized(item);
+            }
+
+            void ApplyQuantized(SymbolFlashFilter item)
+            {
                 ExtractAlpha(pixels, plane, count);
                 ApplyBlur(item.Blur);
                 double angle = item.Angle * Math.PI / 180;
@@ -303,6 +322,7 @@ internal static class SymbolFilterRasterizer
             for (int y = height - 1; y >= 0; y--)
                 packed.Slice(y * bounds.Width, bounds.Width).Fill(packed[y]);
         }
+        accelerator?.CommitRaster(pendingRaster, bytes);
         CopyPixels(surface, bounds, bytes, rowBytes, write: true);
         return bounds;
         }
@@ -543,9 +563,8 @@ internal static class SymbolFilterRasterizer
     private static byte ToByte(float value)
         => (byte)Math.Clamp((int)(value * 255 + 0.5f), 0, 255);
 
-    private static Rectangle FindAlphaBounds(Bitmap surface)
+    internal static Rectangle FindAlphaBounds(Bitmap surface, Rectangle bounds)
     {
-        var bounds = new Rectangle(0, 0, surface.Width, surface.Height);
         var row = new int[bounds.Width];
         int left = bounds.Width, top = bounds.Height, right = 0, bottom = 0;
         BitmapData data = surface.LockBits(bounds, ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
@@ -572,7 +591,8 @@ internal static class SymbolFilterRasterizer
         {
             surface.UnlockBits(data);
         }
-        return right > left ? Rectangle.FromLTRB(left, top, right, bottom) : Rectangle.Empty;
+        return right > left ? Rectangle.FromLTRB(bounds.X + left, bounds.Y + top,
+            bounds.X + right, bounds.Y + bottom) : Rectangle.Empty;
     }
 
     private static void CopyPixels(Bitmap surface, Rectangle bounds, byte[] bytes, int rowBytes, bool write)

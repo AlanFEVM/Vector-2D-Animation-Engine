@@ -1,4 +1,4 @@
-﻿﻿using System.Drawing.Drawing2D;
+﻿using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 
@@ -121,20 +121,64 @@ internal sealed partial class StageControl
     {
         if (pass != SceneRenderPass.Fill || scene.ShapeKind[objectIndex] != ShapeKind.Bitmap
             || IsObjectHiddenForRendering(scene, objectIndex)) return false;
+        if (!TryGetCommittedBitmapDistortion(scene, objectIndex, distortions, out var result, out var sampling))
+            return false;
+        DrawBitmapDistortResult(target, result, sampling, Color.FromArgb(scene.Argb[objectIndex]).A / 255f);
+        return true;
+    }
+
+    // The composition preview applies the same translation to the image and
+    // every warp. Validate it against the original bake, never against the last
+    // mouse sample, so rounding cannot accumulate over a long drag.
+    private static bool TryTranslateDistortion(DistortResultCacheEntry? entry,
+        DistortResultState next, out BitmapDistortRaster result)
+    {
+        result = null!;
+        if (entry?.Result is not { } image) return false;
+        var original = entry.State.Geometry;
+        var current = next.Geometry;
+        if (entry.State.Image != next.Image || entry.State.Sampling != next.Sampling
+            || original with { X = current.X, Y = current.Y, Distortions = current.Distortions } != current
+            || original.Distortions.Count != current.Distortions.Count) return false;
+
+        var dx = current.X - original.X;
+        var dy = current.Y - original.Y;
+        var shift = System.Numerics.Matrix3x2.CreateTranslation(dx, dy);
+        for (int i = 0; i < original.Distortions.Count; ++i)
+            if (original.Distortions[i].AffineTransform(shift) != current.Distortions[i]) return false;
+        var bounds = image.WorldBounds;
+        bounds.Offset(dx, dy);
+        result = image with { WorldBounds = bounds };
+        return true;
+    }
+
+    internal bool TryGetCommittedBitmapDistortion(VectorScene scene, int objectIndex,
+        IReadOnlyList<DistortWarp> distortions, out BitmapDistortRaster result, out BitmapSampling sampling)
+    {
+        result = null!;
+        sampling = default;
         // Only actively edited envelopes use the established lightweight preview.
         if (ReferenceEquals(scene, _distortPreviewScene) && _distortPreviewOverrides.ContainsKey(objectIndex)) return false;
         if (!scene.TryGetBitmapObjectData(objectIndex, out var data)
             || !TryDecodeBitmapImage(data, out var source)) return false;
-        var sampling = BitmapImageSampling(data.ImageAssetId);
+        sampling = BitmapImageSampling(data.ImageAssetId);
         var key = (scene, objectIndex);
         var state = new DistortResultState(GetDistortObjectGeometryState(scene, objectIndex, distortions), source.Key, sampling);
-        BitmapDistortRaster? result;
+        BitmapDistortRaster? raster;
         if (_distortResultCache.TryGetValue(key, out var cached) && cached.State == state)
         {
             cached.LastUse = ++_distortResultCacheSequence;
-            result = cached.Result;
-            if (result is null) return false;
+            raster = cached.Result;
+            if (raster is null) return false;
             LastGdiDistortResultReuses++;
+        }
+        else if (VectorTransformPreviewActive && !PlaybackActive && ReferenceEquals(scene, UnderlayScene)
+            && TryTranslateDistortion(cached, state, out var moved))
+        {
+            cached!.LastUse = ++_distortResultCacheSequence;
+            LastGdiDistortResultReuses++;
+            result = moved;
+            return true;
         }
         else if (Capture && !PlaybackActive)
         {
@@ -159,12 +203,12 @@ internal sealed partial class StageControl
             {
                 source = BitmapImageRasterizer.ApplyObjectClip(source, data);
                 DistortResultBakeAttemptCount++;
-                result = BitmapDistortRasterizer.Rasterize(source, scene, objectIndex, distortions, sampling,
+                raster = BitmapDistortRasterizer.Rasterize(source, scene, objectIndex, distortions, sampling,
                     DistortResultCacheBudgetBytes);
                 // Remember deterministic size/precision rejection as well, so camera
                 // navigation does not retry an expensive native bake before fallback.
-                StoreDistortResult(key, state, result);
-                if (result is null) return false;
+                StoreDistortResult(key, state, raster);
+                if (raster is null) return false;
             }
             catch (Exception error) when (error is ArgumentException or OutOfMemoryException or ExternalException)
             {
@@ -175,9 +219,7 @@ internal sealed partial class StageControl
             DistortResultBakeCompletedCount++;
             LastGdiDistortResultBuilds++;
         }
-        // No camera, viewport, backdrop, mask or pointer-quality state participates
-        // in the bake. All of those are handled by this ordinary image draw.
-        DrawBitmapDistortResult(target, result, sampling, Color.FromArgb(scene.Argb[objectIndex]).A / 255f);
+        result = raster;
         return true;
     }
 

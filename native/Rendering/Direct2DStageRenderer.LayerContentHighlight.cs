@@ -1,4 +1,5 @@
 using System.Numerics;
+using Vector2D.RenderCore;
 using Vortice.Direct2D1;
 using Vortice.Mathematics;
 using GdiColor = System.Drawing.Color;
@@ -9,6 +10,61 @@ namespace VectorAnimationEngine;
 internal sealed partial class Direct2DStageRenderer
 {
     private const int MinCachedLayerContentHighlightObjects = 24;
+    private static readonly Lazy<Task<(byte[] Vertex, byte[] Pixel)>> OutlineShaders =
+        new(() => Task.Run(() => GpuOutlineStream.Compile(StageGpuOpticalShader.CompileComputeShader)));
+    private GpuOutlineStream? _outlineStream;
+    private PointF[][]? _uploadedContours;
+    private bool _outlineUnavailable;
+    internal long OutlineUploads { get; private set; }
+    internal long OutlineDraws { get; private set; }
+
+    internal bool HasResidentOutlines(PointF[][] contours) => ReferenceEquals(contours, _uploadedContours);
+
+    private void ReleaseOutlineStream()
+    {
+        _outlineStream?.Dispose();
+        _outlineStream = null;
+        _uploadedContours = null;
+        _outlineUnavailable = false;
+    }
+
+    private bool TryDrawDenseUnderlay(StageControl stage)
+    {
+        var contours = stage.LayerHighlightUnderlayContours;
+        if (contours.Length < 512 || DisableRenderCoreForRegression || _outlineUnavailable
+            || _gpuDevice is null || _target != _gpuDevice.Context || !_target.Transform.IsIdentity
+            || stage.RenderingCanvasOutput || stage.RenderingPlanarShot || _capturingShotPreview
+            || stage.Width * (long)stage.Height > 5000000 || stage.LayerHighlightChunkBounds.Any()) return false;
+
+        ID2D1Bitmap image;
+        try
+        {
+            if (!HasResidentOutlines(contours))
+            {
+                _outlineStream ??= new(_gpuDevice.Device, _gpuDevice.ImmediateContext, _gpuDevice.Context,
+                    OutlineShaders.Value.GetAwaiter().GetResult());
+                if (!_outlineStream.TryUpload(contours)) return false;
+                _uploadedContours = contours;
+                OutlineUploads++;
+            }
+            image = _outlineStream!.Draw(CoreCamera(stage), stage.Width, stage.Height,
+                stage.LayerContentHighlightColor.ToArgb());
+        }
+        catch (Exception ex)
+        {
+            ReleaseOutlineStream();
+            _outlineUnavailable = true;
+            AppLog.Warn("Using Direct2D for layer outlines: " + ex.Message);
+            return false;
+        }
+        // Local objects retain their original occlusion clips and draw order.
+        if (stage.LayerContentHighlightObjects.Count != 0)
+            DrawLayerContentHighlightCore(stage, localOnly: true);
+        var rect = Rect(0, 0, stage.Width, stage.Height);
+        _target.DrawBitmap(image, rect, 1, BitmapInterpolationMode.NearestNeighbor, rect);
+        OutlineDraws++;
+        return true;
+    }
 
     private ID2D1CommandList? _layerContentHighlightCommands;
     private LayerContentHighlightCommandKey _layerContentHighlightCommandKey;
@@ -40,8 +96,8 @@ internal sealed partial class Direct2DStageRenderer
     {
         if (!stage.LayerContentHighlightVisible || stage.RendersReferenceProjection)
         { ClearLayerContentHighlightCommands(); return; }
-        if (TryDrawCachedLayerContentHighlight(stage)) return;
-        DrawLayerContentHighlightCore(stage);
+        if (!TryDrawDenseUnderlay(stage) && !TryDrawCoreHighlight(stage) && !TryDrawCachedLayerContentHighlight(stage))
+            DrawLayerContentHighlightCore(stage);
     }
 
     private bool TryDrawCachedLayerContentHighlight(StageControl stage)
@@ -129,7 +185,7 @@ internal sealed partial class Direct2DStageRenderer
         return true;
     }
 
-    private void DrawLayerContentHighlightCore(StageControl stage)
+    private void DrawLayerContentHighlightCore(StageControl stage, bool localOnly = false)
     {
         var color = stage.LayerContentHighlightColor;
         var glow = BrushFor(GdiColor.FromArgb(48, color).ToArgb());
@@ -146,6 +202,7 @@ internal sealed partial class Direct2DStageRenderer
 
             DrawLayerContentHighlightObject(stage, objectIndex, glow, line);
         }
+        if (localOnly) return;
         foreach (var contour in stage.LayerHighlightUnderlayContours)
             DrawLayerContentHighlightPolyline(ToVectors(stage, contour), contour.Length > 2, glow, line);
         foreach (var bounds in stage.LayerHighlightChunkBounds)
@@ -324,11 +381,18 @@ internal sealed partial class Direct2DStageRenderer
 
     private void ClearLayerContentHighlightCommands()
     {
+        ClearCoreHighlight();
         _layerContentHighlightCommands?.Dispose();
         _layerContentHighlightCommands = null;
         _layerContentHighlightCommandKey = default;
         _layerContentHighlightCommandZoom = 0;
     }
 
-    internal void InvalidateLayerContentHighlightCommands() => ClearLayerContentHighlightCommands();
+    internal void InvalidateLayerContentHighlightCommands(PointF[][]? underlay = null)
+    {
+        ClearLayerContentHighlightCommands();
+        if (_uploadedContours is null || ReferenceEquals(underlay, _uploadedContours)) return;
+        _uploadedContours = null;
+        _outlineStream?.ClearSegments();
+    }
 }

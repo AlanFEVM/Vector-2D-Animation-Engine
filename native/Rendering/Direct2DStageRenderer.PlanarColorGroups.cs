@@ -83,6 +83,25 @@ internal sealed partial class Direct2DStageRenderer
             _renderOrder.DrawLayers(scene, drawLimit, (layer, _, start) => starts[layer] = start, includeEmptyLayers: true);
         }
         var drawn = 0;
+        // A colour effect elsewhere in the scene must not force every ordinary
+        // sibling to rebuild on a transform. Stay inside the current parent
+        // target, and never cross an isolation, opacity or blend boundary.
+        var preview = _underlayDrawingRange.HasValue && starts is null && scene.ObjectCount >= 512
+            && stage.VectorTransformPreviewActive && _gpuDevice is not null && !_capturingShotPreview
+            && !stage.RenderingCanvasOutput && !stage.RenderingPlanarShot && !stage.PlaybackActive
+            && stage.PlanarCanvasRotation == 0 && !stage.HasDistortPreview && !stage.SelectionMoveFeedbackActive
+            && !stage.SelectionFillDragFrontActive && !stage.SelectionDragPreviewActive && !stage.BlockChunkDragActive
+            && stage.DragPreviewScene is null && !stage.SceneHasDistortionsForRendering(scene);
+        if (preview)
+        {
+            var view = (stage, scene, stage.Frame, stage.ClientSize);
+            if (_vectorView != view)
+            {
+                ClearVectorGroups(preserveMeshes: true);
+                _vectorView = view;
+            }
+            StopVectorWarmup();
+        }
         DrawChildren(scene.LayerCount);
         return drawn;
 
@@ -99,6 +118,21 @@ internal sealed partial class Direct2DStageRenderer
             {
                 var layer = children[folder][position];
                 if (layer < range.Start || layer >= range.Start + range.Count || !scene.LayerVisible[layer]) continue;
+                if (preview && IsPlain(layer))
+                {
+                    var first = position;
+                    while (position - first < 15 && first > 0 && children[folder][first] > range.Start
+                        && children[folder][first - 1] == children[folder][first] - 1 && IsPlain(children[folder][first - 1]))
+                        first--;
+                    var low = children[folder][first];
+                    var eligible = DescribeVectorGroup(stage, scene, layer, low, null, out var count);
+                    if (count > 0 && eligible && DrawVectorGroup(stage, scene, context, stage.WorldToScreen(0, 0), layer, low))
+                        drawn += count;
+                    else if (count > 0)
+                        for (var index = layer; index >= low; index--) DrawLayer(index);
+                    position = first;
+                    continue;
+                }
                 var color = scene.GetLayerSymbolFilters(layer).ColorTransform;
                 var mode = scene.LayerBlendModes[layer];
                 var opacity = scene.LayerOpacity[layer];
@@ -109,6 +143,10 @@ internal sealed partial class Direct2DStageRenderer
                 else DrawLayer(layer);
             }
         }
+
+        bool IsPlain(int layer) => scene.LayerVisible[layer] && scene.GetLayerKind(layer) == DrawingLayerKind.Drawing
+            && scene.LayerOpacity[layer] == 1 && scene.LayerBlendModes[layer] == LayerBlendMode.Normal
+            && !scene.GetLayerSymbolFilters(layer).HasEnabled;
 
         void DrawLayer(int layer)
         {

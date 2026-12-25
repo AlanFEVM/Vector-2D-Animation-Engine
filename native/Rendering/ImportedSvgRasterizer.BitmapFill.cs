@@ -11,9 +11,9 @@ internal static partial class ImportedSvgRasterizer
 {
     internal const string BitmapSamplingAttribute = "data-v2d-bitmap-sampling";
 
-    private static void PrepareBitmapPaintServers(SvgDocument document, byte[] source)
+    private static long PrepareBitmapPaintServers(SvgDocument document, byte[] source)
     {
-        if (source.AsSpan().IndexOf("data-v2d-bitmap-sampling"u8) < 0) return;
+        if (source.AsSpan().IndexOf("data-v2d-bitmap-sampling"u8) < 0) return 0;
         using var stream = new MemoryStream(source, writable: false);
         var xml = XDocument.Load(stream);
         long totalPixels = 0;
@@ -52,6 +52,7 @@ internal static partial class ImportedSvgRasterizer
             else parent.Children.Insert(index, replacement);
         }
         InstallSampledPaths(document);
+        return totalPixels * 4L;
     }
 
     private static void InstallSampledPaths(SvgElement parent)

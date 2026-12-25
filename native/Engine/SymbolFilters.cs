@@ -24,6 +24,57 @@ internal readonly record struct SymbolFilters
         && (FlashFilters?.IsValid ?? true)
         && Bevel.IsValid && GradientBevel.IsValid && GradientGlow.IsValid;
 
+    // Normalize only complete, representable chains. Never split a chain across
+    // the editable and legacy passes or overwrite a user's existing effect.
+    internal SymbolFilters ToEditableEffects()
+    {
+        if (FlashFilters is not { Count: <= 3 } chain || Order is not null || Blur != default
+            || AdditionalBlurs is not null || Glow != default || Shadow != default
+            || Bevel != default || GradientBevel != default || GradientGlow != default || !IsValid) return this;
+        var result = this with { FlashFilters = null };
+        var order = SymbolFilterOrder.Default.Items;
+        for (int i = 0; i < chain.Count; i++)
+        {
+            var item = chain[i];
+            if (item.Kind == SymbolFlashFilterKind.AdjustColor) return this;
+            var kind = item.Kind switch
+            {
+                SymbolFlashFilterKind.Glow => SymbolFilterKind.Glow,
+                SymbolFlashFilterKind.Shadow => SymbolFilterKind.Shadow,
+                _ => SymbolFilterKind.Blur
+            };
+            var position = Array.IndexOf(order, kind);
+            if (position < i) return this;
+            // Keep the default positions of effects that aren't present when
+            // the incoming chain already follows the default order.
+            if (chain.Count > 1)
+            {
+                Array.Copy(order, i, order, i + 1, position - i);
+                order[i] = kind;
+            }
+            result = kind switch
+            {
+                SymbolFilterKind.Glow => result with { Glow = new()
+                {
+                    Enabled = item.Enabled, QuantizedBlur = true, BlurX = item.BlurX, BlurY = item.BlurY,
+                    Quality = item.Quality, ColorArgb = item.ColorArgb, Strength = item.Strength,
+                    Opacity = item.Opacity, Inner = item.Inner, Knockout = item.Knockout
+                } },
+                SymbolFilterKind.Shadow => result with { Shadow = new()
+                {
+                    Enabled = item.Enabled, QuantizedBlur = true, BlurX = item.BlurX, BlurY = item.BlurY,
+                    Quality = item.Quality, ColorArgb = item.ColorArgb, Strength = item.Strength,
+                    Opacity = item.Opacity, Inner = item.Inner, Knockout = item.Knockout,
+                    Angle = item.Angle, Distance = item.Distance, HideObject = item.HideObject
+                } },
+                _ => result with { Blur = item.Blur }
+            };
+        }
+        if (!result.IsValid) return this;
+        return order.AsSpan().SequenceEqual(SymbolFilterOrder.Default.Items)
+            ? result : result with { Order = new(order) };
+    }
+
     internal SymbolFilters InterpolateAppearance(SymbolFilters target, float progress)
     {
         var blur = Blur;
@@ -342,6 +393,15 @@ internal readonly record struct SymbolBlurFilter
 
 internal readonly record struct SymbolGlowFilter
 {
+    public bool QuantizedBlur { get; init; }
+    public bool Inner { get; init; }
+    public bool Knockout { get; init; }
+    internal SymbolFlashFilter QuantizedEffect => new()
+    {
+        Kind = SymbolFlashFilterKind.Glow, Enabled = Enabled, Quality = SymbolFilterValidation.Passes(Quality),
+        BlurX = BlurX, BlurY = BlurY, ColorArgb = ColorArgb, Strength = Strength,
+        Opacity = Opacity, Inner = Inner, Knockout = Knockout
+    };
     public bool Enabled { get; init; }
     public int? Quality { get; init; }
     public float BlurX { get; init; }
@@ -351,12 +411,23 @@ internal readonly record struct SymbolGlowFilter
     public int ColorArgb { get; init; }
     public static SymbolGlowFilter Default => new()
     { Enabled = true, BlurX = 8, BlurY = 8, Strength = 1, Opacity = 1, ColorArgb = unchecked((int)0xffffcc33) };
-    public bool IsValid => SymbolFilterValidation.Quality(Quality) && SymbolFilterValidation.Radius(BlurX) && SymbolFilterValidation.Radius(BlurY)
+    public bool IsValid => (QuantizedBlur || !Inner && !Knockout)
+        && SymbolFilterValidation.Quality(Quality) && SymbolFilterValidation.Radius(BlurX) && SymbolFilterValidation.Radius(BlurY)
         && SymbolFilterValidation.Strength(Strength) && SymbolFilterValidation.Opacity(Opacity);
 }
 
 internal readonly record struct SymbolShadowFilter
 {
+    public bool QuantizedBlur { get; init; }
+    public bool Inner { get; init; }
+    public bool Knockout { get; init; }
+    public bool HideObject { get; init; }
+    internal SymbolFlashFilter QuantizedEffect => new()
+    {
+        Kind = SymbolFlashFilterKind.Shadow, Enabled = Enabled, Quality = SymbolFilterValidation.Passes(Quality),
+        BlurX = BlurX, BlurY = BlurY, ColorArgb = ColorArgb, Strength = Strength, Opacity = Opacity,
+        Inner = Inner, Knockout = Knockout, Angle = Angle, Distance = Distance, HideObject = HideObject
+    };
     public bool Enabled { get; init; }
     public int? Quality { get; init; }
     public float BlurX { get; init; }
@@ -369,7 +440,8 @@ internal readonly record struct SymbolShadowFilter
     public static SymbolShadowFilter Default => new()
     { Enabled = true, BlurX = 6, BlurY = 6, Strength = 1, Opacity = 0.7f,
       ColorArgb = unchecked((int)0xff000000), Angle = 45, Distance = 8 };
-    public bool IsValid => SymbolFilterValidation.Quality(Quality) && SymbolFilterValidation.Radius(BlurX) && SymbolFilterValidation.Radius(BlurY)
+    public bool IsValid => (QuantizedBlur || !Inner && !Knockout && !HideObject)
+        && SymbolFilterValidation.Quality(Quality) && SymbolFilterValidation.Radius(BlurX) && SymbolFilterValidation.Radius(BlurY)
         && SymbolFilterValidation.Strength(Strength) && SymbolFilterValidation.Opacity(Opacity)
         && float.IsFinite(Angle) && Angle >= -360 && Angle <= 360
         && float.IsFinite(Distance) && Distance >= 0 && Distance <= 256;

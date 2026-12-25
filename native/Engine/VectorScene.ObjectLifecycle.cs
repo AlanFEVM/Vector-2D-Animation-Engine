@@ -767,6 +767,21 @@ internal sealed partial class VectorScene
                 throw new InvalidDataException("Non-uniform SVG placement requires a flattened stroke outline; exact editable conversion stopped.");
             if (!requireExactGeometry) extracted = ImportedSvgBreakApart.Extract(source, forceStrokeOutlines: true);
         }
+        return AppendExtractedGeometry(extracted, center, size, angle, hostLayer, keyframe, order,
+            subOrder, occupiedSubOrders, importedSvgName, requireExactGeometry);
+    }
+
+    internal void AppendGeneratedPath(ImportedSvgBreakResult path, PointF center, SizeF size)
+    {
+        if (LayerCount != 1 || EditFrame != 0)
+            throw new InvalidOperationException("Expected a single-layer import scene at frame zero.");
+        AppendExtractedGeometry(path, center, size, 0, 0, 0, ++_nextObjectOrder, 0, null, null, false);
+    }
+
+    private ImportedSvgBreakApproximation AppendExtractedGeometry(ImportedSvgBreakResult extracted,
+        PointF center, SizeF size, float angle, int hostLayer, int keyframe, long order, double subOrder,
+        HashSet<double>? occupiedSubOrders, string? importedSvgName, bool requireExactGeometry)
+    {
         var approximations = extracted.Approximations;
         var scaleX = size.Width / extracted.IntrinsicSize.Width;
         var scaleY = size.Height / extracted.IntrinsicSize.Height;

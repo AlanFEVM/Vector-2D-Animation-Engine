@@ -364,6 +364,7 @@ internal sealed partial class VectorScene : ITimelineContext
         internal VectorScene Source { get; }
         internal int[] ObjectIndices { get; }
         internal FillBoundaryLineLink[] LinkedBoundaries { get; }
+        internal bool LocalGeometryReplaced { get; set; }
         internal Dictionary<int, DistortWarp>? BitmapIdentityWarps { get; set; }
     }
 

@@ -75,7 +75,12 @@ internal sealed partial class Direct2DStageRenderer
             catch { path.Dispose(); throw; }
         }
 
-        internal ID2D1PathGeometry? CreateLayerClip(int layer)
+        internal bool HasClip(int layer) => _plan.ClipsByLayer.ContainsKey(layer);
+
+        internal IReadOnlyList<int> ActiveObjects(int layer) => _objects.TryGetValue(layer, out var objects)
+            ? objects : Array.Empty<int>();
+
+        internal ID2D1PathGeometry? CreateLayerClip(int layer, HashSet<int>? inherited = null)
         {
             if (!_plan.ClipsByLayer.TryGetValue(layer, out var masks)) return null;
             ID2D1PathGeometry? result = null;
@@ -83,6 +88,7 @@ internal sealed partial class Direct2DStageRenderer
             {
                 foreach (var mask in masks)
                 {
+                    if (inherited?.Contains(mask) == true) continue;
                     var coverage = Coverage(mask);
                     // Start from an owned copy; cached coverage must remain immutable.
                     using var empty = result is null ? Empty() : null;

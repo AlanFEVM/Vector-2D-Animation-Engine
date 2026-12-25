@@ -2008,16 +2008,15 @@ internal static partial class SceneCompositionBuilder
             };
         }
 
-        if (shape == ShapeKind.Path
-            && identityTransform
-            && distortions.Length == 0
-            && source.TryGetPathLocalContours(sourceObject, out var localContours))
+        if (shape == ShapeKind.Path && distortions.Length == 0
+            && source.TryGetPathLocalContours(sourceObject, out var localContours)
+            && (identityTransform || CanTranslateLocalPath(source, sourceObject, transform, localContours)))
         {
             var prepared = new PreparedCompositionObject(
                 PreparedCompositionKind.Path,
                 destinationLayer,
                 shape,
-                new PointF(source.X[sourceObject], source.Y[sourceObject]),
+                new PointF(source.X[sourceObject] + transform.M31, source.Y[sourceObject] + transform.M32),
                 new SizeF(source.Width[sourceObject], source.Height[sourceObject]),
                 source.Angle[sourceObject],
                 stroke,
@@ -2046,7 +2045,7 @@ internal static partial class SceneCompositionBuilder
                 identityTransform,
                 workItem.Alpha,
                 workItem.TintArgb,
-                preserveSourceGeometry: true);
+                preserveSourceGeometry: identityTransform);
         }
 
         PointF[][] contours = [];
@@ -2287,6 +2286,36 @@ internal static partial class SceneCompositionBuilder
         {
             Distortions = distortions
         }, source, sourceObject, transform, identityTransform, workItem.Alpha, workItem.TintArgb);
+    }
+
+    // The ordinary composition path rounds world-space anchors and controls.
+    // Only reuse authored contours when translation commutes with that grid.
+    private static bool CanTranslateLocalPath(VectorScene source, int index, Matrix3x2 transform, PointF[][] samples)
+    {
+        if (transform.M11 != 1 || transform.M22 != 1 || transform.M12 != 0 || transform.M21 != 0
+            || source.Angle[index] != 0 || !IsFinite(transform)
+            || transform.M31 != MathF.Round(transform.M31) || transform.M32 != MathF.Round(transform.M32))
+            return false;
+        var origin = new PointF(source.X[index], source.Y[index]);
+        var center = new PointF(origin.X + transform.M31, origin.Y + transform.M32);
+        if (origin != VectorUnits.Quantize(origin) || !float.IsFinite(center.X) || !float.IsFinite(center.Y))
+            return false;
+        foreach (var contour in samples)
+        {
+            if (contour.Length < 3) return false;
+            foreach (var point in contour)
+                if (!OnGrid(point)) return false;
+        }
+        if (source.TryGetPathBezierLocalContours(index, out var curves))
+            foreach (var contour in curves)
+                foreach (var node in contour)
+                    if (!OnGrid(node.Anchor) || !OnGrid(node.IncomingControl) || !OnGrid(node.OutgoingControl))
+                        return false;
+        return true;
+
+        bool OnGrid(PointF point) => point == VectorUnits.Quantize(point)
+            && (origin.X + point.X) + transform.M31 == center.X + point.X
+            && (origin.Y + point.Y) + transform.M32 == center.Y + point.Y;
     }
 
     private static string WrapImportedSvgTint(string source, SizeF size, int tintArgb)

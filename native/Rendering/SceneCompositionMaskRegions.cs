@@ -27,13 +27,16 @@ internal sealed class SceneCompositionMaskRegions : IDisposable
         _scene = scene;
         _plan = plan;
         _objectPaths = objectPaths;
+        // Only mask artwork can contribute to GetMaskCoverage. Avoid building
+        // lists and evaluating exposure for every ordinary drawing in the scene.
+        foreach (var layers in plan.ContentsByMaskLayer.Values)
+        foreach (var layer in layers)
+            _objectsByLayer.TryAdd(layer, []);
+        if (_objectsByLayer.Count == 0) return;
         for (var index = 0; index < scene.ObjectCount; index++)
         {
-            if (!scene.IsObjectActive(index, frame)) continue;
-            var layer = scene.ObjectLayer[index];
-            if (!_objectsByLayer.TryGetValue(layer, out var objects))
-                _objectsByLayer.Add(layer, objects = []);
-            objects.Add(index);
+            if (_objectsByLayer.TryGetValue(scene.ObjectLayer[index], out var objects)
+                && scene.IsObjectActive(index, frame)) objects.Add(index);
         }
     }
 
@@ -51,6 +54,7 @@ internal sealed class SceneCompositionMaskRegions : IDisposable
     // must not pre-clip those same masks, but still apply their own inner masks.
     internal Region? CreateLayerBoundaryClip(int layer)
     {
+        if (string.IsNullOrEmpty(_scene.LayerParentIds[layer])) return CreateLayerClip(layer);
         var deferred = new HashSet<int>();
         var current = layer;
         var ancestors = new HashSet<int> { layer };

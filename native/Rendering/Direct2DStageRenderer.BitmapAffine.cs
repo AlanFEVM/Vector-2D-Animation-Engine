@@ -81,6 +81,7 @@ internal sealed partial class Direct2DStageRenderer
         var target = _target!;
         var saved = target.Transform;
         _alignedTileTextures.Clear();
+        if (!batchMoveFeedback && saved.IsIdentity && TryDrawCoreSprites(stage, scene)) return true;
         try
         {
             var coverageStarted = System.Diagnostics.Stopwatch.GetTimestamp();

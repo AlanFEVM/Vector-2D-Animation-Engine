@@ -36,7 +36,7 @@ internal sealed partial class StageControl
         CanvasRotation = radians;
         ClearGdiBaseFrameCache();
         _direct2DRenderer.InvalidateSelectionCommands();
-        RequestStageFrame(basePresentationChanged: true);
+        RequestStageFrame(basePresentationChanged: true, editorNavigationOnly: true);
         RaiseViewChanged();
     }
 

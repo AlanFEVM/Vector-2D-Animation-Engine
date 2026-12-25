@@ -1029,6 +1029,7 @@ internal sealed partial class MainForm : Form
     {
         if (_selectedSceneInstanceObjectIndices.Length == 0) return;
         ActiveInstanceCompositionScene().TranslateObjectsForPreview(_selectedSceneInstanceObjectIndices, dx, dy);
+        _stage.PulseVectorPreview(transforming: true);
         _sceneInstancePreviewDirty = true;
         UpdateSceneInstanceSelectionOverlay();
         UpdateTransformOverlay();
@@ -1130,6 +1131,7 @@ internal sealed partial class MainForm : Form
             _selectedSceneInstanceObjectIndices,
             transform,
             rebuildGeometryIndex: false);
+        _stage.PulseVectorPreview(transforming: true);
         _sceneInstancePreviewDirty = true;
         UpdateSceneInstanceSelectionOverlay();
         UpdateTransformOverlay();
@@ -1137,29 +1139,31 @@ internal sealed partial class MainForm : Form
         return true;
     }
 
+    private int[] _instancePreviewObjects = [];
+
     private void BeginSceneInstanceTransformPreview()
     {
         if (IsSceneCompositionContext()) BeginSpatialTransformEdit(allowScene2D: true);
         _sceneInstanceTransformPreviews.Clear();
         var compositionScene = ActiveInstanceCompositionScene();
         var compositionResult = ActiveInstanceCompositionResult();
-        foreach (var instance in MotionTransformInstances())
+        var instances = MotionTransformInstances();
+        var byRoot = instances.ToDictionary(instance => instance.Id, _ => new List<int>(), StringComparer.Ordinal);
+        for (var index = 0; index < compositionScene.ObjectCount; index++)
         {
-            var indices = Enumerable.Range(0, compositionScene.ObjectCount)
-                .Where(index =>
-                {
-                    if (!compositionResult.TryGetOwner(index, out var owner)) return false;
-                    var rootInstanceId = string.IsNullOrWhiteSpace(owner.RootInstanceId)
-                        ? owner.InstanceId
-                        : owner.RootInstanceId;
-                    return string.Equals(rootInstanceId, instance.Id, StringComparison.Ordinal);
-                })
-                .ToArray();
-            if (indices.Length == 0) continue;
+            if (!compositionResult.TryGetOwner(index, out var owner)) continue;
+            var id = string.IsNullOrWhiteSpace(owner.RootInstanceId) ? owner.InstanceId : owner.RootInstanceId;
+            if (byRoot.TryGetValue(id, out var indices)) indices.Add(index);
+        }
+        foreach (var instance in instances)
+        {
+            var indices = byRoot[instance.Id];
+            if (indices.Count == 0) continue;
             _sceneInstanceTransformPreviews[instance.Id] = new SceneInstanceTransformPreview(
                 instance.EvaluateState(_frame),
-                compositionScene.BeginTransformSession(indices));
+                compositionScene.BeginTransformSession(indices, wholeInstance: true));
         }
+        _instancePreviewObjects = byRoot.Count > 1 ? byRoot.Values.SelectMany(indices => indices).ToArray() : [];
     }
 
     private bool PreviewSelectedSceneInstanceStates(bool translationOnly = false)
@@ -1173,18 +1177,38 @@ internal sealed partial class MainForm : Form
         var compositionScene = ActiveInstanceCompositionScene();
         var instancesById = ActiveEditableInstances().ToDictionary(instance => instance.Id, StringComparer.Ordinal);
         var changed = false;
+        var startRevision = compositionScene.GeometryRevision;
+        var rigidBatch = translationOnly && _instancePreviewObjects.Length > 0;
         foreach (var (instanceId, preview) in _sceneInstanceTransformPreviews)
         {
             if (!instancesById.TryGetValue(instanceId, out var instance)) continue;
             var currentState = instance.EvaluateState(_frame);
             if (translationOnly && currentState == (preview.StartState with { X = currentState.X, Y = currentState.Y }))
             {
-                compositionScene.ApplyTranslationSessionForPreview(preview.Session,
-                    currentState.X - preview.StartState.X, currentState.Y - preview.StartState.Y);
+                var previous = compositionScene.GeometryRevision;
+                if (compositionScene.ApplyTranslationSessionForPreview(preview.Session,
+                        currentState.X - preview.StartState.X, currentState.Y - preview.StartState.Y,
+                        composedInstance: true))
+                {
+                    rigidBatch &= !compositionScene.RigidPreviewChangesSince(previous).IsEmpty;
+                    changed = true;
+                }
+                continue;
+            }
+            rigidBatch = false;
+            if (!TryCreateInstancePreviewTransform(preview.StartState, currentState, out var transform)) continue;
+            var initial = preview.StartState;
+            // A small object count can still represent a dense mesh. Let the
+            // session check whether rotation preserves the local paths.
+            if (IsRotationHandle(_activeTransformHandle) && _stage.UnderlayScene == compositionScene
+                && _stage.NavigationPreviewEnabled && _stage.GpuAccelerationActive
+                && currentState == (initial with { X = currentState.X, Y = currentState.Y, RotationZ = currentState.RotationZ })
+                && compositionScene.TryPreviewPathRotation(preview.Session, transform,
+                    (currentState.RotationZ - initial.RotationZ) * (MathF.PI / 180)))
+            {
                 changed = true;
                 continue;
             }
-            if (!TryCreateInstancePreviewTransform(preview.StartState, currentState, out var transform)) continue;
             // Primitive position/size/rotation cannot represent shear, and cannot represent a
             // mirror either because Width/Height/Angle are always positively oriented. Convert
             // only the composed preview; the transform session retains the source geometry.
@@ -1200,7 +1224,9 @@ internal sealed partial class MainForm : Form
             changed = true;
         }
 
-        if (!changed) return false;
+        if (!changed) return translationOnly && _sceneInstancePreviewDirty;
+        if (rigidBatch) compositionScene.PublishRigidPreviewBatch(startRevision, _instancePreviewObjects);
+        _stage.PulseVectorPreview(transforming: true);
         _sceneInstancePreviewDirty = true;
         UpdateSceneInstanceSelectionOverlay();
         UpdateTransformOverlay();
@@ -3327,6 +3353,7 @@ internal sealed partial class MainForm : Form
         _drawingTransformAccumulatedAngle = 0;
         _sceneInstanceMoveActive = false;
         _sceneInstanceTransformPreviews.Clear();
+        _instancePreviewObjects = [];
         _sceneInstanceTimelineKeyframeEnsuredIds.Clear();
         if (_sceneInstanceTimelineDirty)
         {

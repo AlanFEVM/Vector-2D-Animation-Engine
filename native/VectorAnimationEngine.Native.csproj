@@ -16,6 +16,7 @@
     <ProjectReference Include="..\extensions\Contracts\Vector2D.ExtensionContracts.csproj"
                       GlobalPropertiesToRemove="Version;AssemblyVersion;FileVersion;InformationalVersion" />
     <InternalsVisibleTo Include="VectorAnimationEngine.ReleaseManager" />
+    <ProjectReference Include="..\render-core\Vector2D.RenderCore.csproj" />
   </ItemGroup>
   <PropertyGroup Condition="'$(IncludeMinecraftSceneExtension)' != 'false' and '$(BundleMinecraftSceneExtension)' != 'false'">
     <DefineConstants>$(DefineConstants);BUNDLED_MC_EFFECT</DefineConstants>

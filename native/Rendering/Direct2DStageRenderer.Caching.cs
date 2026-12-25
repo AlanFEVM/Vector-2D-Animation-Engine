@@ -20,6 +20,8 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
 {
     private void ResetTarget()
     {
+        ReleaseRenderCore();
+        ClearVectorGroups();
         ClearEnvironmentSurface();
         ClearPlanarSurfaces();
         ClearPressureInkGeometry();
@@ -1219,6 +1221,9 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
 
         if (sceneSetChanged || editableShrank || underlayShrank || onionSkinShrank)
         {
+            if (_coreScene != editableScene && _coreScene != underlayScene || editableShrank || underlayShrank)
+                ClearCoreLayers();
+            if (_coreHighlightKey.Scene != editableScene) ClearCoreHighlight();
             List<(VectorScene Scene, int ObjectIndex)>? staleKeys = null;
             foreach (var item in _freehandGeometryCache)
             {

@@ -719,6 +719,7 @@ internal sealed partial class StageControl : Control
     private float _gdiBaseFrameGridOpacity;
     private WorldGridType _gdiBaseFrameGridType;
     private long _gdiBaseFrameRevision;
+    private long _gdiBaseFrameContentRevision;
     private bool _gdiRasterZoomPreviewActive;
     private long _gdiRasterZoomSettleDeadline;
     private Reference3DBaseFrameRenderState _gdiBaseFrameRenderState;
@@ -808,6 +809,7 @@ internal sealed partial class StageControl : Control
     private int _interactiveInputDepth;
     private bool _interactiveFrameRequested;
     private bool _paintInProgress;
+    private bool _stagePaintDeferredByRender;
     private long _interactiveFrameRequestedAt;
     private long _lastFramePresentedAt;
     private long _pointerDownStartedAt;
@@ -1290,6 +1292,7 @@ internal sealed partial class StageControl : Control
     // Benchmarks must know whether a refresh actually painted; a skipped paint would
     // otherwise be reported as an impossible frame time.
     internal long RenderedFrameCount { get; private set; }
+    internal long PlanarContentRevision => _planarShotContentRevision;
     internal long BasePresentationRevision => _basePresentationRevision;
     internal bool Reference3DPlaybackActive { get; private set; }
     internal bool ReferenceZoomedDuringPlayback { get; private set; }
@@ -1795,6 +1798,7 @@ internal sealed partial class StageControl : Control
         ClearReference3DStateForSceneBinding();
         Scene = scene;
         SetSymbolEditingReference(null);
+        _direct2DRenderer.ClearVectorGroups();
         UnderlayScene = null;
         _underlayHostScene = null;
         _underlayHostLayerRanges = null;
@@ -1844,6 +1848,7 @@ internal sealed partial class StageControl : Control
         if (ReferenceEquals(UnderlayScene, next)
             && ReferenceEquals(_underlayHostLayerRanges, hostLayerRanges)
             && ReferenceEquals(_underlayCompositionResult, nextComposition)) return;
+        if (!ReferenceEquals(UnderlayScene, next)) _direct2DRenderer.ClearVectorGroups(preserveMeshes: true);
         UnderlayScene = next;
         _underlayHostScene = next is not null && hostLayerRanges is { Count: > 0 } ? Scene : null;
         _underlayHostLayerRanges = next is not null ? hostLayerRanges : null;
@@ -2389,6 +2394,7 @@ internal sealed partial class StageControl : Control
         CameraX -= VectorUnits.FromPixels((dx * cos + dy * sin) / Zoom);
         CameraY -= VectorUnits.FromPixels((-dx * sin + dy * cos) / Zoom);
         _lastPlanarNavigationInput = Stopwatch.GetTimestamp();
+        PulseVectorPreview();
         PulsePlanarHighlightPreview();
         RequestStageFrame(
             basePresentationChanged: true,
@@ -2454,6 +2460,7 @@ internal sealed partial class StageControl : Control
         }
         if (rasterPreview) BeginGdiRasterZoomPreview();
         else if (_gdiRasterZoomPreviewActive) EndGdiRasterZoomPreview();
+        if (interactivePreview && !rasterPreview) PulseVectorPreview();
         // Offset the cost of refreshing screen-aligned highlights during a
         // gesture even when layer effects require the full-resolution artwork.
         if (interactivePreview) PulsePlanarHighlightPreview();
@@ -2472,9 +2479,10 @@ internal sealed partial class StageControl : Control
 
     public float ScreenLengthToWorld(float pixels) => Math.Abs(VectorUnits.FromPixels(pixels / Zoom));
 
-    public RectangleF VisibleWorldBounds()
+    public RectangleF VisibleWorldBounds() => VisibleWorldBounds(_gdiBaseFrameOverscan);
+
+    internal RectangleF VisibleWorldBounds(int margin)
     {
-        var margin = _gdiBaseFrameOverscan;
         if (margin > 0)
         {
             var widenedCorners = new[] { ScreenToWorld(new Point(-margin, -margin)), ScreenToWorld(new Point(Width + margin, -margin)),
@@ -3315,6 +3323,12 @@ internal sealed partial class StageControl : Control
     protected override void OnPaint(PaintEventArgs e)
     {
         // A parallel render-plan build on the UI thread can dispatch a nested WM_PAINT.
+        // Never start a second BeginDraw or release the active target on that stack.
+        if (_paintInProgress)
+        {
+            _stagePaintDeferredByRender = true;
+            return;
+        }
         // The capture still owns the renderer target and may be using a temporary camera.
         if (_shotPreviewCaptureInProgress)
         {
@@ -3414,6 +3428,11 @@ internal sealed partial class StageControl : Control
         {
             _paintInProgress = false;
             if (!CacheBitmapLookups) ClearBitmapLookups();
+            if (_stagePaintDeferredByRender)
+            {
+                _stagePaintDeferredByRender = false;
+                if (IsHandleCreated && !IsDisposed && !Disposing) Invalidate();
+            }
         }
 
         if (rendered)
@@ -3548,8 +3567,33 @@ internal sealed partial class StageControl : Control
     private bool ShouldUseGdiRasterZoomPreview()
     {
         if (!CanUseGdiRasterZoomPreview()) return false;
-        if (_gdiRasterZoomPreviewActive) return true;
+        if (_gdiRasterZoomPreviewActive || SceneCompositionResult is not null) return true;
         return LastFrameRenderMilliseconds > GdiRasterZoomPreviewFrameBudgetMilliseconds;
+    }
+
+    private bool IsDenseVectorUnderlay()
+    {
+        if (!NavigationPreviewEnabled || !HasLayeredUnderlay || BlockChunkGrid is not null
+            || UnderlayScene is not { ObjectCount: >= 512 } artwork) return false;
+        for (var i = 0; i < artwork.ObjectCount; i++)
+            if (artwork.ShapeKind[i] is not (ShapeKind.Path or ShapeKind.Freeform)) return false;
+        return true;
+    }
+
+    private bool CanPreviewComposedVectorFrame()
+    {
+        if (!IsDenseVectorUnderlay() || CanvasRotation != 0 || _gdiBaseFrameCanvasRotation != 0
+            || RenderingPlanarShot || SymbolEditingReference is not null || OnionSkinScene is not null
+            || DragPreviewScene is not null || InstanceMovePreviewObjects is not null
+            || SelectionMoveFeedbackActive || SelectionDragPreviewActive || HasDistortPreview
+            || _gdiBaseFrameContentRevision != _planarShotContentRevision
+            || _gdiBaseFrameGridOpacity != WorldGridOpacity || _gdiBaseFrameGridType != WorldGridType)
+            return false;
+        // Navigation advances the presentation revision. Check the actual
+        // host, composed artwork, exposures and layer state independently.
+        var current = CreateReference3DBaseFrameRenderState();
+        return _gdiBaseFrameRenderState == (current with
+            { PresentationRevision = _gdiBaseFrameRenderState.PresentationRevision });
     }
 
     private bool CanUseGdiRasterZoomPreview()
@@ -3562,9 +3606,7 @@ internal sealed partial class StageControl : Control
             && !ShotWorkspacePreviewActive
             && !RenderingCanvasOutput
             && !RendersReferenceProjection
-            // A scene with direct drawings or an editable mask uses the planar
-            // camera and a separate composition. Redraw both at the new scale.
-            && SceneCompositionResult is null
+            && (SceneCompositionResult is null || CanPreviewComposedVectorFrame())
             && !HasSoftwareDistortionForCurrentFrame()
             && !LastFrameUsedDirect2D;
     }
@@ -3755,11 +3797,21 @@ internal sealed partial class StageControl : Control
     // re-samples the cached raster by an integer offset instead of rebuilding it.
     // The margin must fit the isolated compositing surface budget unchanged, because
     // a shrunken filter padding would alter the visible filter result.
-    private int ComputeGdiBaseFrameOverscan()
+    internal int ComputeGdiBaseFrameOverscan()
     {
         if (ClientSize.Width <= 0 || ClientSize.Height <= 0) return 0;
         var desired = Math.Clamp(Math.Min(ClientSize.Width, ClientSize.Height) / 16, 16, 96);
-        var padding = HeadroomFilterPadding(LayerFilterBounds.GetPadding(Scene, ActiveViewZoom));
+        var padding = LayerFilterBounds.GetPadding(Scene, ActiveViewZoom);
+        if (IsDenseVectorUnderlay())
+        {
+            // Cover a wheel step out and longer pans without reducing the
+            // compositor's allowance for the host and nested filters.
+            desired = Math.Clamp(Math.Max(ClientSize.Width, ClientSize.Height) / 8, 96, 256);
+            var child = LayerFilterBounds.GetPadding(UnderlayScene!, ActiveViewZoom);
+            padding = new SymbolFilterPadding(padding.Left + child.Left, padding.Top + child.Top,
+                padding.Right + child.Right, padding.Bottom + child.Bottom);
+        }
+        padding = HeadroomFilterPadding(padding);
         for (var margin = desired; margin >= 16; margin /= 2)
         {
             var requested = new SymbolFilterPadding(
@@ -3836,6 +3888,7 @@ internal sealed partial class StageControl : Control
     private void StoreGdiBaseFrame(RenderStats editableStats)
     {
         _gdiBaseFrameRenderState = CreateReference3DBaseFrameRenderState();
+        _gdiBaseFrameContentRevision = _planarShotContentRevision;
         _gdiBaseFrameActiveContentRevision = Scene.ActiveContentRevision;
         _gdiBaseFrameCameraX = CameraX;
         _gdiBaseFrameCameraY = CameraY;
@@ -5920,7 +5973,9 @@ internal sealed partial class StageControl : Control
         var planarHighlightPreview = _planarHighlightPreviewActive;
         _planarHighlightPreviewActive = false;
         if (planarHighlightPreview && invalidate) InvalidateOverlay();
-        if (!_gdiRasterZoomPreviewActive && !_zoomLodPreviewActive && !_distortZoomPreviewActive && !_selectionZoomPreviewActive && !_referenceNavigationPreviewActive) return;
+        if (!_gdiRasterZoomPreviewActive && !_zoomLodPreviewActive && !_distortZoomPreviewActive
+            && !_selectionZoomPreviewActive && !_referenceNavigationPreviewActive && !VectorPreviewActive) return;
+        VectorPreviewActive = false;
         var navigationPreview = _referenceNavigationPreviewActive;
         _gdiRasterZoomPreviewActive = false;
         _referenceNavigationPreviewActive = false;

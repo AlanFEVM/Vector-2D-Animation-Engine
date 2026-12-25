@@ -30,8 +30,10 @@ internal sealed partial class StageControl
     // 剩余对数距离低于 0.1% 时直接落到目标，避免指数尾部无限逼近导致帧循环停不下来。
     private const double SmoothZoomSettleLogTolerance = 0.001;
 
-    // 144 Hz 目标帧距；实际呈现仍受 Direct2D 呈现与合成器限制。
-    private static readonly long SmoothZoomFrameInterval = Math.Max(1, Stopwatch.Frequency / 144);
+    // Leave scheduling headroom inside the 5 ms interaction budget. Only one
+    // callback can be outstanding, including while a slow frame is presented.
+    private long SmoothZoomFrameInterval => Math.Max(1, Stopwatch.Frequency /
+        (_smoothZoomMode == SmoothZoomMode.Canvas && GpuAccelerationActive ? 300 : 144));
 
     private enum SmoothZoomMode { Canvas, ReferenceScale, ReferenceDistance }
 
@@ -147,7 +149,7 @@ internal sealed partial class StageControl
         if (!_smoothZoomActive) return;
         var elapsed = Stopwatch.GetElapsedTime(_smoothZoomLastTick, now).TotalMilliseconds;
         _smoothZoomLastTick = now;
-        if (elapsed <= 0) elapsed = 1000d / 144d;
+        if (elapsed <= 0) elapsed = SmoothZoomFrameInterval * 1000d / Stopwatch.Frequency;
         else if (elapsed > 250) elapsed = 250;
 
         var current = SmoothZoomValue;
@@ -178,15 +180,16 @@ internal sealed partial class StageControl
     private void StartSmoothZoomFrames()
     {
         if (_smoothZoomFrameTimer is not null) return;
-        // 1 ms 定时器精度：默认 15.6 ms 的粒度会把 144 Hz 目标压回 60 Hz。
+        // 1 ms 定时器精度，避免系统默认粒度限制连续缩放。
         if (!_smoothZoomTimerResolution) _smoothZoomTimerResolution = BeginSceneRefreshTimerResolution(1) == 0;
-        Volatile.Write(ref _smoothZoomNextFrameAt, Stopwatch.GetTimestamp());
+        var interval = SmoothZoomFrameInterval;
+        Volatile.Write(ref _smoothZoomNextFrameAt, Stopwatch.GetTimestamp() + interval);
         _smoothZoomFrameTimer = new System.Threading.Timer(_ =>
         {
             var now = Stopwatch.GetTimestamp();
             if (now < Volatile.Read(ref _smoothZoomNextFrameAt)
                 || Interlocked.CompareExchange(ref _smoothZoomFramePosted, 1, 0) != 0) return;
-            Volatile.Write(ref _smoothZoomNextFrameAt, now + SmoothZoomFrameInterval);
+            Volatile.Write(ref _smoothZoomNextFrameAt, now + interval);
             try { BeginInvoke((Action)PresentSmoothZoomFrame); }
             catch (InvalidOperationException) { Interlocked.Exchange(ref _smoothZoomFramePosted, 0); }
         }, null, 1, 1);

@@ -28,18 +28,68 @@ internal sealed class SymbolFilterGpuRasterizer : IDisposable
     // Exact, bounded LRU: alternating symbols must not evict each other every frame.
     private const int CacheByteBudget = 32 * 1024 * 1024;
     private readonly List<ResultEntry> _results = [];
-    private sealed class ResultEntry(int length)
+    internal sealed class ResultEntry(int length)
     {
         internal readonly byte[] Input = new byte[length], Output = new byte[length];
         internal int Width, Height;
         internal SymbolFilters Filters;
         internal float Scale;
+        internal bool Cpu;
     }
     internal long CompletedApplications { get; private set; }
     internal long CacheHits { get; private set; }
     internal string? AdapterName { get; private set; }
     internal string? LastFailure { get; private set; }
     internal bool CacheResults { get; set; } = true;
+
+    // Keep CPU and shader rounding separate. A hit must match every source
+    // pixel, including transparent padding at the edges of the scratch surface.
+    internal bool TryRestoreRaster(byte[] bytes, int width, int height, SymbolFilters filters, float scale, bool cpu)
+    {
+        if (_disposed) return false;
+        for (int i = _results.Count - 1; i >= 0; i--)
+        {
+            var cached = _results[i];
+            if (cached.Cpu != cpu || cached.Width != width || cached.Height != height || cached.Scale != scale
+                || cached.Filters != filters || !bytes.AsSpan(0, cached.Input.Length).SequenceEqual(cached.Input)) continue;
+            cached.Output.CopyTo(bytes, 0);
+            _results.RemoveAt(i);
+            _results.Add(cached);
+            CacheHits++;
+            return true;
+        }
+        return false;
+    }
+
+    internal ResultEntry? BeginRaster(byte[] bytes, int width, int height, SymbolFilters filters, float scale, bool cpu)
+    {
+        int length = checked(width * height * 4);
+        if (_disposed || !CacheResults || length * 2L > CacheByteBudget) return null;
+        ResultEntry? entry = null;
+        long used = _results.Sum(item => (long)item.Input.Length * 2);
+        while (_results.Count > 0 && (_results.Count >= 128 || used + length * 2L > CacheByteBudget))
+        {
+            var oldest = _results[0];
+            _results.RemoveAt(0);
+            used -= oldest.Input.Length * 2L;
+            if (oldest.Input.Length == length) entry = oldest;
+        }
+        entry ??= new ResultEntry(length);
+        entry.Width = width;
+        entry.Height = height;
+        entry.Filters = filters;
+        entry.Scale = scale;
+        entry.Cpu = cpu;
+        bytes.AsSpan(0, length).CopyTo(entry.Input);
+        return entry;
+    }
+
+    internal void CommitRaster(ResultEntry? entry, byte[] bytes)
+    {
+        if (entry is null) return;
+        bytes.AsSpan(0, entry.Output.Length).CopyTo(entry.Output);
+        _results.Add(entry);
+    }
 
     internal bool TryApply(byte[] bytes, int width, int height, SymbolFilters filters, float scale)
     {
@@ -50,32 +100,10 @@ internal sealed class SymbolFilterGpuRasterizer : IDisposable
             || Environment.GetEnvironmentVariable("VECTOR_DISABLE_EXPLICIT_GPU") == "1") return false;
         try
         {
-            int byteCount = checked(width * height * 4);
-            for (int i = 0; i < _results.Count; i++)
-            {
-                var cached = _results[i];
-                if (cached.Width != width || cached.Height != height || cached.Filters != filters || cached.Scale != scale
-                    || !bytes.AsSpan(0, byteCount).SequenceEqual(cached.Input)) continue;
-                cached.Output.CopyTo(bytes, 0);
-                _results.RemoveAt(i); _results.Add(cached);
-                CacheHits++;
-                return true;
-            }
+            if (TryRestoreRaster(bytes, width, height, filters, scale, cpu: false)) return true;
             EnsureDevice();
             EnsureSurfaces(width, height);
-            ResultEntry? entry = null;
-            if (CacheResults && byteCount * 2L <= CacheByteBudget)
-            {
-                long used = _results.Sum(item => (long)item.Input.Length * 2);
-                while (_results.Count > 0 && (_results.Count >= 8 || used + byteCount * 2L > CacheByteBudget))
-                {
-                    var oldest = _results[0]; _results.RemoveAt(0);
-                    used -= oldest.Input.Length * 2L;
-                    if (oldest.Input.Length == byteCount) entry = oldest;
-                }
-                entry ??= new ResultEntry(byteCount);
-                bytes.AsSpan(0, byteCount).CopyTo(entry.Input);
-            }
+            var entry = BeginRaster(bytes, width, height, filters, scale, cpu: false);
             var pin = GCHandle.Alloc(bytes, GCHandleType.Pinned);
             try
             {
@@ -103,9 +131,13 @@ internal sealed class SymbolFilterGpuRasterizer : IDisposable
                     var item = chain[i];
                     if (item.Enabled) current = Blur(current, null, item.BlurX, item.BlurY, item.Quality, item.FlashCompatible);
                 }
-            if (kind == SymbolFilterKind.Glow && Visible(filters.Glow.Enabled, filters.Glow.Strength, filters.Glow.Opacity, filters.Glow.ColorArgb))
+            if (kind == SymbolFilterKind.Glow && filters.Glow is { Enabled: true, QuantizedBlur: true })
+                ApplyQuantized(filters.Glow.QuantizedEffect);
+            else if (kind == SymbolFilterKind.Glow && Visible(filters.Glow.Enabled, filters.Glow.Strength, filters.Glow.Opacity, filters.Glow.ColorArgb))
                 Behind(filters.Glow.BlurX, filters.Glow.BlurY, filters.Glow.ColorArgb, filters.Glow.Strength, filters.Glow.Opacity, 0, 0, filters.Glow.Quality);
-            if (kind == SymbolFilterKind.Shadow && Visible(filters.Shadow.Enabled, filters.Shadow.Strength, filters.Shadow.Opacity, filters.Shadow.ColorArgb))
+            if (kind == SymbolFilterKind.Shadow && filters.Shadow is { Enabled: true, QuantizedBlur: true })
+                ApplyQuantized(filters.Shadow.QuantizedEffect);
+            else if (kind == SymbolFilterKind.Shadow && Visible(filters.Shadow.Enabled, filters.Shadow.Strength, filters.Shadow.Opacity, filters.Shadow.ColorArgb))
             {
                 var angle = filters.Shadow.Angle * (Math.PI / 180);
                 var distance = (double)filters.Shadow.Distance * scale;
@@ -134,6 +166,11 @@ internal sealed class SymbolFilterGpuRasterizer : IDisposable
                         current = Blur(current, null, item.BlurX, item.BlurY, item.Quality, true);
                         continue;
                     }
+                    ApplyQuantized(item);
+                }
+
+                void ApplyQuantized(SymbolFlashFilter item)
+                {
                     var mask = Blur(current, current, item.BlurX, item.BlurY, item.Quality, true);
                     var target = Available(current, mask);
                     double angle = item.Angle * Math.PI / 180;
@@ -156,12 +193,7 @@ internal sealed class SymbolFilterGpuRasterizer : IDisposable
             }
             finally { _context.Unmap(_readback!, 0); }
             CompletedApplications++;
-            if (entry is not null)
-            {
-                bytes.AsSpan(0, byteCount).CopyTo(entry.Output);
-                entry.Width = width; entry.Height = height; entry.Filters = filters; entry.Scale = scale;
-                _results.Add(entry);
-            }
+            CommitRaster(entry, bytes);
             return true;
 
             Texture Blur(Texture source, Texture? preserve, float x, float y, int? quality, bool flash = false)

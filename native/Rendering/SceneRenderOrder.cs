@@ -143,6 +143,8 @@ internal sealed class SceneRenderOrderBuffer
     public bool SummaryMatchesActiveContent { get; private set; }
     public int LastCollectBatchCount { get; private set; } = 1;
 
+    internal RectangleF CollectedWorldBounds(int index) => CachedWorldBounds(index);
+
     internal static double DiagnosticBoundsMs;
     internal static double DiagnosticCollectPhaseMs;
     internal static double DiagnosticSortPhaseMs;
@@ -274,15 +276,35 @@ internal sealed class SceneRenderOrderBuffer
             Array.Resize(ref _worldBoundsBottom, count);
         }
 
+        var changed = ReferenceEquals(_worldBoundsScene, scene) && _worldBoundsFrame == frame
+            && _worldBoundsObjectCount == count && _worldBoundsContentRevision == scene.ActiveContentRevision
+            ? scene.PreviewBoundsChangesSince(_worldBoundsGeometryRevision) : default;
         _allObjectBounds = RectangleF.Empty;
-        for (var index = 0; index < count; index++)
+        if (changed.IsEmpty)
+        {
+            for (var index = 0; index < count; index++)
+            {
+                var bounds = UpdateBounds(index);
+                _allObjectBounds = index == 0 ? bounds : RectangleF.Union(_allObjectBounds, bounds);
+            }
+        }
+        else
+        {
+            foreach (var index in changed) UpdateBounds(index);
+            // Recompute the aggregate too, including a previous extreme moving inward.
+            _allObjectBounds = CachedWorldBounds(0);
+            for (var index = 1; index < count; index++)
+                _allObjectBounds = RectangleF.Union(_allObjectBounds, CachedWorldBounds(index));
+        }
+
+        RectangleF UpdateBounds(int index)
         {
             var bounds = scene.GetObjectWorldBounds(index);
             _worldBoundsLeft[index] = bounds.Left;
             _worldBoundsTop[index] = bounds.Top;
             _worldBoundsRight[index] = bounds.Right;
             _worldBoundsBottom[index] = bounds.Bottom;
-            _allObjectBounds = index == 0 ? bounds : RectangleF.Union(_allObjectBounds, bounds);
+            return bounds;
         }
 
         _worldBoundsScene = scene;
@@ -325,7 +347,7 @@ internal sealed class SceneRenderOrderBuffer
             var index = activeObjects[activeIndex];
             var layer = scene.ObjectLayer[index];
             if (!scene.ShouldRenderLayerContent(layer)) continue;
-            var objectBounds = scene.GetObjectWorldBounds(index);
+            var objectBounds = CachedWorldBounds(index);
             if (objectBounds.Right < left
                 || objectBounds.Left > right
                 || objectBounds.Bottom < top
@@ -420,7 +442,7 @@ internal sealed class SceneRenderOrderBuffer
             var layer = scene.ObjectLayer[index];
             if (!scene.ShouldRenderLayerContent(layer)) continue;
             if (scene.ObjectHidden[index] || scene.ObjectKeyframeFrame[index] != _activeKeyframes[layer]) continue;
-            var objectBounds = scene.GetObjectWorldBounds(index);
+            var objectBounds = CachedWorldBounds(index);
             if (objectBounds.Right < left
                 || objectBounds.Left > right
                 || objectBounds.Bottom < top
@@ -438,7 +460,7 @@ internal sealed class SceneRenderOrderBuffer
             var layer = scene.ObjectLayer[index];
             if (!scene.ShouldRenderLayerContent(layer)) continue;
             if (scene.ObjectHidden[index] || scene.ObjectKeyframeFrame[index] != _activeKeyframes[layer]) continue;
-            var objectBounds = scene.GetObjectWorldBounds(index);
+            var objectBounds = CachedWorldBounds(index);
             if (objectBounds.Right < left
                 || objectBounds.Left > right
                 || objectBounds.Bottom < top
