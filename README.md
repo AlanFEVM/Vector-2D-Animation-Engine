@@ -127,7 +127,7 @@ Use the repository validation entry point so builds and benchmarks share the cro
 .agents\skills\vector2d-validate-change\scripts\invoke-validation.ps1 -Suite SelectionPerf
 ```
 
-The repository has no separate test project or CI pipeline. `native/App/Benchmark*.cs` supplies the focused CLI regression harness.
+The repository has no separate test project or CI pipeline. `native/App/Benchmark*.cs` supplies the focused CLI regression harness. Use a source build for `--bench` and `--bench-*`. The formal packaging script sets `IncludeBenchmarks=false` to keep these development tools out of the single EXE.
 
 `All` includes hardware-required GPU optics checks and `Minecraft`. `Render` also covers selection performance. Run `RealisticInteraction` separately to measure pan, zoom, selection drag and playback. Each run emits a final JSON summary, including failed and unexecuted steps. Use `-ContinueOnFailure` to collect subsequent suite results serially (native build failure still stops execution), and `-EnforcePerformanceBudget` for strict performance acceptance. Without strict enforcement, failed budget markers are reported as `PassedWithWarnings`. `-Plan` only lists planned work and does not establish a pass. Follow the repository's regression-approval rules before executing product suites.
 

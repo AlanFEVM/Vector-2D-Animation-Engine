@@ -37,7 +37,10 @@ internal sealed partial class MainForm
 
     private void PromptCanvasSetupIfNeeded()
     {
-        if (!Visible || IsDisposed || Benchmark.IsRunning) return;
+        if (!Visible || IsDisposed) return;
+#if !EXCLUDE_BENCHMARKS
+        if (Benchmark.IsRunning) return;
+#endif
         if (_workspaceTabs.SelectedView != WorkspaceView.SceneEditor || IsSymbolEditing) return;
         if (ActiveScene() is not { Canvas: null, CanvasWelcomeDismissed: false } scene) return;
         if (HasActiveCanvasPointerInteraction() || !CommitTextEdit()) return;

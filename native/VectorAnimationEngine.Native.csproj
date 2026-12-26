@@ -45,6 +45,14 @@
     <None Remove="Extensions\MinecraftScene\minecraft-scene.v2dextension" />
     <None Remove="Extensions\MinecraftScene\Textures\**\*" />
   </ItemGroup>
+  <PropertyGroup Condition="'$(IncludeBenchmarks)' == 'false'">
+    <DefineConstants>$(DefineConstants);EXCLUDE_BENCHMARKS</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(IncludeBenchmarks)' == 'false'">
+    <Compile Remove="App\Benchmark*.cs" />
+    <Compile Remove="Extensions\MinecraftScene\Benchmark*.cs" />
+    <Compile Remove="Extensions\MinecraftScene\Diagnostics.MinecraftBlockBrushDrag.cs" />
+  </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="..\assets\branding\startup\*.png"
                       LogicalName="Startup.%(Filename).png" />

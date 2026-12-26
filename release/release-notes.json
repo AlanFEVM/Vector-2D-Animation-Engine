@@ -2,6 +2,103 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "0.4.2",
+      "releaseDate": "2026-12-26",
+      "showInApplication": true,
+      "locales": {
+        "en": {
+          "title": "Version 0.4.2",
+          "summary": "Drag anywhere inside the outer selection box to move several objects together. Keep editing while Flash files import in the background. The 2D stage also reuses more of the artwork it has already drawn when you navigate dense scenes or replay short animations.",
+          "sections": [
+            {
+              "heading": "Selecting and moving objects",
+              "items": [
+                "On the 2D stage, each selected shape or symbol has its own rectangular box. With either arrow tool, drag the outer box by its edge or by the empty space between objects to move the whole selection. Shapes and symbol instances move together in a single undoable step.",
+                "In the 2D front view, you can now drag a marquee even in scenes made entirely of symbols and groups. Start outside the selection box to select again, or hold Shift to add to the selection.",
+                "Imported Flash symbols get one box per instance. Select a layer in the timeline to locate its visible artwork on the current frame by the color of the boxes."
+              ]
+            },
+            {
+              "heading": "Drawing and editing symbols in place",
+              "items": [
+                "The Line tool shows a square when it snaps to an endpoint on the current layer. Both ends of a new line snap automatically. Hold Ctrl or enable object snapping to reach endpoints farther away.",
+                "When you edit a nested symbol in place, only the other artwork in its immediate parent appears as a reference. The reference fades into the workspace color. Adjust it under Settings → Appearance → Symbol editing veil opacity."
+              ]
+            },
+            {
+              "heading": "Flash import",
+              "items": [
+                "Both Flash import commands now use the bundled q0fla parser for .fla files. The result opens in a new tab with V2D scenes, symbols and timelines. Press Ctrl+S to save the project.",
+                "FLA and XFL imports run in the background. You can keep working in the current project, check progress in the status bar or cancel the import there.",
+                "Check the Flash import report for missing fonts and conversion warnings. The FLA parser rounds fractional frame rates, may convert text to outlines and may turn tweens or camera moves into individual frames. Audio and video are omitted, and scripts do not run.",
+                "When importing XFL, some symbols with blur, glow or drop shadows become transparent PNGs. The effects are part of the image and can no longer be adjusted individually in Symbol Filters."
+              ]
+            },
+            {
+              "heading": "Stage preview and playback",
+              "items": [
+                "With Fast navigation preview enabled, the hardware-accelerated 2D stage can reuse unchanged vector layers while you pan, zoom or transform symbols. Fine edges may briefly soften and are redrawn at the current zoom level when you stop.",
+                "Fixed a rendering issue that could change the appearance of translucent gradients when you released a symbol after dragging it on the GPU-accelerated stage.",
+                "In the 2D front view, the editor can pre-render and reuse frames for dense vector clips of 2 to 8 frames that fit in the playback cache. This works for both single and looped playback."
+              ]
+            },
+            {
+              "heading": "Startup and document properties",
+              "items": [
+                "The startup screen shows the version and workspace preparation progress over a random illustration. Under Settings → General → Startup screen, choose Dusk, Coast, Lighthouse or Tips for the next launch.",
+                "The Document & layers panel puts the project name, save status and scene summary at the top. Hover over the name or save status to see the saved file path. The panel remembers which sections you expand or collapse during the session."
+              ]
+            }
+          ]
+        },
+        "zh-CN": {
+          "title": "版本 0.4.2",
+          "summary": "多选后，从总框内任意位置拖动，就能一起移动图形和元件。导入 Flash 文件时可以继续编辑当前工程。二维舞台在平移、缩放复杂场景和重播短动画时，会复用已绘制的画面，减少重复绘制。",
+          "sections": [
+            {
+              "heading": "框选与整体移动",
+              "items": [
+                "二维舞台为每个选中的图形和元件显示独立矩形框。用黑箭头或白箭头从总框边缘、对象之间的空白处起拖，都能移动整个选区。混选的图形和元件实例可以一起移动，一次撤销。",
+                "在二维正视图中，即使场景里只有元件和组，也能从空白处拖框选择。从总框外起拖可重新框选，按住 Shift 拖框可追加选择。",
+                "从 Flash 导入的元件按实例显示选框，内部路径不再逐条画框。在时间轴上选中图层，舞台会用该图层颜色框出当前帧的可见内容。"
+              ]
+            },
+            {
+              "heading": "直线绘制与元件原位编辑",
+              "items": [
+                "直线工具靠近当前图层的端点时，光标会变成方块。起笔和收笔都会自动贴合端点，按住 Ctrl 或开启对象吸附可扩大吸附范围。",
+                "原位编辑嵌套元件时，背景只显示直接父元件中的其余图稿作为参照。参照会淡入工作区底色，可在「设置 → 外观 → 元件编辑遮罩不透明度」调整淡化程度。"
+              ]
+            },
+            {
+              "heading": "Flash 导入",
+              "items": [
+                "「导入 Flash 动画」和「导入 Flash 工程」现在都使用内置的 q0fla 解析 .fla 文件。导入结果会在新标签页中打开，转换为 V2D 原生场景、元件和时间轴，按 Ctrl+S 即可保存工程。",
+                "FLA 和 XFL 文件在后台导入，期间可继续编辑当前工程。状态栏会显示各阶段的进度，也可在这里取消导入。",
+                "可在「Flash 导入报告」中查看缺失字体和转换警告。导入 FLA 时，小数帧率会取整，文字可能转为轮廓，补间和相机运动可能转为逐帧动画。音视频不会导入，脚本不会执行。",
+                "导入 XFL 时，部分带模糊、发光或投影的元件会转为透明 PNG。这些效果已写入图片，无法再通过「元件滤镜」逐项调整。"
+              ]
+            },
+            {
+              "heading": "舞台预览与播放",
+              "items": [
+                "开启「快速导航预览」后，支持硬件加速的二维舞台可在平移、缩放和变换元件时复用未变化的矢量图层。操作中细线和边缘可能短暂变软，停下后会按当前倍率重绘。",
+                "修复了在 GPU 加速的舞台上拖动元件后，松开鼠标时半透明渐变显示可能发生变化的问题。",
+                "在二维正视图中播放 2 至 8 帧的密集矢量动画时，若整段画面能放入播放缓存，编辑器可在后台预绘并复用这些帧。单次播放和循环播放均支持。"
+              ]
+            },
+            {
+              "heading": "启动画面与文档属性",
+              "items": [
+                "启动时默认随机显示插画，并标明版本和工作区准备进度。在「设置 → 常规 → 启动画面」中可固定显示「暮山」「海岸城」或「雪原灯塔」，也可切换为「操作技巧」，下次启动生效。",
+                "「文档与图层」顶部集中显示工程名称、保存状态和场景摘要。将鼠标悬停在工程名称或保存状态上可查看已保存的文件路径。各分区会在本次运行期间记住展开或收起状态。"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
       "version": "0.4.1",
       "releaseDate": "2026-12-22",
       "showInApplication": true,

@@ -356,6 +356,7 @@ try {
         "--self-contained", "false",
         "-p:PublishReadyToRun=false",
         "-p:BundleMinecraftSceneExtension=false",
+        "-p:IncludeBenchmarks=false",
         "-p:UseAppHost=false",
         "-p:Version=$Version",
         "-p:AssemblyVersion=$assemblyVersion",

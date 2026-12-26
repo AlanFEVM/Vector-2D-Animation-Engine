@@ -4,6 +4,7 @@ internal static class Program
 {
     private static readonly TimeSpan EditorRestartInstanceWait = TimeSpan.FromSeconds(10);
 
+#if !EXCLUDE_BENCHMARKS
     private sealed record BenchmarkCommand(string LogMessage, Action Execute, bool SupportsWorkers = false);
 
     private static readonly IReadOnlyDictionary<string, BenchmarkCommand> BenchmarkCommands =
@@ -20,6 +21,7 @@ internal static class Program
             ["--bench-selection-perf"] = new("Running large selection performance regression", Benchmark.RunLargeSelectionFrameRateRegression),
             ["--bench-realistic-interaction"] = new("Running realistic-scale interaction benchmark", Benchmark.RunRealisticInteractionBenchmark)
         };
+#endif
 
     [STAThread]
     private static void Main(string[] args)
@@ -224,6 +226,15 @@ internal static class Program
 
     private static bool TryRunBenchmark(IReadOnlyList<string> args)
     {
+#if EXCLUDE_BENCHMARKS
+        if (args.Count == 0) return false;
+        if (!args[0].Equals("--bench", StringComparison.OrdinalIgnoreCase)
+            && !args[0].StartsWith("--bench-", StringComparison.OrdinalIgnoreCase)) return false;
+        const string message = "Benchmarks require a source build. Run .agents/skills/vector2d-validate-change/scripts/invoke-validation.ps1 from the repository.";
+        AppLog.Warn(message);
+        Console.Error.WriteLine(message);
+        Environment.ExitCode = 1;
+#else
         if (args.Count == 0 || !BenchmarkCommands.TryGetValue(args[0], out var command)) return false;
         AppLog.Info(command.LogMessage);
         Benchmark.IsRunning = true;
@@ -252,6 +263,7 @@ internal static class Program
             Benchmark.RegressionWorkers = 1;
             Environment.SetEnvironmentVariable("VECTOR_DISABLE_EXPLICIT_GPU", priorGpu);
         }
+#endif
         return true;
     }
 
