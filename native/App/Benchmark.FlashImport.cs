@@ -12,12 +12,17 @@ internal static partial class Benchmark
 
     private static void RunFlashImportRegression()
     {
+        RunFlashInitialHighlightRegression();
         RunFlashNativeLibraryRegression();
         var root = CreateTemporaryDirectory("flash-import");
         try
         {
             var document = FlashAnimationFixture();
             var symbol = FlashSymbolFixture();
+            AssertFlashPublishVisibility(root);
+            AssertDirectImportBatch(root, symbol);
+            AssertFlashLibraryOrder(root);
+            AssertFlashFilterBitmaps(root);
             var xflDirectory = Path.Combine(root, "Uncompressed");
             Directory.CreateDirectory(Path.Combine(xflDirectory, "LIBRARY"));
             File.WriteAllText(Path.Combine(xflDirectory, "DOMDocument.xml"), document);
@@ -27,6 +32,7 @@ internal static partial class Benchmark
 
             var fla = Path.Combine(root, "Animation.fla");
             WriteFlashZipFixture(fla, ("DOMDocument.xml", document), ("LIBRARY/Leaf.xml", symbol));
+            AssertQ0FlashInsert(root, fla);
             AssertTimeline(FlashDocumentImporter.IsZipContainer(fla)
                 && !FlashDocumentImporter.IsZipContainer(marker),
                 "Flash container detection confused a ZIP FLA with an uncompressed XFL marker.");
@@ -336,6 +342,16 @@ internal static partial class Benchmark
         var invalidBitmapSize = Path.Combine(root, "StaticTextInvalidBitmapSize.fla");
         WriteFlashZipFixture(invalidBitmapSize, ("DOMDocument.xml", xml.Replace("size='25'", "bitmapSize='NaN'", StringComparison.Ordinal)));
         ExpectInvalidData(() => FlashDocumentImporter.Load(invalidBitmapSize), "Nonfinite bitmapSize was silently replaced by the default font size.");
+        foreach (var (attributes, expectedPoints) in new[] { ("size='0' bitmapSize='0'", 4f), ("size='0' bitmapSize='720'", 27f) })
+        {
+            var zero = Path.Combine(root, "ZeroSize.fla");
+            WriteFlashZipFixture(zero, ("DOMDocument.xml", xml.Replace("size='25'", attributes).Replace("height='80'", "height='0.6'")));
+            var mapped = FlashDocumentImporter.LoadDirect(zero, false);
+            var drawing = mapped.Project.Scenes.Single().DrawingScene;
+            AssertTimeline(mapped.Diagnostics.Any(item => item.Code == "text-zero-size")
+                && drawing.TryGetTextObjectData(0, out var restored) && restored.FontSizePoints == expectedPoints
+                && Math.Abs(VectorUnits.ToPixels(drawing.Height[0]) - .6f) < .1f, "Subpixel text lost its size or layout.");
+        }
         foreach (var attribute in new[] { "size='4'", "bitmapSize='80'" })
         {
             var tiny = Path.Combine(root, "SmallText.fla");
@@ -380,9 +396,9 @@ internal static partial class Benchmark
         var glowReopened = ProjectVaultStore.Load(glowSaved);
         var glowScene = glowReopened.Scenes[0].DrawingScene;
         var glowFilters = Enumerable.Range(0, glowScene.LayerCount)
-            .Select(layer => glowScene.GetLayerSymbolFilters(layer).FlashFilters).Single(filters => filters is { Count: > 0 });
-        AssertTimeline(glowFilters is { Count: 1 } && glowFilters[0].Kind == SymbolFlashFilterKind.Glow
-            && glowFilters[0].Quality == 3 && glowFilters[0].BlurX == 6 && glowFilters[0].BlurY == 8,
+            .Select(layer => glowScene.GetLayerSymbolFilters(layer)).Single(filters => filters.HasEnabled);
+        AssertTimeline(glowFilters.FlashFilters is null && glowFilters.Glow is
+            { Enabled: true, QuantizedBlur: true, Quality: 3, BlurX: 6, BlurY: 8 },
             "Static-text glow parameters were lost after import and Save/Open.");
         Console.WriteLine("flash_static_text_filters_save_reopen=ok");
     }
@@ -458,8 +474,10 @@ internal static partial class Benchmark
             ("LIBRARY/Leaf.xml", FlashSymbolFixture()));
         imported = FlashDocumentImporter.Load(path);
         var chain = imported.Project.Scenes[0].Instances.First(item => item.Name == "Leaf").EvaluateState(0).Filters;
-        AssertTimeline(chain.FlashFilters is { Count: 3 } && chain.FlashFilters[0].Inner && chain.FlashFilters[0].Knockout
-            && chain.FlashFilters[1].Kind == SymbolFlashFilterKind.Blur && chain.FlashFilters[2].HideObject,
+        AssertTimeline(chain.FlashFilters is null && chain.Glow is { Enabled: true, Inner: true, Knockout: true }
+            && chain.Blur is { Enabled: true, FlashCompatible: true } && chain.Shadow is { Enabled: true, HideObject: true }
+            && chain.Order?[0] == SymbolFilterKind.Glow && chain.Order[1] == SymbolFilterKind.Blur
+            && chain.Order[2] == SymbolFilterKind.Shadow,
             "Mixed Flash filter order or flags were discarded.");
         var mixedSaved = ProjectVaultStore.Save(imported.Project, Path.Combine(root, "MixedFiltersSaved", "Mixed.v2dProject"));
         AssertTimeline(ProjectVaultStore.Load(mixedSaved).Scenes[0].Instances.First(item => item.Name == "Leaf").EvaluateState(0).Filters == chain,
@@ -473,7 +491,8 @@ internal static partial class Benchmark
                 ("LIBRARY/Leaf.xml", FlashSymbolFixture()));
             var project = FlashDocumentImporter.Load(path).Project;
             var actual = project.Scenes[0].Instances.First(item => item.Name == "Leaf").EvaluateState(0).Filters;
-            AssertTimeline(actual.ColorTransform.Enabled && actual.FlashFilters is { Count: 3 }, "Flash color transform or filters were discarded.");
+            AssertTimeline(actual.ColorTransform.Enabled && (actual with { ColorTransform = default }) == chain,
+                "Flash color transform or filters were discarded.");
             if (color == "brightness='1'") AssertTimeline(actual.ColorTransform.RedMultiplier == 0 && actual.ColorTransform.BlueOffset == 1, "Flash white brightness is incorrect.");
             var colorSaved = ProjectVaultStore.Save(project, Path.Combine(root, "ColorSaved-" + project.Id, "Color.v2dProject"));
             AssertTimeline(ProjectVaultStore.Load(colorSaved).Scenes[0].Instances.First(item => item.Name == "Leaf").EvaluateState(0).Filters == actual,
@@ -1100,6 +1119,13 @@ internal static partial class Benchmark
                 "Flash gradient direction or solid stroke colour was lost in the rendered result.");
         }
         var vectorPath = Path.Combine(root, "GradientVector.fla");
+        var zeroLimit = Path.Combine(root, "ZeroMiter.fla");
+        WriteFlashZipFixture(zeroLimit, ("DOMDocument.xml", FlashShapeDocument(
+            gradientStroke.Replace("joints=\"round\"", "joints=\"miter\" miterLimit=\"0\""))));
+        ExpectInvalidData(() => FlashDocumentImporter.Load(zeroLimit), "Strict miter validation changed.");
+        var fallback = FlashDocumentImporter.LoadDirect(zeroLimit, false);
+        AssertTimeline(fallback.Diagnostics.Any(item => item.Code == "stroke-zero-miter-limit")
+            && fallback.Project.Scenes.Single().DrawingScene.ObjectCount > 0, "Zero miter lost the shape or diagnostic.");
         WriteFlashZipFixture(vectorPath, ("DOMDocument.xml", FlashShapeDocument(gradientStroke)));
         var native = FlashDocumentImporter.Load(vectorPath);
         var nativeSaved = ProjectVaultStore.Save(native.Project, Path.Combine(root, "GradientNativeSaved", "Gradient.v2dProject"));
@@ -1384,6 +1410,11 @@ internal static partial class Benchmark
         var dtd = Path.Combine(root, "Dtd.fla");
         WriteFlashZipFixture(dtd, ("DOMDocument.xml", "<!DOCTYPE DOMDocument [<!ENTITY injected 'unsafe'>]>" + document));
         ExpectInvalidData(() => FlashDocumentImporter.Load(dtd), "Flash XML with a DTD was accepted.");
+        var deep = Path.Combine(root, "Deep.fla");
+        var nested = string.Concat(Enumerable.Repeat("<a>", 129)) + string.Concat(Enumerable.Repeat("</a>", 129));
+        WriteFlashZipFixture(deep, ("DOMDocument.xml", document.Replace("</DOMDocument>", nested + "</DOMDocument>")),
+            ("LIBRARY/Leaf.xml", symbol));
+        ExpectInvalidData(() => FlashDocumentImporter.Load(deep), "Flash XML nesting limit was bypassed.");
         var missing = Path.Combine(root, "MissingSymbol.fla");
         WriteFlashZipFixture(missing, ("DOMDocument.xml", document));
         ExpectInvalidData(() => FlashDocumentImporter.Load(missing), "Flash missing symbol references were accepted.");
@@ -1678,7 +1709,11 @@ internal static partial class Benchmark
             var end = scene.Instances.Single(item => item.EvaluateState(3).Visible);
             AssertTimeline(result.FrameCount == 4 && scene.Instances.Count == 2
                 && start.EvaluateState(2).Visible && !start.EvaluateState(3).Visible
-                && start.EvaluateState(2).Filters.Blur is { Enabled: true, BlurX: 9 }
+                && !start.EvaluateState(2).Filters.HasEnabled
+                && result.Project.DrawingObjects.Single(item => item.Id == start.DrawingObjectId)
+                    .Scene.TryGetBitmapObjectData(0, out var baked)
+                && result.Project.FindImageAsset(baked.ImageAssetId) is { PixelWidth: > 10 }
+                && result.Diagnostics.Any(item => item.Code == "flash-filter-bitmaps")
                 && end.EvaluateState(3).X - start.EvaluateState(2).X == VectorUnits.FromPixels(20)
                 && result.Diagnostics.Any(item => item.Code == "flash-animation-fallback") == !animationOnly
                 && result.Diagnostics.Any(item => item.Code == "tween-keys-retained")
@@ -2153,6 +2188,192 @@ internal static partial class Benchmark
          "scene":{"name":"Visual","instances":[{"name":"Visual Playback","symbol":"visual-bake","playbackMode":"Loop"}]}}
         """;
 
+    private sealed class FlashReadCounter : IProgress<FlashParseProgress>
+    {
+        internal int Documents, Symbols;
+        public void Report(FlashParseProgress value)
+        {
+            if (value.Stage == "Reading Flash document") Documents++;
+            if (value.Stage == "Converting Flash symbols" && value.Completed == value.Total) Symbols++;
+        }
+    }
+
+    private static void AssertFlashLibraryOrder(string root)
+    {
+        // Cross several worker batches with forward references to the final symbol.
+        var names = Enumerable.Range(0, 200).Select(i => $"Part{i}").Append("Leaf").ToArray();
+        var includes = string.Concat(names.Select(name => $"<Include href=\"{name}.xml\"/>"));
+        var document = FlashAnimationFixture().Replace("<Include href=\"Leaf.xml\"/>", includes);
+        var entries = new List<(string, string)> { ("DOMDocument.xml", document) };
+        foreach (var name in names)
+        {
+            var symbol = FlashSymbolFixture().Replace("Leaf", name).Replace("index=\"0\"", "index=\"0\" duration=\"3\"");
+            if (name != "Leaf")
+                symbol = symbol.Replace("</elements>", "<DOMSymbolInstance libraryItemName=\"Leaf\" firstFrame=\"2\"/></elements>");
+            entries.Add(($"LIBRARY/{name}.xml", symbol));
+        }
+        var file = Path.Combine(root, "Ordered.fla");
+        WriteFlashZipFixture(file, entries.ToArray());
+        var result = FlashDocumentImporter.LoadDirect(file, animationOnly: false);
+        var symbols = result.Project.DrawingObjects;
+        AssertTimeline(!result.Diagnostics.Any(note => note.Code == "flash-animation-fallback")
+            && symbols.Select(symbol => symbol.Name).SequenceEqual(names), "Flash library order changed.");
+        for (var i = 0; i < names.Length; i++)
+        {
+            var scene = symbols[i].Scene;
+            AssertTimeline(scene.ObjectCount == 1 && scene.ObjectImportedComponent[0] == i + 1,
+                "Flash drawing components must remain distinct in library order.");
+            if (i == 0) AssertImportedSummaries(scene);
+            if (i == names.Length - 1) continue;
+            var placement = symbols[i].Instances.Single();
+            AssertTimeline(placement.DrawingObjectId == symbols[^1].Id && placement.EvaluateState(0).HoldFrame == 2
+                && placement.EvaluateState(1).HoldFrame == 0, "Flash forward reference lost its playback range.");
+        }
+
+        static void AssertImportedSummaries(VectorScene scene)
+        {
+            var eager = new VectorScene();
+            eager.RestoreSnapshot(scene.CreateSnapshot());
+            var revision = scene.SummaryRevision;
+            Compare();
+            AssertTimeline(scene.SummaryRevision == revision, "Reading Flash previews invalidated the scene.");
+            foreach (var drawing in new[] { scene, eager })
+                drawing.AddObject(0, new PointF(1234, 900), new SizeF(10, 10), 0, 1, Color.Blue, 4);
+            Compare();
+
+            void Compare() => AssertTimeline(scene.TileCount.Any(count => count > 0)
+                && scene.TileCount.SequenceEqual(eager.TileCount) && scene.TileAtoms.SequenceEqual(eager.TileAtoms)
+                && scene.TileArgb.SequenceEqual(eager.TileArgb) && scene.OverviewCount.SequenceEqual(eager.OverviewCount)
+                && scene.OverviewAtoms.SequenceEqual(eager.OverviewAtoms) && scene.OverviewArgb.SequenceEqual(eager.OverviewArgb),
+                "Imported symbol preview grids differ from a restored scene.");
+        }
+
+        entries[0] = ("DOMDocument.xml", document.Replace("symbolType=\"graphic\"", "symbolType=\"button\""));
+        var fallback = Path.Combine(root, "ButtonPlacement.fla");
+        WriteFlashZipFixture(fallback, entries.ToArray());
+        var counter = new FlashReadCounter();
+        var compatible = FlashDocumentImporter.LoadDirect(fallback, animationOnly: false, counter);
+        AssertTimeline(counter.Documents == 1 && counter.Symbols == 1
+            && compatible.Diagnostics.Count(note => note.Code == "flash-animation-fallback") == 1
+            && compatible.Project.DrawingObjects.Count == names.Length,
+            "Flash button compatibility should reuse the parsed library and build it once.");
+    }
+
+    private static void AssertDirectImportBatch(string root, string leaf)
+    {
+        var file = Path.Combine(root, "Shared.fla");
+        var instances = string.Concat(Enumerable.Range(0, 844).Select(i =>
+            $"<DOMSymbolInstance libraryItemName=\"Holder\"><matrix><Matrix tx=\"{i % 640}\" ty=\"30\"/></matrix></DOMSymbolInstance>"));
+        var document = $"""
+            <DOMDocument xmlns="{FlashFixtureNamespace}" width="640" height="360" backgroundColor="#4B4B4B">
+              <symbols><Include href="Holder.xml"/><Include href="Leaf.xml"/></symbols>
+              <timelines><DOMTimeline name="Scene"><layers><DOMLayer name="Art"><frames>
+                <DOMFrame index="0"><elements/></DOMFrame>
+                <DOMFrame index="1" duration="2"><elements>{instances}</elements></DOMFrame>
+                <DOMFrame index="3"><elements/></DOMFrame>
+              </frames></DOMLayer></layers></DOMTimeline></timelines>
+            </DOMDocument>
+            """;
+        var holder = $"""
+            <DOMSymbolItem xmlns="{FlashFixtureNamespace}" name="Holder" symbolType="graphic">
+              <timeline><DOMTimeline name="Holder"><layers><DOMLayer name="Inside"><frames>
+                <DOMFrame index="0"><elements><DOMSymbolInstance libraryItemName="Leaf">
+                  <matrix><Matrix tx="7"/></matrix></DOMSymbolInstance></elements></DOMFrame>
+              </frames></DOMLayer></layers></DOMTimeline></timeline>
+            </DOMSymbolItem>
+            """;
+        WriteFlashZipFixture(file, ("DOMDocument.xml", document), ("LIBRARY/Holder.xml", holder), ("LIBRARY/Leaf.xml", leaf));
+        var result = FlashDocumentImporter.LoadDirect(file, animationOnly: false);
+        AssertTimeline(!result.Diagnostics.Any(item => item.Code == "flash-animation-fallback"),
+            "Strict import unexpectedly fell back to animation mode.");
+        Check(result.Project);
+        var manifest = Path.Combine(root, "Shared", "Shared.v2dProject");
+        ProjectVaultStore.Save(result.Project, manifest);
+        Check(ProjectVaultStore.Load(manifest));
+
+        static void Check(VectorProject project)
+        {
+            var scene = project.Scenes.Single();
+            var parent = project.DrawingObjects.Single(item => item.Name == "Holder");
+            var child = parent.Instances.Single();
+            var track = scene.Timeline.FindTrackByTargetId(scene.Instances[0].SceneLayerId)!;
+            AssertTimeline(scene.Canvas is { Width: 640, Height: 360, BackgroundKind: SceneBackgroundKind.Solid } canvas
+                && canvas.ColorArgb == Color.FromArgb(75, 75, 75).ToArgb()
+                && project.DrawingObjects.Count == 2 && scene.Instances.Count == 844
+                && scene.Instances.All(item => item.DrawingObjectId == parent.Id)
+                && child.DrawingObjectId == project.DrawingObjects.Single(item => item.Name == "Leaf").Id
+                && child.EvaluateState(0).X == VectorUnits.FromPixels(7)
+                && scene.Instances.Any(item => item.EvaluateState(1).X == VectorUnits.FromPixels(-320))
+                && !track.EvaluateExposure(0).HasContent && track.EvaluateExposure(1).HasContent
+                && track.EvaluateExposure(2).SourceKeyframeFrame == 1 && !track.EvaluateExposure(3).HasContent,
+                "Batch import changed the canvas, local transforms, shared references or blank/held exposures.");
+        }
+    }
+
+    private static void AssertFlashPublishVisibility(string root)
+    {
+        var symbol = FlashSymbolFixture().Replace("name=\"Fill\"",
+            "name=\"Fill\" visible=\"false\" locked=\"true\"", StringComparison.Ordinal);
+        foreach (var flag in new[] { "1", "0", "missing", "broken" })
+        {
+            var file = Path.Combine(root, $"visibility-{flag}.fla");
+            var settings = $"""
+                <flash_profiles>
+                  <flash_profile current="false"><PublishFlashProperties><InvisibleLayer>1</InvisibleLayer></PublishFlashProperties></flash_profile>
+                  <flash_profile current="true"><PublishFlashProperties enabled="true"><InvisibleLayer>{flag}</InvisibleLayer></PublishFlashProperties></flash_profile>
+                </flash_profiles>
+                """;
+            var entries = new List<(string, string)> { ("DOMDocument.xml", FlashAnimationFixture()), ("LIBRARY/Leaf.xml", symbol) };
+            if (flag != "missing") entries.Add(("PublishSettings.xml", flag == "broken" ? "<broken>" : settings));
+            WriteFlashZipFixture(file, entries.ToArray());
+            foreach (var animation in new[] { false, true })
+            {
+                var imported = FlashDocumentImporter.LoadDirect(file, animation);
+                var project = imported.Project;
+                var scene = project.Scenes.Single();
+                var leaf = project.DrawingObjects.Single(item => item.Name == "Leaf").Scene;
+                var output = new VectorScene();
+                SceneCompositionBuilder.Build(output, scene, project.DrawingObjects, 0, project.PlaybackFps);
+                AssertTimeline(leaf.LayerLocked[0] && leaf.LayerVisible[0] == (flag == "1")
+                    && !scene.Layers.Single(l => l.Name == "Hidden").Visible
+                    && (output.ObjectCount > 0) == (flag == "1")
+                    && imported.Diagnostics.Any(d => d.Code == "publish-visibility-unavailable") == (flag == "broken"),
+                    $"Flash publish visibility changed scene or symbol artwork ({flag}, animation={animation}).");
+            }
+        }
+    }
+
+    private static void RunFlashInitialHighlightRegression()
+    {
+        var root = CreateTemporaryDirectory("flash-initial-highlight");
+        try
+        {
+            var path = Path.Combine(root, "Layers.fla");
+            WriteFlashZipFixture(path, ("DOMDocument.xml", FlashAnimationFixture().Replace(
+                "visible=\"false\"", "visible=\"true\"", StringComparison.Ordinal)), ("LIBRARY/Leaf.xml", FlashSymbolFixture()));
+            var imported = FlashDocumentImporter.LoadDirect(path, false, null);
+            using var form = new MainForm();
+            var stage = (StageControl)RequireField(typeof(MainForm), "_stage").GetValue(form)!;
+            var timeline = (TimelineStrip)RequireField(typeof(MainForm), "_timeline").GetValue(form)!;
+            RequireMethod(typeof(MainForm), "OpenImportedFlashProject").Invoke(form, [imported, path]);
+            AssertTimeline(!stage.LayerContentHighlightVisible, "Flash import highlighted the initial layer.");
+            RequireMethod(typeof(MainForm), "RefreshStageLayerContentHighlight").Invoke(form, null);
+            AssertTimeline(!stage.LayerContentHighlightVisible, "Refreshing the imported scene restored the initial highlight.");
+            var initial = timeline.ActiveTrackIndex;
+            var other = initial == 0 ? 1 : 0;
+            var prepare = RequireMethod(typeof(TimelineStrip), "PrepareLayerTrackAction");
+            var visibility = RequireMethod(typeof(TimelineStrip), "SetSelectedTrackVisibility");
+            prepare.Invoke(timeline, [other]);
+            visibility.Invoke(timeline, [false]);
+            stage.ZoomAt(new Point(100, 100), 1.35f, interactivePreview: true);
+            RequireMethod(typeof(StageControl), "EndZoomLodPreview").Invoke(stage, [true]);
+            AssertTimeline(!stage.LayerContentHighlightVisible, "Hiding the other layer and zooming highlighted artwork.");
+            timeline.ActiveTrackIndex = initial;
+            AssertTimeline(stage.LayerContentHighlightVisible, "Selecting another imported layer did not restore highlighting.");
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
     private static string FlashAnimationFixture() => $"""
         <DOMDocument xmlns="{FlashFixtureNamespace}" width="160" height="120" frameRate="23.976">
           <symbols><Include href="Leaf.xml"/></symbols>
@@ -2166,6 +2387,68 @@ internal static partial class Benchmark
           </layers></DOMTimeline></timelines>
         </DOMDocument>
         """;
+
+    private static void AssertFlashFilterBitmaps(string root)
+    {
+        var file = Path.Combine(root, "FilterBitmaps.fla");
+        var leaf = FlashSymbolFixture().Replace("</frames>",
+            $"<DOMFrame index='1'><elements>{FlashSquareFixture("#0000FF")}</elements></DOMFrame></frames>",
+            StringComparison.Ordinal);
+        var holder = $"""
+            <DOMSymbolItem xmlns="{FlashFixtureNamespace}" name="Holder" symbolType="graphic">
+              <timeline><DOMTimeline name="Holder"><layers><DOMLayer name="Art"><frames>
+                <DOMFrame index="0" duration="3"><elements>
+                  <DOMSymbolInstance libraryItemName="Leaf" name="original"/>
+                  <DOMSymbolInstance libraryItemName="Leaf" name="first"><matrix><Matrix tx="15"/></matrix>
+                    <filters><BlurFilter blurX="4" blurY="4"/><GlowFilter color="#00FF00"/></filters></DOMSymbolInstance>
+                  <DOMSymbolInstance libraryItemName="Leaf" name="second"><matrix><Matrix tx="45"/></matrix>
+                    <filters><BlurFilter blurX="4" blurY="4"/><GlowFilter color="#00FF00"/></filters></DOMSymbolInstance>
+                </elements></DOMFrame>
+              </frames></DOMLayer></layers></DOMTimeline></timeline>
+            </DOMSymbolItem>
+            """;
+        var document = $"""
+            <DOMDocument xmlns="{FlashFixtureNamespace}" backgroundColor="#FFFFFF">
+              <symbols><Include href="Holder.xml"/><Include href="Leaf.xml"/></symbols>
+              <timelines><DOMTimeline name="Scene"><layers><DOMLayer name="Art"><frames>
+                <DOMFrame index="0" duration="3"><elements><DOMSymbolInstance libraryItemName="Holder"/></elements></DOMFrame>
+              </frames></DOMLayer></layers></DOMTimeline></timelines>
+            </DOMDocument>
+            """;
+        WriteFlashZipFixture(file, ("DOMDocument.xml", document), ("LIBRARY/Holder.xml", holder), ("LIBRARY/Leaf.xml", leaf));
+        var imported = FlashDocumentImporter.LoadDirect(file, false);
+        Check(imported.Project);
+        var path = Path.Combine(root, "FilterBitmaps.v2d");
+        ProjectPackageStore.SavePackage(imported.Project, path);
+        Check(ProjectPackageStore.OpenPackage(path).Project);
+
+        static void Check(VectorProject project)
+        {
+            var parent = project.DrawingObjects.Single(symbol => symbol.Name == "Holder");
+            var source = project.DrawingObjects.Single(symbol => symbol.Name == "Leaf");
+            var first = parent.Instances.Single(item => item.Name == "first");
+            var second = parent.Instances.Single(item => item.Name == "second");
+            AssertTimeline(parent.Instances.Single(item => item.Name == "original").DrawingObjectId == source.Id
+                && source.Scene.ShapeKind[0] != ShapeKind.Bitmap && first.DrawingObjectId != source.Id
+                && second.DrawingObjectId == first.DrawingObjectId && second.X - first.X == VectorUnits.FromPixels(30)
+                && project.ImageAssets.Count == 2, "Filtered placements changed their shared source, position or PNG reuse.");
+            var baked = project.DrawingObjects.Single(symbol => symbol.Id == first.DrawingObjectId);
+            for (var frame = 0; frame < 3; frame++)
+            {
+                var state = first.EvaluateState(frame);
+                var cel = baked.Scene.GetCelObjectIndices(0, state.HoldFrame).Single();
+                AssertTimeline(!state.Filters.HasEnabled && state.HoldFrame == frame % 2
+                    && baked.Scene.TryGetBitmapObjectData(cel, out _), "A filtered frame froze or retained a live effect.");
+                baked.Scene.TryGetBitmapObjectData(cel, out var data);
+                using var png = new Bitmap(project.FindImageAsset(data.ImageAssetId)!.SourcePath);
+                var middle = png.GetPixel(png.Width / 2, png.Height / 2);
+                var edge = png.GetPixel(png.Width / 2 - 6, png.Height / 2);
+                AssertTimeline(png.GetPixel(0, 0).A == 0 && middle.A > 0
+                    && (frame == 1 ? middle.B > middle.R : middle.R > middle.B)
+                    && edge.A is > 0 and < 255 && edge.G > 0, "The PNG lost transparency, glow or animated artwork.");
+            }
+        }
+    }
 
     private static string FlashSymbolFixture() => $"""
         <DOMSymbolItem xmlns="{FlashFixtureNamespace}" name="Leaf" symbolType="graphic">

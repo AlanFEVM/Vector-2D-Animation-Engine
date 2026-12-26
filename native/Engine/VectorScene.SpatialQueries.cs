@@ -1172,30 +1172,41 @@ internal sealed partial class VectorScene
 
     private void ClearSummaries()
     {
-        Array.Clear(TileCount);
-        Array.Clear(TileAtoms);
-        Array.Clear(TileArgb);
-        Array.Clear(OverviewCount);
-        Array.Clear(OverviewAtoms);
-        Array.Clear(OverviewArgb);
+        _summaryUseFill = false;
+        _summaries?.Clear();
         SummaryRevision++;
     }
 
     private void RebuildSummaries(bool useFillColorForStrokeShapes = false)
     {
+        _summaryUseFill = useFillColorForStrokeShapes;
+        if (_summaries is { } buffers) BuildSummaries(buffers, useFillColorForStrokeShapes);
+        SummaryRevision++;
+    }
+
+    private void BuildSummaries(SummaryBuffers buffers, bool useFillColorForStrokeShapes)
+    {
+        if (ObjectCount == 0)
+        {
+            buffers.Clear();
+            var empty = Color.FromArgb(24, 36, 40, 42).ToArgb();
+            Array.Fill(buffers.TileArgb, empty);
+            Array.Fill(buffers.OverviewArgb, empty);
+            return;
+        }
         var workers = ParallelBatch.WorkerCount(ObjectCount, 20_000, maxWorkers: 6);
         if (workers > 1)
         {
-            RebuildSummariesParallel(workers, useFillColorForStrokeShapes);
+            RebuildSummariesParallel(buffers, workers, useFillColorForStrokeShapes);
             return;
         }
 
-        ClearSummaries();
+        buffers.Clear();
         var channels = new long[6][];
         try
         {
             for (var channel = 0; channel < channels.Length; channel++)
-                channels[channel] = RentCleared<long>(channel < 3 ? TileCount.Length : OverviewCount.Length);
+                channels[channel] = RentCleared<long>(channel < 3 ? buffers.TileCount.Length : buffers.OverviewCount.Length);
             var tileR = channels[0];
             var tileG = channels[1];
             var tileB = channels[2];
@@ -1212,18 +1223,18 @@ internal sealed partial class VectorScene
                     : shape is VectorAnimationEngine.ShapeKind.Line or VectorAnimationEngine.ShapeKind.Freeform ? StrokeArgb[objectIndex] : Argb[objectIndex]);
                 if (IsFreehandShape(shape))
                 {
-                    AddObjectBoundsToSummary(objectIndex, color, TileColumns, TileRows, TileCount, TileAtoms, tileR, tileG, tileB);
-                    AddObjectBoundsToSummary(objectIndex, color, OverviewColumns, OverviewRows, OverviewCount, OverviewAtoms, overviewR, overviewG, overviewB);
+                    AddObjectBoundsToSummary(objectIndex, color, TileColumns, TileRows, buffers.TileCount, buffers.TileAtoms, tileR, tileG, tileB);
+                    AddObjectBoundsToSummary(objectIndex, color, OverviewColumns, OverviewRows, buffers.OverviewCount, buffers.OverviewAtoms, overviewR, overviewG, overviewB);
                 }
                 else
                 {
-                    AddObjectToTileSummary(objectIndex, color, tileR, tileG, tileB);
-                    AddObjectToOverviewSummary(objectIndex, color, overviewR, overviewG, overviewB);
+                    AddObjectCenterToSummary(objectIndex, color, TileColumns, TileRows, buffers.TileCount, buffers.TileAtoms, tileR, tileG, tileB);
+                    AddObjectCenterToSummary(objectIndex, color, OverviewColumns, OverviewRows, buffers.OverviewCount, buffers.OverviewAtoms, overviewR, overviewG, overviewB);
                 }
             }
 
-            FinalizeTileSummary(tileR, tileG, tileB);
-            FinalizeOverviewSummary(overviewR, overviewG, overviewB);
+            FinalizeTileSummary(buffers, tileR, tileG, tileB);
+            FinalizeOverviewSummary(buffers, overviewR, overviewG, overviewB);
         }
         finally
         {
@@ -1231,10 +1242,10 @@ internal sealed partial class VectorScene
         }
     }
 
-    private void RebuildSummariesParallel(int workers, bool useFillColorForStrokeShapes)
+    private void RebuildSummariesParallel(SummaryBuffers buffers, int workers, bool useFillColorForStrokeShapes)
     {
-        var tileLength = TileCount.Length;
-        var overviewLength = OverviewCount.Length;
+        var tileLength = buffers.TileCount.Length;
+        var overviewLength = buffers.OverviewCount.Length;
         var tileCounts = new int[workers][];
         var tileAtoms = new long[workers][];
         var tileR = new long[workers][];
@@ -1284,9 +1295,8 @@ internal sealed partial class VectorScene
                 }
             }, workers);
 
-            MergeSummaryBatches(tileLength, workers, tileCounts, tileAtoms, tileR, tileG, tileB, TileCount, TileAtoms, TileArgb, overview: false);
-            MergeSummaryBatches(overviewLength, workers, overviewCounts, overviewAtoms, overviewR, overviewG, overviewB, OverviewCount, OverviewAtoms, OverviewArgb, overview: true);
-            SummaryRevision++;
+            MergeSummaryBatches(tileLength, workers, tileCounts, tileAtoms, tileR, tileG, tileB, buffers.TileCount, buffers.TileAtoms, buffers.TileArgb, overview: false);
+            MergeSummaryBatches(overviewLength, workers, overviewCounts, overviewAtoms, overviewR, overviewG, overviewB, buffers.OverviewCount, buffers.OverviewAtoms, buffers.OverviewArgb, overview: true);
         }
         finally
         {
@@ -1365,6 +1375,11 @@ internal sealed partial class VectorScene
     private void AddObjectToSummariesIncremental(int objectIndex, Color color)
     {
         if (!ShouldRenderLayerContent(ObjectLayer[objectIndex])) return;
+        if (_summaries is null)
+        {
+            SummaryRevision++;
+            return;
+        }
         if (IsFreehandShape(ShapeKind[objectIndex]))
         {
             AddObjectToSummaryRange(
@@ -1448,6 +1463,11 @@ internal sealed partial class VectorScene
 
     private void RebuildSummaryCells(IReadOnlyCollection<int> tileCells, IReadOnlyCollection<int> overviewCells)
     {
+        if (_summaries is null)
+        {
+            SummaryRevision++;
+            return;
+        }
         RebuildSummaryCells(
             tileCells,
             TileColumns,
@@ -1741,59 +1761,35 @@ internal sealed partial class VectorScene
         maxY = (int)Math.Clamp((world.Y + expanded + StageHeight * 0.5f) / cellH, 0, IndexRows - 1);
     }
 
-    private void AddObjectToTileSummary(int i, Color color, long[] tileR, long[] tileG, long[] tileB)
+    private static void FinalizeTileSummary(SummaryBuffers buffers, long[] tileR, long[] tileG, long[] tileB)
     {
-        var tx = (int)Math.Clamp((X[i] + StageWidth * 0.5f) / StageWidth * TileColumns, 0, TileColumns - 1);
-        var ty = (int)Math.Clamp((Y[i] + StageHeight * 0.5f) / StageHeight * TileRows, 0, TileRows - 1);
-        var tile = ty * TileColumns + tx;
-        TileCount[tile]++;
-        TileAtoms[tile] += AtomCount[i];
-        tileR[tile] += color.R;
-        tileG[tile] += color.G;
-        tileB[tile] += color.B;
-    }
-
-    private void AddObjectToOverviewSummary(int i, Color color, long[] overviewR, long[] overviewG, long[] overviewB)
-    {
-        var tx = (int)Math.Clamp((X[i] + StageWidth * 0.5f) / StageWidth * OverviewColumns, 0, OverviewColumns - 1);
-        var ty = (int)Math.Clamp((Y[i] + StageHeight * 0.5f) / StageHeight * OverviewRows, 0, OverviewRows - 1);
-        var tile = ty * OverviewColumns + tx;
-        OverviewCount[tile]++;
-        OverviewAtoms[tile] += AtomCount[i];
-        overviewR[tile] += color.R;
-        overviewG[tile] += color.G;
-        overviewB[tile] += color.B;
-    }
-
-    private void FinalizeTileSummary(long[] tileR, long[] tileG, long[] tileB)
-    {
-        for (var i = 0; i < TileCount.Length; i++)
+        for (var i = 0; i < buffers.TileCount.Length; i++)
         {
-            if (TileCount[i] == 0)
+            if (buffers.TileCount[i] == 0)
             {
-                TileArgb[i] = Color.FromArgb(24, 36, 40, 42).ToArgb();
+                buffers.TileArgb[i] = Color.FromArgb(24, 36, 40, 42).ToArgb();
                 continue;
             }
 
-            var count = TileCount[i];
+            var count = buffers.TileCount[i];
             var alpha = Math.Clamp(44 + count * 9, 48, 230);
-            TileArgb[i] = Color.FromArgb(alpha, (int)(tileR[i] / count), (int)(tileG[i] / count), (int)(tileB[i] / count)).ToArgb();
+            buffers.TileArgb[i] = Color.FromArgb(alpha, (int)(tileR[i] / count), (int)(tileG[i] / count), (int)(tileB[i] / count)).ToArgb();
         }
     }
 
-    private void FinalizeOverviewSummary(long[] overviewR, long[] overviewG, long[] overviewB)
+    private static void FinalizeOverviewSummary(SummaryBuffers buffers, long[] overviewR, long[] overviewG, long[] overviewB)
     {
-        for (var i = 0; i < OverviewCount.Length; i++)
+        for (var i = 0; i < buffers.OverviewCount.Length; i++)
         {
-            if (OverviewCount[i] == 0)
+            if (buffers.OverviewCount[i] == 0)
             {
-                OverviewArgb[i] = Color.FromArgb(24, 36, 40, 42).ToArgb();
+                buffers.OverviewArgb[i] = Color.FromArgb(24, 36, 40, 42).ToArgb();
                 continue;
             }
 
-            var count = OverviewCount[i];
+            var count = buffers.OverviewCount[i];
             var alpha = Math.Clamp(58 + count * 6, 64, 230);
-            OverviewArgb[i] = Color.FromArgb(alpha, (int)(overviewR[i] / count), (int)(overviewG[i] / count), (int)(overviewB[i] / count)).ToArgb();
+            buffers.OverviewArgb[i] = Color.FromArgb(alpha, (int)(overviewR[i] / count), (int)(overviewG[i] / count), (int)(overviewB[i] / count)).ToArgb();
         }
     }
 

@@ -11,6 +11,17 @@
     <ApplicationIcon Condition="'$(UseAppHost)' != 'false'">$(BrandingIcon)</ApplicationIcon>
     <TieredCompilation>false</TieredCompilation>
   </PropertyGroup>
+  <PropertyGroup>
+    <Q0FlaRoot>$(MSBuildProjectDirectory)\..\tools\q0fla</Q0FlaRoot>
+  </PropertyGroup>
+  <Target Name="BuildQ0Fla" BeforeTargets="PrepareForBuild" Condition="'$(DesignTimeBuild)' != 'true'">
+    <Exec WorkingDirectory="$(Q0FlaRoot)" Command="cargo build --locked --release --target-dir target" />
+  </Target>
+  <ItemGroup>
+    <None Include="$(Q0FlaRoot)\target\release\v2d-q0fla.exe;$(Q0FlaRoot)\LICENSE;$(Q0FlaRoot)\README.md"
+          Link="Tools\q0fla\%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="..\extensions\MinecraftScene\publisher.pub" LogicalName="MinecraftScene.Publisher" />
     <ProjectReference Include="..\extensions\Contracts\Vector2D.ExtensionContracts.csproj"

@@ -7,7 +7,9 @@ internal static partial class FlashDocumentImporter
 {
     private sealed partial class ImportBuilder
     {
-        private readonly Dictionary<string, List<DrawingObjectInstanceDefinition>> _editableStagingInstances = [];
+        private readonly List<DrawingObjectInstanceDefinition> _pendingInstances = [];
+        private readonly HashSet<(string Layer, int Frame)> _populatedKeys = [];
+        private readonly HashSet<string> _populatedLayers = new(StringComparer.Ordinal);
         private readonly Dictionary<(string Target, string Layer), EditableLayerStack> _editableSplitHosts = [];
 
         private sealed class EditableLayerStack
@@ -122,50 +124,77 @@ internal static partial class FlashDocumentImporter
             var containsSvg = leaf.Scene.ShapeKind.Take(leaf.Scene.ObjectCount).Any(kind => kind == ShapeKind.ImportedSvg);
             if (containsSvg && !animationOnly)
                 throw Failure(location, "This paint cannot yet be converted to native editable drawing elements. No SVG helper symbol was created.");
-            var holder = new DrawingObjectDefinition();
-            holder.Scene.CreateEmpty(frameCount: 1);
-            var instance = new DrawingObjectInstanceDefinition
-            {
-                DrawingObjectId = leaf.Id,
-                SceneLayerId = holder.Scene.LayerIds[0]
-            };
-            target.Scene.SetLayerSymbolFilters(layer, state.Filters);
+            commands.SetLayerEffects(target.Scene, layer, state.Filters);
             target.Scene.LayerOpacity[layer] = state.Alpha;
-            instance.SetStateAtFrame(0, state with { HoldFrame = 0, Filters = default, Alpha = 1, Visible = true });
-            holder.RestoreInstanceSnapshot([instance]);
-            holder.SynchronizeTimelineTracks();
-            holder.Timeline.InsertKeyframe(holder.Timeline.FindTrackByTargetId(instance.SceneLayerId)!.Id, 0);
-            var transformed = new VectorScene();
-            try
+            // Generated paths arrive in paint order on one frame. With an identity
+            // placement their coordinates and paint are already in the target space.
+            var direct = leaf.Anchor == PointF.Empty && state.TintArgb == Color.White.ToArgb()
+                && state.Distortion is null && state.BlendMode == LayerBlendMode.Normal
+                && DrawingObjectInstanceDefinition.CreatePlanarTransform(state).IsIdentity
+                && leaf.Scene.ShapeKind.Take(leaf.Scene.ObjectCount).All(kind => kind == ShapeKind.Path);
+            var transformed = direct ? leaf.Scene : ComposeLeaf();
+
+            VectorScene ComposeLeaf()
             {
-                // A generated bitmap-paint SVG must retain its clipping path and
-                // sampling attributes. Break Apart would discard the pattern.
-                if (containsSvg)
-                    SceneCompositionBuilder.BuildDrawingObjectChildren(transformed, holder, [leaf], 0, fps);
-                else
-                    SceneCompositionBuilder.BuildDrawingObjectInstanceForBreakApart(transformed, holder, instance, [leaf], 0, fps);
-            }
-            catch (InvalidDataException exception)
-            {
-                throw Failure(location, "Native editable placement conversion failed: " + exception.Message);
+                var holder = DrawingObjectDefinition.CreateForImport("Symbol");
+                holder.Scene.CreateEmpty(frameCount: 1);
+                var instance = new DrawingObjectInstanceDefinition
+                {
+                    DrawingObjectId = leaf.Id,
+                    SceneLayerId = holder.Scene.LayerIds[0]
+                };
+                instance.SetStateAtFrame(0, state with { HoldFrame = 0, Filters = default, Alpha = 1, Visible = true });
+                commands.SetPlacements(holder, [instance]);
+                holder.SynchronizeTimelineTracks();
+                holder.Timeline.InsertKeyframe(holder.Timeline.FindTrackByTargetId(instance.SceneLayerId)!.Id, 0);
+                var result = VectorScene.CreateForImport();
+                try
+                {
+                    // A generated bitmap-paint SVG must retain its clipping path and
+                    // sampling attributes. Break Apart would discard the pattern.
+                    if (containsSvg)
+                        SceneCompositionBuilder.BuildDrawingObjectChildren(result, holder, [leaf], 0, fps);
+                    else
+                        SceneCompositionBuilder.BuildDrawingObjectInstanceForBreakApart(result, holder, instance, [leaf], 0, fps);
+                }
+                catch (InvalidDataException exception)
+                {
+                    throw Failure(location, "Native editable placement conversion failed: " + exception.Message);
+                }
+                return result;
             }
             // Converted artwork stays one imported component: every object of this symbol
             // shares one component id, so the Stage selects and highlights the whole imported
             // element with a single rectangular box instead of a contour per converted path.
             // Text and bitmap leaves keep their existing whole-object presentation.
             var component = ResolveComponentId(target);
-            foreach (var index in Enumerable.Range(0, transformed.ObjectCount)
-                .OrderByDescending(index => transformed.ObjectLayer[index])
-                .ThenBy(index => transformed.ObjectOrder[index]).ThenBy(index => transformed.ObjectSubOrder[index]))
+            var batch = transformed.ObjectCount > 1;
+            if (batch) target.Scene.BeginDeferredAppend(transformed.ObjectCount, [layer]);
+            try
             {
-                var added = target.Scene.AppendClipboardObject(transformed, index, layer, PointF.Empty);
-                // Source elements arrive front-to-back. Each native leaf's own
-                // painter order stays intact inside this stack position.
-                target.Scene.ObjectHidden[added] = !state.Visible;
-                if (target.Scene.ShapeKind[added] is ShapeKind.Path or ShapeKind.Freeform)
-                    target.Scene.ObjectImportedComponent[added] = component;
-                target.Scene.ObjectOrder[added] = -_elements;
-                target.Scene.ObjectSubOrder[added] = index;
+                foreach (var index in Enumerable.Range(0, transformed.ObjectCount)
+                    .OrderByDescending(index => transformed.ObjectLayer[index])
+                    .ThenBy(index => transformed.ObjectOrder[index]).ThenBy(index => transformed.ObjectSubOrder[index]))
+                {
+                    var added = target.Scene.AppendClipboardObject(transformed, index, layer, PointF.Empty);
+                    if (direct)
+                    {
+                        // Match the identity translation in composition, including signed zero.
+                        target.Scene.X[added] += 0f;
+                        target.Scene.Y[added] += 0f;
+                    }
+                    // Source elements arrive front-to-back. Each native leaf's own
+                    // painter order stays intact inside this stack position.
+                    target.Scene.ObjectHidden[added] = !state.Visible;
+                    if (target.Scene.ShapeKind[added] is ShapeKind.Path or ShapeKind.Freeform)
+                        target.Scene.ObjectImportedComponent[added] = component;
+                    target.Scene.ObjectOrder[added] = -_elements;
+                    target.Scene.ObjectSubOrder[added] = index;
+                }
+            }
+            finally
+            {
+                if (batch) target.Scene.EndDeferredAppend();
             }
         }
 
@@ -182,8 +211,8 @@ internal static partial class FlashDocumentImporter
         }
     }
 
-    private static void RestoreEditableNativeScene(VectorProject project, SceneDefinition scene,
-        DrawingObjectDefinition staging, List<FlashImportDiagnostic> diagnostics)
+    private static void RestoreEditableNativeScene(IProjectImportCommands commands, string sceneName,
+        DrawingObjectDefinition staging, decimal fps, SceneCanvasSettings? canvas, List<FlashImportDiagnostic> diagnostics)
     {
         var source = staging.Scene;
         var members = Enumerable.Range(0, source.LayerCount)
@@ -231,7 +260,7 @@ internal static partial class FlashDocumentImporter
             drawing.LayerLocked[index] = source.IsLayerEffectivelyLocked(layer);
             drawing.LayerNames[index] = row.Name;
             drawing.LayerOpacity[index] = source.LayerOpacity[layer];
-            drawing.SetLayerSymbolFilters(index, source.GetLayerSymbolFilters(layer));
+            commands.SetLayerEffects(drawing, index, source.GetLayerSymbolFilters(layer));
             var track = timeline.FindTrackByTargetId(source.LayerIds[layer])!;
             tracks.Add(row.Kind != SceneLayerKind.Mask ? track.CreateSnapshot() : new AnimationTimelineTrackSnapshot
             {
@@ -240,7 +269,7 @@ internal static partial class FlashDocumentImporter
                 Keyframes = maskKeys[track.TargetId].ToArray()
             });
         }
-        var ids = rows.Select(row => row.Id).ToHashSet(StringComparer.Ordinal);
+        var ids = rows.Where(row => row.Kind == SceneLayerKind.Content).Select(row => row.Id).ToHashSet(StringComparer.Ordinal);
         var importedTimeline = new AnimationTimelineSnapshot { Tracks = tracks.ToArray() };
         drawing.Timeline.RestoreSnapshot(importedTimeline);
         // Clipboard append resolves ownership through the destination exposure.
@@ -255,15 +284,9 @@ internal static partial class FlashDocumentImporter
             drawing.AppendClipboardObject(source, index, layer, PointF.Empty);
         }
         drawing.CompleteDeferredBuild();
-        scene.RestoreLayerSnapshot(new() { Layers = rows.ToArray(), DrawingScene = drawing.CreateSnapshot(), ActiveLayerId = rows[0].Id });
-        foreach (var original in staging.Instances)
-        {
-            if (!ids.Contains(original.SceneLayerId)
-                || rows.Any(row => row.Id == original.SceneLayerId && row.Kind == SceneLayerKind.Mask)) continue;
-            scene.AddInstance(project, original.Clone());
-        }
-        scene.Timeline.RestoreSnapshot(importedTimeline);
-        scene.SynchronizeTimelineTracks();
+        var placements = staging.Instances.Where(item => ids.Contains(item.SceneLayerId)).ToArray();
+        commands.AddScene(sceneName, new() { Layers = rows.ToArray(), DrawingScene = drawing.CreateSnapshot(),
+            ActiveLayerId = rows[0].Id }, placements, importedTimeline, canvas);
         VectorSceneSnapshot CopyMask(int layer)
         {
             var mask = new VectorScene(); mask.CreateEmpty(frameCount: staging.FrameCount);
@@ -288,12 +311,12 @@ internal static partial class FlashDocumentImporter
                     if (!exposure.HasContent || !placement.EvaluateState(frame).Visible) continue;
                     var geometry = new VectorScene();
                     SceneCompositionBuilder.BuildDrawingObjectInstanceForBreakApart(geometry, staging, placement,
-                        project.DrawingObjects, frame, project.PlaybackFps);
+                        commands.Symbols, frame, fps);
                     foreach (var index in Enumerable.Range(0, geometry.ObjectCount))
                         mask.AppendClipboardObject(geometry, index, 0, PointF.Empty);
                 }
                 if (mask.ObjectCount > MaximumStateKeys)
-                    throw Failure(scene.Name, "Native scene mask geometry exceeds the import budget.");
+                    throw Failure(sceneName, "Native scene mask geometry exceeds the import budget.");
                 // A held Flash placement can animate from blank to filled and
                 // back. The outer exposure must reopen when its artwork returns.
                 var kind = mask.ObjectCount > before ? TimelineKeyframeKind.Populated : TimelineKeyframeKind.Blank;
@@ -304,7 +327,7 @@ internal static partial class FlashDocumentImporter
             return mask.CreateSnapshot();
         }
         if (Enumerable.Range(0, source.LayerCount).Any(layer => source.GetLayerKind(layer) == DrawingLayerKind.Folder))
-            diagnostics.Add(new("scene-layers-materialized", scene.Name,
+            diagnostics.Add(new("scene-layers-materialized", sceneName,
                 "Scene folder contents are exposed as native scene layers, with effective visibility, lock, outline and masks retained. No additional library symbols were created."));
     }
 }

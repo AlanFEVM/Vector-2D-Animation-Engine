@@ -6,93 +6,90 @@ namespace VectorAnimationEngine;
 
 internal static partial class FlashDocumentImporter
 {
-    private static int AppendNativeShapeSource(VectorScene scene, string source,
+    private static int AppendNativeShapeSource(IProjectImportCommands commands, VectorScene scene, XElement xml,
         string location, List<FlashImportDiagnostic> diagnostics, bool animationOnly,
         IProgress<FlashParseProgress>? progress, CancellationToken cancellation, int pathOffset, int pathCount)
     {
         cancellation.ThrowIfCancellationRequested();
-        var xml = XElement.Parse(source);
-        // The temporary path uses solid paint. Look up gradients once and
-        // apply them to the native parts, without cloning every definition.
         var definitions = xml.Elements(xml.Name.Namespace + "defs").Elements()
             .ToDictionary(element => Required(element, "id"), StringComparer.Ordinal);
-        var paths = xml.Elements().Where(node => node.Name.LocalName == "path").ToArray();
+        var paths = xml.Elements(xml.Name.Namespace + "path").ToArray();
+        using var bitmap = new Bitmap(1, 1);
+        using var renderer = Svg.SvgRenderer.FromImage(bitmap);
         for (var i = 0; i < paths.Length; i++)
         {
             if (pathCount >= 128 && (pathOffset + i) % 64 == 0)
                 progress?.Report(new("Converting Flash paths", pathOffset + i, pathCount, location));
             cancellation.ThrowIfCancellationRequested();
-            var path = paths[i];
-            var root = new XElement(xml.Name, xml.Attributes());
-            var node = new XElement(path);
-            var gradients = new List<(XElement Definition, float Opacity)>();
-            float solidAlpha = 1;
-            foreach (var channel in new[] { "fill", "stroke" })
+            // ConvertShape emits exactly one paint channel per path. Apply opacity
+            // and gradients after extraction so transparent curves remain editable.
+            var node = paths[i];
+            var stroke = (string?)node.Attribute("stroke") is not (null or "none");
+            var channel = stroke ? "stroke" : "fill";
+            var value = node.Attribute(channel)!.Value;
+            var opacity = Number(node, channel + "-opacity", 1, 0, 1);
+            XElement? gradient = null;
+            if (value.StartsWith("url(#", StringComparison.Ordinal))
             {
-                var value = (string?)node.Attribute(channel);
-                if (value is null or "none") continue;
-                var alpha = Number(node, channel + "-opacity", 1, 0, 1);
-                if (value.StartsWith("url(#", StringComparison.Ordinal))
-                {
-                    var id = value[5..^1];
-                    if (!definitions.TryGetValue(id, out var definition))
-                        throw Failure(location, "Missing native paint definition: " + id);
-                    if (definition.Name.LocalName is not ("linearGradient" or "radialGradient"))
-                        throw Failure(location, "Native bitmap pattern editing is not yet supported.");
-                    gradients.Add((definition, alpha));
-                    node.SetAttributeValue(channel, "#FFFFFF");
-                }
-                else solidAlpha = alpha;
-                node.SetAttributeValue(channel + "-opacity", "1");
+                var id = value[5..^1];
+                if (!definitions.TryGetValue(id, out gradient))
+                    throw Failure(location, "Missing native paint definition: " + id);
+                if (gradient.Name.LocalName is not ("linearGradient" or "radialGradient"))
+                    throw Failure(location, "Native bitmap pattern editing is not yet supported.");
             }
-            root.Add(node);
-            RectangleF bounds;
-            using (var stream = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(root.ToString(SaveOptions.DisableFormatting))))
-            using (var bitmap = new Bitmap(1, 1))
-            using (var renderer = Svg.SvgRenderer.FromImage(bitmap))
+            var paint = new Svg.SvgColourServer(gradient is null ? ColorTranslator.FromHtml(value) : Color.White);
+            var path = new Svg.SvgPath
             {
-                var document = Svg.SvgDocument.Open<Svg.SvgDocument>(stream, new Svg.SvgOptions());
-                var geometry = document.Children.OfType<Svg.SvgVisualElement>().Single().Path(renderer);
-                var local = geometry.GetBounds();
-                var strokeWidth = (string?)node.Attribute("stroke") is null or "none" ? 0
-                    : Number(node, "stroke-width", 1, 0, 10000);
-                if (strokeWidth == 0 && (local.Width == 0 || local.Height == 0))
+                PathData = Svg.SvgPathBuilder.Parse(node.Attribute("d")!.Value),
+                Fill = stroke ? Svg.SvgPaintServer.None : paint,
+                Stroke = stroke ? paint : Svg.SvgPaintServer.None
+            };
+            var strokeWidth = stroke ? Number(node, "stroke-width", 1, 0, 10000) : 0;
+            if (stroke)
+            {
+                path.StrokeWidth = new Svg.SvgUnit(strokeWidth);
+                path.StrokeLineCap = Text(node, "stroke-linecap", "round") switch
                 {
-                    diagnostics.Add(new("zero-area-fill", location, "A zero-area fill boundary paints no pixels and was omitted."));
-                    continue;
-                }
-                local.Inflate(strokeWidth * 2, strokeWidth * 2);
-                bounds = local;
-                root.SetAttributeValue("width", Format(bounds.Width));
-                root.SetAttributeValue("height", Format(bounds.Height));
-                root.SetAttributeValue("viewBox", $"{Format(bounds.X)} {Format(bounds.Y)} {Format(bounds.Width)} {Format(bounds.Height)}");
+                    "square" => Svg.SvgStrokeLineCap.Square, "butt" => Svg.SvgStrokeLineCap.Butt, _ => Svg.SvgStrokeLineCap.Round
+                };
+                path.StrokeLineJoin = Text(node, "stroke-linejoin", "round") switch
+                {
+                    "bevel" => Svg.SvgStrokeLineJoin.Bevel, "miter" => Svg.SvgStrokeLineJoin.Miter, _ => Svg.SvgStrokeLineJoin.Round
+                };
+                path.StrokeMiterLimit = Number(node, "stroke-miterlimit", 3, 1, 100);
             }
+            using var geometry = path.Path(renderer);
+            var bounds = geometry.GetBounds();
+            if (strokeWidth == 0 && (bounds.Width == 0 || bounds.Height == 0))
+            {
+                diagnostics.Add(new("zero-area-fill", location, "A zero-area fill boundary paints no pixels and was omitted."));
+                continue;
+            }
+            bounds.Inflate(strokeWidth * 2, strokeWidth * 2);
             var width = Math.Max(2, VectorUnits.FromPixels(bounds.Width));
             var height = Math.Max(2, VectorUnits.FromPixels(bounds.Height));
             var center = new PointF(VectorUnits.FromPixels(bounds.Left + bounds.Width / 2),
                 VectorUnits.FromPixels(bounds.Top + bounds.Height / 2));
-            var svg = root.ToString(SaveOptions.DisableFormatting);
-            // Preserve fractional placement until the geometry itself is quantized.
+            var extracted = ImportedSvgBreakApart.ExtractGeneratedPath(path, renderer, bounds, new SizeF(width, height));
             var first = scene.ObjectCount;
-            try { scene.AppendImportedSvgPath(svg, center, new SizeF(width, height)); }
+            try { commands.AppendPath(scene, extracted, center, new SizeF(width, height)); }
             catch (InvalidDataException exception) when (scene.ObjectCount == first && width <= 25 && height <= 25
                 && exception.Message.Contains("no visible geometry", StringComparison.Ordinal))
             {
                 width *= 2;
                 height *= 2;
-                scene.AppendImportedSvgPath(svg, center, new SizeF(width, height));
+                commands.AppendPath(scene, extracted, center, new SizeF(width, height));
                 diagnostics.Add(new("tiny-shape-native-precision", location,
                     "A sub-pixel contour was enlarged twofold to survive native coordinate quantization."));
             }
             for (var index = first; index < scene.ObjectCount; index++)
             {
-                if (gradients.Count == 0)
+                if (gradient is null)
                 {
-                    scene.Argb[index] = WithAlpha(scene.Argb[index], solidAlpha);
-                    scene.StrokeArgb[index] = WithAlpha(scene.StrokeArgb[index], solidAlpha);
+                    scene.Argb[index] = WithAlpha(scene.Argb[index], opacity);
+                    scene.StrokeArgb[index] = WithAlpha(scene.StrokeArgb[index], opacity);
                     continue;
                 }
-                var (gradient, opacity) = gradients.Single();
                 var stops = gradient.Elements().Where(item => item.Name.LocalName == "stop").Select(stop =>
                     new GradientStop(Number(stop, "offset", 0, 0, 1), Color.FromArgb(
                         (int)MathF.Round(255 * opacity * Number(stop, "stop-opacity", 1, 0, 1)),

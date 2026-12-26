@@ -2496,11 +2496,21 @@ Parameter dropdowns use centered inset selection fills. Focus cues follow the sy
 
 ### Flash / Animate → V2D 单向转换
 
-只需要动画素材时，选择 **插入 → 导入 Flash 动画…**，选中 `.fla`、`.xfl` 或 `DOMDocument.xml`。转换完成后，软件直接在新标签页打开未保存的工程。按 **Ctrl+S** 再选择保存位置。源文件和原工程保持不变。**插入 → 导入 Flash 工程** 先尝试严格映射，遇到不兼容的映射会自动切到动画导入。两种入口都不执行脚本，不迁移交互逻辑或原声，可在新场景中另外配音。
+选择 **插入 → 导入 Flash 动画…** 或 **插入 → 导入 Flash 工程**。选中 `.fla` 时，两者都调用随程序提供的 q0editor Rust 解析器 `q0fla`。V2D 将解析结果写入原生场景、元件和时间轴，使用自己的舞台渲染和播放。结果在新的未保存标签页打开，按 **Ctrl+S** 选择保存位置。源文件和原工程保持不变。
+
+`q0fla` 将小数帧率取整，文字可能转为轮廓，补间和相机运动可能转成逐帧状态。请在 **Flash 导入报告** 核对缺失字体和上游转换警告。脚本不会执行，原声和视频不会迁移。解析失败时可以手动使用视觉转换桥。
+
+Both **Insert → Import Flash Animation…** and **Import Flash Project** read `.fla` files locally with q0editor’s Rust importer, `q0fla`. V2D creates native scenes, symbols and timelines and handles stage rendering and playback. Save the new tab with **Ctrl+S**. Fractional frame rates are rounded, text may become outlines, and tweens or camera motion may become frame states. Check **Flash import report** for missing fonts and conversion warnings. Scripts do not run. Audio and video are omitted.
+
+#### 未压缩 XFL 与原有映射规则 / Uncompressed XFL and existing mapping rules
+
+选择 `.xfl` 或 `DOMDocument.xml` 时，**导入 Flash 工程** 先尝试严格映射，遇到不兼容的映射会自动切到动画导入。下文的 XFL 映射细节和兼容读取器的 ZIP 规则不代表 q0fla 的支持范围。
+
+导入后，舞台直接显示图稿，默认选中的图层不会自动叠加彩色高亮。手动切换到其他可见图层时，仍可看到图层高亮。源文件中明确设置的轮廓模式会保留。
 
 有转换提示时，点击当前工程底部的 **Flash 导入报告** 查看各类提示的数量和首个位置。日志按类别记录前 20 项。未知混合方式改用正常混合，无法映射的滤镜单独跳过，三维变换只保留已有的二维矩阵。未知元件类型沿用素材库时间轴，未知播放方式按正向循环处理。无法采样的运动补间保留关键帧和曝光时长。视频等不支持的元素会跳过，同帧其他图稿继续导入。若跳过后没有可用图稿或位图，软件会提示失败。需要对照原画检查降级效果时，可使用下方的视觉转换桥。
 
-- 动画模式按原舞台尺寸居中场景，使用文件中明确设置的背景色，保留元件的局部坐标。任一边超过 32,768 像素时不套用原画布，请按报告提示在导出前检查取景。
+- 两个菜单入口都按原舞台尺寸居中场景。文件中明确指定的背景色会成为可编辑的场景背景，可在“设置画布与背景”中修改。元件保留局部坐标，共享同一份库定义。任一边超过 32,768 像素时不套用原画布，请按报告提示在导出前检查取景。
 - 保留库元件、实例、曝光及可表示的二维动画。可转换的组件保留设计时画面，矩形、圆角矩形和椭圆转为矢量路径，曲线部分采用二次贝塞尔近似。按钮保留库内状态帧，按钮实例显示弹起状态。动态或输入文字使用设计时内容，多样式文字与部分 TLF 段落保留文字和颜色，字体和排版可能变化。
 - 支持的经典补间旋转、分属性缓动、运动对象曲线和结构匹配的形状补间会采样为逐帧状态。转成可编辑路径时，导入器会保留形状中心的小数坐标，直到生成路径节点时才取整，避免中间帧因重复取整变宽或变窄。部分端点不匹配的补间只保留关键帧及其间的延续曝光。请在报告中检查 `tween-keys-retained`，并复核中间帧。
 - 单个形状、元件实例、位图或文本所在帧的 `frameFilters` 和 `frameColor` 可保留支持的模糊、发光、投影和颜色变换。形状仍可编辑，效果随该帧的曝光显示。遮罩、组、多元素或与实例效果冲突的帧会保留图稿，并在报告中以 `flash-effect-omitted` 标明未映射的效果。
@@ -2511,11 +2521,17 @@ Parameter dropdowns use centered inset selection fills. Focus cues follow the sy
 - 旧版二进制转换后，若缺失填充的边界与现有描边或两侧共用边的端点精确匹配，可沿原始曲线恢复，并报告 `legacy-shared-edge-restored`。单一填充的缺口若交替落在一条透明闭合描边上，会选用估算总长度较短的一组原始弧段，报告 `legacy-outline-approximated`。请检查轮廓和孔洞。普通缺口的四像素修复上限保持不变。
 - 无法拆成原生节点的图形尽量保留为完整 SVG。填充边界缺口超过四像素且无法恢复时，只跳过对应的填充样式，保留其他填色和描边。部分特殊描边转为实线。所需素材缺失、文件损坏、骨骼动画、动态相机、复杂路径和超出容量限制仍可能导致导入失败。
 
-For animation assets, use **Insert → Import Flash Animation…** and select the source. The result opens in a new unsaved tab. Press **Ctrl+S** to choose where to save. The source and previous project are preserved. **Import Flash Project** tries strict mapping first and automatically retries incompatible mappings in animation mode. Neither command runs scripts or imports the original soundtrack. Add new dialogue in the scene audio editor.
+兼容导入保留小于一像素的文字框。字号为零时优先使用 `bitmapSize`，两者都不可用时按文字框高度估算，最高 12 像素。斜接描边的限制为零时使用默认值 3。请在导入报告中查看 `text-zero-size` 和 `stroke-zero-miter-limit`，复核文字换行和尖角。
+
+For `.xfl` and `DOMDocument.xml`, **Import Flash Project** tries strict mapping first and retries incompatible mappings in animation mode. **Import Flash Animation…** starts in animation mode. The XFL mapping and compatibility reader’s ZIP rules below do not describe q0fla support.
+
+Compatibility import preserves subpixel text boxes. For zero font sizes it uses `bitmapSize`, falling back to the text box height capped at 12 pixels. A zero limit on a miter join defaults to 3. Check `text-zero-size` and `stroke-zero-miter-limit` in the import report and review line wrapping and corners.
+
+After import, the stage shows the artwork without highlighting the automatically selected layer. Selecting another visible layer restores normal highlighting. Explicit outline settings from the source are preserved.
 
 When there are conversion notes, click **Flash import report** in the status bar for counts and a sample location per category. The log includes the first 20 entries in each category. Unknown blend modes use Normal. Unsupported filters are skipped individually. For 3D placements, only the existing 2D matrix is used. Unknown symbol types use the authored timeline. Unknown playback modes loop forward. Unreadable motion curves fall back to held keys. Unsupported elements such as video are skipped while other artwork on the same frame remains. Unclosed fills beyond the repair tolerance are omitted by style, preserving independent strokes and fills. Import fails if these omissions leave no usable artwork or bitmap.
 
-The scene uses the centered Flash stage, its dimensions and any explicit background color. Symbol coordinates remain local. If either dimension exceeds 32,768 pixels, check framing before export. Supported components retain their design-time artwork. Rectangles, rounded rectangles and ovals become vector paths with quadratic approximations for curves.
+Both menu commands center the scene on the original Flash stage. An explicit stage color becomes an editable scene background in Canvas and Background settings. Instances share their library definition and keep local symbol coordinates. If either dimension exceeds 32,768 pixels, check framing before export. Supported components retain their design-time artwork. Rectangles, rounded rectangles and ovals become vector paths with quadratic approximations for curves.
 
 For a frame containing one shape, symbol instance, bitmap or text object, animation import preserves supported blur, glow, drop shadow and color transforms from `frameFilters` and `frameColor`. Shapes remain editable through the exposure. For masks, groups, multiple elements or conflicting instance effects, check the report for `flash-effect-omitted` and review the artwork.
 
@@ -2579,22 +2595,22 @@ Repeated Includes resolving to the same exact path and identical complete symbol
 | 来源 | 转换路径与实际边界 |
 | --- | --- |
 | Flash CS5、CS5.5、CS6、Flash Professional CC、Animate 的 ZIP/XFL 型 `.fla` | 直接读取容器，无需安装 Adobe。也可选择未压缩工程的 `.xfl` 或 `DOMDocument.xml`。支持范围取决于实际内容。 |
-| Flash CS4 及更早的 OLE 二进制 `.fla` | 两种导入命令都可在本机通过 Java 和 JPEXS 把源文件临时副本转成 CS6 ZIP/XFL，再由 V2D 读取。请检查转换器和导入器的报告。转换器可识别的复合文档跨 Flash 1 到 CS4，具体文件能否转为可用动画还取决于内部对象和编码。 |
+| Flash CS4 及更早的 OLE 二进制 `.fla` | 同样交给 q0fla 解析。可读取的对象随版本和文件内容而异。请检查导入报告和画面。 |
 | 直接映射不能表达的视觉内容 | 在「插入」菜单或 FLA 转换失败窗口选择「创建 Flash 视觉转换桥」。在空目录生成脚本，在 Animate 2020+ 中运行，再选择生成的 `manifest.json` 导入。视觉桥按场景顺序把逐帧 SVG 合成一条动画，不保留原始库结构、可编辑补间、声音或脚本。 |
 
 动画模式可读取 `03 05` 无损位图中的未压缩 ARGB 像素，像素长度必须与行宽和高度一致。普通 XFL 位图没有声明 `bitmapDataHRef` 时，可从工程 `LIBRARY` 内读取 `href` 指定的 PNG 或 JPEG。已声明的内嵌数据如果缺失或损坏，导入会报错。不会访问原作者电脑上的外部图片路径。
 
 Animation import reads uncompressed ARGB rows in `03 05` lossless bitmaps and checks the exact payload length against row stride and height. An XFL bitmap without a `bitmapDataHRef` can use a PNG or JPEG referenced by `href` inside the project's `LIBRARY`. Missing or invalid declared bitmap data still fails validation. External source paths are ignored.
 
-旧版转换优先使用 `JAVA_HOME` 或 `PATH` 中的 Java（需 8 或更新版本）和 `%LOCALAPPDATA%\Vector2DAnimationEngine\Tools\JpexsFlaConvert\` 下的 `fla_convert.jar`。缺少工具时，选「是」可从 GitHub 下载缺少的 [JPEXS FLA Convert 3.1.0](https://github.com/jindrapetrik/jpexs-fla-convert/releases/tag/v3.1.0) 或 Temurin 17，合计不超过 43 MiB。V2D 校验 SHA-256 后安装到本地工具目录，不更改系统 Java。选「否」可生成 `convert.jsfl`，在能打开原文件的 Flash CS5+ 或 Animate 中通过「命令 → 运行命令」运行，再导入 `converted.fla`。选「取消」退出。非 Unicode 字符串按当前区域的 ANSI 代码页转换。若旧文件使用其他编码，请按源编码另转 XFL。动画模式读取本地转换器从旧位图解码的 PNG 或 JPEG，普通 XFL 继续校验内嵌像素。
+直接插入 ZIP 或 OLE 格式的 `.fla` 不需要安装 Java、JPEXS 或 q0editor。若导入失败，也可在兼容的 Adobe 软件中另存为未压缩的 XFL，再选择 `.xfl` 或 `DOMDocument.xml`。
 
-V2D converts a temporary copy of legacy OLE files locally to CS6 ZIP/XFL. It first checks `JAVA_HOME` and `PATH` for Java 8+ and the local `Tools\JpexsFlaConvert` directory for `fla_convert.jar`. Choose **Yes** to fetch missing JPEXS FLA Convert 3.1.0 or Temurin 17 packages from GitHub (up to 43 MiB). V2D verifies SHA-256 and installs them locally. Choose **No** to generate `convert.jsfl`, run it in a compatible Adobe application and import `converted.fla`. The report identifies the regional ANSI encoding used. If the source uses a different encoding, convert it separately using that charset. Legacy compound document recognition does not guarantee successful animation conversion.
+The bundled q0fla importer handles both ZIP and legacy OLE files without a separate Java, JPEXS or q0editor installation. For unsupported files, you can also save an uncompressed XFL copy in a compatible Adobe application.
 
 For ZIP/XFL documents from Flash CS5 onward, select the FLA, XFL or DOMDocument.xml directly. If FLA conversion fails, **Create Flash Visual Bridge** in the error dialog reuses the selected file. Run the generated script in Animate 2020 or newer and import `manifest.json` for a sequence of SVG frames. This loses the original library structure and editable tweens.
 
-以下说明以 **导入 Flash 工程** 的严格模式为准。动画模式的扩展与近似项见本节开头。
+以下说明以未压缩 XFL 的 **导入 Flash 工程** 严格模式为准。
 
-The following mapping details describe strict project import. Animation mode also supports the conversions and approximations listed above.
+The following mapping details describe strict project import for uncompressed XFL.
 
 直接导入保留多场景、库元件和嵌套引用、普通图层及文件夹、显示/锁定状态、图层颜色/轮廓显示、填色/实线描边、二维仿射变换、空白帧与曝光时长。每个源库元件对应一个可复用的 V2D 元件，同一元件的多个实例共享定义；库目录映射到 Vault 目录，也保留空目录。目录名遵循现有 V2D 命名规则；首尾空白被规范化时会在报告中说明，源元件引用仍按原始完整路径区分。图形元件的首帧和循环通过实例状态重采样，普通曝光保留原始关键帧与延续帧；支持的经典实例补间会烘焙为逐帧关键帧，并在转换报告中说明。支持作用于全部属性的 CustomEase 分段三次 Bézier 曲线，以及 quadIn、quadOut、quadInOut、cubicIn、cubicOut、cubicInOut；实际采样帧存在歧义或超调时仍拒绝。末尾关键帧上的 motion 标记按普通曝光处理；支持范围内的运动引导路径会烘焙为普通逐帧关键帧，不增加 V2D 引导层功能；自定义旋转仍不支持。导入成功后，可精确表示的矢量叶节点自动拆离为 V2D 原生路径、贝塞尔控制点和原生描边。渐变会生成原生材质；径向映射和微小轮廓允许有诊断的近似。默认原生导入遇到尚不支持的位图填充或超过拆离点预算的形状会停止，并报告具体位置，不保留需要用户二次拆离的 SVG。导入不会因此静默栅格化、简化或跳过部件。
 
@@ -2610,9 +2626,19 @@ Flash guide 层的参考图不参与导出，会从 V2D 图层中省略，并报
 
 Expand a mask in the timeline to see the indented layers it clips. Scene layers that shared a Flash mask each receive an independent copy with matching keys, blank frames and lock state. Editing a copy affects only its linked layer. Open a symbol’s timeline to inspect its internal masks. An animated mask can start on a blank frame and take effect when its artwork appears.
 
-同一图层同一帧中的多个元件实例共用原图层的关键帧，各自保留颜色和滤镜。位于元件下方的普通图形也可以留在同一层。图形需要盖住元件，或需要单独应用图层效果时，导入器会按叠放顺序增加子层，后续关键帧会复用顺序和效果相同的子层。已导入的工程保留现有编辑，重新导入源文件即可获得新的时间轴布局。
+**元件滤镜永久栅格化 / Permanent rasterization of symbol filters**
 
-Symbol instances on the same Flash layer and frame share a keyframe and retain their individual colors and filters. Artwork behind the symbols can stay on that layer. Artwork above a symbol or with a separate layer effect may need a sublayer. Later keys reuse sublayers with the same stacking position and effects. Reimport the source to get this layout in a new project. Existing projects keep their edits.
+从菜单导入 Flash 项目或动画时，带有已启用的模糊、发光或投影的元件实例会改用带透明底的 PNG 位图元件。导入器按实例在父级中的尺寸和角度绘制，留出光晕和阴影边距，把同一实例上的调色和滤镜一起写入图片。保存后 PNG 随 `.v2d` 打包。放大时可能看到像素。场景背景不会写进图片。
+
+动画按画面切换位图，重复姿态复用图片。位置、整体透明度与混合模式仍由实例控制。原始库元件仍可用于其他实例。只有调色的实例、独立文字或图形的图层效果，以及作为矢量遮罩轮廓的内容不触发这项转换。导入报告列出转换数量和遮罩例外。打开旧工程不会自动转换，需重新导入 FLA/XFL 才能应用此行为。
+
+Both Flash import commands turn symbol instances with active blur, glow or drop shadow into bitmap symbols. The importer renders the full effect chain, including color adjustments, at the placement’s size and angle in its parent. It leaves room for the effect edges and excludes the stage background. The transparent PNGs are saved inside the `.v2d` file and may show pixels when enlarged.
+
+Animated poses switch between bitmap frames. Repeated poses reuse the same image. Position, overall opacity and blending remain on the instance. The original library symbol remains available. Color-only adjustments, layer effects on standalone text or shapes, and vector clipping artwork are excluded. The import report lists conversion counts and mask exceptions. Reimport the FLA/XFL to apply this behavior to a new project. Opening a saved project leaves it unchanged.
+
+同一图层同一帧中的多个元件实例共用原图层的关键帧，分别处理各自的颜色和滤镜。位于元件下方的普通图形也可以留在同一层。图形需要盖住元件，或需要单独应用图层效果时，导入器会按叠放顺序增加子层，后续关键帧会复用顺序和效果相同的子层。已导入的工程保留现有编辑，重新导入源文件即可获得新的时间轴布局。
+
+Symbol instances on the same Flash layer and frame share a keyframe. The importer processes each instance’s colors and filters separately. Artwork behind the symbols can stay on that layer. Artwork above a symbol or with a separate layer effect may need a sublayer. Later keys reuse sublayers with the same stacking position and effects. Reimport the source to get this layout in a new project. Existing projects keep their edits.
 
 只有一帧的 Graphic 元件设置为 `loop` 时，允许源文件保留超出时长的 `firstFrame`：导入采样其唯一的第 0 帧，报告 `single-frame-loop-normalized`，保留外层变换。该规则已与 Adobe 对真实嵌套元件的逐帧 SVG 输出核对；其他越界播放设置仍拒绝。
 
@@ -2630,11 +2656,11 @@ In animation mode and the internal compatibility visual path, tiled and edge-cla
 
 Lossless bitmap import supports verified chunked-zlib `03 05` ARGB and `03 03` indexed images. Indexed images use an ARGB palette of 1–256 entries and one index per pixel, with rows padded to four bytes. Padding bytes are not visible pixel indices. Stored alpha and premultiplied colours are retained; unknown formats/compression, invalid palettes/indices, truncation and oversized decoded data reject import under the existing image budgets. Adobe bitmap export comparisons cover opaque and partial-alpha samples; whole-document visual parity remains a separate check.
 
-严格模式直接映射元件实例的 normal、layer、multiply、screen、lighten、darken、difference、add、subtract、invert、overlay、hardlight；其中 add 对应 Linear Dodge，layer 对应 Isolated Group。alpha、erase、shader 和未确认的数字模式仍严格拒绝。导入在生成几何和解码位图前预检效果，报错显示元件、图层、帧及具体模式/滤镜名称。支持按源顺序保留最多 32 项 `BlurFilter`、`GlowFilter`、`DropShadowFilter` 和 `AdjustColorFilter`。模糊参数按项保留，适用时保留 Quality（1–15）、Inner、Knockout 和 Hide Object。导入的效果链随保存、重启和复制保留，由 CPU/GPU 执行；现有滤镜面板尚不能逐项编辑导入的附加链。支持滤镜之前的 brightness、tint、RGB multiplier/offset 和 AlphaMultiplier，非零 alphaOffset 仍拒绝。经典补间可逐帧烘焙兼容的模糊宽度和颜色变换；离散 Quality 在区间内保持起点值，到端点使用终点值，转换报告会说明。严格映射不接受 BevelFilter、GradientGlowFilter 等效果，动画导入会跳过它们。元件内容保持透明，动画导入可保留显式指定的舞台背景色。滤镜及补间尚未通过 Adobe 逐像素画面对比，不能从导入成功推断整份 FLA 外观完全一致。混合语义参考 [Adobe BlendMode](https://help.adobe.com/en_US/FlashPlatform/reference/actionscript/3/flash/display/BlendMode.html)，滤镜参数参考 [Adobe BlurFilter](https://help.adobe.com/en_US/FlashPlatform/reference/actionscript/3/flash/filters/BlurFilter.html)。
+严格模式直接映射元件实例的 normal、layer、multiply、screen、lighten、darken、difference、add、subtract、invert、overlay、hardlight；其中 add 对应 Linear Dodge，layer 对应 Isolated Group。alpha、erase、shader 和未确认的数字模式仍严格拒绝。导入在生成几何和解码位图前预检效果，报错显示元件、图层、帧及具体模式/滤镜名称。支持按源顺序保留最多 32 项 `BlurFilter`、`GlowFilter`、`DropShadowFilter` 和 `AdjustColorFilter`。模糊参数按项保留，适用时保留 Quality（1–15）、Inner、Knockout 和 Hide Object。元件实例上启用的模糊、发光或投影会触发整条效果链的永久栅格化。保留为实时参数的附加链仍随工程保存，滤镜面板尚不能逐项编辑。支持滤镜之前的 brightness、tint、RGB multiplier/offset 和 AlphaMultiplier，非零 alphaOffset 仍拒绝。经典补间可逐帧烘焙兼容的模糊宽度和颜色变换；离散 Quality 在区间内保持起点值，到端点使用终点值，转换报告会说明。严格映射不接受 BevelFilter、GradientGlowFilter 等效果，动画导入会跳过它们。元件内容保持透明，两个菜单入口都保留显式指定的舞台背景色。滤镜及补间尚未通过 Adobe 逐像素画面对比，不能从导入成功推断整份 FLA 外观完全一致。混合语义参考 [Adobe BlendMode](https://help.adobe.com/en_US/FlashPlatform/reference/actionscript/3/flash/display/BlendMode.html)，滤镜参数参考 [Adobe BlurFilter](https://help.adobe.com/en_US/FlashPlatform/reference/actionscript/3/flash/filters/BlurFilter.html)。
 
-完整项目和仅动画导入都会保留 `AdjustColorFilter` 的亮度、对比度、饱和度、色相和启用状态。调整颜色保留透明度，按它在滤镜链中的位置生效。经典补间两端的滤镜顺序及其他参数兼容时，四项调色参数逐帧插值。若一端只有调色滤镜，另一端没有滤镜，则从中性值过渡或回到中性值。
+单独调色时，完整项目和仅动画导入都会保留 `AdjustColorFilter` 的亮度、对比度、饱和度、色相和启用状态。调整颜色保留透明度，按它在滤镜链中的位置生效。经典补间两端的滤镜顺序及其他参数兼容时，四项调色参数逐帧插值。若一端只有调色滤镜，另一端没有滤镜，则从中性值过渡或回到中性值。
 
-Both full project and animation-only import preserve brightness, contrast, saturation, hue and the enabled state of `AdjustColorFilter`. Adjust Color preserves alpha and runs in source order within a chain of up to 32 filters. Compatible classic tweens interpolate the four settings per frame. A missing adjustment-only chain at one end uses neutral values. The filter panel cannot yet edit individual entries in the imported chain.
+For color-only effects, both full project and animation-only import preserve brightness, contrast, saturation, hue and the enabled state of `AdjustColorFilter`. Adjust Color preserves alpha and runs in source order within a chain of up to 32 filters. Compatible classic tweens interpolate the four settings per frame. A missing adjustment-only chain at one end uses neutral values. The filter panel cannot yet edit individual entries in the imported chain.
 
 单样式 DOMStaticText 映射为可编辑 V2D 文本，保留字符、请求的字体、字号、颜色、二维变换和左/中/右对齐。字号优先取 `size`（像素）；缺省时取 `bitmapSize / 20`，两者都缺省时为12像素，保存为 pt 时乘0.75，仍受4–512 pt限制。字体缺失时报告 text-font-missing，并使用 V2D 现有替代字体显示；原字体名称仍随工程保存。Flash 字形度量、行距和换行排版未做视觉匹配，报告 text-layout-mapped 会提示核对。严格模式不接收多样式文本、动态或输入文本。复杂形状补间、尚未支持的运动路径/其他高级缓动、遮罩/骨骼、按钮、视频、未映射的滤镜及三维/相机等内容不能保证直接映射；不支持的内容指明位置并拒绝直接导入。位图的倾斜、镜像或嵌套后产生的非正交变换仍受现有位图组合能力限制。声音、脚本和帧标签不会转移，转换前显示报告；脚本不会执行。独立 Movie Clip 播放仅从放置帧采样，不能复现脚本控制的交互。视觉桥也不能承诺 Adobe SVG 导出未支持的效果或交互无损，请核对输出画面。源文件属于旧版本时，Adobe 自身还可能转换已弃用的功能。
 
@@ -2652,11 +2678,11 @@ Animate static text may include zero-character runs that carry insertion styles.
 
 Visual bridge preparation shares direct import's FLA container reader, including the recognized Animate ZIP directory-length variant and a unique root document with case or directory variations. The source is copied byte for byte. Root XML remains bounded at 32 MiB; DTDs, ambiguous roots, duplicate entries and unsafe paths are rejected. Foreign authoring namespaces such as TLF may be passed to Adobe for export; this does not add native TLF layout support.
 
-转换先读取、校验并构建独立工程，再直接打开新标签页。转换包含大量填色或描边的形状时，进度窗口会显示当前元件、图层、帧和该形状的路径处理进度。路径分批读取时计数连续，完成后统一建立几何索引。
+FLA/XFL 在后台读取、校验并转换，期间可以继续使用当前工程。状态栏显示当前阶段和「取消」。一次只能导入一个 Flash 工程。转换完成后，软件会等你结束当前编辑、停止播放或关闭对话框，再在新标签页打开未保存的工程。
 
-读取或转换 FLA/XFL 时，点「取消」会在下一个检查点停止并清理本次导入的临时资源，当前工程和源文件保持不变。正在读取单个文件或解码图片时，可能需要等这一步完成。转换旧版二进制 FLA 时，取消也会停止本次启动的转换器。导入完成后自行保存工程。
+读取或转换 FLA/XFL 时，点「取消」会在下一个检查点停止并清理本次导入的临时资源，当前工程和源文件保持不变。正在读取单个文件或解码图片时，可能需要等这一步完成。取消 FLA 导入也会停止本次启动的 q0fla 进程。导入完成后自行保存工程。
 
-During FLA/XFL conversion, the progress window shows the symbol, layer, frame and path count for large shapes. The count continues across chunks of the same shape. Cancel stops the import at the next checkpoint and releases its temporary resources. A file read or image decode in progress may need to finish. Cancel also stops the legacy converter started for this import. Save the project after import.
+FLA/XFL import runs in the background so you can keep working. The status bar shows the current stage and **Cancel**. You can import one Flash project at a time. The new unsaved tab opens once you finish editing, stop playback or dismiss any open dialogs. Cancel stops the import at the next checkpoint and releases its temporary resources. A file read or image decode in progress may need to finish. Cancel also stops the q0fla process started for this import. Save the project after import.
 
 源中的危险路径、重复条目、XML DTD、过大内容、悬空引用和递归嵌套会被拒绝。直接导入上限包括 512 MiB 容器及展开内容、单 XML 128 MiB、累计 XML 384 MiB、10,000 帧、16,384 个库元件；高复杂度文件还受节点、图元、SVG 和帧状态预算限制。
 
@@ -3310,7 +3336,7 @@ V2D 工程生成：独立元件文件最多双路并行生成，清单顺序保�
 
 Flash 转换后生成 V2D 工程时，进度窗口显示已生成文件数、总数及当前元件名。准备数据、完整校验和提交阶段显示等待动画及阶段名称；生成文件完成不代表整个工程已保存成功，窗口在保存完成后关闭。
 
-FLA/XFL 解析窗口显示读取元件、检查引用、读取位图、转换元件和场景的阶段。元件、位图及场景阶段显示当前项目名称和已完成数量；各阶段分别计数，文档读取及引用检查使用等待动画。取消仍在解析结束后丢弃结果。
+FLA/XFL 导入状态栏分别统计读取元件、读取位图、转换元件和场景的进度。各阶段单独计数。
 
 复杂场景的空闲预渲染会根据已测得的几何准备耗时暂停，避免在界面线程连续处理未显示的重帧；同一视图和当前帧下，每个候选帧最多预渲染一次。切帧、相机及内容变化后重新评估。此调度不改变当前帧的画质或可见内容。
 
@@ -3366,6 +3392,10 @@ FLA 原生可编辑导入按实际库元件建立素材，不再为形状、文�
 使用二维矩阵的 Flash 元件以零挤出深度导入。已保存的 V2D 工程继续采用文件中的元件深度设置。
 
 Flash symbol instances with 2D matrices import with zero extrusion depth. Saved V2D projects use the depth stored in the project.
+
+当 FLA/XFL 的当前 Flash 发布配置明确包含隐藏图层时，新导入的库元件会显示内部普通图层的图稿。主场景图层、文件夹、遮罩与实例仍保留各自的可见性。缺少明确配置时沿用源文件的图层状态。已有 V2D 工程不会自动更改。
+
+When the active Flash publish profile explicitly includes hidden layers, newly imported FLA/XFL library symbols show artwork on ordinary internal layers. Scene layers, folders, masks and individual instances keep their visibility settings. Without an explicit setting, the importer keeps the authored layer visibility. Existing V2D projects remain unchanged.
 
 Native editable FLA import creates assets for actual library symbols, without extra shape, text, bitmap-placement or scene-timeline helper symbols. Shapes become native paths and strokes, text remains native text, bitmap placements reference image assets, and nested symbols continue sharing their definitions. Mixed drawing/instance order may require drawing sublayers inside the source layer. Scene folder contents become native scene layers with effective visibility, locks, outlines and masks retained. Documents with no library symbols keep one empty default symbol because the project model requires at least one.
 

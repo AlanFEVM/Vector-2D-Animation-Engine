@@ -13,7 +13,7 @@ internal static partial class FlashDocumentImporter
     private enum BitmapDecodeResult { None = 0, PartialAlpha = 1, OriginalIgnored = 2 }
 
     private static Dictionary<string, DrawingObjectDefinition> ImportBitmaps(
-        VectorProject project, XElement document, XflSource source, Dictionary<string, string> folders, List<string> temporaryFiles,
+        IProjectImportCommands commands, XElement document, XflSource source, Dictionary<string, string> folders, List<string> temporaryFiles,
         List<FlashImportDiagnostic> diagnostics, IProgress<FlashParseProgress>? progress, bool editableGeometry,
         bool animationOnly, bool convertedLegacy)
     {
@@ -103,14 +103,11 @@ internal static partial class FlashDocumentImporter
                     "The bitmap display name was shortened. All references use the original library path.",
                     "已缩短图片显示名称，所有引用仍按原始库路径匹配。")));
             }
-            if (!project.TryAddImageAssetFromSource(displayName, file, BitmapImageRasterizer.ComputeSha256(file),
-                    width, height, density, settings, out var asset) || asset is null)
-                throw Failure(name, "Could not add the native bitmap asset.");
-            var symbol = editableGeometry ? new DrawingObjectDefinition { Name = displayName } : project.AddDrawingObject(displayName);
-            symbol.Detail = "Imported XFL bitmap library item: " + name;
             var separator = name.LastIndexOf('/');
-            if (!editableGeometry && separator >= 0 && !project.TryMoveDrawingObjectToAssetFolder(symbol.Id, folders[name[..separator]]))
-                throw Failure(name, "Could not assign the native bitmap library folder.");
+            var folder = separator < 0 ? "" : folders[name[..separator]];
+            var asset = commands.AddImage(displayName, file, width, height, density, settings, folder)
+                ?? throw Failure(name, "Could not add the native bitmap asset.");
+            var symbol = editableGeometry ? new DrawingObjectDefinition { Name = displayName } : commands.AddSymbol(displayName, folder);
             symbol.Scene.CreateEmpty(frameCount: 1);
             symbol.Scene.AddBitmapObject(0, new PointF(VectorUnits.FromPixels(width / 2f), VectorUnits.FromPixels(height / 2f)),
                 new BitmapObjectData { ImageAssetId = asset.Id, PlacedSize = new SizeF(VectorUnits.FromPixels(width), VectorUnits.FromPixels(height)) });

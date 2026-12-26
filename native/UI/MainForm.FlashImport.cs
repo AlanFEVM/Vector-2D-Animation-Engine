@@ -2,9 +2,20 @@
 
 internal sealed partial class MainForm
 {
+    private sealed class FlashImportProgress(CancellationToken token) : ICancelableFlashProgress
+    {
+        private FlashParseProgress? _latest;
+        public CancellationToken Cancellation => token;
+        public void Report(FlashParseProgress value) => Interlocked.Exchange(ref _latest, value);
+        public FlashParseProgress? Take() => Interlocked.Exchange(ref _latest, null);
+    }
+
+    private CancellationTokenSource? _flashImportCancellation;
+    private bool _closeAfterFlashImport;
+
     private void ImportFlashProjectFromDialog(bool animationOnly = false)
     {
-        if (!CommitTextEdit()) return;
+        if (_flashImportCancellation is not null || !CommitTextEdit()) return;
         using var dialog = new OpenFileDialog
         {
             Title = UiLocalization.T(animationOnly ? "Import Flash Animation…" : "Import Flash Project"),
@@ -14,82 +25,95 @@ internal sealed partial class MainForm
         };
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
 
+        _ = ImportFlashProjectAsync(Path.GetFullPath(dialog.FileName), animationOnly);
+    }
+
+    private async Task ImportFlashProjectAsync(string sourcePath, bool animationOnly)
+    {
+        if (_flashImportCancellation is not null) return;
+        using var stop = new CancellationTokenSource();
+        _flashImportCancellation = stop;
+        var token = stop.Token;
+        var progress = new FlashImportProgress(token);
+        using var status = StatusLabel(UiLocalization.T("Reading Flash document"));
+        using var cancel = StatusLabel(UiLocalization.T("Cancel"));
+        using var timer = new System.Windows.Forms.Timer { Interval = 100 };
+        cancel.IsLink = true;
+        cancel.LinkColor = Theme.Text;
+        cancel.Click += (_, _) => stop.Cancel();
+        timer.Tick += (_, _) =>
+        {
+            if (token.IsCancellationRequested)
+            {
+                status.Text = UiLocalization.T("Canceling import…");
+                cancel.Visible = false;
+            }
+            else if (progress.Take() is { } value)
+            {
+                status.Text = UiLocalization.T(value.Stage) + (value.Total > 0 ? $" {value.Completed}/{value.Total}" : "");
+                status.ToolTipText = value.Item;
+            }
+        };
+        var clock = System.Diagnostics.Stopwatch.StartNew();
         FlashDocumentImportResult? imported = null;
         var opened = false;
         var failureStage = "Checking the Flash source";
-        Cursor = Cursors.WaitCursor;
         try
         {
-            var installTools = FlashLegacyConversionBridge.IsLegacyBinaryFla(dialog.FileName)
-                && FlashLegacyXflConverter.FindInstalled() is null;
-            if (installTools)
-            {
-                Cursor = Cursors.Default;
-                var answer = ModernMessageDialog.Show(this, UiLocalization.T(
-                    "Download missing Flash conversion tools from GitHub? V2D will verify and install JPEXS FLA Convert and, if needed, Temurin Java in its local tools folder (up to 43 MiB). Conversion runs locally. Choose No to use the Adobe bridge."),
-                    UiLocalization.T("Flash Import"), MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
-                if (answer != DialogResult.Yes)
-                {
-                    if (answer == DialogResult.No)
-                    {
-                        failureStage = "Preparing the Adobe conversion bridge";
-                        PrepareLegacyFlashBridge(dialog.FileName);
-                    }
-                    return;
-                }
-            }
-            // Parse the complete source before opening the converted project.
-            Cursor = Cursors.Default;
-            Exception? importError = null;
+            _statusBar.Items.Insert(0, status);
+            _statusBar.Items.Insert(1, cancel);
+            timer.Start();
             failureStage = "Reading and converting the Flash document";
-            using (var progress = new FlashImportProgressDialog())
-            {
-                var sourcePath = Path.GetFullPath(dialog.FileName);
-                progress.Shown += async (_, _) =>
-                {
-                    try
-                    {
-                        if (installTools)
-                        {
-                            failureStage = "Installing Flash conversion tools";
-                            await FlashLegacyTools.InstallMissingAsync(progress, progress.Cancellation);
-                            if (progress.CancellationRequested) return;
-                            failureStage = "Reading and converting the Flash document";
-                        }
-                        imported = await Task.Run(() => LoadFlashImportSource(sourcePath, progress, animationOnly));
-                    }
-                    catch (OperationCanceledException) when (progress.CancellationRequested)
-                    {
-                        AppLog.Info("Flash import canceled during conversion.");
-                    }
-                    catch (Exception exception) { importError = exception; }
-                    finally { progress.Complete(); }
-                };
-                progress.ShowDialog(this);
-                if (progress.CancellationRequested) return;
-            }
-            if (importError is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(importError).Throw();
-            if (imported is null) throw new InvalidDataException("The Flash import did not produce a project.");
+            clock.Restart();
+            imported = await Task.Run(() => LoadFlashImportSource(sourcePath, progress, animationOnly), token);
+            var converted = clock.Elapsed.TotalMilliseconds;
+            token.ThrowIfCancellationRequested();
+            // A modal dialog can pump this continuation. Finish the active edit before
+            // changing tabs, even when the user switched projects during conversion.
+            progress.Report(new("Flash import ready"));
+            while (!IsDisposed && !Disposing && !_restartRequested &&
+                (CodexEditorBusy() || _playing || _projectTitleEditor?.Visible == true || _materialEditSession is not null))
+                await Task.Delay(50, token);
+            if (IsDisposed || Disposing || _restartRequested || token.IsCancellationRequested) return;
+            timer.Stop();
+            var binding = clock.Elapsed.TotalMilliseconds;
             failureStage = "Opening the converted V2D project";
-            OpenImportedFlashProject(imported, dialog.FileName);
+            OpenImportedFlashProject(imported, sourcePath);
             opened = true;
+            AppLog.Info($"Flash import timing: conversion={converted:F1} ms, waiting={binding-converted:F1} ms, " +
+                $"binding={clock.Elapsed.TotalMilliseconds-binding:F1} ms, total={clock.Elapsed.TotalMilliseconds:F1} ms");
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            AppLog.Info("Flash import canceled.");
         }
         catch (Exception exception)
         {
-            AppLog.Error($"Unable to import Flash project: {dialog.FileName}", exception);
-            using var failure = new FlashImportErrorDialog(exception, dialog.FileName, null, failureStage);
-            Cursor = Cursors.Default;
-            if (Path.GetExtension(dialog.FileName).Equals(".fla", StringComparison.OrdinalIgnoreCase)
-                && failureStage is "Reading and converting the Flash document" or "Installing Flash conversion tools")
+            AppLog.Error($"Unable to import Flash project: {sourcePath}", exception);
+            if (IsDisposed || Disposing || token.IsCancellationRequested) return;
+            using var failure = new FlashImportErrorDialog(exception, sourcePath, null, failureStage);
+            if (Path.GetExtension(sourcePath).Equals(".fla", StringComparison.OrdinalIgnoreCase)
+                && failureStage == "Reading and converting the Flash document")
                 failure.OfferVisualBridge();
-            if (failure.ShowDialog(this) == DialogResult.Retry) PrepareFlashVisualBridge(dialog.FileName);
+            if (failure.ShowDialog(this) == DialogResult.Retry) PrepareFlashVisualBridge(sourcePath);
         }
         finally
         {
+            timer.Stop();
+            _flashImportCancellation = null;
+            if (!IsDisposed && !Disposing)
+            {
+                _statusBar.Items.Remove(cancel);
+                _statusBar.Items.Remove(status);
+                if (_closeAfterFlashImport)
+                {
+                    _closeAfterFlashImport = false;
+                    BeginInvoke(Close);
+                }
+            }
             FlashDocumentImporter.DeleteTemporaryImages(imported?.TemporaryFiles);
             if (!opened && imported is not null && !ReferenceEquals(_project, imported.Project))
                 ProjectTemporaryResources.DiscardUnopenedImport(imported.Project.Id);
-            Cursor = Cursors.Default;
         }
     }
 
@@ -114,10 +138,18 @@ internal sealed partial class MainForm
         AddProjectTab();
         try
         {
-            LoadProjectDocument(imported.Project, string.Empty);
-            _workspaceTabs.SelectedView = WorkspaceView.SceneEditor;
-            ApplyProjectPlaybackSettingsToCurrentContext();
-            SetFrame(0);
+            // Binding the workspace selects a track several times before the
+            // final scene is ready. None of those are user layer selections.
+            _bindingFlashProject = true;
+            try
+            {
+                LoadProjectDocument(imported.Project, string.Empty);
+                _workspaceTabs.SelectedView = WorkspaceView.SceneEditor;
+                ApplyProjectPlaybackSettingsToCurrentContext();
+                SetFrame(0);
+                DismissStageLayerContentHighlight();
+            }
+            finally { _bindingFlashProject = false; }
             var aspect = _stage.Width / (float)Math.Max(1, _stage.Height);
             var visibleWidth = VectorUnits.FromPixels(Math.Max(imported.Width, imported.Height * aspect)) * 1.04f;
             _stage.SetVisibleWorldWidth(visibleWidth);
@@ -196,7 +228,7 @@ internal sealed partial class MainForm
             Path.Combine(directory, SafeProjectFileName(imported.Name).TrimEnd('.', ' ') + ProjectVaultStore.ProjectExtension), progress);
     }
 
-    private static FlashDocumentImportResult LoadFlashImportSource(string sourcePath, IProgress<FlashParseProgress>? progress = null,
+    internal static FlashDocumentImportResult LoadFlashImportSource(string sourcePath, IProgress<FlashParseProgress>? progress = null,
         bool animationOnly = false)
     {
         var directory = Path.GetDirectoryName(sourcePath)!;
@@ -208,6 +240,8 @@ internal sealed partial class MainForm
             if (!FlashLegacyConversionBridge.TryGetCompletedPath(plan, out _, out var error))
                 throw new InvalidDataException(error);
         }
+        if (Path.GetExtension(sourcePath).Equals(".fla", StringComparison.OrdinalIgnoreCase))
+            return FlashDocumentImporter.LoadQ0Fla(sourcePath, progress);
         if (!Path.GetExtension(sourcePath).Equals(".json", StringComparison.OrdinalIgnoreCase))
             return FlashDocumentImporter.LoadDirect(sourcePath, animationOnly, progress);
         if (File.Exists(Path.Combine(directory, "visual-conversion-status.txt")))

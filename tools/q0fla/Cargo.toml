@@ -1,0 +1,17 @@
+[package]
+name = "v2d-q0fla"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+q0fla = { git = "https://github.com/q0s0id/q0idmation.git", rev = "29b230c860d923cd8b54f972e4f3770fc5defa6d" }
+q0s-format = { git = "https://github.com/q0s0id/q0idmation.git", rev = "29b230c860d923cd8b54f972e4f3770fc5defa6d", features = ["serde"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+strip = true
+panic = "abort"

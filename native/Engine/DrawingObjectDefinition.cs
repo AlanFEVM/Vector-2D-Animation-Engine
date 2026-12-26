@@ -12,8 +12,14 @@ internal sealed class DrawingObjectDefinition : ICompositionDefinition, IEditabl
     private readonly IReadOnlyList<DrawingObjectSnapPointDefinition> _snapPointView;
     private readonly LayeredInstanceIndex _instanceIndex;
 
-    public DrawingObjectDefinition()
+    public DrawingObjectDefinition() : this(new VectorScene()) { }
+
+    internal static DrawingObjectDefinition CreateForImport(string name) =>
+        new(VectorScene.CreateForImport()) { Name = name };
+
+    private DrawingObjectDefinition(VectorScene scene)
     {
+        Scene = scene;
         _instanceView = _instances.AsReadOnly();
         _assetTagIdView = _assetTagIds.AsReadOnly();
         _snapPointView = _snapPoints.AsReadOnly();
@@ -34,7 +40,7 @@ internal sealed class DrawingObjectDefinition : ICompositionDefinition, IEditabl
     public IReadOnlyList<DrawingObjectSnapPointDefinition> SnapPoints => _snapPointView;
     public bool CanDraw => true;
     public PointF Anchor { get; private set; }
-    public VectorScene Scene { get; } = new();
+    public VectorScene Scene { get; }
     public IReadOnlyList<DrawingObjectInstanceDefinition> Instances => _instanceView;
     public DateTime CreatedAt { get; init; } = DateTime.Now;
     public AnimationTimeline Timeline => Scene.Timeline;

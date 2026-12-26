@@ -1517,10 +1517,15 @@ internal sealed partial class StageControl : Control
         Invalidate();
     }
 
-    public StageControl(VectorScene scene)
+    public StageControl(VectorScene scene) : this(scene, initializeRulers: true) { }
+
+    internal StageControl(VectorScene scene, bool initializeRulers)
     {
         Scene = scene;
-        InitializeRulers();
+        // Offscreen playback workers must not register menus with the UI's
+        // shared localization roots while other controls are being created.
+        if (initializeRulers) InitializeRulers();
+        else _rulersVisible = false;
         _marqueeOverlay = new MarqueeOverlayWindow(this);
         DoubleBuffered = false;
         SetStyle(

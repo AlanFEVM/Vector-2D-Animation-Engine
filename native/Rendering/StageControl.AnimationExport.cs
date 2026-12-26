@@ -7,6 +7,41 @@ internal sealed partial class StageControl
 {
     internal void InitializeAnimationShotTarget() => _direct2DRenderer.InitializeAnimationShotTarget(this);
 
+    // For an off-screen stage bound to one composed placement. The PNG already
+    // includes its filter tails, so never let the interactive budget shrink them.
+    internal Bitmap CaptureTransparentArtwork(PointF center, Size size, float pixelsPerSourcePixel)
+    {
+        var padding = HeadroomFilterPadding(LayerFilterBounds.GetPadding(Scene, pixelsPerSourcePixel));
+        if (LayerFilterBounds.ApplyCompositeBudget(size, padding).FilterScaleFactor != 1)
+            throw new InvalidDataException(UiLocalization.T("Filtered artwork exceeds the full-resolution compositing limit."));
+        Size = size;
+        CameraX = center.X;
+        CameraY = center.Y;
+        Zoom = pixelsPerSourcePixel;
+        var bitmap = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppPArgb);
+        _renderingCanvasOutput = true;
+        try
+        {
+            using var graphics = Graphics.FromImage(bitmap);
+            graphics.Clear(Color.Transparent);
+            graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            BeginScenePassOrder();
+            DrawObjects(graphics, int.MaxValue);
+            return bitmap;
+        }
+        catch
+        {
+            bitmap.Dispose();
+            throw;
+        }
+        finally
+        {
+            _renderingCanvasOutput = false;
+            ClearBitmapLookups();
+        }
+    }
+
     // Called only on the off-screen export Stage. Render directly into an alpha surface.
     internal Bitmap CaptureAnimationCanvas()
     {

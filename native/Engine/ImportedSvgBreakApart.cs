@@ -189,6 +189,33 @@ internal static class ImportedSvgBreakApart
         }
     }
 
+    // One internally generated, solid-painted path, with no XML, references,
+    // inheritance or element transforms. Preserve the normal curve, winding,
+    // precision and output limits used by editable SVG conversion.
+    internal static ImportedSvgBreakResult ExtractGeneratedPath(SvgPath path, ISvgRenderer renderer,
+        RectangleF bounds, SizeF placement)
+    {
+        ValidateSize(bounds.Size);
+        var sx = placement.Width / bounds.Width;
+        var sy = placement.Height / bounds.Height;
+        var state = new ExtractionState
+        {
+            ForceStrokeOutlines = Math.Abs(sx - sy) > Math.Max(sx, sy) * 0.001f
+        };
+        using var translate = new Matrix(1, 0, 0, 1, -bounds.X, -bounds.Y);
+        try
+        {
+            ExtractVisual(path, "path", [translate], 1f, state.CreateLayer("Path"), state, renderer);
+            if (state.Parts.Count == 0)
+                throw new InvalidDataException("The SVG contains no editable vector geometry; the original SVG was retained.");
+            return new(bounds.Size, state.ResultLayers(), state.Parts.ToArray(), state.Approximations);
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            throw new InvalidDataException("SVG content cannot be converted to editable vector geometry. The original SVG was retained. " + error.Message, error);
+        }
+    }
+
     private static bool ContainsUse(SvgElement element)
         => element is SvgUse || element.Children.Any(ContainsUse);
 

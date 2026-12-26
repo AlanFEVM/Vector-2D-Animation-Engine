@@ -9,7 +9,7 @@ namespace VectorAnimationEngine;
 
 internal static partial class FlashDocumentImporter
 {
-    private sealed record ConvertedShape(IReadOnlyList<string> Sources, RectangleF Bounds, int RepairedGaps = 0,
+    private sealed record ConvertedShape(IReadOnlyList<XElement> Sources, RectangleF Bounds, int RepairedGaps = 0,
         float MaximumGap = 0, bool ApproximateHairline = false, bool ApproximatePixelHinting = false, int PathCount = 0, int OmittedFills = 0);
     // Even the shortest SVG line command occupies six bytes ("L 0 0 ").
     // Use the existing SVG payload budget as a bounded parsing allowance;
@@ -35,7 +35,8 @@ internal static partial class FlashDocumentImporter
     private sealed record BitmapFillSource(string DataUri, int Width, int Height, bool Smoothing);
 
     private static ConvertedShape ConvertShape(XElement shape, string location, Func<string, BitmapFillSource>? bitmapResolver,
-        List<FlashImportDiagnostic>? legacyAnimationDiagnostics, CancellationToken cancellation, bool allowFallback)
+        List<FlashImportDiagnostic>? legacyAnimationDiagnostics, CancellationToken cancellation, bool allowFallback,
+        List<FlashImportDiagnostic> diagnostics)
     {
         if (Child(shape, "morphShape") is not null)
             throw Failure(location, "Morph/advanced shape geometry requires Adobe visual conversion.");
@@ -74,13 +75,22 @@ internal static partial class FlashDocumentImporter
             if (join is not ("round" or "bevel" or "miter")) throw Failure(location, "Unsupported stroke join.");
             var paint = Children(Child(stroke, "fill")).SingleOrDefault() ?? throw Failure(location, "Missing stroke paint.");
             var strokePaint = Paint(paint, defs, "stroke" + id, location, bitmapResolver);
+            var miterLimit = Number(stroke, "miterLimit", 3, 0, 100);
+            if (allowFallback && miterLimit == 0)
+            {
+                miterLimit = 3;
+                if (join == "miter")
+                    diagnostics.Add(new("stroke-zero-miter-limit", location, AnimationMessage(
+                        "Zero miter limit mapped to the default of 3.", "斜接限制为零，已使用默认值 3。")));
+            }
+            if (miterLimit < 1) throw Failure(location, "Invalid stroke miter limit.");
             var attributes = new XElement(svgNs + "path", new XAttribute("fill", "none"),
                 new XAttribute("stroke", strokePaint.Value), new XAttribute("stroke-opacity", Format(strokePaint.Opacity)),
                 new XAttribute("stroke-width", Format(weight)), new XAttribute("stroke-linecap", cap),
-                new XAttribute("stroke-linejoin", join), new XAttribute("stroke-miterlimit", Format(Number(stroke, "miterLimit", 3, 1, 100))));
+                new XAttribute("stroke-linejoin", join), new XAttribute("stroke-miterlimit", Format(miterLimit)));
             if (!strokes.TryAdd(id, attributes)) throw Failure(location, "Duplicate stroke style index.");
             var expansion = MathF.Max(cap == "square" ? MathF.Sqrt(2) : 1,
-                join == "miter" ? Number(stroke, "miterLimit", 3, 1, 100) : 1);
+                join == "miter" ? miterLimit : 1);
             maximumStroke = MathF.Max(maximumStroke, weight * expansion);
         }
         var minimumX = float.PositiveInfinity;
@@ -122,7 +132,7 @@ internal static partial class FlashDocumentImporter
                 }
             }
         }
-        if (filled.Count + stroked.Count == 0) return new(Array.Empty<string>(), RectangleF.Empty);
+        if (filled.Count + stroked.Count == 0) return new([], RectangleF.Empty);
         if (legacyAnimationDiagnostics is not null && unfilled.Count != 0 && filled.Count != 0)
         {
             var recovered = RecoverLegacyFillEdges(filled, unfilled, strokes, out var inferredRing);
@@ -152,7 +162,7 @@ internal static partial class FlashDocumentImporter
         if (defs.HasElements) template.Add(defs);
         var repairedGaps = 0;
         var maximumGap = 0f;
-        var sources = new List<string>();
+        var sources = new List<XElement>();
         var svg = new XElement(template);
         var baseBytes = Encoding.UTF8.GetByteCount(template.ToString(SaveOptions.DisableFormatting)) + 16;
         long chunkBytes = baseBytes;
@@ -209,7 +219,7 @@ internal static partial class FlashDocumentImporter
             totalBytes += length;
             if (length > ImportedSvgRasterizer.MaxImportSourceBytes || totalBytes > 64L * 1024 * 1024)
                 throw Failure(location, "Generated shape SVG exceeds the bounded import budget.");
-            sources.Add(source);
+            sources.Add(svg);
             svg = new XElement(template);
             chunkBytes = baseBytes;
             chunkPaths = 0;
@@ -344,33 +354,18 @@ internal static partial class FlashDocumentImporter
     private static List<EdgeRun> ParseEdge(string source, string location, ref int segmentCount)
     {
         if (source.Length > 4 * 1024 * 1024) throw Failure(location, "Edge stream exceeds size limit.");
-        var match = EdgeTokens.Match(source);
-        var previous = 0;
-        string Token()
-        {
-            if (!match.Success) throw Failure(location, "Incomplete XFL edge coordinate.");
-            if (!IsWhitespace(source.AsSpan(previous, match.Index - previous)))
-                throw Failure(location, "Unknown XFL edge token.");
-            var token = match.Value;
-            previous = match.Index + match.Length;
-            match = match.NextMatch();
-            return token;
-        }
+        var tokens = new EdgeReader(source, location);
         var result = new List<EdgeRun>();
         var segments = new List<EdgeSegment>();
         var position = PointF.Empty;
         var hasPosition = false;
-        PointF Point()
+        while (tokens.HasNext)
         {
-            return new(EdgeNumber(Token(), location), EdgeNumber(Token(), location));
-        }
-        while (match.Success)
-        {
-            var command = Token();
-            if (command.StartsWith('S')) continue; // Authoring selection hints; never geometry/style switches.
-            if (command == "!")
+            var command = tokens.Next();
+            if (command[0] == 'S') continue; // Authoring selection hints; never geometry/style switches.
+            if (command is "!")
             {
-                var next = Point();
+                var next = tokens.Point();
                 if (hasPosition && next == position) continue;
                 if (segments.Count != 0) result.Add(new(segments));
                 segments = []; position = next; hasPosition = true;
@@ -379,17 +374,52 @@ internal static partial class FlashDocumentImporter
             {
                 if (!hasPosition) throw Failure(location, "XFL edge must begin with move-to.");
                 PointF? control = null;
-                if (command is "[" or "]") control = Point();
+                if (command is "[" or "]") control = tokens.Point();
                 else if (command is not ("|" or "/")) throw Failure(location, "Unknown XFL edge command.");
-                var next = Point();
+                var next = tokens.Point();
                 if (++segmentCount > MaximumShapeSegments)
                     throw Failure(location, "XFL shape geometry exceeds the bounded parsing budget.");
                 segments.Add(new(position, next, control)); position = next;
             }
         }
-        if (!IsWhitespace(source.AsSpan(previous))) throw Failure(location, "Invalid trailing XFL edge data.");
+        tokens.ValidateEnd();
         if (segments.Count != 0) result.Add(new(segments));
         return result;
+    }
+
+    // Keep the same XFL grammar without allocating a Match and string per coordinate.
+    private ref struct EdgeReader
+    {
+        private readonly ReadOnlySpan<char> _source;
+        private readonly string _location;
+        private Regex.ValueMatchEnumerator _matches;
+        private int _end;
+        internal bool HasNext { get; private set; }
+
+        internal EdgeReader(string source, string location)
+        {
+            _source = source;
+            _location = location;
+            _matches = EdgeTokens.EnumerateMatches(source);
+            HasNext = _matches.MoveNext();
+        }
+
+        internal ReadOnlySpan<char> Next()
+        {
+            if (!HasNext) throw Failure(_location, "Incomplete XFL edge coordinate.");
+            var match = _matches.Current;
+            if (!IsWhitespace(_source[_end..match.Index])) throw Failure(_location, "Unknown XFL edge token.");
+            _end = match.Index + match.Length;
+            HasNext = _matches.MoveNext();
+            return _source[match.Index.._end];
+        }
+
+        internal PointF Point() => new(EdgeNumber(Next(), _location), EdgeNumber(Next(), _location));
+
+        internal void ValidateEnd()
+        {
+            if (!IsWhitespace(_source[_end..])) throw Failure(_location, "Invalid trailing XFL edge data.");
+        }
     }
 
     private static bool IsWhitespace(ReadOnlySpan<char> text)
@@ -398,14 +428,16 @@ internal static partial class FlashDocumentImporter
         return true;
     }
 
-    private static float EdgeNumber(string token, string location)
+    private static float EdgeNumber(ReadOnlySpan<char> token, string location)
     {
         float number;
-        if (token.StartsWith('#'))
+        if (token[0] == '#')
         {
-            var parts = token[1..].Split('.');
-            if (parts.Length != 2 || !uint.TryParse(parts[0].PadLeft(6, '0') + parts[1].PadRight(2, '0'), NumberStyles.HexNumber, Invariant, out var raw))
+            var dot = token.IndexOf('.');
+            if (dot < 2 || !uint.TryParse(token[1..dot], NumberStyles.HexNumber, Invariant, out var whole)
+                || !uint.TryParse(token[(dot + 1)..], NumberStyles.HexNumber, Invariant, out var fraction))
                 throw Failure(location, "Invalid XFL hexadecimal coordinate.");
+            var raw = (whole << 8) | (token.Length - dot == 2 ? fraction << 4 : fraction);
             number = unchecked((int)raw) / 256f / 20;
         }
         else if (!float.TryParse(token, NumberStyles.Float, Invariant, out number)) throw Failure(location, "Invalid XFL edge coordinate.");

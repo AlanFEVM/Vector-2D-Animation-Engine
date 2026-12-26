@@ -16,7 +16,7 @@ internal static partial class FlashDocumentImporter
     }
 
     private static Dictionary<string, string> ImportLibraryFolders(
-        VectorProject project, XElement document, IEnumerable<string> symbolNames, List<FlashImportDiagnostic> diagnostics)
+        IProjectImportCommands commands, XElement document, IEnumerable<string> symbolNames, List<FlashImportDiagnostic> diagnostics)
     {
         var folders = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var folder in Children(Child(document, "folders"), "DOMFolderItem")) Ensure(Required(folder, "name"));
@@ -38,7 +38,7 @@ internal static partial class FlashDocumentImporter
                 if (!folders.TryGetValue(current, out var id))
                 {
                     if (folders.Count >= MaximumSymbols
-                        || !project.TryAddAssetFolder(part, parent, out var folder) || folder is null)
+                        || commands.AddFolder(part, parent) is not { } folder)
                         throw Failure(path, "Too many or invalid library folders.");
                     if (part != folder.Name)
                         diagnostics.Add(new("library-folder-name-normalized", current,
@@ -58,8 +58,8 @@ internal static partial class FlashDocumentImporter
         }
     }
 
-    private static void RestoreNativeScene(VectorProject project, SceneDefinition scene,
-        DrawingObjectDefinition staging, decimal fps, List<FlashImportDiagnostic> diagnostics)
+    internal static void RestoreNativeScene(IProjectImportCommands commands, string sceneName,
+        DrawingObjectDefinition staging, decimal fps, SceneCanvasSettings? canvas, List<FlashImportDiagnostic> diagnostics)
     {
         var source = staging.Scene;
         var timeline = staging.Timeline.CreateSnapshot();
@@ -86,7 +86,7 @@ internal static partial class FlashDocumentImporter
                 sourceTracks.Any(track => HasContent(track, frame)) ? TimelineKeyframeKind.Populated : TimelineKeyframeKind.Blank)).ToArray();
             tracks.Add(new() { Id = Guid.NewGuid().ToString("N"), TargetId = layerId, Duration = staging.FrameCount, Keyframes = keys });
         }
-        scene.RestoreLayerSnapshot(new() { Layers = layers.ToArray(), ActiveLayerId = layers[0].Id });
+        var placements = new List<DrawingObjectInstanceDefinition>();
         foreach (var (root, members, layerId, wrapped) in groups)
         {
             if (!wrapped)
@@ -97,12 +97,11 @@ internal static partial class FlashDocumentImporter
                 {
                     var instance = original.Clone();
                     instance.SceneLayerId = layerId;
-                    scene.AddInstance(project, instance);
+                    placements.Add(instance);
                 }
                 continue;
             }
-            var group = project.AddDrawingObject(scene.Name + " / " + source.LayerNames[root]);
-            group.Detail = "Imported XFL scene layer group; edit this symbol to change its source layer properties and timeline.";
+            var group = commands.AddSymbol(sceneName + " / " + source.LayerNames[root]);
             // ImportBuilder represents every visual leaf as a referenced symbol. Copy only
             // this group's layer metadata and placements, rather than repeatedly cloning the
             // complete scene and its potentially large collection of baked frame states.
@@ -121,7 +120,7 @@ internal static partial class FlashDocumentImporter
                 group.Scene.LayerOutline[index] = source.LayerOutline[member];
             }
             var keep = members.Select(member => source.LayerIds[member]).ToHashSet(StringComparer.Ordinal);
-            group.RestoreInstanceSnapshot(members.SelectMany(member => staging.InstancesInLayer(source.LayerIds[member])));
+            commands.SetPlacements(group, members.SelectMany(member => staging.InstancesInLayer(source.LayerIds[member])).ToArray());
             // Attach external instance content before restoring populated track kinds.
             group.Timeline.RestoreSnapshot(new()
             {
@@ -136,19 +135,16 @@ internal static partial class FlashDocumentImporter
             // inherited outline would force every child to the scene row's color.
             group.Scene.LayerVisible[groupRoot] = true;
             if (source.GetLayerKind(root) != DrawingLayerKind.Folder) group.Scene.LayerOutline[groupRoot] = false;
-            if (!project.TryAddSceneInstance(scene.Id, group.Id, PointF.Empty, 0, layerId, out var instanceRoot) || instanceRoot is null)
-                throw Failure(scene.Name, "Could not create the native layer group instance.");
-            instanceRoot.Name = source.LayerNames[root];
-            instanceRoot.PlaybackFps = fps;
-            instanceRoot.PlaybackMode = DrawingObjectPlaybackMode.PlayOnce;
-            diagnostics.Add(new("scene-layer-group", scene.Name + "/" + source.LayerNames[root],
+            placements.Add(new SceneObjectInstanceDefinition
+            {
+                DrawingObjectId = group.Id, SceneLayerId = layerId, ScaleZ = 0, Name = source.LayerNames[root],
+                PlaybackFps = fps, PlaybackMode = DrawingObjectPlaybackMode.PlayOnce
+            });
+            diagnostics.Add(new("scene-layer-group", sceneName + "/" + source.LayerNames[root],
                 "Scene layers do not have folder/lock fields. The source hierarchy, lock flags and child timelines are preserved in this editable V2D group symbol."));
         }
-        scene.Timeline.RestoreSnapshot(new() { Tracks = tracks.ToArray() });
-        scene.SynchronizeTimelineTracks();
-        // This was an import staging definition, not an additional source library symbol.
-        // A wholly empty document still retains the model's required last drawing object.
-        project.TryRemoveDrawingObject(staging.Id, out _);
+        commands.AddScene(sceneName, new() { Layers = layers.ToArray(), ActiveLayerId = layers[0].Id },
+            placements, new() { Tracks = tracks.ToArray() }, canvas);
 
         static bool HasContent(AnimationTimelineTrackSnapshot track, int frame)
         {

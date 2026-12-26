@@ -2707,6 +2707,13 @@ internal sealed partial class MainForm : Form, IMessageFilter
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
+        if (_flashImportCancellation is not null && e.CloseReason == CloseReason.UserClosing)
+        {
+            e.Cancel = true;
+            _closeAfterFlashImport = true;
+            _flashImportCancellation.Cancel();
+            return;
+        }
         CancelReferenceCameraRightLook();
         CancelReferenceCameraKeyboardNavigation();
         if (!CommitTextEdit())

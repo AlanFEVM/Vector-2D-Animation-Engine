@@ -2,6 +2,7 @@ namespace VectorAnimationEngine;
 
 internal sealed partial class MainForm
 {
+    private bool _bindingFlashProject;
     private (object Context, string? TrackId, int DrawingLayer)? _dismissedLayerContentHighlight;
 
     private (object Context, string? TrackId, int DrawingLayer) CurrentLayerContentHighlightTarget() =>
@@ -20,7 +21,7 @@ internal sealed partial class MainForm
     private void RefreshStageLayerContentHighlight()
     {
         if (_stage is null || _stage.IsDisposed) return;
-        if (_scene is null || !ReferenceEquals(_stage.Scene, _scene))
+        if (_bindingFlashProject || _scene is null || !ReferenceEquals(_stage.Scene, _scene))
         {
             _stage.ClearLayerContentHighlight();
             return;

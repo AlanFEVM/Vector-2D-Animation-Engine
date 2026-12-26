@@ -7,7 +7,7 @@ internal static partial class FlashDocumentImporter
     private static string AnimationMessage(string english, string chinese) =>
         UiLocalization.CurrentLanguage == UiLanguage.SimplifiedChinese ? chinese : english;
 
-    private static SceneCanvasSettings? AnimationCanvas(XElement document, float width, float height,
+    private static SceneCanvasSettings? ReadStageCanvas(XElement document, float width, float height,
         List<FlashImportDiagnostic> diagnostics)
     {
         var settings = new SceneCanvasSettings { Width = (int)MathF.Ceiling(width), Height = (int)MathF.Ceiling(height) };

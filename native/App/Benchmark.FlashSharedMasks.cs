@@ -23,21 +23,34 @@ internal static partial class Benchmark
 
         void CheckSceneMapping()
         {
-            var mappedProject = VectorProject.CreateEmpty();
-            var staging = mappedProject.DrawingObjects[0];
+            IProjectImportCommands commands = new VectorProject.ImportSession();
+            var staging = new DrawingObjectDefinition();
             staging.Scene.RestoreSnapshot(scene.CreateSnapshot());
             // Distinct leaves make duplicate scene placements observable even when
             // the staging scene contains only referenced symbols, as FLA imports do.
+            var placements = new List<DrawingObjectInstanceDefinition>();
             for (var layer = 0; layer < staging.Scene.LayerCount; layer++)
             {
-                var leaf = mappedProject.AddDrawingObject("Mask mapping leaf " + layer);
-                AssertTimeline(mappedProject.TryAddDrawingObjectInstance(staging.Id, leaf.Id,
-                    System.Drawing.PointF.Empty, staging.Scene.LayerIds[layer], out _),
-                    "Could not prepare a referenced mask mapping leaf.");
+                var leaf = commands.AddSymbol("Mask mapping leaf " + layer);
+                leaf.Scene.CreateEmpty(frameCount: 1);
+                placements.Add(new() { DrawingObjectId = leaf.Id, SceneLayerId = staging.Scene.LayerIds[layer] });
             }
-            var method = typeof(FlashDocumentImporter).GetMethod("RestoreNativeScene",
-                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
-            method.Invoke(null, [mappedProject, mappedProject.Scenes[0], staging, 24m, new List<FlashImportDiagnostic>()]);
+            commands.SetPlacements(staging, placements);
+            foreach (var placement in placements)
+                staging.Timeline.InsertKeyframe(staging.Timeline.FindTrackByTargetId(placement.SceneLayerId)!.Id, 0);
+            AssertTimeline(staging.Instances.Count == staging.Scene.LayerCount,
+                "Could not prepare a referenced mask mapping leaf.");
+            FlashDocumentImporter.RestoreNativeScene(commands, "Shared", staging, 24m, null, []);
+            var draft = commands.Symbols.Single(item => item.Scene.LayerCount == 3);
+            var mappedProject = commands.Complete("Shared", 24m, staging.FrameCount);
+            draft.Name = "Changed after import";
+            draft.Scene.CreateEmpty();
+            AssertTimeline(mappedProject.DrawingObjects.All(item => item.Name != draft.Name),
+                "A retained draft mutated a published symbol.");
+            var rejected = false;
+            try { commands.AddSymbol("Late edit"); }
+            catch (InvalidOperationException) { rejected = true; }
+            AssertTimeline(rejected, "A completed import accepted another symbol.");
             CheckMapped(mappedProject);
             var path = ProjectVaultStore.Save(mappedProject,
                 Path.Combine(root, "SharedMaskMapping", "Shared.v2dProject"));

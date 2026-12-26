@@ -591,22 +591,66 @@ internal sealed partial class VectorScene : ITimelineContext
 
     public int TileColumnCount => TileColumns;
     public int TileRowCount => TileRows;
-    public int[] TileCount { get; } = new int[TileColumns * TileRows];
-    public long[] TileAtoms { get; } = new long[TileColumns * TileRows];
-    public int[] TileArgb { get; } = new int[TileColumns * TileRows];
+    public int[] TileCount => Summaries.TileCount;
+    public long[] TileAtoms => Summaries.TileAtoms;
+    public int[] TileArgb => Summaries.TileArgb;
     public int OverviewColumnCount => OverviewColumns;
     public int OverviewRowCount => OverviewRows;
-    public int[] OverviewCount { get; } = new int[OverviewColumns * OverviewRows];
-    public long[] OverviewAtoms { get; } = new long[OverviewColumns * OverviewRows];
-    public int[] OverviewArgb { get; } = new int[OverviewColumns * OverviewRows];
+    public int[] OverviewCount => Summaries.OverviewCount;
+    public long[] OverviewAtoms => Summaries.OverviewAtoms;
+    public int[] OverviewArgb => Summaries.OverviewArgb;
+
+    private sealed class SummaryBuffers
+    {
+        internal readonly int[] TileCount = new int[TileColumns * TileRows];
+        internal readonly long[] TileAtoms = new long[TileColumns * TileRows];
+        internal readonly int[] TileArgb = new int[TileColumns * TileRows];
+        internal readonly int[] OverviewCount = new int[OverviewColumns * OverviewRows];
+        internal readonly long[] OverviewAtoms = new long[OverviewColumns * OverviewRows];
+        internal readonly int[] OverviewArgb = new int[OverviewColumns * OverviewRows];
+
+        internal void Clear()
+        {
+            Array.Clear(TileCount);
+            Array.Clear(TileAtoms);
+            Array.Clear(TileArgb);
+            Array.Clear(OverviewCount);
+            Array.Clear(OverviewAtoms);
+            Array.Clear(OverviewArgb);
+        }
+    }
+
+    // Library symbols normally contribute their paths to another scene. Build
+    // their own LOD grids only if a consumer actually requests them. Publish
+    // both grids together so concurrent preview readers see complete data.
+    private volatile SummaryBuffers? _summaries;
+    private readonly object _summaryGate = new();
+    private bool _summaryUseFill;
+    private SummaryBuffers Summaries => _summaries ?? MaterializeSummaries();
+
+    private SummaryBuffers MaterializeSummaries()
+    {
+        lock (_summaryGate)
+        {
+            if (_summaries is not null) return _summaries;
+            var buffers = new SummaryBuffers();
+            BuildSummaries(buffers, _summaryUseFill);
+            return _summaries = buffers;
+        }
+    }
 
     public int[] CellStart { get; private set; } = new int[IndexColumns * IndexRows + 1];
     public int[] CellObjects { get; private set; } = [];
     public int IndexColumnCount => IndexColumns;
     public int IndexRowCount => IndexRows;
 
-    public VectorScene()
+    internal static VectorScene CreateForImport() => new(allocateSummaries: false);
+
+    public VectorScene() : this(allocateSummaries: true) { }
+
+    private VectorScene(bool allocateSummaries)
     {
+        if (allocateSummaries) _summaries = new SummaryBuffers();
         Timeline.Changed += (_, _) => InvalidateQueryActiveKeyframes();
         Timeline.ApplyTabGroupLayerOrder = ApplyTabGroupLayerOrder;
         Timeline.AssignTabGroupToLayerBlock = AssignTabGroupToLayerBlock;

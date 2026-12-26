@@ -1,0 +1,225 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use q0s_format::{
+    raster::{active_placement_states_with, LayerTimeline},
+    shape_tween::project_layer_morph,
+    transform::Affine,
+    v2::{Asset, Layer, LayerKey, LibraryItemReference, ProjectV2, Target, VectorAsset},
+};
+use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    fmt::Write as _,
+    io::{self, Write},
+    path::PathBuf,
+};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+// Protocol v1: length-prefixed UTF-8 JSON records, with raw straight RGBA
+// immediately following bitmap records. No filenames are accepted from a movie.
+fn record(out: &mut impl Write, value: Value) -> Result<()> {
+    let bytes = serde_json::to_vec(&value)?;
+    if bytes.len() > 64 * 1024 * 1024 {
+        return Err("record exceeds 64 MiB".into());
+    }
+    out.write_all(&(bytes.len() as u32).to_le_bytes())?;
+    out.write_all(&bytes)?;
+    Ok(())
+}
+
+fn drawing(vector: &VectorAsset) -> Value {
+    let mut d = String::new();
+    for path in &vector.paths {
+        let Some(first) = path.anchors.first() else {
+            continue;
+        };
+        write!(d, "M{} {}", first.point.x, first.point.y).unwrap();
+        let mut prev = first;
+        for next in path
+            .anchors
+            .iter()
+            .skip(1)
+            .chain(path.closed.then_some(first))
+        {
+            if prev.out_handle.is_some() || next.in_handle.is_some() {
+                let a = prev.out_handle.unwrap_or(prev.point);
+                let b = next.in_handle.unwrap_or(next.point);
+                write!(
+                    d,
+                    "C{} {} {} {} {} {}",
+                    a.x, a.y, b.x, b.y, next.point.x, next.point.y
+                )
+                .unwrap();
+            } else if !std::ptr::eq(next, first) {
+                write!(d, "L{} {}", next.point.x, next.point.y).unwrap();
+            }
+            prev = next;
+        }
+        if path.closed {
+            d.push('Z');
+        }
+    }
+    json!({"d":d, "fill":vector.fill, "stroke":vector.stroke})
+}
+
+fn layer_data(
+    p: &ProjectV2,
+    owner: u16,
+    layer: &Layer,
+    durations: &HashMap<u16, u16>,
+    remaining: &mut usize,
+) -> Result<Value> {
+    let meta = p
+        .layer_metadata
+        .get(&LayerKey::new(owner, layer.layer_id))
+        .copied()
+        .unwrap_or_default();
+    let limit = layer
+        .timeline_frame_count
+        .unwrap_or(durations[&owner])
+        .min(durations[&owner]);
+    let mut keys = layer.keyframe_frames();
+    keys.retain(|k| *k < limit);
+    keys.push(limit);
+    let clock = LayerTimeline::new(layer);
+    let camera = p.is_scene_root(owner) && p.camera_on(owner);
+    let mut frames = Vec::new();
+    for span in keys.windows(2) {
+        let (start, end) = (span[0], span[1]);
+        let sample = camera
+            || layer
+                .placements
+                .iter()
+                .any(|x| x.frame == start && x.tween.to_frame().is_some());
+        let step_end = if sample { end } else { start + 1 };
+        for frame in start..step_end {
+            let until = if sample { frame + 1 } else { end };
+            let morph = project_layer_morph(p, layer, frame);
+            let mut items = Vec::new();
+            for active in active_placement_states_with(layer, frame, &clock)
+                .into_iter()
+                .rev()
+            {
+                let item = &layer.placements[active.index];
+                let mut affine = Affine::from_transform(active.transform);
+                if camera {
+                    affine = Affine::compose(p.camera_affine_in(owner, frame), affine);
+                }
+                let (id, symbol) = match item.target {
+                    Target::Asset(id) => (id, false),
+                    Target::Q0rg(id) => (id, true),
+                };
+                let mut local = Vec::new();
+                if symbol {
+                    let count = *durations.get(&id).ok_or("missing symbol")?;
+                    if count > 1 {
+                        for t in frame..until {
+                            local.push(active.fx.q0rg_playback.resolve(
+                                t,
+                                active.playback_start_frame,
+                                count,
+                            ));
+                        }
+                    }
+                }
+                *remaining = remaining
+                    .checked_sub(local.len().max(1))
+                    .ok_or("too many animation states")?;
+                let vectors = morph
+                    .as_ref()
+                    .and_then(|m| m.for_placement(active.index))
+                    .map(|v| v.iter().map(drawing).collect::<Vec<_>>());
+                items.push(
+                    json!({"id":id,"symbol":symbol,"local":local,"matrix":affine,
+                                  "fx":active.fx,"morph":vectors}),
+                );
+            }
+            frames.push(json!({"start":frame,"end":until,"items":items}));
+        }
+    }
+    Ok(json!({"id":layer.layer_id,"name":layer.name,"meta":meta,"frames":frames}))
+}
+
+fn run() -> Result<()> {
+    let path = PathBuf::from(std::env::args_os().nth(1).ok_or("missing .fla path")?);
+    if !path
+        .extension()
+        .is_some_and(|s| s.eq_ignore_ascii_case("fla"))
+    {
+        return Err("expected .fla".into());
+    }
+    let imported = q0fla::import_path(&path)?;
+    let p = &imported.project;
+    let scenes = p.scenes();
+    let mut durations = HashMap::new();
+    let mut timelines = Vec::new();
+    for q in &p.q0rgs {
+        if !(1..=10000).contains(&q.frame_count)
+            || durations.insert(q.q0rg_id, q.frame_count).is_some()
+        {
+            return Err("invalid timeline duration or duplicate id".into());
+        }
+        timelines.push(
+            json!({"id":q.q0rg_id,"name":q.name,"duration":q.frame_count,"layers":q.layers.len(),
+                   "folder":p.runtime.library_item_folders.get(&LibraryItemReference::Q0rg(q.q0rg_id))}),
+        );
+    }
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    record(
+        &mut out,
+        json!({"version":1,"source":imported.report.source_kind,"warnings":imported.report.warnings,
+        "missingFonts":imported.missing_fonts().iter().map(|f| &f.name).collect::<Vec<_>>(),
+        "media":!p.audio_clips.is_empty() || p.assets.iter().any(|a|matches!(a,Asset::Q0v(_))),
+        "meta":p.meta,"scenes":scenes,"timelines":timelines,"folders":p.runtime.library_folders,
+        "assets":p.assets.iter().filter(|a|matches!(a,Asset::Vector(_)|Asset::Bitmap(_))).count()}),
+    )?;
+    for asset in &p.assets {
+        let id = asset.id();
+        match asset {
+            Asset::Bitmap(b) => {
+                record(
+                    &mut out,
+                    json!({"id":id,"name":p.asset_names.get(&id),"width":b.width,"height":b.height,
+                           "folder":p.runtime.library_item_folders.get(&LibraryItemReference::Asset(id))}),
+                )?;
+                out.write_all(&b.rgba)?;
+            }
+            Asset::Vector(v) => {
+                let gradient = p
+                    .asset_appearances
+                    .get(&id)
+                    .and_then(|a| a.fill_gradient.as_ref());
+                record(
+                    &mut out,
+                    json!({"id":id,"vector":drawing(v),"gradient":gradient}),
+                )?;
+            }
+            _ => {}
+        }
+    }
+    let mut remaining = 500_000;
+    // Build symbols before scene masks need to evaluate their contents.
+    for roots in [false, true] {
+        for q in p
+            .q0rgs
+            .iter()
+            .filter(|q| p.is_scene_root(q.q0rg_id) == roots)
+        {
+            for layer in q.layers.iter().rev() {
+                record(
+                    &mut out,
+                    layer_data(p, q.q0rg_id, layer, &durations, &mut remaining)?,
+                )?;
+            }
+        }
+    }
+    out.flush()?;
+    Ok(())
+}
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("q0fla: {error}");
+        std::process::exit(1);
+    }
+}

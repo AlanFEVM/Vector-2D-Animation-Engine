@@ -1705,7 +1705,7 @@ internal sealed partial class SceneDefinition : ITimelineContext, ICompositionDe
     }
 
     internal void RestoreProjectInstances(
-        VectorProject project, IReadOnlySet<string> drawingObjectIds, IReadOnlyList<SceneObjectInstanceDefinition> instances)
+        VectorProject project, IReadOnlySet<string> drawingObjectIds, IReadOnlyList<DrawingObjectInstanceDefinition> instances)
     {
         if (!project.OwnsScene(this) || _instances.Count != 0)
             throw new InvalidOperationException("Project instances require an empty scene owned by the project.");

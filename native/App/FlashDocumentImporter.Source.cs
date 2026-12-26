@@ -24,6 +24,7 @@ internal static partial class FlashDocumentImporter
         private readonly Dictionary<string, ZipArchiveEntry> _entries = new(StringComparer.Ordinal);
         private readonly string _prefix = "";
         private long _readBytes;
+        private readonly byte[] _readBuffer = new byte[81920];
 
         internal XflSource(string path)
         {
@@ -107,7 +108,7 @@ internal static partial class FlashDocumentImporter
             relativePath = SafeRelativePath(relativePath);
             using var stream = Open(relativePath);
             using var bytes = new MemoryStream();
-            var buffer = new byte[81920];
+            var buffer = _readBuffer;
             int count;
             while ((count = stream.Read(buffer, 0, buffer.Length)) != 0)
             {
@@ -133,7 +134,7 @@ internal static partial class FlashDocumentImporter
             relativePath = SafeRelativePath(relativePath);
             using var stream = Open(relativePath);
             using var bytes = new MemoryStream();
-            var buffer = new byte[81920];
+            var buffer = _readBuffer;
             int count;
             while ((count = stream.Read(buffer, 0, buffer.Length)) != 0)
             {
@@ -150,17 +151,8 @@ internal static partial class FlashDocumentImporter
                 MaxCharactersInDocument = MaximumXmlBytes,
                 IgnoreComments = true
             };
-            using (var check = XmlReader.Create(bytes, settings))
-            {
-                var nodes = 0;
-                while (check.Read())
-                {
-                    if (check.Depth > 128) throw new InvalidDataException($"XFL XML nesting limit exceeded: {relativePath}.");
-                    if (++nodes > 4_000_000) throw new InvalidDataException($"XFL XML node count limit exceeded: {relativePath}.");
-                }
-            }
-            bytes.Position = 0;
-            using var reader = XmlReader.Create(bytes, settings);
+            using var input = XmlReader.Create(bytes, settings);
+            using var reader = new BoundedXmlReader(input, relativePath);
             // An all-whitespace <characters> node can be an authored text run.
             var root = XElement.Load(reader, LoadOptions.PreserveWhitespace);
             if (root.Name.NamespaceName is not ("" or "http://ns.adobe.com/xfl/2008/"))
@@ -169,6 +161,44 @@ internal static partial class FlashDocumentImporter
                 && !(animationOnly && IsTextFlowNode(node, root.Name.Namespace))))
                 throw new InvalidDataException($"Mixed XML namespaces in {relativePath}.");
             return root;
+        }
+
+        // Check every reader event, including end elements, before LINQ to XML
+        // allocates the corresponding node. No second parse or post-load walk.
+        private sealed class BoundedXmlReader(XmlReader input, string path) : XmlReader
+        {
+            private int _nodes;
+            public override bool Read()
+            {
+                if (!input.Read()) return false;
+                if (input.Depth > 128) throw new InvalidDataException($"XFL XML nesting limit exceeded: {path}.");
+                if (++_nodes > 4_000_000) throw new InvalidDataException($"XFL XML node count limit exceeded: {path}.");
+                return true;
+            }
+
+            public override XmlNodeType NodeType => input.NodeType;
+            public override string LocalName => input.LocalName;
+            public override string NamespaceURI => input.NamespaceURI;
+            public override string Prefix => input.Prefix;
+            public override string Value => input.Value;
+            public override int Depth => input.Depth;
+            public override string BaseURI => input.BaseURI;
+            public override bool IsEmptyElement => input.IsEmptyElement;
+            public override int AttributeCount => input.AttributeCount;
+            public override string? GetAttribute(string name) => input.GetAttribute(name);
+            public override string? GetAttribute(string name, string? ns) => input.GetAttribute(name, ns);
+            public override string GetAttribute(int i) => input.GetAttribute(i);
+            public override bool MoveToAttribute(string name) => input.MoveToAttribute(name);
+            public override bool MoveToAttribute(string name, string? ns) => input.MoveToAttribute(name, ns);
+            public override bool MoveToFirstAttribute() => input.MoveToFirstAttribute();
+            public override bool MoveToNextAttribute() => input.MoveToNextAttribute();
+            public override bool MoveToElement() => input.MoveToElement();
+            public override bool ReadAttributeValue() => input.ReadAttributeValue();
+            public override bool EOF => input.EOF;
+            public override ReadState ReadState => input.ReadState;
+            public override XmlNameTable NameTable => input.NameTable;
+            public override string? LookupNamespace(string prefix) => input.LookupNamespace(prefix);
+            public override void ResolveEntity() => input.ResolveEntity();
         }
 
         private Stream Open(string relativePath)
