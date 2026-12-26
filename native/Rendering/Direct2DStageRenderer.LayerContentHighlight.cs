@@ -98,6 +98,12 @@ internal sealed partial class Direct2DStageRenderer
         { ClearLayerContentHighlightCommands(); return; }
         if (!TryDrawDenseUnderlay(stage) && !TryDrawCoreHighlight(stage) && !TryDrawCachedLayerContentHighlight(stage))
             DrawLayerContentHighlightCore(stage);
+        if (stage.LayerOuterBox() is { } outer)
+        {
+            var color = stage.LayerContentHighlightColor;
+            DrawLayerContentHighlightPolyline(ToVectors(stage.LayerHighlightChunkScreenCorners(outer)), true,
+                BrushFor(GdiColor.FromArgb(48, color).ToArgb()), BrushFor(GdiColor.FromArgb(220, color).ToArgb()));
+        }
     }
 
     private bool TryDrawCachedLayerContentHighlight(StageControl stage)
@@ -194,6 +200,7 @@ internal sealed partial class Direct2DStageRenderer
         {
             if ((uint)objectIndex >= stage.Scene.ObjectCount
                 || !stage.IsLayerContentHighlightObject(objectIndex)
+                || !stage.IsLayerBoxRepresentative(objectIndex)
                 || !stage.Scene.IsObjectActive(objectIndex, stage.Frame)
                 || !stage.Scene.ShouldRenderLayerContent(stage.Scene.ObjectLayer[objectIndex]))
             {
@@ -229,7 +236,13 @@ internal sealed partial class Direct2DStageRenderer
             // viewport without its outline producing any visible pixels.
             if (!bounds.IntersectsWith(viewport) || bounds.Contains(viewport)) return;
         }
-        var occlusion = stage.GetHighlightOcclusionContours(objectIndex);
+        // A few host paths may sit above thousands of nested contours. The
+        // full prefix unions every fill on the stage, including distant ones.
+        // The local query includes the entire stroke halo in its bounds.
+        var local = shape == ShapeKind.Path && stage.LayerContentHighlightObjects.Count <= 32
+            && !stage.Scene.HasNonBitmapDistortions && !stage.HasDistortPreview
+            && !stage.UsesReferenceProjection;
+        var occlusion = stage.GetHighlightOcclusionContours(objectIndex, local);
         if (occlusion.Length > 0)
         {
             if (!stage.HasVisibleLayerHighlightOutline(objectIndex, shape, occlusion)) return;
@@ -250,55 +263,7 @@ internal sealed partial class Direct2DStageRenderer
         ID2D1SolidColorBrush glow, ID2D1SolidColorBrush line)
     {
         var shape = stage.Scene.ShapeKind[objectIndex];
-        if (shape == ShapeKind.Line)
-        {
-            if (!stage.Scene.TryGetLineCubic(
-                    objectIndex,
-                    out var start,
-                    out var control1,
-                    out var control2,
-                    out var end))
-            {
-                return;
-            }
-
-            using var path = _factory!.CreatePathGeometry();
-            using (var sink = path.Open())
-            {
-                sink.BeginFigure(WorldToVector(stage, start), FigureBegin.Hollow);
-                sink.AddBezier(new BezierSegment(
-                    WorldToVector(stage, control1),
-                    WorldToVector(stage, control2),
-                    WorldToVector(stage, end)));
-                sink.EndFigure(FigureEnd.Open);
-                sink.Close();
-            }
-            DrawLayerContentHighlightGeometry(path, glow, line);
-            return;
-        }
-
-        if (shape == ShapeKind.MixingStroke)
-        {
-            foreach (var contour in stage.GetMixingStrokeScreenContours(stage.Scene, objectIndex))
-            {
-                DrawLayerContentHighlightPolyline(ToVectors(contour), closed: false, glow, line);
-            }
-            return;
-        }
-
-        if (shape == ShapeKind.Path
-            && !stage.Scene.HasFill(objectIndex)
-            && stage.Scene.TryGetPathWorldContours(objectIndex, out var pathContours))
-        {
-            foreach (var contour in pathContours)
-            {
-                if (contour.Length == 0) continue;
-                DrawLayerContentHighlightPolyline(ToVectors(stage, contour), closed: false, glow, line);
-            }
-            return;
-        }
-
-        var closed = !IsFreehandShape(shape);
+        const bool closed = true;
         var previousClip = _clipBitmapHighlight;
         _clipBitmapHighlight = shape == ShapeKind.Bitmap && !_maskedLayerHighlight
             && Environment.GetEnvironmentVariable("VECTOR_DISABLE_BITMAP_HIGHLIGHT_CACHE") != "1";

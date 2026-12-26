@@ -51,6 +51,7 @@ internal sealed partial class SceneDefinition : ITimelineContext, ICompositionDe
     internal List<RulerGuide> RulerGuides { get; } = [];
 
     private readonly AnimationTimeline _timeline;
+    internal long TimelineRevision => _timeline.Revision;
     private readonly List<SceneLayerDefinition> _layers = [];
     private readonly List<DrawingObjectInstanceDefinition> _instances = [];
     private readonly List<SceneLightDefinition> _lights = [];

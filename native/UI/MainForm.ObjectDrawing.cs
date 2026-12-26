@@ -123,7 +123,7 @@ internal sealed partial class MainForm
                 commit.Instances, playheadFrame: commit.Frame, createdDrawingObjectId: symbol.Id);
         }
         RebuildDrawingObjectUnderlay();
-        if (_tool is ToolMode.Brush or ToolMode.PressureBrush) ClearSelection();
+        if (_tool is ToolMode.Brush or ToolMode.PressureBrush or ToolMode.Line) ClearSelection();
         else SetSceneInstanceSelection(instance);
         _timeline.RefreshTimeline();
         _timeline.SelectModelActiveTrack();

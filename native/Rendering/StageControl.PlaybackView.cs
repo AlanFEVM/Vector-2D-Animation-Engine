@@ -3,6 +3,7 @@ namespace VectorAnimationEngine;
 internal sealed partial class StageControl
 {
     private EnterPlaybackViewSettings? _enterPlaybackViewSettings;
+    internal VectorScene? ReusableVectorPlaybackScene { get; set; }
 
     internal void SetEnterPlaybackViewSettings(EnterPlaybackViewSettings? settings)
     {

@@ -1286,8 +1286,11 @@ internal static partial class Benchmark
         var format = encoder is null ? AnimationExportFormat.PngSequence : AnimationExportFormat.Mp4;
         var settings = new AnimationExportSettings(format, size, 0, 7,
             30, false, AnimationExport.LosslessQuality, encoder, camera, 30);
-        var export = RequireMethod(typeof(MainForm), "ExportSnapshot",
-            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+        var sourceType = typeof(MainForm).GetNestedType("AnimationSource", System.Reflection.BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("Animation export source is unavailable.");
+        var source = Activator.CreateInstance(sourceType, snapshot, scene.Id, null, canvas, null, assets, false, false, false);
+        var export = RequireMethod(typeof(MainForm), "WithAnimationFrames",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static).MakeGenericMethod(typeof(string));
         var destination = Path.Combine(directory, settings.IsSequence ? fixture + "-sequence" : fixture + ".mp4");
         var samples = new List<double>();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -1298,8 +1301,11 @@ internal static partial class Benchmark
             samples.Add(Stopwatch.GetElapsedTime(clock, now).TotalMilliseconds);
             clock = now;
         });
+        // Timestamp frame completion on the export thread, before the UI progress queue.
+        Func<Func<int, Bitmap>, DubbingTimeline?, string> write = (render, dubbing) =>
+            AnimationExport.Write(settings, destination, false, render, progress.Report, timeout.Token, dubbing);
         var task = AnimationExport.RunOnStaAsync(() => (string)export.Invoke(null,
-            [settings, destination, false, snapshot, scene.Id, null, canvas, null, assets, false, false, progress, timeout.Token, false])!, timeout.Token);
+            [settings, source, timeout.Token, write])!, timeout.Token);
         Require(task.GetAwaiter().GetResult() == destination && samples.Count == settings.FrameCount,
             "The export returned an unexpected destination or lost progress updates.");
         Console.WriteLine($"minecraft_export case={fixture} format={format} size={size.Width}x{size.Height} frames={samples.Count} seam_scan={checkSeams}");

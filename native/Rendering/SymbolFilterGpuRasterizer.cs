@@ -41,6 +41,7 @@ internal sealed class SymbolFilterGpuRasterizer : IDisposable
     internal string? AdapterName { get; private set; }
     internal string? LastFailure { get; private set; }
     internal bool CacheResults { get; set; } = true;
+    internal bool DeferDeviceCreation { get; set; }
 
     // Keep CPU and shader rounding separate. A hit must match every source
     // pixel, including transparent padding at the edges of the scratch surface.
@@ -94,7 +95,7 @@ internal sealed class SymbolFilterGpuRasterizer : IDisposable
     internal bool TryApply(byte[] bytes, int width, int height, SymbolFilters filters, float scale)
     {
         // Tiny groups are cheaper on CPU; never call a software D3D driver an accelerator.
-        if (_disposed || _failed || (long)width * height < 4096
+        if (_disposed || _failed || DeferDeviceCreation && _device is null || (long)width * height < 4096
             || width > 8192 || height > 8192 || (long)width * height > MaximumPixels
             || Environment.GetEnvironmentVariable("VECTOR_DISABLE_GPU_FILTERS") == "1"
             || Environment.GetEnvironmentVariable("VECTOR_DISABLE_EXPLICIT_GPU") == "1") return false;

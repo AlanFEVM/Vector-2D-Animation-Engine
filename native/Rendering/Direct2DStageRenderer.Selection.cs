@@ -15,6 +15,36 @@ internal sealed partial class Direct2DStageRenderer
 
     private void DrawSelection(StageControl stage)
     {
+        if (stage.TryGetVectorSelectionBoxes(out var boxes))
+        {
+            if (stage.ShowSymbolPartStipple) DrawObjectArrowStipple(stage);
+            var outline = BrushFor(Theme.Accent.ToArgb());
+            var width = stage.SelectionArrows.OutlineWidth * stage.DeviceDpi / 96f;
+            foreach (var box in boxes)
+                _target!.DrawRectangle(Rect(box.X, box.Y, box.Width, box.Height), outline, width);
+            if (stage.UsesObjectSelectionOverlay && boxes.Count > 0)
+                DrawBoxDecorations(stage, boxes[^1], outline, width);
+            if (stage.TransformMode || stage.DistortMode)
+            {
+                DrawTransformOverlay(stage);
+                DrawDistortOverlay(stage);
+            }
+            else if (!stage.UsesObjectSelectionOverlay)
+            {
+                if (stage.PenPathHandlesVisible)
+                {
+                    foreach (var index in stage.SelectedPenHandleObjects().Take(MaxSelectionOutlines))
+                        DrawBezierHandles(stage, index);
+                }
+                else if (stage.IsValidEditableBezierHit(stage.SelectedElement)) DrawBezierHandles(stage, stage.SelectedElement);
+                if ((uint)stage.SelectedObject < stage.Scene.ObjectCount
+                    && stage.Scene.ShapeKind[stage.SelectedObject] == ShapeKind.Text
+                    && stage.TextAreaResizeHandlesVisible(stage.SelectedObject))
+                    DrawTextAreaOverlay(stage, stage.SelectedObject, true);
+                DrawHoveredLineControls(stage);
+            }
+            return;
+        }
         if (stage.BlockChunkDragActive && !stage.SelectionFeedbackSuppressed)
         {
             if (stage.UsesObjectSelectionOverlay)
@@ -112,7 +142,7 @@ internal sealed partial class Direct2DStageRenderer
                     if ((uint)hit.Key.ObjectIndex >= stage.Scene.ObjectCount
                         || hit.Key == stage.SelectedElement.Key
                         || stage.SuppressFillEdgeBezierSelectionOutline(hit.Key.ObjectIndex)
-                        || stage.Scene.GetImportedComponent(hit.Key.ObjectIndex) > 0
+                        || stage.SelectionComponent(hit.Key.ObjectIndex) > 0
                         || !stage.Scene.IsObjectActive(hit.Key.ObjectIndex, stage.Frame))
                     {
                         continue;
@@ -150,7 +180,7 @@ internal sealed partial class Direct2DStageRenderer
                 if (primaryElement.IsValid
                     && (uint)primaryElement.Key.ObjectIndex < stage.Scene.ObjectCount
                     && !stage.SuppressFillEdgeBezierSelectionOutline(primaryElement.Key.ObjectIndex)
-                    && stage.Scene.GetImportedComponent(primaryElement.Key.ObjectIndex) == 0
+                    && stage.SelectionComponent(primaryElement.Key.ObjectIndex) == 0
                     && stage.Scene.IsObjectActive(primaryElement.Key.ObjectIndex, stage.Frame))
                 {
                     DrawElementSelectionOutline(stage, primaryElement, primary: true);
@@ -190,7 +220,7 @@ internal sealed partial class Direct2DStageRenderer
         foreach (var index in stage.SelectedObjects)
         {
             if (index == stage.SelectedObject || index < 0 || index >= stage.Scene.ObjectCount) continue;
-            if (stage.Scene.GetImportedComponent(index) > 0 || stage.IsBlockChunkSelectionMember(index)) continue;
+            if (stage.SelectionComponent(index) > 0 || stage.IsBlockChunkSelectionMember(index)) continue;
             if (stage.SuppressFillEdgeBezierSelectionOutline(index)) continue;
             if (HasSelectedBoundaryElementFor(stage, index)) continue;
             if (!stage.Scene.IsObjectActive(index, stage.Frame)) continue;
@@ -225,7 +255,7 @@ internal sealed partial class Direct2DStageRenderer
             && primary < stage.Scene.ObjectCount
             && !stage.SuppressFillEdgeBezierSelectionOutline(primary)
             && !HasSelectedBoundaryElementFor(stage, primary)
-            && stage.Scene.GetImportedComponent(primary) == 0
+            && stage.SelectionComponent(primary) == 0
             && !stage.IsBlockChunkSelectionMember(primary)
             && stage.Scene.IsObjectActive(primary, stage.Frame))
         {
@@ -258,7 +288,7 @@ internal sealed partial class Direct2DStageRenderer
         var shape = stage.Scene.ShapeKind.Length > i ? stage.Scene.ShapeKind[i] : ShapeKind.Rectangle;
         // Imported component artwork is drawn once per component by the selection box pass,
         // so an individual part never contributes a contour of its own.
-        if (stage.Scene.GetImportedComponent(i) > 0) return;
+        if (stage.SelectionComponent(i) > 0) return;
         if (stage.Scene.TryGetBitmapObjectData(i, out var bitmap) && bitmap.IsBrokenApart)
         {
             foreach (var contour in stage.Scene.GetDistortedObjectBoundaryContours(i))
@@ -374,7 +404,7 @@ internal sealed partial class Direct2DStageRenderer
         var shape = stage.Scene.ShapeKind[objectIndex];
         // A part of imported component artwork highlights the component's shared box, which
         // the selection box pass draws once for the whole component.
-        if (stage.Scene.GetImportedComponent(objectIndex) > 0) return;
+        if (stage.SelectionComponent(objectIndex) > 0) return;
         if (TryDrawCachedElementSelection(stage, hit, primary)) return;
         if (hit.Key.Kind == DrawingElementKind.BoundaryStroke
             && DrawPresentedEditableBezierSelection(stage, hit, primary))
@@ -784,18 +814,6 @@ internal sealed partial class Direct2DStageRenderer
     private void DrawImportedComponentSelectionBoxes(StageControl stage)
     {
         foreach (var bounds in stage.BlockChunkSelectionBoxes()) DrawSelectionBoundsRect(stage, bounds);
-        if (stage.SelectionArrows.SymbolSelectionUsesPaths)
-        {
-            var brush = BrushFor(Theme.Accent.ToArgb());
-            foreach (var index in stage.SelectedObjects)
-            {
-                if ((uint)index >= stage.Scene.ObjectCount || stage.Scene.GetImportedComponent(index) == 0
-                    || !stage.Scene.IsObjectActive(index, stage.Frame)) continue;
-                DrawComponentSelectionContours(stage, stage.GetObjectArrowSelectionContours(index), brush,
-                    stage.SelectionArrows.OutlineWidth * stage.DeviceDpi / 96f);
-            }
-            return;
-        }
         foreach (var box in stage.ImportedComponentSelectionBoxes())
             DrawSelectionBoundsRect(stage, box.Bounds);
     }

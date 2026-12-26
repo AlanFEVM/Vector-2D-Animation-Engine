@@ -817,14 +817,23 @@ internal sealed partial class VectorScene
         }
     }
 
+    private const int IndexedBoundaryEdgeCount = 128;
+
     private static bool ContourHasProperSelfIntersection(PointF[] contour)
     {
+        var edges = contour.Length >= IndexedBoundaryEdgeCount
+            ? PolylineMatchIndex.ForClosedEdges(contour, 0) : null;
+        List<int>? candidates = edges is null ? null : [];
         for (var first = 0; first < contour.Length; first++)
         {
             var a = contour[first];
             var b = contour[(first + 1) % contour.Length];
-            for (var second = first + 2; second < contour.Length; second++)
+            edges?.FindOverlaps(a, b, candidates!);
+            var count = candidates?.Count ?? contour.Length;
+            for (var i = candidates is null ? first + 2 : 0; i < count; i++)
             {
+                var second = candidates is null ? i : candidates[i];
+                if (second < first + 2) continue;
                 if (first == 0 && second == contour.Length - 1) continue;
                 var c = contour[second];
                 var d = contour[(second + 1) % contour.Length];
@@ -840,6 +849,8 @@ internal sealed partial class VectorScene
     private static int[] DetermineReferenceContourDepths(IReadOnlyList<PointF[]> contours)
     {
         var depths = new int[contours.Count];
+        PolylineMatchIndex?[]? edgeIndices = null;
+        List<int>? candidates = null;
         for (var index = 0; index < contours.Count; index++)
         {
             var contour = contours[index];
@@ -848,13 +859,20 @@ internal sealed partial class VectorScene
             {
                 if (candidateIndex == index) continue;
                 var candidate = contours[candidateIndex];
-                if (candidate.Length < 3
-                    || PolygonBoundariesIntersect(contour, candidate)
-                    || !PointInPolygon(contour[0], candidate))
+                // Only a contour containing the probe point can contribute to depth.
+                // Test containment before comparing the two complete boundaries.
+                if (candidate.Length < 3 || !PointInPolygon(contour[0], candidate)) continue;
+                PolylineMatchIndex? edges = null;
+                if (candidate.Length >= IndexedBoundaryEdgeCount)
                 {
-                    continue;
+                    edgeIndices ??= new PolylineMatchIndex?[contours.Count];
+                    candidates ??= [];
+                    // SegmentIntersectionParameters permits an extension at both ends
+                    // of each segment. Keep both tolerances in the broad phase.
+                    edges = edgeIndices[candidateIndex] ??= PolylineMatchIndex.ForClosedEdges(
+                        candidate, 2 * DrawingTopologyRules.UnitIntersectionTolerance);
                 }
-
+                if (PolygonBoundariesIntersect(contour, candidate, edges, candidates)) continue;
                 depths[index]++;
             }
         }
@@ -862,15 +880,19 @@ internal sealed partial class VectorScene
         return depths;
     }
 
-    private static bool PolygonBoundariesIntersect(IReadOnlyList<PointF> a, IReadOnlyList<PointF> b)
+    private static bool PolygonBoundariesIntersect(PointF[] a, PointF[] b,
+        PolylineMatchIndex? edges, List<int>? candidates)
     {
-        for (var aIndex = 0; aIndex < a.Count; aIndex++)
+        for (var aIndex = 0; aIndex < a.Length; aIndex++)
         {
             var aStart = a[aIndex];
-            var aEnd = a[(aIndex + 1) % a.Count];
-            for (var bIndex = 0; bIndex < b.Count; bIndex++)
+            var aEnd = a[(aIndex + 1) % a.Length];
+            edges?.FindOverlaps(aStart, aEnd, candidates!);
+            var count = edges is null ? b.Length : candidates!.Count;
+            for (var i = 0; i < count; i++)
             {
-                if (TrySegmentIntersection(aStart, aEnd, b[bIndex], b[(bIndex + 1) % b.Count], out _))
+                var bIndex = edges is null ? i : candidates![i];
+                if (TrySegmentIntersection(aStart, aEnd, b[bIndex], b[(bIndex + 1) % b.Length], out _))
                 {
                     return true;
                 }

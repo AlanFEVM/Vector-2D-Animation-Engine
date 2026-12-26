@@ -15,8 +15,9 @@ internal sealed partial class MainForm
     private bool TryBeginModifiedStageInstanceMarquee(MouseEventArgs e)
     {
         if ((!IsSceneCompositionContext() && ActiveDrawingObject()?.Instances.Count is not > 0)
-            || IsScene3DView() || e.Button != MouseButtons.Left
-            || _tool != ToolMode.Select || !(IsAltPressed() || IsControlPressed())) return false;
+            || IsScene3DView() || IsShotDirectorContext() || e.Button != MouseButtons.Left
+            || (_tool != ToolMode.Select && !(_tool == ToolMode.ObjectSelect && IsProjectedScene2DTransformView()))
+            || !(IsAltPressed() || IsControlPressed())) return false;
         if (!IsSceneCompositionContext() && IsControlPressed() && IsShiftPressed() && !IsAltPressed()) return false;
         // Alt on an already selected body keeps the duplicate gesture. Elsewhere it subtracts.
         if (IsAltPressed() && !IsShiftPressed())
@@ -31,16 +32,22 @@ internal sealed partial class MainForm
                 if (local.IsValid && _selectedObjects.Contains(local.Key.ObjectIndex)) return false;
             }
         }
-        _startScreen = e.Location;
-        _startWorld = _stage.ScreenToWorld(e.Location);
-        _lastMouse = e.Location;
-        _subtractMarquee = IsAltPressed();
+        BeginStageInstanceMarquee(e.Location, forced: true);
+        return true;
+    }
+
+    private void BeginStageInstanceMarquee(Point screen, bool forced)
+    {
+        _startScreen = screen;
+        _startWorld = _stage.ScreenToWorld(screen);
+        _lastMouse = screen;
+        _subtractMarquee = forced && IsAltPressed();
         _intersectMarquee = _subtractMarquee && IsShiftPressed();
         _additiveSelection = IsShiftPressed() || _subtractMarquee;
-        _forceMarqueeOnPointerDown = true;
+        _forceMarqueeOnPointerDown = forced;
         _stage.Capture = true;
-        BeginMarqueeFromPendingSelection(e.Location);
-        return true;
+        if (forced) BeginMarqueeFromPendingSelection(screen);
+        else BeginBlankMarqueeSelection(screen);
     }
 
     private void CompleteProjectedStageInstanceMarquee(Point start, Point end)
@@ -49,6 +56,29 @@ internal sealed partial class MainForm
         { RestoreMarqueeBaseSelection(); return; }
         var bounds = RectangleF.FromLTRB(Math.Min(start.X, end.X), Math.Min(start.Y, end.Y),
             Math.Max(start.X, end.X), Math.Max(start.Y, end.Y));
+        var hits = IsScene2DFrontView() && IsSelectionArrow(_tool)
+            ? ProjectedInstancesTouchingMarquee(bounds)
+            : ProjectedInstancesInsideMarquee(bounds);
+        var original = _marqueeInstanceSelectionBase.ToHashSet(StringComparer.Ordinal);
+        var selection = ActiveEditableInstances().Where(instance => _subtractMarquee
+            ? original.Contains(instance.Id) && _intersectMarquee == hits.Contains(instance.Id)
+            : hits.Contains(instance.Id) || _additiveSelection && original.Contains(instance.Id)).ToArray();
+        SetSceneInstanceSelection(selection, selection.LastOrDefault());
+    }
+
+    private HashSet<string> ProjectedInstancesTouchingMarquee(RectangleF bounds)
+    {
+        var hits = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var index in _stage.ProjectedObjectsTouchingMarquee(bounds))
+        {
+            if (!_sceneCompositionResult.TryGetOwner(index, out var owner)) continue;
+            hits.Add(string.IsNullOrWhiteSpace(owner.RootInstanceId) ? owner.InstanceId : owner.RootInstanceId);
+        }
+        return hits;
+    }
+
+    private HashSet<string> ProjectedInstancesInsideMarquee(RectangleF bounds)
+    {
         var byInstance = new Dictionary<string, RectangleF>(StringComparer.Ordinal);
         foreach (var (index, objectBounds) in _stage.GetProjectedSelectionObjectBounds())
         {
@@ -57,12 +87,7 @@ internal sealed partial class MainForm
             byInstance[id] = byInstance.TryGetValue(id, out var previous)
                 ? RectangleF.Union(previous, objectBounds) : objectBounds;
         }
-        var hits = byInstance.Where(pair => bounds.Contains(pair.Value)).Select(pair => pair.Key).ToHashSet(StringComparer.Ordinal);
-        var original = _marqueeInstanceSelectionBase.ToHashSet(StringComparer.Ordinal);
-        var selection = ActiveEditableInstances().Where(instance => _subtractMarquee
-            ? original.Contains(instance.Id) && _intersectMarquee == hits.Contains(instance.Id)
-            : hits.Contains(instance.Id) || _additiveSelection && original.Contains(instance.Id)).ToArray();
-        SetSceneInstanceSelection(selection, selection.LastOrDefault());
+        return byInstance.Where(pair => bounds.Contains(pair.Value)).Select(pair => pair.Key).ToHashSet(StringComparer.Ordinal);
     }
 
     private bool DuplicateProjectedSceneDrag()

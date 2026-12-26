@@ -11,6 +11,32 @@ internal sealed partial class StageControl : Control
     private void DrawSelection(Graphics g)
     {
         if (SelectionFeedbackSuppressed) return;
+        if (TryGetVectorSelectionBoxes(out var boxes))
+        {
+            if (ShowSymbolPartStipple) DrawObjectArrowStipple(g);
+            using var outline = new Pen(Theme.Accent, SelectionArrows.OutlineWidth * DeviceDpi / 96f);
+            foreach (var box in boxes)
+                g.DrawRectangle(outline, box.X, box.Y, box.Width, box.Height);
+            if (UsesObjectSelectionOverlay && boxes.Count > 0) DrawBoxDecorations(g, boxes[^1], outline);
+            if (TransformMode || DistortMode)
+            {
+                DrawTransformOverlay(g);
+                DrawDistortOverlay(g);
+            }
+            else if (!UsesObjectSelectionOverlay)
+            {
+                if (PenPathHandlesVisible)
+                {
+                    foreach (var index in SelectedPenHandleObjects()) DrawBezierHandles(g, index);
+                }
+                else if (IsValidEditableBezierHit(SelectedElement)) DrawBezierHandles(g, SelectedElement);
+                if ((uint)SelectedObject < Scene.ObjectCount && Scene.ShapeKind[SelectedObject] == ShapeKind.Text
+                    && TextAreaResizeHandlesVisible(SelectedObject))
+                    DrawTextAreaOverlay(g, SelectedObject, true);
+                DrawHoveredLineControls(g);
+            }
+            return;
+        }
         if (UsesObjectSelectionOverlay)
         {
             DrawObjectArrowSelection(g);
@@ -63,7 +89,7 @@ internal sealed partial class StageControl : Control
                     if ((uint)hit.Key.ObjectIndex >= Scene.ObjectCount
                         || hit.Key == SelectedElement.Key
                         || SuppressFillEdgeBezierSelectionOutline(hit.Key.ObjectIndex)
-                        || Scene.GetImportedComponent(hit.Key.ObjectIndex) > 0
+                        || SelectionComponent(hit.Key.ObjectIndex) > 0
                         || !Scene.IsObjectActive(hit.Key.ObjectIndex, Frame))
                     {
                         continue;
@@ -79,7 +105,7 @@ internal sealed partial class StageControl : Control
                 if (SelectedElement.IsValid
                     && (uint)SelectedElement.Key.ObjectIndex < Scene.ObjectCount
                     && !SuppressFillEdgeBezierSelectionOutline(SelectedElement.Key.ObjectIndex)
-                    && Scene.GetImportedComponent(SelectedElement.Key.ObjectIndex) == 0
+                    && SelectionComponent(SelectedElement.Key.ObjectIndex) == 0
                     && Scene.IsObjectActive(SelectedElement.Key.ObjectIndex, Frame))
                 {
                     DrawElementSelectionOutline(g, SelectedElement, primary: true);
@@ -120,7 +146,7 @@ internal sealed partial class StageControl : Control
         foreach (var index in SelectedObjects)
         {
             if (index == SelectedObject || index < 0 || index >= Scene.ObjectCount) continue;
-            if (Scene.GetImportedComponent(index) > 0 || IsBlockChunkSelectionMember(index)) continue;
+            if (SelectionComponent(index) > 0 || IsBlockChunkSelectionMember(index)) continue;
             if (SuppressFillEdgeBezierSelectionOutline(index)) continue;
             if (HasSelectedBoundaryElementFor(index)) continue;
             if (!Scene.IsObjectActive(index, Frame)) continue;
@@ -136,7 +162,7 @@ internal sealed partial class StageControl : Control
             && primary < Scene.ObjectCount
             && !SuppressFillEdgeBezierSelectionOutline(primary)
             && !HasSelectedBoundaryElementFor(primary)
-            && Scene.GetImportedComponent(primary) == 0
+            && SelectionComponent(primary) == 0
             && !IsBlockChunkSelectionMember(primary)
             && Scene.IsObjectActive(primary, Frame))
         {
@@ -178,7 +204,7 @@ internal sealed partial class StageControl : Control
     {
         var shape = Scene.ShapeKind.Length > i ? Scene.ShapeKind[i] : ShapeKind.Rectangle;
 
-        if (Scene.GetImportedComponent(i) > 0)
+        if (SelectionComponent(i) > 0)
         {
             // Imported component artwork is drawn once per component by the selection box
             // pass, so an individual part never contributes a contour of its own.
@@ -327,17 +353,6 @@ internal sealed partial class StageControl : Control
     private void DrawImportedComponentSelectionBoxes(Graphics g)
     {
         foreach (var bounds in BlockChunkSelectionBoxes()) DrawSelectionBoundsBox(g, bounds);
-        if (SelectionArrows.SymbolSelectionUsesPaths)
-        {
-            using var outline = new Pen(Theme.Accent, SelectionArrows.OutlineWidth * DeviceDpi / 96f);
-            foreach (var index in SelectedObjects)
-            {
-                if ((uint)index >= Scene.ObjectCount || Scene.GetImportedComponent(index) == 0
-                    || !Scene.IsObjectActive(index, Frame)) continue;
-                DrawComponentSelectionContours(g, GetObjectArrowSelectionContours(index), outline);
-            }
-            return;
-        }
         foreach (var box in ImportedComponentSelectionBoxes()) DrawSelectionBoundsBox(g, box.Bounds);
     }
 
@@ -362,7 +377,7 @@ internal sealed partial class StageControl : Control
         var shape = Scene.ShapeKind[objectIndex];
         // A part of imported component artwork highlights the component's shared box, which
         // the selection box pass draws once for the whole component.
-        if (Scene.GetImportedComponent(objectIndex) > 0) return;
+        if (SelectionComponent(objectIndex) > 0) return;
         if (hit.Key.Kind == DrawingElementKind.BoundaryStroke
             && DrawPresentedEditableBezierSelection(g, hit, primary))
         {
@@ -634,7 +649,8 @@ internal sealed partial class StageControl : Control
 
         var oldMode = g.SmoothingMode;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        var strokeColor = Color.FromArgb(230, DrawingPreviewColor);
+        var strokeColor = DrawingPreviewHasCurve || DrawingPreviewShowHandles
+            ? Color.FromArgb(230, DrawingPreviewColor) : DrawingPreviewColor;
         using var stroke = new Pen(strokeColor, Math.Max(0.1f, WorldLengthToScreen(DrawingPreviewStroke)))
         {
             DashStyle = DashStyle.Solid,
@@ -677,8 +693,11 @@ internal sealed partial class StageControl : Control
         }
 
         g.DrawLine(stroke, a, b);
-        DrawHandle(g, a, _handleBrush, 7);
-        DrawHandle(g, b, _handleBrush, 7);
+        if (DrawingPreviewShowHandles)
+        {
+            DrawHandle(g, a, _handleBrush, 7);
+            DrawHandle(g, b, _handleBrush, 7);
+        }
         g.SmoothingMode = oldMode;
     }
 
@@ -814,6 +833,23 @@ internal sealed partial class StageControl : Control
 
     private void DrawBrushTipCursor(Graphics g)
     {
+        if (ObjectArrowEndpoint is { } endpoint) DrawHandle(g, WorldToScreen(endpoint), _handleBrush, 7);
+        if (LineCursor is { } line)
+        {
+            var center = WorldToScreen(line.Center);
+            if (line.Snapped)
+            {
+                DrawHandle(g, center, _handleBrush, 7);
+                return;
+            }
+            var radius = Math.Max(0.5f, WorldLengthToScreen(line.Diameter) * 0.5f);
+            var mode = g.SmoothingMode;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using var ring = new Pen(Color.FromArgb(235, 112, 204, 255));
+            g.DrawEllipse(ring, center.X - radius, center.Y - radius, radius * 2, radius * 2);
+            g.SmoothingMode = mode;
+            return;
+        }
         if (!BrushTipCursorVisible || BrushTipCursorShape is null) return;
         var oldMode = g.SmoothingMode;
         g.SmoothingMode = SmoothingMode.AntiAlias;

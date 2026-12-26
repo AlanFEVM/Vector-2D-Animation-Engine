@@ -5,7 +5,6 @@ internal sealed class SelectionPreferencesPanel : TableLayoutPanel
     private readonly ToolTip _help = new();
     private readonly ComboBox _blackArrow = CreateBehaviorSelector();
     private readonly ComboBox _whiteArrow = CreateBehaviorSelector();
-    private readonly ComboBox _symbolOutline = new() { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, AccessibleName = "Symbol selection outline" };
     private readonly ModernToggleSwitch _enterSymbols = new() { Text = "Double-click to enter symbol editing" };
     private readonly ModernToggleSwitch _corners = new() { Text = "Show group corner marks" };
     private readonly ModernToggleSwitch _label = new() { Text = "Show group selection label" };
@@ -23,11 +22,9 @@ internal sealed class SelectionPreferencesPanel : TableLayoutPanel
         Theme.StyleToolTip(_help);
         AddField("Black arrow", _blackArrow, SettingsPageLayout.ChoiceFieldWidth);
         AddField("White arrow", _whiteArrow, SettingsPageLayout.ChoiceFieldWidth);
-        _symbolOutline.Items.AddRange([UiLocalization.T("Rectangular outline"), UiLocalization.T("Path outline")]);
-        AddField("Symbol selection outline", _symbolOutline, SettingsPageLayout.ChoiceFieldWidth);
         AddField("Group outline width (px)", _width, SettingsPageLayout.NumericFieldWidth);
         AddField("Selection hit tolerance (px)", _tolerance, SettingsPageLayout.NumericFieldWidth);
-        const string arrowHelp = "Selection stipples fills and strokes, including broken-apart images. Marquee and lasso cut raw fills. Intact images and groups stay whole. Path editing shows handles. Shared symbols require entering their editor.";
+        const string arrowHelp = "Each selected vector object has its own rectangular box. Multiple objects also share an outer box. Marquee and lasso can cut raw fills. Path editing shows handles. Open a symbol to edit its contents.";
         SettingsPageLayout.SetHelp(_help, _blackArrow, arrowHelp);
         SettingsPageLayout.SetHelp(_help, _whiteArrow, arrowHelp);
         foreach (var toggle in new[] { _enterSymbols, _corners, _label })
@@ -64,7 +61,6 @@ internal sealed class SelectionPreferencesPanel : TableLayoutPanel
     {
         BlackArrow = (SelectionArrowBehavior)_blackArrow.SelectedIndex,
         WhiteArrow = (SelectionArrowBehavior)_whiteArrow.SelectedIndex,
-        SymbolSelectionUsesPaths = _symbolOutline.SelectedIndex == 1,
         DoubleClickEntersSymbols = _enterSymbols.Checked,
         ShowCornerMarks = _corners.Checked,
         ShowSelectionLabel = _label.Checked,
@@ -77,7 +73,6 @@ internal sealed class SelectionPreferencesPanel : TableLayoutPanel
         settings = settings.Normalized();
         _blackArrow.SelectedIndex = (int)settings.BlackArrow;
         _whiteArrow.SelectedIndex = (int)settings.WhiteArrow;
-        _symbolOutline.SelectedIndex = settings.SymbolSelectionUsesPaths ? 1 : 0;
         _enterSymbols.Checked = settings.DoubleClickEntersSymbols;
         _corners.Checked = settings.ShowCornerMarks;
         _label.Checked = settings.ShowSelectionLabel;

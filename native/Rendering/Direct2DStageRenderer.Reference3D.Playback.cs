@@ -996,6 +996,11 @@ internal sealed partial class Direct2DStageRenderer
     {
         if (!active)
         {
+            if (_reference3DWorkspaceFrameCache.Any(entry => entry.Key.Loop is not null))
+            {
+                ClearBaseFrameCache();
+                ClearReference3DWorkspaceFrameCache();
+            }
             ClearReference3DPlaybackRasterWorker();
             return;
         }
@@ -1089,7 +1094,7 @@ internal sealed partial class Direct2DStageRenderer
         key = default;
         // Only the full compositor includes isolated groups and their nested
         // masks. Never enqueue those layers as a flat list of raster commands.
-        if (stage.Scene.RequiresIsolatedLayerCompositing)
+        if (stage.Scene.RequiresIsolatedLayerCompositing || _reference3DPlaybackRasterFrame is { FilteredBitmap: not null })
             return _reference3DPlaybackRasterFrame is { FilteredBitmap: not null } filtered
                 && stage.SceneCompositionMaskClips.Count == 0 && filtered.Matches(stage);
         if (RejectReference3DPlaybackRasterPreparation(stage)) return false;
@@ -1191,11 +1196,37 @@ internal sealed partial class Direct2DStageRenderer
         return true;
     }
 
-    internal object? PrepareFilteredPlaybackFrame(StageControl stage)
+    internal static object? CopyFilteredPlaybackFrame(object? source)
+    {
+        if (source is not Reference3DPlaybackRasterFrame { FilteredBitmap: { } bitmap } frame) return null;
+        Bitmap copy;
+        try
+        {
+            copy = bitmap.Clone(new Rectangle(0, 0, frame.Width, frame.Height), PixelFormat.Format32bppPArgb);
+        }
+        catch (Exception exception) when (exception is ArgumentException or ExternalException or OutOfMemoryException)
+        {
+            // The caller can still transfer the original frame to the presenter.
+            return null;
+        }
+        return new Reference3DPlaybackRasterFrame(frame.Key, null, copy, null,
+            frame.PixelCount, frame.Width, frame.Height, frame.RasterScale, frame.DrawnObjects,
+            frame.Workers, frame.Tiles, frame.Commands, frame.RasterMilliseconds, frame.Stats)
+        {
+            FilteredComposition = frame.FilteredComposition,
+            ActiveContentRevision = frame.ActiveContentRevision,
+            LayerPresentationRevision = frame.LayerPresentationRevision
+        };
+    }
+
+    internal object? PrepareFilteredPlaybackFrame(StageControl stage) =>
+        stage.Scene.HasSymbolFilters ? PrepareCompositedPlaybackFrame(stage) : null;
+
+    internal object? PrepareCompositedPlaybackFrame(StageControl stage)
     {
         ResetReference3DCpuRasterMetrics();
         var scene = stage.Scene;
-        if (!scene.HasSymbolFilters || !stage.UsesSpatialFrontProjection
+        if (!stage.UsesSpatialFrontProjection
             || stage.SceneCompositionResult is not { } composition || stage.UsesSceneOpticsProjection
             || stage.ReferenceCameraTransitionActive || stage.ShotWorkspacePreviewActive
             || stage.BlockChunkGrid is not null || stage.CanvasEnvironment is not null

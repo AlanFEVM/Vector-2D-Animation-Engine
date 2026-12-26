@@ -136,6 +136,21 @@ internal static partial class Benchmark
             events.Add("cancel");
         };
 
+        var legacy = new SymbolFilters { FlashFilters = new([RegressionFlashGlow]) };
+        selected = [legacy];
+        panel.SetFilters(legacy);
+        AssertTimeline(events.Count == 0 && selected[0] == legacy && glow.Checked && glowStrength.Value == 1.5m,
+            "Binding a legacy glow rewrote the project or failed to expose its values.");
+        glowStrength.Value = 2;
+        glow.Checked = false;
+        AssertTimeline(selected[0].FlashFilters is null && !selected[0].HasEnabled
+            && selected[0].Glow is { Strength: 2, BlurX: 5.5f, QuantizedBlur: true },
+            "Editing or disabling a legacy glow left a duplicate or lost parameters.");
+        glow.Checked = true;
+        AssertTimeline(selected[0].Glow.Enabled && selected[0].Glow.Strength == 2
+            && events.Count(item => item == "complete") == 3, "Re-enabling glow changed its values or undo boundaries.");
+        selected = [default];
+        events.Clear();
         panel.SetFilters(default);
         AssertTimeline(events.Count == 0
             && panel.Controls.OfType<ModernNumericUpDown>().All(control => !control.Enabled)

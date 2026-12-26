@@ -229,6 +229,7 @@ internal sealed partial class MainForm : Form
         if (IsBasicDrawingOnlyTool(_tool)) EnsureSceneDrawingSurface();
         if (TryBeginModifiedStageInstanceMarquee(e)) return;
         if (TryBeginProjectedScenePointer(e)) return;
+        if (TryBeginMultiSelectionMove(e)) return;
 
         if (IsSceneCompositionContext() && !IsSceneDrawingContext())
         {
@@ -349,7 +350,14 @@ internal sealed partial class MainForm : Form
         _lastMouse = e.Location;
         _startScreen = e.Location;
         _startWorld = _stage.ScreenToWorld(e.Location);
-        if (_tool == ToolMode.Line) _startWorld = ResolveDrawingLineEndpoint(_startWorld.Value);
+        if (_tool == ToolMode.Line)
+        {
+            _pendingHoverScreen = null;
+            _stage.ClearHoveredLineElement();
+            _stage.ClearBrushTipCursor();
+            _startWorld = ResolveDrawingLineEndpoint(_startWorld.Value);
+            ClearSelection();
+        }
         else if (ToolShapeKind(_tool) is not null) _startWorld = ResolveSmartDrawingPoint(_startWorld.Value);
         _pointerHitWasAlreadySelected = false;
         _independentMarqueeStrokeMove = false;

@@ -33,6 +33,25 @@ internal sealed class PolylineMatchIndex
     {
     }
 
+    internal static PolylineMatchIndex ForClosedEdges(PointF[] contour, float tolerance)
+    {
+        if (!float.IsFinite(tolerance) || tolerance < 0) throw new ArgumentOutOfRangeException(nameof(tolerance));
+        var bounds = new MatchBounds[contour.Length];
+        for (var i = 0; i < contour.Length; i++)
+        {
+            var a = contour[i];
+            var b = contour[(i + 1) % contour.Length];
+            bounds[i] = Finite(a) && Finite(b)
+                ? new MatchBounds(MathF.BitDecrement(Math.Min(a.X, b.X) - tolerance),
+                    MathF.BitDecrement(Math.Min(a.Y, b.Y) - tolerance),
+                    MathF.BitIncrement(Math.Max(a.X, b.X) + tolerance),
+                    MathF.BitIncrement(Math.Max(a.Y, b.Y) + tolerance))
+                : new MatchBounds(float.NegativeInfinity, float.NegativeInfinity,
+                    float.PositiveInfinity, float.PositiveInfinity);
+        }
+        return new PolylineMatchIndex(bounds);
+    }
+
     private static MatchBounds[] BuildBounds(IReadOnlyList<PointF[]> polylines, float tolerance)
     {
         ArgumentNullException.ThrowIfNull(polylines);

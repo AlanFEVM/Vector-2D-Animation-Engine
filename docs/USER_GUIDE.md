@@ -402,9 +402,9 @@ Light-theme selectors no longer produce black text ghosting. Expanding Harmony r
 
   Workspace color is under Edit → Settings → Appearance. The compact color button shows the swatch and Hex value and opens the HSV/RGB/Hex picker with presets and previews changes immediately. Closing the picker retains the draft; Save in Settings persists it, while Cancel or closing Settings restores the saved color. It affects only the editor background, not project content or object materials.
 
-- 元件原位编辑与 MC 区块编辑共用白色遮罩不透明度设置，位于 **编辑 → 设置 → 外观**。默认 **85%**，范围 **0–100%**，保存后生效。
+- **编辑 → 设置 → 外观 → 元件编辑遮罩不透明度** 控制元件原位编辑中场景参照的淡化程度，也控制 MC 区块编辑的白色遮罩。默认 **85%**，范围 **0–100%**，保存后生效。元件编辑参照淡入工作区背景色，设为 **0%** 时参照完全可见，设为 **100%** 时隐藏参照。
 
-  In-place symbol editing and MC chunk editing share the white overlay opacity setting under **Edit → Settings → Appearance**. It defaults to **85%** and accepts **0–100%**. Save Settings to apply it.
+  **Edit → Settings → Appearance → Symbol editing veil opacity** controls how much the in-place symbol reference fades into the workspace color. At **0%** the reference is fully visible and at **100%** it is hidden. The setting also controls the white veil in MC chunk editing. It defaults to **85%**. Save Settings to apply it.
 
 镜头与导演工作区中，舞台、相机面板按钮或时间轴获得焦点时，Ctrl+Z 撤销最近的场景／镜头编辑；文字和数值编辑框获得焦点时优先保留控件自身的编辑按键。
 
@@ -426,11 +426,19 @@ Inspector numeric fields scroll their surrounding column by default. With Window
 
 Large scenes containing only regular blocks can reuse Direct2D pixel chunks in the front view, avoiding per-block draws while panning and zooming. Older scenes with regular 16×16 nearest-neighbor textures do not need to be reimported. Blocks and layers stay editable. Content, lighting, texture, and device changes invalidate the cache. Other scenes still use the standard renderer.
 
-平移或缩放大型场景时，密集位图图层的编辑高亮会暂时隐藏，视图停稳后恢复。作品、图层和对象选中状态不变。 / While panning or zooming large scenes, dense bitmap layer highlights are temporarily hidden and restored when the view settles. Artwork, layers, and object selection are unchanged.
+工作台启动时会在后台准备平移、缩放和元件变换的常用代码，并在窗口显示时缓存两种手形光标，减少第一次操作时的等待。无需先拖动画布。
 
-在支持 8 倍多重采样的显卡上，部分密集二维场景会把主场景和嵌套元件的矢量网格保留在显存中。画布未旋转、倍率和内容不变时，按整像素平移可以直接复用当前分辨率的图层画面。移出缓存范围时，舞台重新绘制这些图层。缩放和旋转时，舞台按当前视图绘制网格。部分元件的平移和旋转只更新位置和角度。松手时，舞台会按提交后的图形复用或重建网格，保持半透明渐变的显示一致。首次准备、放大到更高精度、编辑遮罩或切帧时可能需要重新生成网格。超出内存限制或遇到不支持的效果时，舞台沿用原有绘制方式。此功能仅用于编辑预览，播放和导出仍使用原有流程。
+At startup, the editor prepares common pan, zoom and symbol transform code in the background and caches both hand cursors when the window appears. You can start working without a practice drag.
 
-On graphics hardware with 8× multisampling, some dense 2D scenes keep vector meshes for the main scene and nested symbols in GPU memory. When the canvas is unrotated and the zoom and artwork are unchanged, whole-pixel pans can reuse layer images at the current resolution. Moving past the cached area redraws those layers. Zooming and rotating draw the meshes at the current view. For eligible symbols, moving and rotating update only their position and angle. On release, the stage reuses or rebuilds meshes from the committed geometry to keep translucent gradients consistent. Initial preparation, higher zoom levels, mask edits and frame changes may require rebuilding geometry. Scenes that exceed the memory limit or use unsupported effects keep their existing rendering path. This applies to editing previews only. Playback and export are unchanged.
+在二维舞台上，GPU 已缓存的嵌套元件的矩形框会随平移和缩放保持高亮。开启**快速导航预览**后，密集位图或未能缓存的大量元件框可能暂时隐藏高亮，视图停稳后恢复。作品、图层和对象选中状态不变。带滤镜的密集二维矢量场景在滚轮缩放时可以复用已合成的画面。边缘可能暂时变软，停止缩放约 120 毫秒后开始按当前倍率重绘。编辑内容或超出缓存范围时会重新绘制。
+
+在支持 GPU 加速的二维场景中，移动或旋转元件时，如果只有一个独立的滤镜组，且组内只有一个普通绘制层，舞台可以复用该组的合成结果。修改组内图形或滤镜会更新预览。滤镜组受遮罩影响或需要与下方图层混合时，舞台仍使用完整合成。操作停稳后按当前画面完整重绘。
+
+On the 2D stage, nested symbol boxes cached on the GPU stay highlighted during pan and zoom. With **Fast navigation preview** enabled, highlights for dense bitmaps or large sets of uncached outlines may disappear until the view settles. Artwork, layers and selection stay unchanged. Dense 2D vector scenes with filters can reuse the composed image during wheel zoom. Edges may soften briefly. A redraw at the current scale starts about 120 ms after zooming stops. Editing the artwork or moving beyond the cached area also triggers a redraw.
+
+在支持 8 倍多重采样的显卡上，部分密集二维场景会把主场景和嵌套元件的矢量网格保留在显存中。符合条件的顶层位图按原图层顺序与矢量网格一起由 GPU 绘制。画布未旋转、倍率和内容不变时，按整像素平移可以直接复用当前分辨率的图层画面。移出缓存范围时，舞台重新绘制这些图层。缩放和旋转时，舞台按当前视图绘制网格。部分元件的平移和旋转只更新位置和角度。松手时，舞台会按提交后的图形复用或重建网格，保持半透明渐变的显示一致。首次准备、放大到更高精度、编辑遮罩或切帧时可能需要重新生成网格。超出内存限制或遇到不支持的效果时，舞台沿用原有绘制方式。此功能仅用于编辑预览，播放和导出仍使用原有流程。
+
+On graphics hardware with 8× multisampling, some dense 2D scenes keep vector meshes for the main scene and nested symbols in GPU memory. The GPU draws eligible top-level bitmaps alongside the vector meshes in their original layer order. When the canvas is unrotated and the zoom and artwork are unchanged, whole-pixel pans can reuse layer images at the current resolution. Moving past the cached area redraws those layers. Zooming and rotating draw the meshes at the current view. For eligible symbols, moving and rotating update only their position and angle. On release, the stage reuses or rebuilds meshes from the committed geometry to keep translucent gradients consistent. Initial preparation, higher zoom levels, mask edits and frame changes may require rebuilding geometry. Scenes that exceed the memory limit or use unsupported effects keep their existing rendering path. This applies to editing previews only. Playback and export are unchanged.
 
 发布管理器的打包页可选择 **引擎（EXE）** 或 **MC 场景扩展（ZIP）**，默认分别输出到 `artifacts/release` 和 `artifacts/extensions`。在编辑器打开 **扩展 → 导入扩展…**（若顶栏未显示，先选择 **视图 → 显示扩展**），拖入 `MinecraftScene-<版本>.zip` 或点击浏览。安装成功后重启编辑器。安装目录位于当前 Windows 用户的本地应用数据下，更新引擎 EXE 后无需重新安装。场景生成、方块绘制和月相共用扩展的 `Textures` 目录。开发构建优先使用已安装的扩展，未安装时使用随源码提供的扩展。
 
@@ -820,6 +828,8 @@ In Scene & Animation, the wheel, zoom buttons and `Ctrl+middle drag` redraw vect
 
 播放时切换 `2D` / `3D` 会先停止播放，再立即完成旧镜头过渡并应用新维度，避免两套投影状态同时参与绘制。3D 播放会复用光学 surface，并跳过不会影响当前画面的工作区缓存和 CPU 光栅预加载；2D 播放使用后台光栅帧快速呈现，不会进入 3D GPU 光学通道；硬件光学通道不可用时仍自动回退到原有 Direct2D/GDI 路径。
 
+在 2D 正视图单次或循环播放密集矢量动画时，符合条件的短片段（2 至 8 帧，整段画面按当前视口估算不超过 64 MiB）会在后台按视口分辨率预绘并复用画面。隐藏发光图层后，普通矢量帧也能使用预绘。对于不含图片和外部 SVG 素材、几何数据量在预算内的单场景工程，画布空闲后会优先准备下一帧。刚打开工程或修改后立即播放，首轮仍可能需要等待。符合条件的无配音短片段在首次播放时会等下一帧就绪再前进。播放结束后，画布空闲时会从片段起点准备重播。缩放或调整窗口后会按新视图绘制，停止播放时释放本次播放缓存。工程中的矢量和元件保持可编辑。
+
 切换 `2D` / `3D` 时会同步重建场景组合，重新选择本地绘制表面或空间组合表面，避免空的绘制表面沿用到 3D 或返回 2D 后丢失正视投影。界面按钮与 MCP 维度切换遵循相同规则。
 
 Switching 2D/3D also rebuilds the scene composition and rebinds the appropriate drawing or spatial surface. This prevents an empty drawing surface from persisting in 3D or losing front projection on return to 2D; the UI and MCP use the same rule.
@@ -865,7 +875,7 @@ Switching scene dimensions rebuilds the current composition and rebinds the appr
 常用工具：
 
 - `Shape`：Rectangle、Ellipse、Triangle、Polygon、Star。拖动时实时显示当前填色（含透明度与渐变）和描边（含颜色、透明度与线宽）。按 `Shift` 保持等比，按 `Ctrl` 从中心绘制。 Shape previews use the current fill, including transparency and gradients, and the current stroke color, opacity, and width. Hold `Shift` to keep proportions or `Ctrl` to draw from the center.
-- `Line`：绘制按二次贝塞尔编辑的独立线段；拖动预览直接使用当前 `Stroke` 颜色和线宽，`Shift` 按当前角度步长约束方向。切换到 `Select` 后，直接拖动端点手柄或未选中线段的中段可拉出平滑弧线，保持单控制点的二次编辑；`Ctrl+拖动` 中段会从命中处拆成两条独立线段并拖动它们共享的角点，`Alt+拖动` 端点会延伸出相连的分支线段。
+- `Line`：绘制按二次贝塞尔编辑的独立线段。光标圆圈按当前线宽和画布缩放显示。移到当前层的端点时，光标圆圈切换为与箭头工具相同的端点方块，落笔和收笔都自动贴合端点，无需按键。开启对象吸附或按住 `Ctrl` 可扩大吸附范围。拖动时只预览实际描边，不显示光标圆圈、选中高亮或编辑手柄。松笔后不会自动选中新线。黑白箭头悬停在端点上时显示端点标记。拖动预览直接使用当前 `Stroke` 颜色和线宽，`Shift` 按当前角度步长约束方向。切换到 `Select` 后，直接拖动端点手柄或未选中线段的中段可拉出平滑弧线，保持单控制点的二次编辑；`Ctrl+拖动` 中段会从命中处拆成两条独立线段并拖动它们共享的角点，`Alt+拖动` 端点会延伸出相连的分支线段。
 - `Pen`：连续建立直线或三次贝塞尔路径；拖动新锚点建立方向手柄，单击首锚点闭合。
 - `Simple Pen`：逐段绘制二次贝塞尔曲线，使用一个控制点调整曲率。
 - `Pencil`：生成开放描边，使用 `Stroke` 材质。右侧 `Pencil` 面板的 `Smoothing` 支持 `0–100%`，数值越高，拖动预览和最终路径越平滑，并会在误差允许范围内使用更少的贝塞尔曲线段。用鼠标或数位笔持续绘制时，预览保留已稳定的轨迹，平滑拟合集中在笔迹末端。绘制后切换到 `Select`，将指针移到目标曲线段即可显示该段的贝塞尔锚点与控制柄。
@@ -932,9 +942,9 @@ Pressure Brush has independent session settings in the order shown above. Size s
 
 使用 Brush 或 Pressure Brush 时不显示活动图层内容高亮；切换到这两种工具会清除已有选择，松笔后也不会自动选中新笔迹，包括 Object Drawing 模式。需要选择笔迹时请切换到选择工具。
 
-箭头工具选中填充笔迹后，缩放复用世界坐标选择遮罩和 Direct2D 路径，不重复合并相同的填充轮廓；选择点阵仍保持屏幕像素尺寸。含描边的选择继续按缩放更新宽度和曲线细分。
+缩放二维舞台时，矢量选框按当前视图重新定位。多选总框与各对象框之间保留屏幕间距。
 
-When an arrow tool selects filled paint, zooming reuses world-space selection coverage and Direct2D paths without merging unchanged fill contours again. Selection stipples keep their screen-pixel size. Selections containing strokes still update stroke widths and curve tessellation for the current zoom.
+Zooming the 2D stage repositions the vector selection boxes and keeps the group padding in screen pixels.
 
 Brush and Pressure Brush do not highlight the active layer contents. Activating either tool clears the existing selection. Releasing a stroke does not automatically select it, including in Object Drawing mode. Switch to a selection tool to select strokes.
 
@@ -1060,19 +1070,21 @@ In 2D drawing, hovering over a reshapeable unselected line body or fill edge sho
 
 The black and white selection cursors share the toolbar's dart silhouette and keep their hotspot at the arrow tip. The arrow and operation marks use compact cursor proportions rather than toolbar display sizes. The dart rotates around its unchanged tip to a near-vertical left edge with a slight counterclockwise tilt, rather than copying the toolbar's angle; operation marks retain their orientation. Operation marks indicate movement, reshaping (a smooth upright open curve), endpoint / node movement, or node insertion. The reshaping mark uses a thicker, compact quarter-circle smoothly joining short horizontal and vertical ends; its body sits below the dart along the arrow's diagonal continuation, with its right end curving upward and a gap from the dart outline. Feedback follows the active drag; dedicated resize, text-width, spatial-gizmo and temporary-pan cursors remain unchanged. Cursors render at four times the target dimensions before high-quality downsampling to the display-DPI size, improving diagonal and curve antialiasing without changing their dimensions, placement or hotspot. Black darts have a single white outline, white darts a single black outline, and operation marks use black strokes with white edging, without extra gray or duplicate borders. Cursors are editor feedback only.
 
-选择工具组区分 `Black Arrow`（黑箭头，传统键位 `V`）与 `White Arrow`（白箭头，传统键位 `A`）。黑箭头默认分别选择填色与描边：点中填色只以 Animate 风格的细密黑白雪花点纹覆盖该填色，不连带高亮描边、不显示外接框或节点；点中描边只强调该段描边。点纹保留原色可辨，不覆盖孔洞和被不透明上层填色遮挡的区域，也不写入作品或导出。拖动沿用既有填色/描边分离与撤销流程。打散状态的填色、线条和描边可用黑箭头框选局部，沿框边切分并只选中框内部分；未编辑就取消选区会恢复临时切分。组、元件实例、文字、未打散图片和整体 SVG 保持整体选择，以整体选框反馈，不因局部框选被拆开。黑白箭头共享线身弯曲、端点移动、曲率与节点插入等几何交互；黑箭头默认不显示悬停路径、节点或控制柄轮廓。黑箭头弯曲、插入节点和移动端点期间不显示雪花；松手后结束临时几何选中，不自动转为可移动的整条线，再次拖线身仍可继续弯曲。单击不拖动才选中描边并显示雪花，之后拖动已选主体才是移动；`Shift` 追加选择不启动弯曲。白箭头保留可见路径、锚点和控制柄的编辑反馈。上述区别跟随设置中的箭头角色，交换角色后也随之交换。选择多个对象不会自动建立组。
+选择工具组区分 `Black Arrow`（黑箭头，传统键位 `V`）与 `White Arrow`（白箭头，传统键位 `A`）。黑箭头默认分别选择填色与描边。选框只用于提示，不改变命中范围，也不会写入作品或导出。拖动沿用既有填色/描边分离与撤销流程。打散状态的填色、线条和描边可用黑箭头框选局部，沿框边切分并只选中框内部分；未编辑就取消选区会恢复临时切分。组、元件实例、文字、未打散图片和整体 SVG 保持整体选择，以整体选框反馈，不因局部框选被拆开。黑白箭头共享线身弯曲、端点移动、曲率与节点插入等几何交互；黑箭头默认不显示悬停路径、节点或控制柄轮廓。黑箭头弯曲、插入节点和移动端点期间不显示选框；松手后结束临时几何选中，不自动转为可移动的整条线，再次拖线身仍可继续弯曲。单击不拖动才选中描边并显示选框，之后拖动已选主体才是移动；`Shift` 追加选择不启动弯曲。白箭头保留可见路径、锚点和控制柄的编辑反馈。上述区别跟随设置中的箭头角色，交换角色后也随之交换。选择多个对象不会自动建立组。
 
-在「设置 → 编辑 → 选择与编辑」中，可将「元件选中轮廓」从默认的「矩形轮廓」切换为「路径描边」。此设置适用于二维舞台上的原生元件实例和 FLA 导入元件，元件仍按整体选中。In Settings → Editing → Selection and editing, set Symbol selection outline to Rectangular outline (default) or Path outline for native and FLA-imported symbols on the 2D stage.
+二维舞台只用矩形框高亮矢量图形和元件。单选显示一个框，多选时每个对象各有一个框，外围再显示一个总框。用黑箭头或白箭头从总框内任意位置拖动，都能移动整个选区，包括从小框内、对象之间的空白和总框边缘起拖。要重新框选，可从总框外的空白处起拖。原生元件和 FLA 导入元件都按实例显示，内部路径不单独画框。点选对象时，时间轴会同步定位，舞台只提示当前选区。框选只改变选区时，舞台复用已有图稿，松开鼠标后更新选框。框选切分了填色或笔画时，舞台会同步刷新图稿。
+
+On the 2D stage, a single vector object or symbol gets one rectangle. Multiple objects get one box each and one padded outer box. With either arrow, drag anywhere inside the outer box to move the entire selection, including from a member, a gap or the padded edge. Start in blank space outside the box to draw a new marquee. Native and FLA symbols are boxed by instance. Clicking artwork synchronizes the timeline and highlights only the selection.
 
 黑箭头普通点选填色或描边仅更新选区，不会因为边缘命中检查就把矩形、椭圆等转换为路径；实际拖动弯曲时才进入几何编辑。白箭头路径编辑仍沿原有流程准备几何。Black-arrow selection hit testing is read-only; primitive-to-path conversion is deferred until reshaping.
 
-黑箭头已显示密集雪花的选区只接受移动：在选中的填色内部、边缘、描边或端点拖动，均移动原有选区，不切换为弯曲、节点插入、端点编辑或分支延伸；`Ctrl` / `Alt` 不会绕过此规则。移动时保留多选和局部框选范围，不因点到边缘缩成单个描边。`Shift` 追加选择、空白处取消选区及未选中区域的编辑仍保留；要编辑已选区域的形状，先取消雪花选区或切换白箭头。规则跟随设置中的箭头角色。
+黑箭头选中后，在选中的填色内部、边缘、描边或端点拖动，均移动原有选区，不切换为弯曲、节点插入、端点编辑或分支延伸；`Ctrl` / `Alt` 不会绕过此规则。移动时保留多选和局部框选范围，不因点到边缘缩成单个描边。`Shift` 追加选择、空白处取消选区及未选中区域的编辑仍保留；要编辑已选区域的形状，先取消选区或切换白箭头。规则跟随设置中的箭头角色。
 
-A dense-stipple Black Arrow selection is move-only. Dragging its fill, edge, stroke or endpoint translates the existing selection instead of bending, inserting nodes, editing endpoints or extending branches, including with Ctrl/Alt held. Multiple and partial selections stay intact. Shift-add, deselection on blank space and editing unselected regions remain available; deselect or switch to White Arrow to reshape selected artwork. This rule follows the configured arrow role.
+A Black Arrow selection is move-only. Dragging its fill, edge, stroke or endpoint translates the existing selection instead of bending, inserting nodes, editing endpoints or extending branches, including with Ctrl/Alt held. Multiple and partial selections stay intact. Shift-add, deselection on blank space and editing unselected regions remain available; deselect or switch to White Arrow to reshape selected artwork. This rule follows the configured arrow role.
 
-黑箭头移动二维绘制选区时，填色、描边与雪花选区同步移动；原位保留 25% 不透明度的作品参照，不显示雪花、高亮边线、节点或选框。移动对象保持真实叠放顺序：若被其他对象覆盖，仅将上方对象与移动选区重叠的部分临时以 35% 不透明度显示，便于定位；非重叠区域、选区孔洞及下方对象不变。松开、取消、切换工具或帧后清除原位参照并恢复正常遮挡，不改写作品颜色、透明度、层级或导出结果。
+黑箭头移动二维绘制选区时，填色、描边与矩形选框同步移动；原位保留 25% 不透明度的作品参照，不显示高亮边线、节点或选框。移动对象保持真实叠放顺序：若被其他对象覆盖，仅将上方对象与移动选区重叠的部分临时以 35% 不透明度显示，便于定位；非重叠区域、选区孔洞及下方对象不变。松开、取消、切换工具或帧后清除原位参照并恢复正常遮挡，不改写作品颜色、透明度、层级或导出结果。
 
-Black-arrow drags move 2D paint and its stipple together. A plain 25%-opacity reference remains at the original position, without stipple, highlights, nodes or selection bounds. Moving objects retain their real stacking order; only overlapping portions of objects above the moving selection are temporarily drawn at 35% opacity for positioning. Non-overlapping areas, selection holes and lower objects stay unchanged. Release, cancellation, tool changes and frame changes clear this feedback and restore normal occlusion without changing artwork colours, opacity, stacking or exports.
+Black-arrow drags move 2D paint and its selection box together. A plain 25%-opacity reference remains at the original position, without highlights, nodes or selection bounds. Moving objects retain their real stacking order; only overlapping portions of objects above the moving selection are temporarily drawn at 35% opacity for positioning. Non-overlapping areas, selection holes and lower objects stay unchanged. Release, cancellation, tool changes and frame changes clear this feedback and restore normal occlusion without changing artwork colours, opacity, stacking or exports.
 
 黑白箭头拖动未选中的线身或填色边界来调整弧度时，越过拖动阈值后首次预览即更新，包括直线首次变弯。弯曲增益不随按下位置靠近端点而放大：相同光标位移对线段中部产生相同的弯曲位移；端点保持固定，因此靠近端点的被按位置不会被强制拉到光标下。拖回按下位置恢复原始曲线，撤销仍按一次手势记录。
 
@@ -1088,19 +1100,9 @@ Partial marquee/lasso selection reuses prepared curves and a per-operation spati
 
 移动打散填色并松手时，不透明填色会沿真实填色边界截去同图层、同 Cel 内被覆盖的未选中描边，保留填色范围外的线段及曲率；孔洞中的线段不被截去。恰好沿填色边界的描边不视为被内部覆盖：弯曲带缺口的填色边缘后保留其余原有描边，不自动补齐缺口。Boundary-aligned strokes survive fill-edge bending, and existing outline gaps remain open. 一起移动的所选描边、其他图层/Cel、锁定内容、元件实例与未打散的图片/文字/SVG 不受该切分影响，半透明填色不破坏下方描边。移动与截断沿用同一次撤销，不在拖动预览期间破坏原描边。
 
-完整配置统一放在右上角 `Settings > Editing > Selection and editing`（设置 > 编辑 > 选择与编辑），工具面板只提供黑白箭头快速切换。可分别把两个箭头配置为“填色 / 描边选择”或“路径编辑”，并设置双击进入元件编辑、整体选框四角标记、整体选框标签、整体选框粗细与屏幕像素命中容差；角标与标签默认关闭，且不附加到单独的填色/描边选区。恢复推荐设置后，仍需在设置主窗口点击保存。整体选框强调色沿用全局高亮颜色，快捷键沿用已有快捷键方案编辑器，不另建一套映射。共享元件始终需要显式进入编辑；关闭双击进入后仍可通过已有元件编辑入口打开。
+完整配置统一放在右上角 `Settings > Editing > Selection and editing`（设置 > 编辑 > 选择与编辑），工具面板只提供黑白箭头快速切换。可分别把两个箭头配置为“填色 / 描边选择”或“路径编辑”，并设置双击进入元件编辑、整体选框四角标记、整体选框标签、整体选框粗细与屏幕像素命中容差；角标与标签默认关闭。恢复推荐设置后，仍需在设置主窗口点击保存。整体选框强调色沿用全局高亮颜色，快捷键沿用已有快捷键方案编辑器，不另建一套映射。共享元件始终需要显式进入编辑；关闭双击进入后仍可通过已有元件编辑入口打开。
 
-雪花点纹用于普通二维绘制画布，密度按屏幕像素固定，不随缩放变成大格子；Reference 3D / 空间投影视图保留既有投影选择反馈，不把二维覆盖层套在透视、深度和遮罩结果上。
-
-打散选区中的填色、描边和端点相互重叠时，雪花覆盖按可见区域合并后只绘制一次；交叉处、重合线段和相接端点使用一致的纹理相位与透明度，不因重复覆盖出现加深的黑块。孔洞和未选区域保持不覆盖，作品的实际颜色、线宽与几何不受影响。Direct2D、缓存选区和 GDI 回退遵循同一规则。
-
-Overlapping selected raw fills, strokes and endpoints share one visible coverage mask and one stipple pass. Crossings, coincident segments and connected endpoints keep a uniform pattern phase and opacity instead of accumulating dark patches. Holes and unselected regions remain uncovered; artwork colours, stroke widths and geometry are unchanged. Direct2D, cached selections and GDI fallback use the same coverage.
-
-点纹锚定所选填色或描边的原始几何边界，而非屏幕原点；移动时随选区一起平移，拖动预览与提交后保持同一纹理相位。遮挡裁剪不改变纹理锚点；Direct2D、缓存选区与 GDI 回退均使用最近邻采样，避免移动时点纹被插值成条带。The stipple follows the selected geometry instead of sliding underneath it. Drag previews and committed moves share the same phase; occlusion clipping does not move the anchor, and both renderers use nearest-neighbor sampling.
-
-整条 `Line`（含移动后转为整体选中的线段）沿真实直线或贝塞尔中心线及原线宽覆盖点纹，不沿外接矩形描边，不在线条两侧额外生成点纹边带。Whole-line selection uses the actual straight or Bezier centerline and original stroke width, including after dragging; it never outlines the line's bounding rectangle.
-
-Black Arrow selects fills and strokes independently. An Animate-like, screen-pixel stipple covers only the selected region, preserving holes and opaque-fill occlusion without highlighting an unselected boundary stroke. Selection feedback never changes artwork or exports. Its marquee cuts raw fills and strokes at the rectangle and selects only the enclosed portions; cancelling an unedited selection restores temporary cuts. Groups, instances, text, bitmaps and whole SVGs remain whole selections. Both arrows share curve bending, endpoint movement and node insertion. Black Arrow shows no hover path or handle outlines, suppresses stipple during geometry edits, and releases the temporary selection afterward so the next body drag can keep bending. A plain click explicitly selects the stroke for movement; Shift preserves additive selection. White Arrow retains visible path and handle feedback. These differences follow the configured arrow roles. Committing a moved opaque raw fill cuts covered unselected strokes in the same layer and Cel, preserving holes, outside curves, jointly selected strokes and other layers; translucent fills do not cut strokes. The cut belongs to the same undo operation as movement. Settings > Editing > Selection and editing owns arrow roles, symbol entry, optional whole-selection corner marks/labels, outline width and hit tolerance. Corner marks and labels default to off. Shared symbols require explicit editor entry. The stipple applies to ordinary 2D drawing canvases; spatial projection retains its existing feedback.
+Black Arrow selects fills and strokes independently. Selection feedback never changes artwork or exports. Its marquee cuts raw fills and strokes at the rectangle and selects only the enclosed portions; cancelling an unedited selection restores temporary cuts. Groups, instances, text, bitmaps and whole SVGs remain whole selections. Both arrows share curve bending, endpoint movement and node insertion. Black Arrow shows no hover path or handle outlines, suppresses stipple during geometry edits, and releases the temporary selection afterward so the next body drag can keep bending. A plain click explicitly selects the stroke for movement; Shift preserves additive selection. White Arrow retains visible path and handle feedback. These differences follow the configured arrow roles. Committing a moved opaque raw fill cuts covered unselected strokes in the same layer and Cel, preserving holes, outside curves, jointly selected strokes and other layers; translucent fills do not cut strokes. The cut belongs to the same undo operation as movement. Settings > Editing > Selection and editing owns arrow roles, symbol entry, optional whole-selection corner marks/labels, outline width and hit tolerance. Corner marks and labels default to off. Shared symbols require explicit editor entry.
 
 绘图工具栏开头依次是“选择”“套索”和“变换”三个工具组。“选择”包含黑箭头和白箭头。“套索”包含 `Polygon Lasso` 和 `Freehand Lasso`。“变换”默认使用 `Free Transform`，还包含 `3D Transform`、`Distort` 和 `Gradient`。可用工具跟随当前视图变化。
 
@@ -1136,6 +1138,8 @@ In development mode, toolbar group structure changes use the existing state-pres
   Canvas dimensions do not restrict selection: visible images and drawing objects outside the canvas remain selectable by click and marquee after panning or zooming out.
 - 黑白箭头在空白处拖框均可截取打散形状的局部填色和描边；选择框穿过 Line 或 Pencil 时，会沿框边把描边拆成框内与框外的开放曲线，并只选中框内部分。未打散图片、文字、整体 SVG 与元件仍按整体选择；已打散图片按纹理填色局部切分。Mixing Brush 只选择与框选范围实际着色相交的连通岛，外接矩形中的透明区域不会误选；按 `Shift` 追加选择。
 - 在二维画布上，黑箭头（传统键位 `V`）和白箭头（`A`）的框选碰到未打散图片、文字、整体 SVG、分组或元件实例的一部分，就会选中整个对象。旋转画布后也按屏幕上的框选范围判断。
+- 在「场景与动画」的二维正视图，即使场景里只有元件和组，也可以用黑箭头或白箭头从空白处拖框。按住 `Shift` 拖框可追加选择。选中多个元件时，每个元件有独立的矩形框，外围另有一个总框。
+- In the 2D front view of Scene and Animation, drag from empty space with either arrow to select symbols and groups, even in a scene with no direct drawings. Hold `Shift` to add to the selection. Multiple symbols get individual rectangles and a shared outer box.
   On the 2D canvas, a marquee with the Black Arrow (traditional shortcut `V`) or White Arrow (`A`) selects a whole bitmap, text object, intact SVG, group, or symbol instance when it touches part of the object. The marquee follows the screen rectangle when the canvas is rotated.
 - 框选期间清除先前悬停曲线的控制柄；框选切分重排对象或切换画布后，旧悬停目标失效，需重新悬停才显示对应曲线的控制柄，避免残留控制柄误指向其他线段。
   Marquee selection clears previous hover handles. Geometry changes or canvas switches invalidate old hover targets; hover again to show the current curve's controls instead of retaining handles for a reused object index.
@@ -1225,7 +1229,7 @@ When a closed boundary crosses itself into two filled faces, both faces remain, 
 - 位图、导入 SVG 与文本不显示锚点和方向柄；它们按整体对象选择，只显示整体包围框。
 - 直线绘制、延伸分支、拉弧和折点拖动会立即处理首个移动位置，后续高频输入按显示帧合并为最新位置，减少重复吸附和几何计算。松手仍以实际松手位置提交；取消操作或丢失鼠标捕获时清空排队预览。
   Line drawing, branch extension, arc reshaping and corner drags respond to the first move immediately, then coalesce rapid input to the latest position for each preview frame, reducing repeated snapping and geometry work. Release commits the actual release position; cancellation or capture loss clears queued previews.
-- 拖动共享端点时，相连线条会保持连接；拖动过程中实际描边与黄色编辑线、端点手柄同步刷新，直线折角也保持重合。端点及折点编辑的对象吸附半径为屏幕上的 8 像素，画线时仍为 32 像素；关闭吸附可自由调整。拖动新拆出的折点时排除正在编辑的两段，按住 Ctrl 创建折点不会强制开启对象吸附；抓取偏移在整个拖动中保持，回到按下位置恢复原锚点。
+- 拖动共享端点时，相连线条会保持连接；拖动过程中实际描边与黄色编辑线、端点手柄同步刷新，直线折角也保持重合。端点及折点编辑的对象吸附半径为屏幕上的 8 像素，关闭吸附后可自由调整这些编辑点。直线工具始终可以直接连接当前层的端点，开启对象吸附或按住 `Ctrl` 时吸附半径扩大到 32 像素。拖动新拆出的折点时排除正在编辑的两段，按住 Ctrl 创建折点不会强制开启对象吸附；抓取偏移在整个拖动中保持，回到按下位置恢复原锚点。
   Connected endpoints stay joined during dragging; the actual stroke, yellow editing outline and endpoint handles update together, including straight corners. Endpoint and corner editing snaps within 8 screen pixels, while drawing retains its 32-pixel radius. Disabling snapping allows free adjustment. A new corner excludes both edited segments from snap targets; holding Ctrl to create it does not force object snapping on. The initial grab offset is preserved, and returning to the press position restores the original anchor.
 - 线段（`Line`、Pencil 描边、未填充的 Path 描边）作为独立对象编辑：**调整曲率**时可让重合的填色边界一起变化——拖动曲率方向柄（三次线段的两条方向柄、二次线段的单个控制方格）、在未选中线段上拖动中段拉弧、`Ctrl+拖动` 拉折角、拖动 Pencil 锚点，以及与边界重合的端点共享关系，都会同步该填色的对应边。拖动独立绘制的线条端点、移动整条已选线段，或用变换框缩放、旋转、倾斜线段时，填色边界保持在原处。单独改过线宽的原始边界仍属于填色，拖动它的端点会同步调整轮廓。填色也可以随时通过自己的边界控制点单独编辑。
   Strokes (`Line`, Pencil freehand, unfilled Path strokes) are independent objects: dragging a **curvature** handle (either direction handle of a cubic stroke, the single control of a quadratic one), pulling the arc of an unselected stroke, `Ctrl`+dragging a corner, dragging a Pencil anchor, or moving an endpoint shared with the fill boundary keeps a coincident fill edge in sync. Dragging the endpoint of a separately drawn line, moving a selected stroke or transforming the stroke leaves the fill in place. An original boundary with its own width still reshapes its fill when you drag the endpoint. Fills stay editable through their own boundary controls.
@@ -1414,9 +1418,9 @@ Scene Building onion skin retains each neighbouring exposure's composition masks
 
 修改图层混合模式、轮廓、颜色或名称后，参考视图会显示更新后的状态。
 
-在时间轴图层列表中选中图层后，舞台会自动用该图层颜色为它当前帧的可见内容描边高亮：绘制图层和场景图层都会高亮当前帧的本地绘制内容及元件实例。选中文件夹时会高亮其可见子层中的内容，编辑 Scene Mask 时会高亮遮罩内容。播放、镜头/导演工作区和 3D 参考视图下不显示。高亮用于初次选中图层时定位内容；使用选择或变换工具点击舞台空白可取消，活动图层仍保持选中。取消后，切帧、面板刷新或绘制不会重新开启同一图层的提示，切换选中图层后再次显示。高亮只是编辑提示，不会改变舞台选区、活动图层、材质或输出。
+在时间轴图层列表中选中图层后，舞台会自动用该图层颜色为当前帧的可见矢量对象和元件分别画矩形框。多个对象另有一个外围总框。绘制图层和场景图层都会高亮当前帧的本地绘制内容及元件实例。选中文件夹时会高亮其可见子层中的内容，编辑 Scene Mask 时会高亮遮罩内容。播放、镜头/导演工作区和 3D 参考视图下不显示。高亮用于初次选中图层时定位内容；使用选择或变换工具点击舞台空白可取消，活动图层仍保持选中。取消后，切帧、面板刷新或绘制不会重新开启同一图层的提示，切换选中图层后再次显示。高亮只是编辑提示，不会改变舞台选区、活动图层、材质或输出。
 
-Selecting a layer in the timeline layer list automatically outlines that layer's visible content on the Stage in the layer color. Drawing and scene layers highlight their local artwork and symbol instances. Selecting a folder highlights content on its visible descendant layers. Scene Mask editing highlights mask content. The outline is hidden during playback, in Shots & Directing, and in 3D reference views. The highlight initially helps locate the selected layer: clicking blank Stage space with a selection or transform tool dismisses it while keeping the layer active. Frame changes, panel refreshes and drawing do not restore a dismissed hint for the same layer; selecting a different layer shows its hint again. This is an editor hint only and does not change the stage selection, active layer, materials, or output.
+Selecting a layer in the timeline layer list shows a rectangle in the layer color around each visible vector object or symbol, with an additional outer rectangle for multiple objects. Drawing and scene layers highlight their local artwork and symbol instances. Selecting a folder highlights content on its visible descendant layers. Scene Mask editing highlights mask content. The outline is hidden during playback, in Shots & Directing, and in 3D reference views. The highlight initially helps locate the selected layer: clicking blank Stage space with a selection or transform tool dismisses it while keeping the layer active. Frame changes, panel refreshes and drawing do not restore a dismissed hint for the same layer; selecting a different layer shows its hint again. This is an editor hint only and does not change the stage selection, active layer, materials, or output.
 
 ### 图层混合模式
 
@@ -2091,11 +2095,13 @@ Scene picking ignores upper instances clipped out at the pointer, so visible con
 - 可见性、Alpha 和色调。
 - 独立 FPS、循环、仅播放一次或停留帧。
 
-在 `Scene & Animation` 的二维正面视图中双击实例，会留在当前工作区就地编辑其源元件。绘图工具栏中的绘画工具和对应的快捷键重新启用，时间轴切到元件自身的图层与帧；编辑直接更新共享源元件，因此返回后所有引用它的实例都会更新。场景其余内容以进入时的画面加半透明白色遮罩作参考，不可选中或绘改，也不会保存为实际蒙版图层。参考图随编辑画布平移和缩放；实例的旋转、缩放或倾斜会换算到元件局部坐标，元件按自身坐标编辑。参考范围为进入时的可见画面。
+在 `Scene & Animation` 的二维正面视图中双击实例，会留在当前工作区就地编辑其源元件。绘图工具栏中的绘画工具和对应的快捷键重新启用，时间轴切到元件自身的图层与帧。编辑直接更新共享源元件，返回后所有引用它的实例都会更新。参照保留进入时父级的绘制内容，并按当前缩放和视口重绘。平移可以看到进入时视口外的内容。启用快速导航预览时，滚轮缩放会暂时复用父级参照。普通二维参照在停止缩放后按最终比例在后台重绘，等待期间新露出的边缘可能暂时显示工作区底色。参照按设置中的遮罩不透明度淡入工作区底色，不能选中或编辑，也不会保存到工程里。从场景首次进入时参照主场景。继续进入嵌套元件时，背景只显示直接父元件的其余内容和工作区底色。
 
-就地编辑时，双击元件中的嵌套实例可以继续逐层进入编辑。左上角显示完整路径，例如 `场景 → 角色 → 手臂 → 手掌`；长路径可横向滚动查看，不会省略中间层级。点击路径中的场景或任一祖先元件可直接返回该层；在没有未完成绘画操作时按 `Esc` 返回上一层。返回会恢复该层进入前的帧、视图和实例选择，每一层的周围内容均保留为不可编辑的淡化参考。切换到基础绘制会退出全部就地编辑层级。空间旋转或非线性变形实例沿用独立元件编辑入口，三维和非正面参考视图不提供该就地绘画入口。返回普通场景后，可继续编辑场景自己的图形和实例；元件内部的图形仍需进入元件编辑，避免意外修改所有引用。右侧场景和实例列表采用增量刷新，切换工作区或帧时不会重复清空列表。
+就地编辑时，双击元件中的嵌套实例可以继续逐层进入编辑。左上角显示完整路径，例如 `场景 → 角色 → 手臂 → 手掌`；长路径可横向滚动查看，不会省略中间层级。点击路径中的场景或任一祖先元件可直接返回该层；在没有未完成绘画操作时按 `Esc` 返回上一层。返回会恢复该层进入前的帧、视图和实例选择。淡化参考只显示直接父级中其余可见内容。切换到基础绘制会退出全部就地编辑层级。空间旋转或非线性变形实例沿用独立元件编辑入口，三维和非正面参考视图不提供该就地绘画入口。返回普通场景后，可继续编辑场景自己的图形和实例；元件内部的图形仍需进入元件编辑，避免意外修改所有引用。右侧场景和实例列表采用增量刷新，切换工作区或帧时不会重复清空列表。
 
-Double-click a placement in the 2D Front view of Scene & Animation to edit its shared source symbol in place. Drawing tools and shortcuts are enabled, and the timeline shows the symbol's own layers and frames. Double-click nested placements to edit successive symbol levels. The top-left breadcrumb shows the complete scene-to-symbol path, with horizontal scrolling for long paths. Click the scene or any ancestor symbol to return directly to that level; Esc after finishing a drawing gesture returns one level. Each return restores that parent's frame, view and placement selection. Surrounding content at each level is a frozen viewport reference faded with a translucent white veil; it is neither selectable nor saved as a mask layer, and follows canvas pan and zoom in symbol-local coordinates. Switching to Basic Drawing exits all levels. All placements of the shared symbol reflect source edits. Spatially rotated or warped placements retain the independent symbol editor; 3D and other reference directions do not offer in-place drawing.
+在支持的 GPU 二维视图中，元件与父级参考随滚轮缩放或拖动画布一起重绘，新露出的父级图稿随当前视图出现。密集矢量参考在开启快速导航预览时复用显存中的几何。支持的遮罩和 Flash 调色也随当前视图实时合成。需要软件合成时，滚轮缩放按当前倍率重绘父级参考。平移时可复用同倍率的参考图，超出缓存范围的新区域可能短暂显示工作区底色。
+
+Double-click a placement in the 2D Front view of Scene & Animation to edit its shared source symbol in place. Drawing tools and shortcuts are enabled, and the timeline shows the symbol's own layers and frames. Double-click nested placements to edit successive symbol levels. The top-left breadcrumb shows the complete scene-to-symbol path, with horizontal scrolling for long paths. Click the scene or an ancestor symbol to return directly to that level. After finishing a drawing gesture, press Esc to return one level. Each return restores that parent's frame, view and placement selection. On supported GPU 2D views, the reference and editable symbol redraw together during wheel zoom and pan, including newly visible parent artwork. Fast navigation preview retains dense reference geometry on the GPU. Supported masks and Flash color adjustments are composited at the current view. Software compositing redraws the parent reference at the current scale during wheel zoom. Panning can reuse a reference at the same scale. Newly exposed edges may briefly show the workspace color while the pan redraw finishes. The reference fades into the workspace color according to the veil opacity setting and is excluded from selection and project files. The first symbol level shows the surrounding scene. Nested symbol levels show only the immediate parent's remaining artwork over the workspace color. Switching to Basic Drawing exits all levels. All placements of the shared symbol reflect source edits. Spatially rotated or warped placements retain the independent symbol editor. In-place drawing is available in the 2D Front view.
 
 机制：实例只保存“引用 + 变换 + 播放/外观状态”。多个实例可以引用同一个源对象；源对象也可嵌套其他对象，但软件会拒绝自身引用和循环引用。
 
@@ -2125,6 +2131,8 @@ Exclusion can turn overlapping areas gray when their colors are similar. Use Nor
 
 - **模糊 / Blur**：分别调整水平、垂直模糊范围，任一方向可设为 0。
 - **发光 / Glow**：调整水平/垂直范围、强度、不透明度和发光颜色。
+- 新导入的 FLA 元件实例如果已将发光、模糊或投影写入透明 PNG，就无法在「元件滤镜」里单独修改这些效果。旧工程中仍在使用的实时滤镜可继续编辑。可直接映射的效果保留原来的模糊算法和叠加顺序。关闭再启用会恢复参数。旧 V2D 的兼容效果在实际编辑时才转换。重复发光、含颜色调整或超出面板范围的组合会整体保留为「导入效果」。内发光、挖空和隐藏原对象会保留，面板暂未提供这些选项的独立开关。
+  Glow, blur and drop shadows baked into transparent PNGs during Flash import cannot be edited individually in **Symbol Filters**. Existing projects retain their live filters. Mapped effects keep their blur algorithm and order. Disabling an effect preserves its settings. Compatible legacy V2D effects convert on edit. Chains with repeated glows, Adjust Color or values outside the panel range remain grouped under **Imported effects**. Inner glow, knockout and hide-object flags are preserved without separate controls.
 - **投影 / Drop Shadow**：调整水平/垂直范围、强度、不透明度、颜色、角度和距离；0° 向右，90° 向下。
 - **质量 / Quality**：模糊、发光、投影、斜角、渐变斜角和渐变发光均可独立设置 1–15 次模糊处理。常用 1（低）、2（中）、3（高），默认 3；更高次数增加平滑和扩散，也增加计算量。旧工程没有此字段时继续使用原有三次处理，不改变打开后的画面。Quality 随保存、重启、复制、元件包和关键帧保留，支持多选、撤销和 Auto Key。CPU/GPU 使用相同次数，滤镜边界与缓存也计入 Quality。原生效果使用 V2D 现有模糊核；导入的 Flash 效果链使用独立兼容路径。两者均不代表已通过 Adobe 逐像素画面对比，直接导入仍检查具体滤镜和属性。
 - 效果独立启用，关闭会保留参数。顺序列表可选择六种内置效果，用“上移／下移”调整合成顺序；关闭的效果仍保留位置。旧工程未设置顺序时沿用模糊 → 发光 → 投影 → 斜角 → 渐变斜角 → 渐变发光。导入的附加模糊跟随模糊槽位并保留其内部顺序，Flash 滤镜链在六种内置效果后按原始顺序执行，不通过该列表重排。每种效果作用于元件整体，嵌套元件先计算自身效果，再进入外层元件的效果组。
@@ -2135,8 +2143,10 @@ Exclusion can turn overlapping areas gray when their colors are similar. Use Nor
   The filter window lists the six built-in effects in compositing order. Move Up/Down reorders them, including disabled entries. Additional blurs follow the Blur slot while preserving their internal order; imported Flash chains run after the six built-in effects in source order. Gradient Bevel and Gradient Glow support 2–16 stops with editable position, color and opacity. Endpoints stay at 0% and 100%, and interior stops can be added, moved or removed. Existing projects retain their legacy order and two-color appearance until edited.
 - 2D 和参考投影视图均显示滤镜。支持 Direct3D 11 的显卡会自动加速模糊、发光、投影、斜角、渐变斜角和渐变发光，优先使用高性能显卡；中间结果保留浮点透明度，再回到现有全分辨率图层合成，保留透明边缘和遮罩。很小或超出显存工作区上限的滤镜区域，以及设备不可用/计算失败时自动使用 CPU，不降低效果质量。较大模糊范围、嵌套效果和大量滤镜元件仍会增加渲染开销。选择/命中仍使用原元件几何，不把光晕或影子变成可编辑图形。
   GPU acceleration applies to blur, glow and shadow on Direct3D 11 hardware, with automatic CPU fallback. Layer/mask composition and final readback remain part of the frame cost. For diagnostics, `VECTOR_DISABLE_GPU_FILTERS=1` disables filter acceleration only.
-- 普通、不透明度为 100% 的图层使用原生预乘透明度快速合成；带滤镜时只合成包含完整光晕和投影的实际受影响区域。滤镜输入像素、区域尺寸、缩放和参数完全相同时复用最近使用的多组结果，减少多个元件交替重绘时的重复计算；内容或边缘采样发生变化会重新计算。每个合成器的 GPU 结果缓存最多 8 组、输入与输出合计不超过 32 MiB，并随合成器释放。滤镜像素和 CPU 工作缓冲区复用数组池，减少大数组反复分配引起的停顿。
-  Normal layers at full opacity use native premultiplied composition. The last filter result is reused only when input pixels, dimensions, scale and every filter parameter match exactly.
+- 普通、不透明度为 100% 的图层使用原生预乘透明度快速合成。舞台把模糊、发光的显示结果栅格化，原始矢量、元件和滤镜参数仍可编辑。可独立合成的二维滤镜组会缓存包含光晕的局部位图。重绘或切回之前的帧时，内容、遮罩、滤镜和视图匹配即可复用。首次绘制、内容变化或缓存被淘汰后需要重新生成。依赖背景混合的组继续完整合成。
+  The stage rasterizes blur and glow for display and keeps the source vectors, symbols and filter settings editable. Independent 2D groups can reuse a local bitmap, including the halo, across repaints and frame changes when the artwork, masks, effects and view match. Initial draws, edits and evictions can require a new raster. Backdrop-dependent groups still use full composition.
+- 每个舞台渲染器的滤镜位图缓存最多保留 128 项，预算为 32 MiB。每个合成器另有最多 128 项、输入输出合计 32 MiB 的结果缓存。CPU 和 GPU 分别匹配输入像素、区域尺寸、缩放和滤镜参数，边缘采样变化时重新计算。滤镜像素和 CPU 工作缓冲区复用数组池。
+  Each stage renderer has a 32 MiB budget for up to 128 filter bitmaps. Each compositor separately caches up to 128 input and output pairs within 32 MiB. CPU and GPU results are matched separately against the exact source pixels, dimensions, scale and filter settings.
 
 基础绘制顶部的模式菜单提供“自由画布 / Free Canvas”和“元件画布 / Symbol Canvas”，勾选项反映实际编辑目标，不再使用“开放／当前”滑块。自由画布用于独立绘制；元件画布返回上次编辑的可复用元件，元件名与模式名在同一入口内轮流显示，过长时来回滚动。切换会结束当前操作并停止播放，不搬移或转换画布内容；重复选择当前模式不会重置编辑状态。
 
@@ -2614,9 +2624,9 @@ The following mapping details describe strict project import for uncompressed XF
 
 直接导入保留多场景、库元件和嵌套引用、普通图层及文件夹、显示/锁定状态、图层颜色/轮廓显示、填色/实线描边、二维仿射变换、空白帧与曝光时长。每个源库元件对应一个可复用的 V2D 元件，同一元件的多个实例共享定义；库目录映射到 Vault 目录，也保留空目录。目录名遵循现有 V2D 命名规则；首尾空白被规范化时会在报告中说明，源元件引用仍按原始完整路径区分。图形元件的首帧和循环通过实例状态重采样，普通曝光保留原始关键帧与延续帧；支持的经典实例补间会烘焙为逐帧关键帧，并在转换报告中说明。支持作用于全部属性的 CustomEase 分段三次 Bézier 曲线，以及 quadIn、quadOut、quadInOut、cubicIn、cubicOut、cubicInOut；实际采样帧存在歧义或超调时仍拒绝。末尾关键帧上的 motion 标记按普通曝光处理；支持范围内的运动引导路径会烘焙为普通逐帧关键帧，不增加 V2D 引导层功能；自定义旋转仍不支持。导入成功后，可精确表示的矢量叶节点自动拆离为 V2D 原生路径、贝塞尔控制点和原生描边。渐变会生成原生材质；径向映射和微小轮廓允许有诊断的近似。默认原生导入遇到尚不支持的位图填充或超过拆离点预算的形状会停止，并报告具体位置，不保留需要用户二次拆离的 SVG。导入不会因此静默栅格化、简化或跳过部件。
 
-拆离得到的原生路径仍属于同一个源元件：在 Stage 上点选其中任意一部分，整个导入元件作为一个整体被选中，显示与其他元件一致的矩形选择框，而不是沿路径轮廓的描边高亮；移动、缩放、删除等操作同样作用于整个元件。该分组随工程保存与重开保留，只对重新导入的内容生效。
+在场景中单击导入的元件实例，选择框覆盖整个实例。双击进入元件，或从素材库打开元件后，用黑箭头点选打散后的填色或描边，雪花点纹只覆盖选中的部分，矩形选框仍会显示。白箭头可单独编辑路径。嵌套元件仍按实例选择，双击可继续进入。已保存为原生矢量的工程无需重新导入。编辑共享元件会更新引用它的所有实例。
 
-Converted native paths stay one imported source component: clicking any part selects the whole imported component, which shows the same rectangular selection box as other components instead of a highlight tracing the path contours, and moving, scaling or deleting acts on the component as a whole. The grouping survives Save/Open and applies to content imported from now on.
+Click an imported symbol instance in the scene to select the whole instance. Double-click to enter the symbol or open it from the library, then use the Black Arrow to select a broken-apart fill or stroke. Stippling covers only the selected part, and the rectangular selection box stays visible. Use the White Arrow to edit paths. Nested instances stay intact until you enter them. Projects already saved with native vectors need no reimport. Edits to a shared symbol appear in all its instances.
 
 Flash guide 层的参考图不参与导出，会从 V2D 图层中省略，并报告 guide-layer-omitted。绑定该层的经典实例补间可沿单条开放、无分叉的直线／二次 Bézier 描边路径烘焙，按弧长和已有缓动计算每帧位置，支持反向路径、形状／组的二维变换和元件 transformationPoint；Orient to Path 会生成每帧朝向。结果是可编辑、可保存重开的普通关键帧，报告 guide-motion-baked。路径在整个补间区间必须保持静态，实例绑定点须与路径两端在 0.25 舞台像素内匹配；数值弧长采样容差为 0.01 舞台像素。闭合、分叉、分离的多路径、路径中段绑定、变化的变换中心或与端点旋转不一致的朝向暂不支持，直接导入仍会指出位置并停止；可使用 Adobe 视觉桥获得逐帧导出。尚未完成 Adobe 画面逐帧对比，导入通过不代表视觉完全一致。
 
@@ -2760,7 +2770,7 @@ The color panel uses native C# / WinForms controls: fill uses a solid swatch and
 
 The **Charcoal** theme adds neutral charcoal panels, darker fields, subtle borders and cyan accents. Dark and White remain available. Existing theme and accent adjustments still apply; switching themes does not alter scene backgrounds or artwork colors.
 
-在「设置 → 编辑」中，「华丽高亮」默认开启，为线条、填色和元件的选区显示多层光晕与呼吸动画。关闭「华丽高亮」并保存后，选区改用静态细轮廓，仍显示控制点和变换手柄，并区分线条及填色的颜色。静态样式下，二次贝塞尔线条使用金黄色高亮，三次贝塞尔线条使用橙色高亮，主选与多选均保留区分。
+二维矢量选区始终使用矩形框。「华丽高亮」不改变选框形状。曲线编辑控制点与变换手柄仍可用。
 
 时间轴播放头和选中的帧格也遵循「华丽高亮」设置。关闭后使用静态高亮，播放头光晕消失。
 
@@ -3168,7 +3178,7 @@ The 38-logical-pixel category rail uses monochrome vector icons. Sliders identif
 
 The right inspector gains one category-rail width (38 logical pixels) in regular windows, with an expanded width cap of 410 logical pixels. Narrow windows still adapt down to the existing 272-logical-pixel minimum. All category pages share the same width, so switching categories does not resize the stage. Fonts, control heights and rail width remain unchanged.
 
-在“属性 → 文档”查看“文档与图层”：工程名称与真实保存状态、保存位置、当前场景、当前图层及混合模式、画布与背景；普通刷新不会离开文档页；选中对象时打开对象页，切换黑箭头或白箭头时打开外观页。点击工程名称可重命名，`Enter` 提交、`Esc` 取消；混合模式沿用原有图层编辑与撤销流程。“设置画布与背景”打开实际设置弹窗，不提供仅供设计预览的尺寸控件。工程概览可折叠，显示现有统计与素材数量；空工程提示在当前工作内容中有对象后隐藏。内容超出窗口时可滚动，文档与其他页面互斥显示。
+在“属性 → 文档”的“文档与图层”页，顶部显示工程名称、保存状态和场景摘要。已保存的工程可将鼠标悬停在工程名称或保存状态上查看路径。点击工程名称可重命名，`Enter` 提交、`Esc` 取消。“当前工程”、“当前图层”和“画布与背景”默认展开，可分别收起。混合模式支持撤销，点击“设置画布与背景”打开设置窗口。“播放设置”默认收起，悬停标题可查看适用范围。各区在本次运行中保留展开状态。普通刷新不会离开文档页，选中对象时打开对象页，切换黑箭头或白箭头时打开外观页。内容超出窗口时可滚动，文档与其他页面互斥显示。
 
 概览明确将对象数和帧数标为“当前编辑”范围，不将本地对象为零等同于嵌套元件中也没有作品。层级树支持按图层名、对象类型或可解析的对象名搜索；搜索时展开命中的分支。使用“加载更多图层和对象”继续查看，仍有效的选择、折叠状态和顶部行会保留。窗口隐藏期间的刷新会合并，重新打开或主动定位时同步。主动定位未展示的图层或对象时自动扩页。没有场景时显示真实空态，不显示示例对象。
 
@@ -3350,6 +3360,10 @@ FLA/XFL 导入状态栏分别统计读取元件、读取位图、转换元件和
 **快速导航预览**默认启用，可在常规设置中关闭。无灯光的正交前视图会复用矢量绘制指令。只有在倍率一致且按整像素平移时，舞台才会直接复用带外围余量的图像。缩放或小数像素平移时按当前投影绘制，细线和文字在操作中即可看清。
 
 **Fast navigation preview** is on by default and can be turned off in General settings. Unlit orthographic front views reuse vector drawing commands. Only whole-pixel pans at the same scale can reuse a cached image directly. Zooming and fractional pans redraw the current projection so fine lines and text stay sharp during navigation.
+
+在普通二维场景中，启用**快速导航预览**后，硬件加速的舞台会在平移、滚轮缩放和移动或旋转元件时复用未变化的密集矢量图层组。操作过程中细线和边缘可能暂时变软，停止约 250 毫秒后按当前倍率重新绘制矢量。舞台首次显示后会在空闲时分批准备预览。立即操作时，第一次绘制仍可能稍慢。关闭该选项即可在操作过程中也使用完整绘制。预览缓存不会写入工程或导出画面。
+
+In ordinary 2D scenes, **Fast navigation preview** lets the hardware-accelerated stage reuse unchanged groups of dense vector layers while panning, using the zoom wheel, or moving and rotating symbols. Fine lines and edges may soften briefly. After about 250 ms of inactivity, the stage redraws the vectors at the current scale. The stage prepares previews in small batches during idle time after the first draw. Starting a gesture immediately can still result in a slower first frame. Turn the option off to use full drawing throughout the gesture. Preview images are excluded from project files and exports.
 
 
 打开工程时显示进度窗口：元件、图片和场景阶段按实际数量显示进度及当前名称；恢复检查、清单读取、引用校验、文档还原和单文件工程解包显示阶段等待动画。计数分别对应各阶段，不代表整体百分比。读取在后台执行；取消会等待当前读取结束后丢弃结果并保留当前工程。校验成功后才将新工程绑定到工作台。

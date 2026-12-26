@@ -873,6 +873,11 @@ internal sealed partial class MainForm : Form
             _stage.Cursor = EngineCursor(ArrowCursorFeedback.Caret);
             return;
         }
+        if (_tool == ToolMode.Line)
+        {
+            UpdateLineCursor(screen);
+            return;
+        }
         if (IsBrushTool(_tool) || _tool == ToolMode.Eraser)
         {
             _stage.ClearFillToolCursor();
@@ -934,6 +939,22 @@ internal sealed partial class MainForm : Form
     private Cursor SelectionToolCursor() => _stage.SelectionArrowCursorFor(
         _tool == ToolMode.Select, StageControl.SelectionArrowCursorFeedback.None);
 
+    private void UpdateLineCursor(Point screen)
+    {
+        _stage.ClearFillToolCursor();
+        ClearFillHoverPreview();
+        _stage.Cursor = EngineCursor(ArrowCursorFeedback.Crosshair);
+        if (!_stage.ClientRectangle.Contains(screen))
+        {
+            _stage.ClearBrushTipCursor();
+            return;
+        }
+        if (_startWorld is not null) return;
+        var point = _stage.ScreenToWorld(screen);
+        var snapped = TryGetLineToolEndpoint(point, out var endpoint);
+        _stage.SetLineCursor(snapped ? endpoint : point, ActiveStrokeUnits(), snapped);
+    }
+
     private void UpdateInteractionCursor(Point screen)
     {
         RefreshSelectionArrowFeedback();
@@ -975,6 +996,13 @@ internal sealed partial class MainForm : Form
             if (_marqueeSelecting)
             {
                 ApplySelectionArrowCursor(ArrowCursorFeedback.None);
+                return;
+            }
+            if (_movingMultiSelection || _lastMouse is null && CanMoveMultiSelectionAt(screen))
+            {
+                _stage.ClearHoveredLineElement();
+                ClearFillHoverPreview();
+                ApplySelectionArrowCursor(ArrowCursorFeedback.Move);
                 return;
             }
             if (_fillEdgeDetachPending.HasValue || _fillEdgeDetachMoving.HasValue)
@@ -1071,6 +1099,11 @@ internal sealed partial class MainForm : Form
             return;
         }
 
+        if (_tool == ToolMode.Line)
+        {
+            UpdateLineCursor(screen);
+            return;
+        }
         if (IsBrushTool(_tool) || _tool == ToolMode.Eraser)
         {
             _stage.ClearFillToolCursor();
@@ -1133,6 +1166,13 @@ internal sealed partial class MainForm : Form
         {
             ClearFillHoverPreview();
             ApplySelectionArrowCursor(ArrowCursorFeedback.Move);
+            return;
+        }
+
+        if (_stage.ObjectArrowEndpoint is not null && UsesSelectionGeometryEditing && _lastMouse is null)
+        {
+            ClearFillHoverPreview();
+            ApplySelectionArrowCursor(ArrowCursorFeedback.Node);
             return;
         }
 
@@ -1973,6 +2013,7 @@ internal sealed partial class MainForm : Form
         _stage.MouseMove += StageMouseMove;
         _stage.MouseLeave += (_, _) =>
         {
+            _pendingHoverScreen = null;
             if (!_stage.Capture) ResetSmartSnapping();
             _stage.SetMotionTrackHover(-1);
             ClearMotionTrackHoverHint();
@@ -2677,6 +2718,13 @@ internal sealed partial class MainForm : Form
 
         var remainder = _playbackAccumulator - framesToAdvance * frameStep;
         var currentFrame = Math.Clamp(TransportFrame, start, end);
+        // Workers can finish the second frame before the first. Do not turn
+        // startup latency into skipped artwork on a silent, dense vector clip.
+        var firstVectorPass = _playbackCompositionPreloader is { InFirstVectorPass: true }
+            && !_stage.ShotWorkspacePreviewActive
+            && _timeline.Context is SceneDefinition { Dubbing.Sources.Length: 0 }
+            && PlaybackCompositionPreloader.IsDenseVectorScene(_sceneEditStage);
+        if (firstVectorPass) framesToAdvance = 1;
         var nextFrame = currentFrame;
         var stopAtEnd = false;
         if (_playbackSettings.LoopPlayback)
@@ -2716,6 +2764,7 @@ internal sealed partial class MainForm : Form
         // the next UI tick, bounding catch-up after a long preparation stall.
         var pending = PlaybackFrameDistance(TransportFrame, nextFrame, start, end);
         _playbackAccumulator = RemainingPlaybackTime(remainder, frameStep, pending);
+        if (firstVectorPass && !frameApplied) _playbackAccumulator = frameStep;
         if (frameApplied)
         {
             if (_playbackSettings.LoopPlayback && (long)currentFrame + framesToAdvance - pending > end)
@@ -2726,6 +2775,11 @@ internal sealed partial class MainForm : Form
             {
                 _timeline.PresentPlaybackFrame();
                 _timelineFrameStatus.Control.Update();
+                // A second posted tick can otherwise replace the just-bound
+                // surface before Windows dispatches the pending stage paint.
+                if (firstVectorPass && _stage.ReusableVectorPlaybackScene is not null
+                    && !_stage.DeferStagePaintForShotPreview)
+                    _stage.Update();
                 if (_shotPreviewOverlay.Visible && !(stopAtEnd && TransportFrame == end)
                     && _stage.HeldBlockPlaybackFrame is { } exposure && exposure != previousExposure
                     && _stage.ShotPreviewDrivesPlayback && _shotPreviewOverlay.GpuPreviewActive)
@@ -2802,7 +2856,12 @@ internal sealed partial class MainForm : Form
         }
 
         var (start, end) = GetActivePlaybackRange();
-        if (TransportFrame < start || TransportFrame >= end)
+        // At the end of a short clip the idle worker prepares the start of the next run.
+        // Adopt it before seeking, since an editor seek clears speculative frames.
+        var restartPrepared = !fromEnter && TransportFrame == end && start < end
+            && !_stage.ShotWorkspacePreviewActive && _idleVectorPlayback is { Failed: false, HasPreparedStart: true }
+            && _idleVectorKey is { } key && key == IdleVectorPlaybackKey() && IdleSourcesMatch(key.Scene);
+        if (!restartPrepared && (TransportFrame < start || TransportFrame >= end))
             SetFrame(start);
         // A drag that still holds the mouse would commit into the document after playback starts.
         _timeline.CancelDragForPlayback();
@@ -2813,6 +2872,18 @@ internal sealed partial class MainForm : Form
         _shotPlaybackPreviewOverridden = false;
         BeginPlaybackTimerResolution();
         _stage.SetReference3DPlaybackActive(active: true);
+        if (restartPrepared)
+        {
+            if (!SetFrame(start))
+            {
+                StopPlaybackCompositionPreload();
+                SetFrame(start);
+                StartPlaybackCompositionPreload();
+            }
+        }
+        else if (!fromEnter && !_stage.ShotWorkspacePreviewActive
+            && _playbackCompositionPreloader is { HasPreparedStart: true })
+            TryApplyPlaybackComposition(_frame, out _);
         if (_stage.OnionSkinScene is not null) _stage.BindOnionSkinScene(null);
         _updateBatcher.Reset();
         _playbackAccumulator = 0;
@@ -2870,7 +2941,12 @@ internal sealed partial class MainForm : Form
         ResetPerformanceRateSample();
         if (restoreComposition && IsSceneBuildingContext())
         {
-            RebuildSceneComposition(refreshScenePanels: false);
+            // StopPlaybackCompositionPreload restored the editable host. Restore
+            // only a validated editor underlay, never the worker's playback scene.
+            if (CanCacheDrawingUnderlay(ActiveScene()))
+                RebuildSceneCompositionPreservingWorkspaceFrameCache(refreshScenePanels: false);
+            else
+                RebuildSceneComposition(refreshScenePanels: false);
         }
         RebuildOnionSkinPreview();
         RefreshStageLayerContentHighlight();
@@ -3082,7 +3158,8 @@ internal sealed partial class MainForm : Form
                 // subset) without publishing a result. Always enqueue one
                 // coalesced paint so the Direct2D path can present the frame
                 // and keep input/view controls responsive.
-                _stage.Invalidate();
+                if (_stage.ReusableVectorPlaybackScene is not null) _stage.InvalidatePreservingWorkspaceFrameCache();
+                else _stage.Invalidate();
             }
             else
             {

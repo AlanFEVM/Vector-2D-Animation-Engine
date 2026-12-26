@@ -6,7 +6,7 @@ internal sealed partial class MainForm
 {
     private sealed record SymbolEditingSession(string SceneId, string InstanceId, string SymbolId,
         int SceneFrame, string? PreviousSymbolId, StageViewState SceneView,
-        Bitmap Reference, Matrix3x2 ReferencePixelsToLocal, SymbolEditingSession? Parent);
+        StageControl.SymbolEditReference Reference, SymbolEditingSession? Parent);
 
     private SymbolEditingSession? _symbolEditingSession;
     private bool _updatingWorkspaceHeader;
@@ -51,22 +51,20 @@ internal sealed partial class MainForm
         }
         else
         {
-            var origin = _stage.WorldToScreen(0, 0);
-            var scale = VectorUnits.ToPixels(1) * _stage.Zoom;
-            sceneToScreen = new(scale, 0, 0, scale, origin.X, origin.Y);
+            sceneToScreen = _stage.GetSymbolEditingScreenTransform();
         }
         var localToScreen = transform * sceneToScreen;
-        if (!Matrix3x2.Invert(localToScreen, out var screenToLocal)) return false;
+        if (!Matrix3x2.Invert(localToScreen, out var screenToLocal)
+            || !Matrix3x2.Invert(transform, out var parentToLocal)) return false;
         StopPlayback();
         FinishPointerInteractionForContextChange();
         var rootId = instance.Id;
-        var image = _stage.CaptureSymbolEditingReference(rootId,
-            parent is null ? null : _drawingObjectUnderlayResult);
+        var reference = _stage.CaptureSymbolEditingReference(rootId, parentToLocal, nested: parent is not null);
         var sceneView = _stage.CaptureViewState();
         var sceneFrame = _frame;
         var parentFps = _playbackSettings.Fps;
         _symbolEditingSession = new(scene.Id, rootId, symbol.Id, sceneFrame,
-            ActiveDrawingObject()?.Id, sceneView, image, screenToLocal, parent);
+            ActiveDrawingObject()?.Id, sceneView, reference, parent);
         _activeDrawingObjectIndex = _drawingObjects.ToList().IndexOf(symbol);
         ShowWorkspace(WorkspaceView.SceneEditor);
         SetFrame(instance.ResolvePlaybackFrame(sceneFrame, parentFps, symbol.FrameCount));
@@ -84,7 +82,7 @@ internal sealed partial class MainForm
     private void ApplySymbolEditingReference()
     {
         if (_symbolEditingSession is { } session)
-            _stage.SetSymbolEditingReference(session.Reference, session.ReferencePixelsToLocal);
+            _stage.SetSymbolEditingReference(session.Reference);
     }
 
     private bool ExitSceneSymbolEditing()
@@ -107,13 +105,8 @@ internal sealed partial class MainForm
         if (!CommitTextEdit()) return false;
         StopPlayback();
         FinishPointerInteractionForContextChange();
-        // Detach the bitmap from both renderers before disposing any exited levels.
         _stage.SetSymbolEditingReference(null);
-        while (_symbolEditingSession is { } current && !ReferenceEquals(current, session.Parent))
-        {
-            _symbolEditingSession = current.Parent;
-            current.Reference.Dispose();
-        }
+        _symbolEditingSession = session.Parent;
         var sceneIndex = _scenes.ToList().FindIndex(scene => scene.Id == session.SceneId);
         if (sceneIndex >= 0) _activeSceneIndex = sceneIndex;
         var previousIndex = _drawingObjects.ToList().FindIndex(symbol => symbol.Id == session.PreviousSymbolId);
@@ -135,11 +128,7 @@ internal sealed partial class MainForm
     private void ClearSymbolEditingSession()
     {
         _stage.SetSymbolEditingReference(null);
-        while (_symbolEditingSession is { } session)
-        {
-            _symbolEditingSession = session.Parent;
-            session.Reference.Dispose();
-        }
+        _symbolEditingSession = null;
         UpdateSymbolEditingBreadcrumb();
     }
 

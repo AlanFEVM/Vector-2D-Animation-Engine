@@ -2297,13 +2297,37 @@ internal sealed partial class MainForm : Form
         }
     }
 
+    private bool TryGetLineToolEndpoint(PointF world, out PointF endpoint)
+    {
+        var screen = Point.Round(_stage.WorldToScreen(world.X, world.Y));
+        if (TryFindLineEndpointHit(screen, out var hit, out var handle)
+            && _scene.ObjectLayer[hit.Key.ObjectIndex] == _scene.ActiveLayer
+            && _stage.TryGetEditableBezierWorldPoints(hit, out var start, out _, out _, out var end))
+        {
+            endpoint = handle == EditHandleKind.LineStart ? start : end;
+            return true;
+        }
+
+        // Direct endpoint contact always connects. Object snapping extends the reach.
+        return TrySnapToNearbyLineEndpoint(world, _scene.ActiveLayer, false, out endpoint,
+            closeRange: !EndpointSnappingRequested());
+    }
+
     private PointF ResolveDrawingLineEndpoint(PointF world)
     {
-        return ResolveLineEndpointSnap(world, _scene.ActiveLayer, excludeEditedLines: false).Point;
+        if (!TryGetLineToolEndpoint(world, out var endpoint))
+            return ResolveLineEndpointSnap(world, _scene.ActiveLayer, excludeEditedLines: false).Point;
+        _stage.ClearSmartSnapLines();
+        return endpoint;
     }
 
     private PointF ResolveDrawingLineEnd(PointF start, PointF world, bool temporarilySnapAngle = false)
     {
+        if (TryGetLineToolEndpoint(world, out var endpoint) && endpoint != start)
+        {
+            _stage.ClearSmartSnapLines();
+            return endpoint;
+        }
         return ResolveDrawingLineEnd(start, world, _scene.ActiveLayer, temporarilySnapAngle);
     }
 
@@ -2391,10 +2415,11 @@ internal sealed partial class MainForm : Form
         PointF world,
         int layer,
         bool excludeEditedLines,
-        out PointF snapped)
+        out PointF snapped,
+        bool closeRange = false)
     {
         var tolerance = _stage.ScreenLengthToWorld(
-            excludeEditedLines ? LineEndpointEditSnapRadiusPixels : LineEndpointSnapRadiusPixels);
+            excludeEditedLines || closeRange ? LineEndpointEditSnapRadiusPixels : LineEndpointSnapRadiusPixels);
         snapped = world;
         var bestDistance = tolerance;
         if (excludeEditedLines
@@ -2705,8 +2730,13 @@ internal sealed partial class MainForm : Form
             if (overwritten.Length > 0) newObject = overwritten[0];
         }
 
-        SetSelection(newObject);
-        if (tool == ToolMode.Line) FinalizeNewTopologyStrokeDrawingOperation(newObject);
+        // Merges and splits use the primary selection to track remapped indices.
+        SetSelection(newObject, deferPresentation: tool == ToolMode.Line);
+        if (tool == ToolMode.Line)
+        {
+            FinalizeNewTopologyStrokeDrawingOperation(newObject);
+            ClearSelection();
+        }
         _hierarchyPanel.RefreshScene();
         UpdateInspector();
         _stage.Invalidate();

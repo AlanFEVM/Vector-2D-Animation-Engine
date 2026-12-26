@@ -23,6 +23,8 @@ internal sealed partial class StageControl
         {
             if (_navigationPreviewEnabled == value) return;
             _navigationPreviewEnabled = value;
+            _symbolReferenceNavigationSettleDeadline = 0;
+            _symbolReferenceAwaitingSharpRaster = false;
             VectorPreviewActive = false;
             _direct2DRenderer.ClearVectorGroups();
             _referenceNavigationPreviewActive = false;
@@ -91,6 +93,11 @@ internal sealed partial class StageControl
     private void TickZoomLodPreviewIdle()
     {
         var now = System.Diagnostics.Stopwatch.GetTimestamp();
+        if (_symbolReferenceNavigationSettleDeadline != 0 && now >= _symbolReferenceNavigationSettleDeadline)
+        {
+            _symbolReferenceNavigationSettleDeadline = 0;
+            RequestSymbolReferenceFrame();
+        }
         if (_planarHighlightPreviewActive && now >= _planarHighlightSettleDeadline)
         {
             _planarHighlightPreviewActive = false;
@@ -108,7 +115,8 @@ internal sealed partial class StageControl
             EndZoomLodPreview(invalidate: true);
             return;
         }
-        var deadline = _referenceNavigationPreviewActive ? _referenceNavigationSettleDeadline : 0;
+        var deadline = Math.Max(_symbolReferenceNavigationSettleDeadline,
+            _referenceNavigationPreviewActive ? _referenceNavigationSettleDeadline : 0);
         if (_zoomLodPreviewActive || _distortZoomPreviewActive || _selectionZoomPreviewActive || VectorPreviewActive)
             deadline = Math.Max(deadline, _planarZoomLodSettleDeadline);
         if (_planarHighlightPreviewActive)

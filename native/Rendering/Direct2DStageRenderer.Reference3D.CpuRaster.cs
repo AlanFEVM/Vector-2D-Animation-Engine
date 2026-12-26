@@ -621,9 +621,10 @@ internal sealed partial class Direct2DStageRenderer
             return false;
         }
         var isolated = stage.Scene.RequiresIsolatedLayerCompositing;
+        var completeFrame = _reference3DPlaybackRasterFrame is { FilteredBitmap: not null };
         // Unlike command rasters, the complete GDI base pass applies nested
         // masks. Its view key must still match the exact mask plan.
-        if (stage.SceneCompositionMaskClips.Count > 0 || !isolated && stage.CompositionMasksFor(stage.Scene) is not null)
+        if (stage.SceneCompositionMaskClips.Count > 0 || !isolated && !completeFrame && stage.CompositionMasksFor(stage.Scene) is not null)
         {
             LastReference3DPlaybackGdiStatus = "composition_mask";
             return false;
@@ -644,7 +645,7 @@ internal sealed partial class Direct2DStageRenderer
         var commandStarted = Stopwatch.GetTimestamp();
         try
         {
-            if (isolated)
+            if (isolated || completeFrame)
             {
                 if (_reference3DPlaybackRasterFrame is not { FilteredBitmap: { } bitmap } filtered
                     || !filtered.Matches(stage))

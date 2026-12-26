@@ -63,8 +63,6 @@ internal sealed partial class MainForm
         LayoutToolPalette();
         RefreshShortcutMenuDisplay();
         RefreshSelectionArrowPresentation();
-        if (previous.SelectionArrows.SymbolSelectionUsesPaths != settings.SelectionArrows.SymbolSelectionUsesPaths)
-            UpdateSceneInstanceSelectionOverlay();
         if (previous.Experimental3DEnabled != settings.Experimental3DEnabled) ApplyExperimental3DSettings();
         if (previous.CodexIntegrationEnabled != settings.CodexIntegrationEnabled
             || previous.CodexIntegrationAllowChanges != settings.CodexIntegrationAllowChanges

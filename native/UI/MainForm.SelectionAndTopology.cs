@@ -9,7 +9,8 @@ internal sealed partial class MainForm : Form
 {
     private bool MergeSelectedFillsAfterGeometryEdit(
         bool connectNearby,
-        IReadOnlyCollection<DrawingStackKey>? additionalFillKeys = null)
+        IReadOnlyCollection<DrawingStackKey>? additionalFillKeys = null,
+        long? checkedSelectionRevision = null)
     {
         var selected = _selectedObjects.Where(index => (uint)index < _scene.ObjectCount).Distinct().ToArray();
         if (selected.Length == 0) return false;
@@ -24,6 +25,11 @@ internal sealed partial class MainForm : Form
             .Distinct()
             .ToArray();
         if (fillKeys.Length == 0) return false;
+        // The preceding overwrite pass already checked every selected path. A
+        // merge can compact the object table, so reuse only until the first
+        // mutation and only for the exact selected indices (not linked fills).
+        var checkedSelection = checkedSelectionRevision == _scene.GeometryRevision
+            ? selected.ToHashSet() : null;
         var changed = false;
         var mergeIndex = _scene.CreateStackKeyIndex();
         foreach (var key in fillKeys)
@@ -33,7 +39,9 @@ internal sealed partial class MainForm : Form
             if (source < 0 || !IsFillShape(_scene.ShapeKind[source])) continue;
             // Only edited owners are seeds; the existing merge/overwrite operations
             // discover neighbours through spatial queries in the same layer and Cel.
-            if (_scene.ShapeKind[source] == ShapeKind.Path && _scene.HasFill(source))
+            var alreadyChecked = checkedSelectionRevision == _scene.GeometryRevision
+                && checkedSelection?.Contains(source) == true;
+            if (!alreadyChecked && _scene.ShapeKind[source] == ShapeKind.Path && _scene.HasFill(source))
             {
                 changed |= _scene.NormalizeFillBoundaryOverlaps(
                     source, _scene.GetObjectBoundaryContours(source));
@@ -281,6 +289,17 @@ internal sealed partial class MainForm : Form
     {
         _selectionArrowGeometryFeedback = false;
         RefreshSelectionArrowFeedback();
+        var originalScene = _scene;
+        var originalGeometry = originalScene.GeometryRevision;
+        void RefreshMarqueeResult()
+        {
+            // A selection-only edit leaves both the host and the composed mesh intact.
+            // Materializing a partial fill, or restoring a split, still changes the base.
+            if (ReferenceEquals(originalScene, _scene) && originalGeometry == _scene.GeometryRevision
+                && !_stage.UsesReferenceProjection && !_geometryDirty)
+                _stage.InvalidateOverlay();
+            else _stage.Invalidate();
+        }
         var sceneCompositionContext = IsSceneCompositionContext() && !IsSceneDrawingContext();
         var startScreen = _marqueeStart ?? endScreen;
         var dx = endScreen.X - startScreen.X;
@@ -293,7 +312,7 @@ internal sealed partial class MainForm : Form
             _stage.ClearMarquee();
             ClearStageAndTimelineSelectionFromEmptyClick();
             UpdateInspector();
-            _stage.Invalidate();
+            RefreshMarqueeResult();
             return;
         }
         if (sceneCompositionContext) _marqueeSelectionCancellationPending = false;
@@ -312,7 +331,7 @@ internal sealed partial class MainForm : Form
             _marqueeStart = null;
             _stage.ClearMarquee();
             UpdateInspector();
-            _stage.Invalidate();
+            RefreshMarqueeResult();
             return;
         }
         if (_subtractMarquee)
@@ -340,7 +359,7 @@ internal sealed partial class MainForm : Form
             _marqueeStart = null;
             _stage.ClearMarquee();
             UpdateInspector();
-            _stage.Invalidate();
+            RefreshMarqueeResult();
             return;
         }
         if (sceneCompositionContext)
@@ -360,8 +379,8 @@ internal sealed partial class MainForm : Form
             _marqueeSelecting = false;
             _marqueeStart = null;
             _stage.ClearMarquee();
-            UpdateInspector();
-            _stage.Invalidate();
+            QueueDeferredPresentationRefresh(DeferredPresentationRefresh.Inspector);
+            RefreshMarqueeResult();
             return;
         }
 
@@ -443,7 +462,7 @@ internal sealed partial class MainForm : Form
         _marqueeStart = null;
         _stage.ClearMarquee();
         QueueDeferredPresentationRefresh(DeferredPresentationRefresh.Inspector);
-        _stage.Invalidate();
+        RefreshMarqueeResult();
     }
 
     internal static int[] OrderMarqueeSelectionForCurveEditing(
@@ -1302,11 +1321,9 @@ internal sealed partial class MainForm : Form
         var hits = new HashSet<string>(StringComparer.Ordinal);
         for (var index = 0; index < compositionScene.ObjectCount; index++)
         {
-            if (!compositionResult.TryGetOwner(index, out var owner)
-                || !compositionScene.GetObjectWorldBounds(index).IntersectsWith(bounds)) continue;
-
+            if (!compositionResult.TryGetOwner(index, out var owner)) continue;
             var rootId = string.IsNullOrWhiteSpace(owner.RootInstanceId) ? owner.InstanceId : owner.RootInstanceId;
-            if (hits.Contains(rootId)) continue;
+            if (hits.Contains(rootId) || !compositionScene.GetObjectWorldBounds(index).IntersectsWith(bounds)) continue;
             PointF[][] contours;
             if (applyMaskClips)
             {
@@ -1798,6 +1815,7 @@ internal sealed partial class MainForm : Form
         _selectedSceneInstanceIds.Add(instance.Id);
         _selectedSceneInstanceId = instance.Id;
         _timeline.SelectSingleLayerTarget(instance.SceneLayerId, notifyActiveLayerChanged: false);
+        if (_stage.Capture && !IsBlockSceneLayerEditing()) DismissStageLayerContentHighlight();
         if (!additive)
         {
             _selectedObjects.Clear();
@@ -1851,6 +1869,7 @@ internal sealed partial class MainForm : Form
         if (!string.Equals(_selectedSceneInstanceId, nextPrimary.Id, StringComparison.Ordinal)) _transformFocus = null;
         _selectedSceneInstanceId = nextPrimary.Id;
         _timeline.SelectSingleLayerTarget(nextPrimary.SceneLayerId, notifyActiveLayerChanged: false);
+        if (_stage.Capture && !IsBlockSceneLayerEditing()) DismissStageLayerContentHighlight();
         if (!preserveDrawingSelection)
         {
             _selectedObjects.Clear();
@@ -1920,18 +1939,22 @@ internal sealed partial class MainForm : Form
     private void UpdateSceneInstanceSelectionOverlay()
     {
         if (UpdateProjectedSceneSelectionPresentation()) return;
-        var hasBounds = TryGetSelectedSceneInstanceBounds(out var bounds);
-        PointF[][] contours = [];
-        if (_applicationSettings.SelectionArrows.SymbolSelectionUsesPaths
-            && _selectedSceneInstanceObjectIndices.Length > 0)
+        if (_selectedSceneInstanceIds.Count > 1 && _selectedSceneInstanceObjectIndices.Length == 0)
+            RefreshSelectedSceneInstanceObjectIndices();
+        var members = _selectedSceneInstanceIds.Count > 1
+            ? _stage.InstanceBoxes(ActiveInstanceCompositionScene(), ActiveInstanceCompositionResult(),
+                _selectedSceneInstanceObjectIndices)
+            : [];
+        RectangleF bounds;
+        bool hasBounds;
+        if (members.Length > 0)
         {
-            contours = _stage.GetCompositionHighlightContours(ActiveInstanceCompositionScene(),
-                ActiveInstanceCompositionResult(), _selectedSceneInstanceObjectIndices);
+            bounds = members.Aggregate(RectangleF.Union);
+            hasBounds = true;
         }
-
-        _stage.SetDrawingObjectSelectionOverlay(
-            hasBounds || contours.Length > 0 ? bounds : RectangleF.Empty,
-            SelectedSceneInstance()?.EvaluatePosition(_frame), contours);
+        else hasBounds = TryGetSelectedSceneInstanceBounds(out bounds);
+        _stage.SetDrawingObjectSelectionOverlay(hasBounds ? bounds : RectangleF.Empty,
+            SelectedSceneInstance()?.EvaluatePosition(_frame), boxes: members);
     }
 
     private void SetSelection(int objectIndex, bool deferPresentation = false)
@@ -2180,11 +2203,11 @@ internal sealed partial class MainForm : Form
                 && (!_scene.TryGetBitmapObjectData(objectIndex, out var bitmap) || !bitmap.IsBrokenApart)
             || shape == ShapeKind.MixingStroke
                 && !_scene.TryGetMixingBrushLocalRegion(objectIndex, out _)
-            || _scene.GetImportedComponent(objectIndex) > 0;
+            || _stage.SelectionComponent(objectIndex) > 0;
     }
 
     /// <summary>
-    /// Imported components are selected as one unit: touching any converted part brings the
+    /// Outside symbol artwork, imported components are selected as one unit: touching any converted part brings the
     /// component's other parts along, so the Stage highlights one rectangular component box
     /// and the component transforms as a whole, like a placed symbol.
     /// </summary>
@@ -2197,13 +2220,13 @@ internal sealed partial class MainForm : Form
         {
             if (!seen.Add(index)) continue;
             expanded.Add(index);
-            var component = _scene.GetImportedComponent(index);
+            var component = _stage.SelectionComponent(index);
             if (component != 0) (components ??= []).Add(component);
         }
 
         if (components is not null)
             for (var index = 0; index < _scene.ObjectCount; index++)
-                if (components.Contains(_scene.GetImportedComponent(index)) && seen.Add(index))
+                if (components.Contains(_stage.SelectionComponent(index)) && seen.Add(index))
                     expanded.Add(index);
         ExpandBlockSceneChunks(expanded, seen);
         return expanded;
@@ -2224,6 +2247,9 @@ internal sealed partial class MainForm : Form
         if (syncTimelineLayer && (!IsSceneBuildingContext() || IsSceneDrawingContext()))
         {
             SyncTimelineLayerToPrimarySelection(_scene, _timeline, _selectedObject);
+            if (_stage.Capture && (uint)_selectedObject < _scene.ObjectCount
+                && _scene.ShapeKind[_selectedObject] != ShapeKind.Bitmap && !IsBlockSceneLayerEditing())
+                DismissStageLayerContentHighlight();
         }
         if (_dismissedLayerContentHighlight is not null && _stage.IsBlockChunkSelectionMember(_selectedObject))
         {
@@ -2882,7 +2908,8 @@ internal sealed partial class MainForm : Form
         SetMixedSelection(
             _additiveSelection ? _marqueeSelectionBase : [],
             selected,
-            selected[^1]);
+            selected[^1],
+            deferPresentation: true);
         return true;
     }
 
@@ -3022,7 +3049,7 @@ internal sealed partial class MainForm : Form
         {
             end = ResolveDrawingLineEnd(start, end, temporarilySnapAngle: IsShiftPressed());
             var material = ActiveDrawingPreviewMaterial(ShapeKind.Line);
-            _stage.SetDrawingPreview(start, end, material.Color, material.Stroke);
+            _stage.SetDrawingPreview(start, end, material.Color, material.Stroke, showHandles: false);
             return;
         }
 

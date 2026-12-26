@@ -270,7 +270,9 @@ internal sealed partial class Direct2DStageRenderer
         {
             int root = roots[k];
             if (root < range.Start || root >= range.Start + range.Count || !scene.LayerVisible[root]) continue;
-            if (live && (_isolatedEffectRoots.Contains(root) || order.GetLayerObjects(root).Any(i => scene.ShapeKind[i] == ShapeKind.Bitmap)))
+            // Ordinary top-level bitmaps can be drawn in painter order between mesh runs.
+            if (!host && (live && _isolatedEffectRoots.Contains(root)
+                || order.GetLayerObjects(root).Any(i => scene.ShapeKind[i] == ShapeKind.Bitmap)))
             {
                 Flush(default);
                 output.Add(new(0, 0, [], default, default, LiveRoot: root));

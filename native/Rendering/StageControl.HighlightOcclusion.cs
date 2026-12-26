@@ -417,8 +417,7 @@ internal sealed partial class StageControl
             if (rectangular && !needsPolygonCheck) return false;
         }
 
-        var closed = shape is not (ShapeKind.Line or ShapeKind.MixingStroke) && !IsFreehandShape(shape)
-            && !(shape == ShapeKind.Path && !Scene.HasFill(objectIndex));
+        const bool closed = true;
         return DifferenceHighlightPolylines(outline, closed, clipToView: true, ToHighlightClipPaths(occlusion)).Length != 0;
     }
 

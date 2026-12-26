@@ -63,7 +63,7 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
     private long _bitmapObjectCacheBytes;
     private long _bitmapObjectCacheSequence;
     private SceneRenderOrderBuffer _renderOrder = new();
-    private readonly SceneRenderOrderBuffer _underlayRenderOrder = new();
+    private SceneRenderOrderBuffer _underlayRenderOrder = new();
     private int _underlayDrawLimit;
     private int _underlayDrawnObjects;
     private (int Start, int Count)? _underlayDrawingRange;
@@ -555,6 +555,9 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
         public void Dispose() => Bitmap.Dispose();
     }
 
+    private sealed record VectorLoopKey(VectorScene Scene, Reference3DPlaybackViewKey View,
+        Reference3DPlaybackBackgroundKey Background, long Content, long Presentation);
+
     private readonly record struct Reference3DWorkspaceFrameCacheKey(
         StageControl Stage,
         long Revision,
@@ -562,7 +565,8 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
         int ViewportWidth,
         int ViewportHeight,
         ulong LayerRenderState,
-        SceneCompositionMaskPlan? CompositionMasks);
+        SceneCompositionMaskPlan? CompositionMasks,
+        VectorLoopKey? Loop);
 
     private sealed class CachedReference3DWorkspaceFrame(
         Reference3DWorkspaceFrameCacheKey key,
@@ -765,6 +769,12 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
             // input/paint when the playback producer is under load.
             var fastPlayback = stage.PlaybackActive
                 && stage.RendersReferenceProjection;
+            var cacheLoop = fastPlayback && stage.Scene == stage.ReusableVectorPlaybackScene
+                && stage.UsesSpatialFrontProjection && !stage.UsesSceneOpticsProjection
+                && !stage.ReferenceCameraTransitionActive && !stage.ShotWorkspacePreviewActive
+                && !stage.RenderingCanvasOutput && !_capturingShotPreview && stage.CanvasEnvironment is null
+                && stage.CanvasPresentation?.Image is null && stage.UnderlayScene is null
+                && stage.OnionSkinScene is null && stage.DragPreviewScene is null && !stage.Scene.HasSymbolFilters;
             var blockTiles = !stage.ShotWorkspacePreviewActive && !drawTerrainReferenceBlends ? PrepareBlockTiles(stage) : null;
             if (blockTiles?.ShotTerrainRuns is not null && _target is not ID2D1DeviceContext) blockTiles = null;
             PointF blockOrigin = default;
@@ -782,7 +792,7 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
                 || held.Key != heldMixedTiles.Key || !ShotBitmapSourcesMatch(stage, held.Sources)))
                 ClearBaseFrameCache();
             var cacheMaintenanceStarted = Stopwatch.GetTimestamp();
-            if (blockTiles is null && !fastPlayback && !stage.ShotWorkspacePreviewActive)
+            if (blockTiles is null && (!fastPlayback || cacheLoop) && !stage.ShotWorkspacePreviewActive)
                 PrepareReference3DWorkspaceFrameCache(stage);
             if (!fastPlayback)
             {
@@ -819,11 +829,12 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
             // is therefore safe to reuse here. It must be restored before
             // BeginDraw so the normal base-frame path can draw one bitmap and
             // still replay the scene-pass bookkeeping.
-            if (blockTiles is null && !fastPlayback && stage.RendersReferenceProjection && !CanReuseBaseFrame(stage))
+            if (blockTiles is null && (!fastPlayback || cacheLoop) && stage.RendersReferenceProjection && !CanReuseBaseFrame(stage))
             {
                 TryRestoreReference3DWorkspaceFrame(stage, out _);
             }
 
+            var liveSymbolReference = PrepareSymbolReferenceForDraw(stage, out var useSymbolReferenceMesh, out var mirroredSymbolReference);
             _target.BeginDraw();
             drawingStarted = true;
             var commandStarted = Stopwatch.GetTimestamp();
@@ -874,7 +885,7 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
                     }
                     else if (heldTerrainBlends) StoreBaseFrame(stage, stats, stats, useHeldExposure: true);
                     else if (blockTiles is not null || stage.InstanceMovePreviewObjects is not null || _reference3DCpuRasterUsedThisFrame
-                        || stage.Reference3DPlaybackActive)
+                        || stage.Reference3DPlaybackActive && !cacheLoop)
                     {
                         // A continuously changing playback frame is not reused
                         // by the next frame. Avoid CopyFromRenderTarget here;
@@ -956,6 +967,7 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
             if (_vectorTree is null && blockTiles is null && !stage.BlockChunkDragActive && CanReuseBaseFrame(stage))
             {
                 DrawBaseFrame();
+                LastSymbolReferenceDrawnLive = liveSymbolReference is not null;
                 ReplayBaseScenePassOrder(stage);
                 stats = _baseFrameStats;
                 editableStats = _baseFrameEditableStats;
@@ -968,7 +980,7 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
                 DrawGrid(stage);
                 DrawCanvasBackground(stage);
 
-                DrawSymbolEditingReference(stage);
+                DrawSymbolEditingReference(stage, liveSymbolReference, useSymbolReferenceMesh, mirroredSymbolReference);
 
                 var underlayStats = default(RenderStats);
                 var onionSkinStats = default(RenderStats);
@@ -1398,7 +1410,12 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
             _targetSize.Width,
             _targetSize.Height,
             stage.Reference3DWorkspaceFrameLayerRenderState,
-            stage.CompositionMasksFor(stage.Scene));
+            stage.CompositionMasksFor(stage.Scene),
+            stage.PlaybackActive && stage.Scene == stage.ReusableVectorPlaybackScene
+                ? new VectorLoopKey(stage.Scene, CreateReference3DPlaybackViewKey(stage),
+                    CreateReference3DPlaybackBackgroundKey(stage), stage.Scene.ActiveContentRevision,
+                    stage.Scene.LayerPresentationRevision)
+                : null);
     }
 
     private bool TryRestoreReference3DWorkspaceFrame(
@@ -3952,7 +3969,8 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
         var dy = end.Y - start.Y;
         if (Math.Abs(dx) + Math.Abs(dy) < 0.001f) return;
 
-        var stroke = BrushFor(GdiColor.FromArgb(230, stage.DrawingPreviewColor).ToArgb());
+        var stroke = BrushFor((stage.DrawingPreviewHasCurve || stage.DrawingPreviewShowHandles
+            ? GdiColor.FromArgb(230, stage.DrawingPreviewColor) : stage.DrawingPreviewColor).ToArgb());
         var a = WorldToVector(stage, start);
         var b = WorldToVector(stage, end);
         if (stage.DrawingPreviewHasCurve)
@@ -3988,6 +4006,7 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
         }
 
         _target!.DrawLine(a, b, stroke, Math.Max(0.1f, stage.WorldLengthToScreen(stage.DrawingPreviewStroke)));
+        if (!stage.DrawingPreviewShowHandles) return;
         DrawHandle(a, BrushFor(GdiColor.FromArgb(255, 255, 240, 168).ToArgb()), 7);
         DrawHandle(b, BrushFor(GdiColor.FromArgb(255, 255, 240, 168).ToArgb()), 7);
     }
@@ -4137,6 +4156,20 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
 
     private void DrawBrushTipCursor(StageControl stage)
     {
+        if (stage.ObjectArrowEndpoint is { } endpoint)
+            DrawHandle(WorldToVector(stage, endpoint), BrushFor(GdiColor.FromArgb(255, 255, 240, 168).ToArgb()), 7);
+        if (stage.LineCursor is { } line)
+        {
+            var center = WorldToVector(stage, line.Center);
+            if (line.Snapped)
+            {
+                DrawHandle(center, BrushFor(GdiColor.FromArgb(255, 255, 240, 168).ToArgb()), 7);
+                return;
+            }
+            var radius = Math.Max(0.5f, stage.WorldLengthToScreen(line.Diameter) * 0.5f);
+            _target!.DrawEllipse(new Ellipse(center, radius, radius), BrushFor(GdiColor.FromArgb(235, 112, 204, 255).ToArgb()), 1);
+            return;
+        }
         if (!stage.BrushTipCursorVisible || stage.BrushTipCursorShape is null) return;
         var outlineColor = stage.BrushTipCursorIsEraser
             ? GdiColor.FromArgb(235, 255, 120, 120)

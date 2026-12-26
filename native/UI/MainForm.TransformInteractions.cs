@@ -452,20 +452,21 @@ internal sealed partial class MainForm : Form
 
     private void UpdateHoveredLineControls(Point screen)
     {
-        if (TryGetObjectArrowMoveTarget(screen, out _))
-        {
-            _stage.ClearHoveredLineElement();
-            return;
-        }
         if (!UsesSelectionGeometryEditing || !IsEditableDrawingContext() || IsScene3DView())
         {
             _stage.ClearHoveredLineElement();
             return;
         }
 
-        if (TryFindLineEndpointHit(screen, out var endpointLine, out _))
+        if (TryFindLineEndpointHit(screen, out var endpointLine, out var endpointHandle))
         {
-            _stage.SetHoveredLineElement(endpointLine);
+            _stage.SetHoveredLineElement(endpointLine, endpointHandle);
+            return;
+        }
+
+        if (TryGetObjectArrowMoveTarget(screen, out _))
+        {
+            _stage.ClearHoveredLineElement();
             return;
         }
 
@@ -534,7 +535,7 @@ internal sealed partial class MainForm : Form
             && _scene.IsObjectSelectable(hit.Key.ObjectIndex, _frame);
     }
 
-    private void BeginSceneCompositionPointer(MouseEventArgs e)
+    private void BeginSceneCompositionPointer(MouseEventArgs e, DrawingObjectInstanceDefinition? resolved = null)
     {
         if (IsShotDirectorContext()
             || e.Button != MouseButtons.Left
@@ -565,7 +566,7 @@ internal sealed partial class MainForm : Form
         }
         else
         {
-            BeginSceneInstanceMovePointer(_startWorld.Value);
+            BeginSceneInstanceMovePointer(_startWorld.Value, resolved);
         }
 
         UpdateInteractionCursor(e.Location);
@@ -592,27 +593,28 @@ internal sealed partial class MainForm : Form
             return true;
         }
 
-        if (!TryResolveSceneInstanceAt(world, out _))
+        if (!TryResolveSceneInstanceAt(world, out var hit))
         {
+            hit = null!;
             var localHit = _scene.HitTestElement(world, _frame, SelectionToleranceWorld());
             if (localHit.IsValid && _scene.IsObjectSelectable(localHit.Key.ObjectIndex, _frame)) return false;
             if (!IsPointerInsideSelectedSceneInstance(world)) return false;
         }
 
-        BeginSceneCompositionPointer(e);
+        BeginSceneCompositionPointer(e, hit);
         return true;
     }
 
-    private void BeginSceneInstanceMovePointer(PointF world)
+    private void BeginSceneInstanceMovePointer(PointF world, DrawingObjectInstanceDefinition? instance)
     {
-        if (TryResolveSceneInstanceAt(world, out var instance))
+        if (!_movingMultiSelection && (instance is not null || TryResolveSceneInstanceAt(world, out instance)))
         {
             if (!(IsAltPressed() && !IsShiftPressed() && _selectedSceneInstanceIds.Contains(instance.Id)))
                 SetSceneInstanceSelection(instance, additive: IsShiftPressed());
             _sceneInstanceMoveActive = true;
             _transformLastPointer = world;
         }
-        else if (IsPointerInsideSelectedSceneInstance(world))
+        else if (_movingMultiSelection || IsPointerInsideSelectedSceneInstance(world))
         {
             _sceneInstanceMoveActive = true;
             _transformLastPointer = world;
@@ -625,11 +627,20 @@ internal sealed partial class MainForm : Form
         if (_sceneInstanceMoveActive)
         {
             _sceneSnapMoveStartPointer = world;
-            BeginSceneInstanceTransformPreview();
+            // A click needs neither a copy of every timeline and instance nor
+            // transform sessions for the selected paths. Snapshot before the
+            // first mutation, including Alt-drag duplication.
+            if (!IsSceneDrawingContext() || IsMovingBlockSceneLayer() || _stage.UsesReferenceProjection)
+                BeginSceneInstanceTransformPreview();
+            else
+                _pendingInstanceMovePreview = true;
             _duplicateProjectedDragArmed = IsAltPressed() && !IsShiftPressed();
         }
-        UpdateInspector();
+        if (_pendingInstanceMovePreview) QueueDeferredPresentationRefresh(DeferredPresentationRefresh.Inspector);
+        else UpdateInspector();
     }
+
+    private bool _pendingInstanceMovePreview;
 
     private void BeginSceneInstanceTransformPointer(MouseEventArgs e)
     {
@@ -770,6 +781,11 @@ internal sealed partial class MainForm : Form
 
     private void MoveSelectedSceneInstance(PointF world)
     {
+        if (_pendingInstanceMovePreview)
+        {
+            _pendingInstanceMovePreview = false;
+            BeginSceneInstanceTransformPreview();
+        }
         if (_duplicateProjectedDragArmed && !DuplicateProjectedSceneDrag()) return;
         var instances = MotionTransformInstances();
         if (instances.Count == 0) return;
@@ -1143,7 +1159,7 @@ internal sealed partial class MainForm : Form
 
     private void BeginSceneInstanceTransformPreview()
     {
-        if (IsSceneCompositionContext()) BeginSpatialTransformEdit(allowScene2D: true);
+        if (_mixedSelectionMove is null && IsSceneCompositionContext()) BeginSpatialTransformEdit(allowScene2D: true);
         _sceneInstanceTransformPreviews.Clear();
         var compositionScene = ActiveInstanceCompositionScene();
         var compositionResult = ActiveInstanceCompositionResult();
@@ -1160,6 +1176,7 @@ internal sealed partial class MainForm : Form
             var indices = byRoot[instance.Id];
             if (indices.Count == 0) continue;
             _sceneInstanceTransformPreviews[instance.Id] = new SceneInstanceTransformPreview(
+                instance,
                 instance.EvaluateState(_frame),
                 compositionScene.BeginTransformSession(indices, wholeInstance: true));
         }
@@ -1175,13 +1192,12 @@ internal sealed partial class MainForm : Form
             return true;
         }
         var compositionScene = ActiveInstanceCompositionScene();
-        var instancesById = ActiveEditableInstances().ToDictionary(instance => instance.Id, StringComparer.Ordinal);
         var changed = false;
         var startRevision = compositionScene.GeometryRevision;
         var rigidBatch = translationOnly && _instancePreviewObjects.Length > 0;
-        foreach (var (instanceId, preview) in _sceneInstanceTransformPreviews)
+        foreach (var preview in _sceneInstanceTransformPreviews.Values)
         {
-            if (!instancesById.TryGetValue(instanceId, out var instance)) continue;
+            var instance = preview.Instance;
             var currentState = instance.EvaluateState(_frame);
             if (translationOnly && currentState == (preview.StartState with { X = currentState.X, Y = currentState.Y }))
             {
@@ -2553,10 +2569,13 @@ internal sealed partial class MainForm : Form
             && !_marqueeSelectionCancellationPending && !IsShotDirectorContext()
             && _tool is ToolMode.ObjectSelect or ToolMode.Select or ToolMode.Transform or ToolMode.Transform3D
                 or ToolMode.Distort or ToolMode.FreehandLasso or ToolMode.PolygonLasso or ToolMode.Text;
+        var instanceClick = _pendingInstanceMovePreview;
         StageMouseUpCore(sender, e);
         if (!selectionGesture || _inspectorCategory == InspectorCategory.None) return;
         RequestObjectInspectorForSelection();
-        if (_objectInspectorSelectionPending) UpdateInspector();
+        if (instanceClick && (_pendingPresentationRefresh & DeferredPresentationRefresh.Inspector) != 0)
+            PostDeferredPresentationRefresh();
+        else if (_objectInspectorSelectionPending) UpdateInspector();
     }
 
     private void StageMouseUpCore(object? sender, MouseEventArgs e)
@@ -2737,8 +2756,9 @@ internal sealed partial class MainForm : Form
             QueueMoveSelectedFromPointer(_stage.ScreenToWorld(e.Location));
         }
 
-        if (e.Button == MouseButtons.Left && IsMovingBlockSceneLayer()
-            && _spatialTransformEditSession is not null && PointerDragExceeded(e.Location))
+        if (e.Button == MouseButtons.Left && PointerDragExceeded(e.Location)
+            && (IsMovingBlockSceneLayer() && _spatialTransformEditSession is not null
+                || _movingMultiSelection && _sceneInstanceMoveActive))
         {
             MoveSelectedSceneInstance(_stage.TransformOverlayScreenToWorld(e.Location));
         }
@@ -3236,6 +3256,12 @@ internal sealed partial class MainForm : Form
 
     private void FinishPointerInteraction()
     {
+        var selectionOnly = IsSelectionArrow(_tool) && IsSceneDrawingContext()
+            && !_geometryDirty && !_sceneInstanceTimelineDirty && !_sceneInstancePreviewDirty
+            && !_undoCapturedForPointerEdit && _spatialTransformEditSession is null
+            && !_stage.BlockChunkDragActive && !_stage.UsesReferenceProjection;
+        var committedUnderlay = false;
+        _pendingInstanceMovePreview = false;
         var blockOffset = _stage.BlockChunkDragOffset;
         CompleteBlockChunkMove();
         var retainTransformFrame = _tool == ToolMode.Transform
@@ -3262,7 +3288,12 @@ internal sealed partial class MainForm : Form
             && _spatialTransformPointerSession is null
             && _projectedSceneMoveStartRayOrigin is null)
         {
+            var commitInstances = _sceneInstancePreviewDirty && !_geometryDirty
+                && IsSceneDrawingContext() && !_stage.UsesReferenceProjection
+                && _spatialTransformEditSession.DrawingLayers is null;
+            var priorResult = _sceneCompositionResult;
             CompleteSpatialTransformEdit();
+            committedUnderlay = commitInstances && !ReferenceEquals(priorResult, _sceneCompositionResult);
         }
         if (_geometryDirty
             && _freehandBezierEditObject >= 0
@@ -3352,6 +3383,9 @@ internal sealed partial class MainForm : Form
         _drawingTransformStartFocus = null;
         _drawingTransformAccumulatedAngle = 0;
         _sceneInstanceMoveActive = false;
+        _movingMultiSelection = false;
+        var mixedMove = _mixedSelectionMove;
+        _mixedSelectionMove = null;
         _sceneInstanceTransformPreviews.Clear();
         _instancePreviewObjects = [];
         _sceneInstanceTimelineKeyframeEnsuredIds.Clear();
@@ -3374,10 +3408,12 @@ internal sealed partial class MainForm : Form
         if (_geometryDirty)
         {
             _scene.CompleteDeferredBuild();
+            long? overwriteRevision = IsEditableDrawingContext() ? _scene.GeometryRevision : null;
             var fillsOverwritten = ApplySelectedFillOverwriteAfterGeometryEdit();
             var fillsChanged = MergeSelectedFillsAfterGeometryEdit(
                 connectNearby: true,
-                additionalFillKeys: linkedFillKeys);
+                additionalFillKeys: linkedFillKeys,
+                checkedSelectionRevision: fillsOverwritten ? null : overwriteRevision);
             var lineMergeSeeds = lineMergeSeedKeys
                 .Select(FindObjectByStackKey)
                 .Where(index => index >= 0)
@@ -3405,13 +3441,22 @@ internal sealed partial class MainForm : Form
             UpdateInspector();
             ConsumeDeferredPresentationRefresh(DeferredPresentationRefresh.Inspector);
         }
+        if (mixedMove?.Starts is not null) RestoreMixedMoveSelection(mixedMove);
         if (_stage.FillEdgeBezierOverlayTranslation != PointF.Empty) UpdateFillEdgeBezierOverlay();
         if (completedFrame.IsValid && (_selectedObjects.Count != 0 || SelectedSceneInstance() is not null))
         {
             _retainedTransformFrame = completedFrame;
             _transformFocus = completedFocus;
         }
-        if (IsSceneMaskEditing() || IsSceneDrawingContext()) RebuildDrawingObjectUnderlay();
+        // Selecting an instance can change the timeline target without changing
+        // any artwork. Rebinding the underlay here discards every resident mesh.
+        // CompleteSpatialTransformEdit also binds the committed underlay. Do not
+        // build it a second time if the frame and every source are still current.
+        if ((selectionOnly || committedUnderlay) && _sceneCompositionCacheFrame == _frame
+            && ReferenceEquals(_stage.UnderlayScene, _sceneEditStage)
+            && SceneCompositionSourcesMatch(ActiveScene(), allowDrawingUnderlay: true))
+            RefreshStageLayerContentHighlight();
+        else if (IsSceneMaskEditing() || IsSceneDrawingContext()) RebuildDrawingObjectUnderlay();
         UpdateTransformOverlay();
         _stage.ClearSelectionDragPreview();
         _stage.Capture = false;

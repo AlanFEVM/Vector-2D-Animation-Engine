@@ -13,7 +13,8 @@ internal sealed partial class MainForm : Form
         // The first inspector edit used to create every native editor and then
         // resize it. Prepare small groups on low-priority UI timer messages.
         _instanceFieldsScheduled = true;
-        var pending = new Queue<Control>([_drawingObjectInstancePanel, _objectGeometryPanel]);
+        var pending = new Queue<Control>([_objectInspector, _layerBlendModePanel,
+            _drawingObjectInstancePanel, _objectGeometryPanel]);
         var timer = new System.Windows.Forms.Timer { Interval = 10 };
         Disposed += Stop;
         timer.Tick += (_, _) =>
@@ -24,7 +25,12 @@ internal sealed partial class MainForm : Form
             while (pending.TryDequeue(out var field))
             {
                 if (field.IsDisposed || field.Parent is not { } parent) continue;
-                if (!field.Visible && ReferenceEquals(parent, _basicInspectorPage.Content))
+                if (!field.Visible && ReferenceEquals(field, _layerBlendModePanel))
+                {
+                    var width = parent.DisplayRectangle.Width;
+                    if (width > 0) field.Width = width;
+                }
+                else if (!field.Visible && ReferenceEquals(parent, _basicInspectorPage.Content))
                 {
                     // Dock skips hidden pages. The content can still have its constructor
                     // width, which would resize every native editor on first selection.

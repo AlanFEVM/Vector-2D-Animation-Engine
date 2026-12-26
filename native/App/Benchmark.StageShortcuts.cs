@@ -79,6 +79,26 @@ internal static partial class Benchmark
             marquee.Invoke(form, [Point.Empty, new Point(stage.Width, stage.Height)]);
             if (((IEnumerable<string>)RequireField(type, "_selectedSceneInstanceIds").GetValue(form)!).Count() != 3)
                 throw new InvalidOperationException("Projected intersect marquee lost contained instances.");
+            // Exercise the actual empty-space pointer route. The three copies
+            // overlap, and only part of each is inside the dragged rectangle.
+            foreach (var arrow in new[] { ToolMode.ObjectSelect, ToolMode.Select })
+            {
+                RequireMethod(type, "ActivateTool").Invoke(form, [arrow]);
+                var start = new Point((int)firstBounds.Left - 20, (int)firstBounds.Top - 20);
+                void Mouse(string method, Point point) => RequireMethod(type, method).Invoke(form,
+                    [stage, new MouseEventArgs(MouseButtons.Left, 1, point.X, point.Y, 0)]);
+                Mouse("StageMouseDown", start);
+                Mouse("StageMouseMove", pointer);
+                if (!stage.MarqueeVisible) throw new InvalidOperationException($"{arrow} did not start a projected marquee.");
+                Mouse("StageMouseUp", pointer);
+                if (stage.MarqueeVisible || stage.Reference3DSelectedObjects.Count != 3)
+                    throw new InvalidOperationException($"{arrow} did not select partially enclosed symbols.");
+                stage.ConfigureSelectionArrows(new SelectionArrowSettings(), arrow == ToolMode.ObjectSelect);
+                var boxes = stage.ProjectedSelectionBoxes();
+                if (!stage.UsesProjectedSelectionBox || boxes.Count != 4 || !boxes[^1].Contains(pointer)
+                    || boxes.Take(3).Any(item => !boxes[^1].Contains(item)))
+                    throw new InvalidOperationException("Projected selection needs three instance boxes and a shared box.");
+            }
             Console.WriteLine("stage_instance_shortcut_regression=ok");
         }
         finally { RequireField(type, "_projectDirty").SetValue(form, false); }

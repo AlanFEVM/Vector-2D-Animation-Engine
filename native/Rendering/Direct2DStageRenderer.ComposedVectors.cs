@@ -93,11 +93,13 @@ internal sealed partial class Direct2DStageRenderer
         IReadOnlyDictionary<int, (int Start, int Count)> ranges, SceneCompositionMaskPlan plan, bool meshOnly = false)
     {
         var liveBlend = HasLiveBlendGroup(scene);
+        bool hasBitmap = false;
         for (var i = 0; i < scene.ObjectCount; i++)
         {
             if (scene.ShapeKind[i] is ShapeKind.Path or ShapeKind.Freeform) continue;
-            if (!liveBlend || scene.ShapeKind[i] != ShapeKind.Bitmap || !scene.TryGetBitmapObjectData(i, out var data)
+            if (scene.ShapeKind[i] != ShapeKind.Bitmap || !scene.TryGetBitmapObjectData(i, out var data)
                 || data.UsesAlignedTileEdges || data.BlockGridKey is not null) return false;
+            hasBitmap = true;
             var layer = scene.ObjectLayer[i];
             if (scene.GetLayerParentIndex(layer) >= 0
                 || scene.GetLayerKind(layer) != DrawingLayerKind.Drawing || scene.GetLayerSymbolFilters(layer).HasEnabled
@@ -107,7 +109,7 @@ internal sealed partial class Direct2DStageRenderer
             // accept a standalone warped image, never a mixed layer or mask source.
             if (scene.TryGetObjectDistortionsView(i, out var warps))
             {
-                if (!scene.GetEffectiveLayerOutlineColor(layer).IsEmpty
+                if (!liveBlend || !scene.GetEffectiveLayerOutlineColor(layer).IsEmpty
                     || !stage.TryGetCommittedBitmapDistortion(scene, i, warps, out var image, out _)
                     || !_meshWarpLayers.TryAdd(layer, (i, data, image))) return false;
             }
@@ -184,7 +186,7 @@ internal sealed partial class Direct2DStageRenderer
         StopVectorWarmup();
         if (liveBlend && stage.PlanarCanvasRotation != 0) return false;
         if (meshEligible && PrepareMesh(stage, scene, tree, ranges, plan, padding)) return true;
-        if (meshOnly || liveBlend) return false;
+        if (meshOnly || liveBlend || hasBitmap) return false;
         if (stage.PlanarCanvasRotation != 0) return false;
         // Reuse the same expanded collection throughout an in-bounds camera gesture.
         // Recollecting a shrinking viewport otherwise changes group membership on every tick.

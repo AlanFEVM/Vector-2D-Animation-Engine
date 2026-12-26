@@ -52,9 +52,116 @@ internal sealed partial class MainForm
 
     internal string PlaybackCompositionPreloadStatus => _playbackCompositionPreloadStatus;
 
+    private readonly record struct IdleVectorKey(SceneDefinition Scene, long Revision, int Frame,
+        int Start, int End, bool Loop, decimal Fps, Reference3DPlaybackPreparationState State);
+    private IdleVectorKey? _idleVectorKey;
+    private PlaybackCompositionPreloader? _idleVectorPlayback;
+    private bool _idleVectorAttempted;
+    private UnderlaySources? _idleSources;
+
+    // Changing the playback range invalidates the editor's composition cache.
+    // The worker reads a fresh snapshot, so validate its own sources at handoff.
+    private bool IdleSourcesMatch(SceneDefinition scene) =>
+        !_sceneInstancePreviewDirty && _idleSources?.Matches(scene, _drawingObjects) == true;
+
+    private void ClearIdleVectorPlayback()
+    {
+        _idleVectorPlayback?.Dispose();
+        _idleVectorPlayback = null;
+        _idleVectorKey = null;
+        _idleVectorAttempted = false;
+        _idleSources = null;
+    }
+
+    private bool CanPrepareVectorFrames(SceneDefinition definition) =>
+        !_postWorkspace && IsScene2DFrontView() && definition.BlockGrid is null
+        && definition.Lights.Count == 0 && _stage.CanvasEnvironment is null
+        && _stage.CanvasPresentation?.Image is null && HasOnlyPlanarInstances(definition);
+
+    private IdleVectorKey? IdleVectorPlaybackKey()
+    {
+        if (_playing || _sceneInstancePreviewDirty || _postWorkspace || IsDisposed
+            || !IsHandleCreated || WindowState == FormWindowState.Minimized || !_stage.Visible
+            || !_stage.IsHandleCreated || _stage.ReferenceCameraTransitionActive
+            || _stage.DragPreviewScene is not null || HasActiveCanvasPointerInteraction()
+            || _sceneEditStage.ObjectCount < 512 || !IsSceneCompositionContext()
+            || ActiveScene() is not { } scene || scene.BlockGrid is not null
+            || _stage.SceneCompositionMaskClips.Count != 0 || !IsScene2DFrontView()
+            || Environment.GetEnvironmentVariable("VECTOR_DISABLE_PLAYBACK_PREFETCH") == "1"
+            || Environment.GetEnvironmentVariable("VECTOR_PREPARE_ALL_WORKSPACE_FRAMES") == "1")
+            return null;
+        var (start, end) = GetActivePlaybackRange();
+        var span = (long)end - start + 1;
+        if (span is < 2 or > PlaybackCompositionPrefetchCapacity || _frame < start || _frame > end
+            || !PlaybackCompositionPreloader.FitsVectorBudget(_stage.Width, _stage.Height, span))
+            return null;
+        return new(scene, _stage.Reference3DWorkspaceFrameCacheRevision, _frame, start, end,
+            _playbackSettings.LoopPlayback, _playbackSettings.Fps, _stage.CaptureReference3DPlaybackPreparationState());
+    }
+
+    private bool TickIdleVectorPlayback()
+    {
+        var candidate = IdleVectorPlaybackKey();
+        if (_idleVectorKey != candidate)
+        {
+            ClearIdleVectorPlayback();
+            _idleVectorKey = candidate;
+            // Wait for a second idle tick at the same frame and view before taking a snapshot.
+            return candidate.HasValue;
+        }
+        if (candidate is not { } key) return false;
+        if (_idleVectorPlayback is { Failed: true } failed)
+        {
+            failed.Dispose();
+            _idleVectorPlayback = null;
+        }
+        if (_idleVectorAttempted) return _idleVectorPlayback is not null;
+        _idleVectorAttempted = true;
+        try
+        {
+            // The restart snapshot includes the whole project. Limit speculative
+            // work to small, self-contained vector projects without live asset lookups.
+            if (_project.Scenes.Count != 1 || _project.ImageAssets.Count != 0
+                || _project.ExternalSvgAssets.Count != 0 || key.State.UseGpuOptics
+                || key.Scene.Layers.Any(layer => layer.Kind == SceneLayerKind.Mask
+                    || !string.IsNullOrWhiteSpace(layer.MaskLayerId))
+                || !CanPrepareVectorFrames(key.Scene)
+                || _sceneEditStage.VirtualAtomCount > MaximumSceneFrameCompositionAtoms / (key.End - key.Start + 1)
+                || key.Scene.DrawingScene.VirtualAtomCount + _drawingObjects.Sum(item => item.Scene.VirtualAtomCount)
+                    > MaximumSceneFrameCompositionAtoms
+                || !PlaybackCompositionPreloader.IsDenseVectorScene(_sceneEditStage)) return false;
+            _idleSources = UnderlaySources.Capture(key.Scene, _drawingObjects);
+            if (_idleSources is null) return false;
+            _idleVectorPlayback = new PlaybackCompositionPreloader(new VectorProject.PlaybackSnapshot(_project, key.Scene),
+                key.Scene.Id, key.Frame == key.End ? key.Start : key.Frame, key.Start, key.End, key.Loop, key.Fps,
+                PlaybackCompositionPrefetchCapacity, false, key.State, null, null,
+                prepareVectorFrames: true, idle: true);
+            _idleVectorPlayback.Start();
+            return true;
+        }
+        catch (Exception exception)
+        {
+            _idleVectorPlayback?.Dispose();
+            _idleVectorPlayback = null;
+            AppLog.Warn($"Idle vector playback skipped: {exception.Message}");
+            return false;
+        }
+    }
+
     private void StartPlaybackCompositionPreload()
     {
         StopPlaybackCompositionPreload();
+        if (_idleVectorPlayback is { Failed: false } warm && _idleVectorKey is { } idleKey
+            && idleKey == IdleVectorPlaybackKey() && IdleSourcesMatch(idleKey.Scene))
+        {
+            _playbackCompositionPreloader = warm;
+            warm.BeginPresentation();
+            _idleVectorPlayback = null;
+            ClearIdleVectorPlayback();
+            _playbackCompositionPreloadStatus = "started";
+            return;
+        }
+        ClearIdleVectorPlayback();
         _playbackCompositionPreloadStatus = "checking";
         if (Environment.GetEnvironmentVariable("VECTOR_DISABLE_PLAYBACK_PREFETCH") == "1")
         {
@@ -144,10 +251,10 @@ internal sealed partial class MainForm
 
         try
         {
-            // A restart snapshot gives the worker an immutable source graph.
+            // A playback snapshot gives the worker an isolated source graph.
             // Building directly from the live WinForms model would race with
             // timeline binding and would make stopping playback unsafe.
-            var snapshot = _project.CreateRestartSnapshot();
+            var snapshot = new VectorProject.PlaybackSnapshot(_project, definition);
             var preparationState = _stage.CaptureReference3DPlaybackPreparationState();
             var prefetchCapacity = preparationState.UseGpuOptics
                 ? 1
@@ -165,7 +272,9 @@ internal sealed partial class MainForm
                 preparationState,
                 ResolveBitmapImageRaster,
                 ResolveBitmapImageSampling,
-                heldCompositionBoundaries);
+                heldCompositionBoundaries,
+                prepareVectorFrames: CanPrepareVectorFrames(definition)
+                    && (_playbackSettings.LoopPlayback || PlaybackCompositionPreloader.IsDenseVectorScene(_sceneEditStage)));
             _playbackCompositionPreloader.Start();
             // Keep the editable current frame visible until the asynchronous
             // preloader publishes a replacement. Playback startup must never
@@ -346,6 +455,7 @@ internal sealed partial class MainForm
                 _scene = prepared.Scene;
                 _stage.SetReference3DPlaybackComposition(prepared.Scene, prepared.Composition,
                     prepared.RasterPreparation, prepared.RasterFrame);
+                _stage.ReusableVectorPlaybackScene = prepared.ReusableVectorFrame ? prepared.Scene : null;
             }
             _playbackCompositionSceneActive = true;
             return true;
@@ -371,6 +481,7 @@ internal sealed partial class MainForm
 
     private void StopPlaybackCompositionPreload()
     {
+        _stage.ReusableVectorPlaybackScene = null;
         _stage.HeldBlockPlaybackFrame = null;
         if (_playbackCompositionPreloader is not null)
         {
@@ -529,11 +640,25 @@ internal sealed partial class MainForm
 
     private sealed class PlaybackCompositionPreloader : IDisposable
     {
-        private readonly ProjectRestartSnapshot _snapshot;
+        private readonly VectorProject.PlaybackSnapshot _snapshot;
         private readonly string _sceneId;
         private readonly int _startFrame;
         private readonly int _endFrame;
         private readonly bool _loop;
+        private readonly bool _prepareVectorFrames;
+        private readonly bool _startedIdle;
+        private volatile bool _idle;
+        public void BeginPresentation() => _idle = false;
+        private const long VectorSurfaceBudget = 64L * 1024 * 1024;
+        internal static bool FitsVectorBudget(int width, int height, long span) =>
+            width > 0 && height > 0 && (long)width * height <= VectorSurfaceBudget / sizeof(int) / span;
+
+        internal static bool IsDenseVectorScene(VectorScene scene) =>
+            scene.ObjectCount >= 512 && IsVectorScene(scene);
+
+        private static bool IsVectorScene(VectorScene scene) =>
+            Array.FindIndex(scene.ShapeKind, 0, scene.ObjectCount,
+                static kind => kind is not (ShapeKind.Path or ShapeKind.Freeform)) < 0;
         private readonly decimal _fps;
         private readonly int _capacity;
         private readonly HashSet<int>? _heldCompositionBoundaries;
@@ -570,7 +695,7 @@ internal sealed partial class MainForm
         private readonly ConcurrentDictionary<int, byte> _building = new();
 
         public PlaybackCompositionPreloader(
-            ProjectRestartSnapshot snapshot,
+            VectorProject.PlaybackSnapshot snapshot,
             string sceneId,
             int currentFrame,
             int startFrame,
@@ -582,15 +707,23 @@ internal sealed partial class MainForm
             Reference3DPlaybackPreparationState preparationState,
             Func<string, BitmapImageRaster?>? bitmapImageResolver,
             Func<string, BitmapSampling>? bitmapImageSamplingProvider,
-            HashSet<int>? heldCompositionBoundaries = null)
+            HashSet<int>? heldCompositionBoundaries = null,
+            bool prepareVectorFrames = false,
+            bool idle = false)
         {
             _snapshot = snapshot ?? throw new ArgumentNullException(nameof(snapshot));
+            _idle = idle;
+            _startedIdle = idle;
             _sceneId = sceneId ?? string.Empty;
             _startFrame = Math.Max(0, startFrame);
             _endFrame = Math.Max(_startFrame, endFrame);
             _loop = loop;
             _fps = Math.Max(1m, fps);
             _capacity = Math.Max(1, capacity);
+            var span = (long)_endFrame - _startFrame + 1;
+            _prepareVectorFrames = prepareVectorFrames && !layersUnderHost && heldCompositionBoundaries is null
+                && !preparationState.UseGpuOptics && span > 1 && span <= _capacity
+                && FitsVectorBudget(preparationState.Width, preparationState.Height, span);
             _heldCompositionBoundaries = heldCompositionBoundaries;
             LayersUnderHost = layersUnderHost;
             _preparationState = preparationState;
@@ -607,6 +740,10 @@ internal sealed partial class MainForm
 
         public bool LayersUnderHost { get; }
         public bool HeldCompositionOnly => _heldCompositionBoundaries is not null;
+        public bool HasPreparedStart => _prepareVectorFrames && _ready.TryGetValue(_currentFrame, out var entry)
+            && entry.ReusableVectorFrame && entry.RasterFrame is not null;
+        public bool InFirstVectorPass => _prepareVectorFrames
+            && Interlocked.Read(ref _takenCount) < _endFrame - _startFrame + 1;
 
         // Only copy the camera value across threads. In-flight frames keep their
         // original view keys, and the UI can still use their scene composition.
@@ -627,7 +764,9 @@ internal sealed partial class MainForm
         {
             if (Volatile.Read(ref _disposed) != 0) return;
             _workers = Enumerable
-                .Range(0, HeldCompositionOnly ? 1 : PlaybackCompositionWorkerCount)
+                // Each producer restores its own project snapshot. For short
+                // clips one producer can feed both raster workers in one pass.
+                .Range(0, HeldCompositionOnly || _prepareVectorFrames ? 1 : PlaybackCompositionWorkerCount)
                 .Select(_ => Task.Factory.StartNew(
                     RunComposition,
                     CancellationToken.None,
@@ -715,11 +854,11 @@ internal sealed partial class MainForm
         public bool TryTake(int frame, out PreparedPlaybackComposition prepared, out int takenFrame)
         {
             var current = Volatile.Read(ref _currentFrame);
-            takenFrame = HeldCompositionOnly ? frame
+            takenFrame = HeldCompositionOnly || (frame == current && HasPreparedStart) ? frame
                 : LatestDuePlaybackFrame(_ready, current, frame, _startFrame, _endFrame, _loop);
-            if (takenFrame >= 0 && _ready.TryRemove(takenFrame, out prepared!))
+            if (takenFrame >= 0 && TryAcquire(takenFrame, out prepared!))
             {
-                Interlocked.Increment(ref _takenCount);
+                if (takenFrame != current || HeldCompositionOnly) Interlocked.Increment(ref _takenCount);
                 if (!HeldCompositionOnly)
                 {
                     var advanced = PlaybackFrameDistance(current, takenFrame, _startFrame, _endFrame);
@@ -732,6 +871,29 @@ internal sealed partial class MainForm
             takenFrame = frame;
             prepared = null!;
             return false;
+        }
+
+        private bool TryAcquire(int frame, out PreparedPlaybackComposition prepared)
+        {
+            // Only the UI consumes the queue. A retained entry owns the original
+            // filtered surface, while Stage takes ownership of each presentation.
+            if (_loop && _prepareVectorFrames && _ready.TryGetValue(frame, out var entry) && entry.ReusableVectorFrame)
+            {
+                if (entry.RasterFrame is null)
+                {
+                    prepared = entry;
+                    return true;
+                }
+                // A surface prepared for an old camera can still supply its
+                // composition. Consume it normally so the producer can replace it.
+                if (entry.Camera == _zoomCamera
+                    && Direct2DStageRenderer.CopyFilteredPlaybackFrame(entry.RasterFrame) is { } copy)
+                {
+                    prepared = new(entry.Scene, entry.Composition, null, copy) { ReusableVectorFrame = true };
+                    return true;
+                }
+            }
+            return _ready.TryRemove(frame, out prepared!);
         }
 
         public void Dispose()
@@ -782,7 +944,7 @@ internal sealed partial class MainForm
             try
             {
                 var restoreStarted = System.Diagnostics.Stopwatch.GetTimestamp();
-                var project = VectorProject.RestoreRestartSnapshot(_snapshot);
+                var project = _snapshot.Restore();
                 Interlocked.Exchange(
                     ref _restoreMillisecondsBits,
                     BitConverter.DoubleToInt64Bits(
@@ -795,6 +957,7 @@ internal sealed partial class MainForm
                     return;
                 }
 
+                long idleAtoms = 0;
                 while (!_cancellation.IsCancellationRequested)
                 {
                     if (_ready.Count >= _capacity)
@@ -831,10 +994,19 @@ internal sealed partial class MainForm
                                 * 1000d));
                         if (_cancellation.IsCancellationRequested) return;
                         if (!IsFrameInRequestWindow(frame)) continue;
+                        // Density selects a clip for speculative work. Sparse or blank
+                        // Cels within that clip must not discard its other prepared frames.
+                        if (_idle && ((idleAtoms += destination.VirtualAtomCount) > MaximumSceneFrameCompositionAtoms
+                            || !IsVectorScene(destination)))
+                        {
+                            MarkFailed();
+                            return;
+                        }
                         _pending.Add(
                             new PendingPlaybackComposition(
                                 destination,
                                 composition,
+                                definition,
                                 frame,
                                 buildStarted),
                             _cancellation.Token);
@@ -878,7 +1050,7 @@ internal sealed partial class MainForm
             SetPlaybackWorkerPriority();
             try
             {
-                using var preparationStage = new StageControl(new VectorScene());
+                using var preparationStage = new StageControl(new VectorScene(), initializeRulers: false);
                 // The preparation stage paints the live scene, so it needs the same asset
                 // lookup the editor stage uses or bitmaps vanish from prepared playback frames.
                 preparationStage.BitmapImageResolver = _bitmapImageResolver;
@@ -902,6 +1074,19 @@ internal sealed partial class MainForm
                     {
                         object? rasterPreparation = null;
                         object? rasterFrame = null;
+                        var reusableVector = _prepareVectorFrames && (_startedIdle || pending.Scene.ObjectCount >= 512)
+                            && IsVectorScene(pending.Scene);
+                        var completeSurface = false;
+                        var state = CurrentPreparationState();
+                        if (_prepareVectorFrames)
+                        {
+                            state = state with
+                            {
+                                SceneDefinition = state.SceneDefinition is null ? null : pending.Definition,
+                                CanvasPresentation = state.CanvasPresentation is { SurfaceScene: not null } canvas
+                                    ? canvas with { SurfaceScene = pending.Definition } : state.CanvasPresentation
+                            };
+                        }
                         if (!HeldCompositionOnly && !LayersUnderHost && !_preparationState.UseGpuOptics)
                         {
                             using (var workerLimit = ParallelBatch.PushWorkerLimit(
@@ -911,12 +1096,15 @@ internal sealed partial class MainForm
                                     pending.Scene,
                                     pending.Composition,
                                     pending.Frame,
-                                    CurrentPreparationState());
+                                    state);
                                 if (Environment.GetEnvironmentVariable("VECTOR_DISABLE_PLAYBACK_RASTER_PREPARATION") != "1")
                                 {
-                                    if (pending.Scene.HasSymbolFilters)
-                                        rasterFrame = preparationStage.PrepareFilteredPlaybackFrame();
-                                    else
+                                    if (pending.Scene.HasSymbolFilters || reusableVector)
+                                    {
+                                        rasterFrame = preparationStage.PrepareCompositedPlaybackFrame();
+                                        completeSurface = rasterFrame is not null;
+                                    }
+                                    if (!completeSurface && !pending.Scene.HasSymbolFilters)
                                         rasterPreparation = preparationStage.PrepareReference3DPlaybackRaster();
                                 }
                             }
@@ -927,7 +1115,12 @@ internal sealed partial class MainForm
                             pending.Scene,
                             pending.Composition,
                             rasterPreparation,
-                            rasterFrame);
+                            rasterFrame)
+                        {
+                            Camera = state.ReferenceZoomedDuringPlayback ? state.Camera : null,
+                            ReusableVectorFrame = reusableVector
+                                && (completeSurface || !pending.Scene.HasSymbolFilters && rasterFrame is null)
+                        };
                         Interlocked.Add(
                             ref _renderPlanMillisecondsMicroseconds,
                             (long)Math.Round(
@@ -945,11 +1138,12 @@ internal sealed partial class MainForm
                         if (!IsFrameInRequestWindow(pending.Frame)) continue;
                         if (_ready.TryAdd(pending.Frame, prepared!))
                         {
+                            var retained = prepared.ReusableVectorFrame;
                             // Ownership has moved to the queue or the UI. The
                             // playhead may have advanced between the window
                             // check and publication, after the UI pruned it.
                             prepared = null;
-                            if (!IsFrameInRequestWindow(pending.Frame)
+                            if (!retained && !IsFrameInRequestWindow(pending.Frame)
                                 && _ready.TryRemove(pending.Frame, out var stale))
                             {
                                 stale.Dispose();
@@ -1058,13 +1252,14 @@ internal sealed partial class MainForm
 
             if (_ready.Count + _building.Count >= _capacity) return -1;
 
-            var searchLimit = Math.Min(span - 1, PlaybackCompositionPrefetchHorizon);
+            // Prepare the initial paint last. A single pass never wraps to earlier frames.
+            var ahead = _loop ? span - 1 : _endFrame - current;
+            var searchLimit = Math.Min(ahead + (_idle ? 1 : 0), PlaybackCompositionPrefetchHorizon);
             for (var offset = 1; offset <= searchLimit; offset++)
             {
-                var candidate = _loop
+                var candidate = offset > ahead ? current : _loop
                     ? _startFrame + PositiveModulo((long)current - _startFrame + offset, span)
                     : current + offset;
-                if (!_loop && candidate > _endFrame) break;
                 if (IsPreparationFrame(candidate) && !_ready.ContainsKey(candidate)
                     && _building.TryAdd(candidate, 0))
                 {
@@ -1081,6 +1276,8 @@ internal sealed partial class MainForm
             foreach (var frame in _ready.Keys)
             {
                 if (frame == preserveFrame) continue;
+                if (_loop && _prepareVectorFrames && _ready.TryGetValue(frame, out var entry) && entry.ReusableVectorFrame)
+                    continue;
                 var distance = _loop
                     ? PositiveModulo((long)frame - current, span)
                     : frame - current;
@@ -1130,7 +1327,7 @@ internal sealed partial class MainForm
 
         private bool IsFrameInRequestWindow(int frame, int requested)
         {
-            if (frame == requested) return HeldCompositionOnly;
+            if (frame == requested) return HeldCompositionOnly || _prepareVectorFrames;
 
             var span = _endFrame - _startFrame + 1;
             var distance = _loop
@@ -1161,13 +1358,14 @@ internal sealed partial class MainForm
             }
 
             var span = _endFrame - _startFrame + 1;
-            var searchLimit = Math.Min(span - 1, PlaybackCompositionPrefetchHorizon);
+            // Prepare the initial paint last. A single pass never wraps to earlier frames.
+            var ahead = _loop ? span - 1 : _endFrame - current;
+            var searchLimit = Math.Min(ahead + (_idle ? 1 : 0), PlaybackCompositionPrefetchHorizon);
             for (var offset = 1; offset <= searchLimit; offset++)
             {
-                var candidate = _loop
+                var candidate = offset > ahead ? current : _loop
                     ? _startFrame + PositiveModulo((long)current - _startFrame + offset, span)
                     : current + offset;
-                if (!_loop && candidate > _endFrame) break;
                 if (IsPreparationFrame(candidate) && !_ready.ContainsKey(candidate)
                     && !_building.ContainsKey(candidate))
                 {
@@ -1255,6 +1453,7 @@ internal sealed partial class MainForm
     private sealed record PendingPlaybackComposition(
         VectorScene Scene,
         SceneCompositionResult Composition,
+        SceneDefinition Definition,
         int Frame,
         long BuildStartedAt);
 
@@ -1281,6 +1480,8 @@ internal sealed partial class MainForm
         public object? RasterPreparation { get; }
 
         public object? RasterFrame { get; }
+        public ReferenceCameraFrame? Camera { get; init; }
+        public bool ReusableVectorFrame { get; init; }
 
         public void Dispose()
         {

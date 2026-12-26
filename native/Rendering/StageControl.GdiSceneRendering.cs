@@ -289,8 +289,10 @@ internal sealed partial class StageControl : Control
         // allocating hundreds of megabytes.
         var budget = LayerFilterBounds.ApplyCompositeBudget(size, padding);
         var filterScale = ActiveViewZoom * budget.FilterScaleFactor;
+        var deferFilterDevice = SymbolEditingReference is not null && _smoothZoomActive;
         if (_layerBlendCompositor is not null && _layerBlendCompositor.Size == size)
         {
+            _layerBlendCompositor.DeferFilterDeviceCreation = deferFilterDevice;
             if (_layerBlendCompositor.FiltersEnabled == budget.FiltersEnabled
                 && PaddingReusable(_layerBlendCompositor.Padding, budget.Padding))
             {
@@ -304,7 +306,10 @@ internal sealed partial class StageControl : Control
             }
         }
         _layerBlendCompositor?.Dispose();
-        _layerBlendCompositor = new LayerBlendCompositor(size, budget.Padding, filterScale, budget.FiltersEnabled);
+        _layerBlendCompositor = new LayerBlendCompositor(size, budget.Padding, filterScale, budget.FiltersEnabled)
+        {
+            DeferFilterDeviceCreation = deferFilterDevice
+        };
         return _layerBlendCompositor;
     }
 

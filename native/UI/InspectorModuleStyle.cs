@@ -202,10 +202,22 @@ internal static class InspectorModuleStyle
         var surface = SectionSurface;
         var outline = SystemInformation.HighContrast ? SystemColors.ControlText
             : Theme.Mix(surface, Theme.Text, 0.055f);
-        using var brush = new SolidBrush(surface);
+        var hasBody = bounds.Bottom > separatorY + padding;
+        var headingSurface = header is SvgIconButton { IsDisclosureHeader: true, UseInspectorSectionText: true } button
+            ? button.SectionHeaderSurface : surface;
+        using var brush = new SolidBrush(hasBody ? surface : headingSurface);
         using var border = new Pen(outline, Math.Max(1f, scale));
         Theme.PaintUiSurface(graphics, brush, border, bounds);
-        if (bounds.Bottom > separatorY + padding)
+        if (hasBody && headingSurface != surface)
+        {
+            // Clip the same card outline so the highlight follows the top corners and stops at the divider.
+            var state = graphics.Save();
+            graphics.IntersectClip(Rectangle.FromLTRB(bounds.Left, bounds.Top, bounds.Right, separatorY));
+            brush.Color = headingSurface;
+            Theme.PaintUiSurface(graphics, brush, border, bounds);
+            graphics.Restore(state);
+        }
+        if (hasBody)
         {
             border.Color = SystemInformation.HighContrast ? SystemColors.ControlText : Theme.Mix(surface, Theme.Text, 0.105f);
             graphics.DrawLine(border, bounds.Left + 1, separatorY, bounds.Right - 2, separatorY);

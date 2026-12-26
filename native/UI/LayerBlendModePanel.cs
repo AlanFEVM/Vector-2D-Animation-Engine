@@ -57,15 +57,7 @@ internal sealed class LayerBlendModePanel : Panel
     private readonly ToolTip _toolTip = new();
     private readonly Panel _layerColorMark = new() { BackColor = Color.Transparent, TabStop = false };
     private Color _layerColor = Color.Empty;
-    private readonly Label _layerName = new()
-    {
-        ForeColor = Theme.Text,
-        BackColor = Color.Transparent,
-        Font = Theme.UiFont(9f),
-        AutoEllipsis = true,
-        TextAlign = ContentAlignment.TopLeft,
-        AccessibleName = "Current layer"
-    };
+    private readonly Label _layerName;
     private readonly ComboBox _blendMode = new()
     {
         DropDownStyle = ComboBoxStyle.DropDownList,
@@ -74,15 +66,27 @@ internal sealed class LayerBlendModePanel : Panel
     };
     private bool _updating;
 
-    public LayerBlendModePanel()
+    private readonly int _panelHeight;
+
+    public LayerBlendModePanel() : this(compact: false) { }
+
+    internal LayerBlendModePanel(bool compact)
     {
         SetStyle(ControlStyles.ResizeRedraw | ControlStyles.OptimizedDoubleBuffer, true);
         BackColor = Theme.Panel;
         ForeColor = Theme.Text;
         Font = Theme.UiFont();
-        Height = PanelHeight;
-        MinimumSize = new Size(0, PanelHeight);
-        Padding = new Padding(4, 0, 10, PanelPaddingBottom);
+        _layerName = compact ? InspectorModuleStyle.CreateTextLabel() : new Label();
+        _layerName.ForeColor = Theme.Text;
+        _layerName.BackColor = Color.Transparent;
+        _layerName.Font = Theme.UiFont(9f);
+        _layerName.AutoEllipsis = true;
+        _layerName.TextAlign = ContentAlignment.TopLeft;
+        _layerName.AccessibleName = "Current layer";
+        _panelHeight = compact ? Theme.InspectorTitleHeight + Theme.ControlHeight + Theme.InspectorRowMarginVertical * 2 : PanelHeight;
+        Height = _panelHeight;
+        MinimumSize = new Size(0, _panelHeight);
+        Padding = compact ? Padding.Empty : new Padding(4, 0, 10, PanelPaddingBottom);
         AccessibleRole = AccessibleRole.Pane;
         AccessibleName = "Layer";
         Theme.StyleToolTip(_toolTip);
@@ -99,7 +103,6 @@ internal sealed class LayerBlendModePanel : Panel
             e.Graphics.Restore(state);
         };
 
-        var title = InspectorModuleStyle.CreateTitle("Layer");
         var header = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
@@ -112,9 +115,13 @@ internal sealed class LayerBlendModePanel : Panel
         header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 12));
         header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        title.AutoSize = true;
-        title.Margin = new Padding(0, 0, 10, 0);
-        header.Controls.Add(title, 0, 0);
+        if (!compact)
+        {
+            var title = InspectorModuleStyle.CreateTitle("Layer");
+            title.AutoSize = true;
+            title.Margin = new Padding(0, 0, 10, 0);
+            header.Controls.Add(title, 0, 0);
+        }
         _layerColorMark.Dock = DockStyle.Fill;
         _layerColorMark.Margin = Padding.Empty;
         header.Controls.Add(_layerColorMark, 1, 0);
@@ -131,7 +138,7 @@ internal sealed class LayerBlendModePanel : Panel
             RowCount = 1,
             BackColor = Color.Transparent,
             Margin = Padding.Empty,
-            Padding = new Padding(4, Theme.InspectorContentPaddingTop + 10, 0, 0)
+            Padding = compact ? Padding.Empty : new Padding(4, Theme.InspectorContentPaddingTop + 10, 0, 0)
         };
         row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 48));
         row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 52));
@@ -185,10 +192,10 @@ internal sealed class LayerBlendModePanel : Panel
     internal Rectangle BlendFieldBounds => _blendMode.Bounds with { X = _blendMode.Left + (_blendMode.Parent?.Left ?? 0) };
 
     public int PreferredPanelHeight => Math.Max(
-        (int)Math.Round(PanelHeight * DeviceDpi / 96f),
+        (int)Math.Round(_panelHeight * DeviceDpi / 96f),
         _blendMode.Parent is Control row
             ? row.Top + row.Padding.Vertical + _blendMode.Height + _blendMode.Margin.Vertical + Padding.Bottom
-            : PanelHeight);
+            : _panelHeight);
 
     protected override void OnLayout(LayoutEventArgs e)
     {

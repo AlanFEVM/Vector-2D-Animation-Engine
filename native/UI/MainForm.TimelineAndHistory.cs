@@ -4736,10 +4736,25 @@ internal sealed partial class MainForm : Form
     {
         if (_undoCapturedForPointerEdit) return;
         var shareGeometry = allowSharedGeometry && !AutomaticKeyframesEnabledForCurrentScene();
-        var snapshot = shareGeometry
-            ? _scene.CreateWholeObjectTranslationSnapshot()
-            : _scene.CreateSnapshot();
-        PushUndoSnapshot(snapshot);
+        VectorSceneSnapshot snapshot;
+        if (_mixedSelectionMove is { } move && IsSceneDrawingContext() && ActiveScene() is { } scene)
+        {
+            // Wait for successful part detachment before publishing one scene undo entry.
+            var layers = scene.CreateLayerSnapshot();
+            snapshot = layers.DrawingScene!;
+            shareGeometry = false;
+            move.PendingSceneUndo = new(scene, scene.Timeline.CreateSnapshot(), layers,
+                scene.CreateInstanceSnapshot(), _frame, _timeline.CaptureSelectionSnapshot());
+        }
+        else
+        {
+            snapshot = shareGeometry
+                ? _scene.CreateWholeObjectTranslationSnapshot()
+                : _scene.CreateSnapshot();
+            if (_mixedSelectionMove is not null && ActiveDrawingObject() is { } owner)
+                PushUndoSnapshot(snapshot, owner, owner.CreateInstanceSnapshot());
+            else PushUndoSnapshot(snapshot);
+        }
         if (_timeline.AutoKeyframeEnabled)
             MaterializeAutomaticKeyframesForCanvasEdit(DrawingMotionEditTargets());
         _undoCapturedForPointerEdit = true;

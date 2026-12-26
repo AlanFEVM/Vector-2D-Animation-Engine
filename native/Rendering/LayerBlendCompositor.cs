@@ -61,6 +61,10 @@ internal sealed partial class LayerBlendCompositor : IDisposable
     public Size SurfaceSize => new(_width, _height);
     public SymbolFilterPadding Padding { get; private set; }
     internal bool FilterDeviceFailed => _filterAccelerator.LastFailure is not null;
+    internal bool DeferFilterDeviceCreation
+    {
+        set => _filterAccelerator.DeferDeviceCreation = value;
+    }
     public float FilterPixelScale { get; private set; }
     // False only for the degraded extreme-zoom case in LayerFilterBounds: the
     // layer is still drawn and blended, but its filters are skipped.

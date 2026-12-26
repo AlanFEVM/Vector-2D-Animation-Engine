@@ -2,10 +2,8 @@ namespace VectorAnimationEngine;
 
 internal sealed partial class DocumentInfoPanel
 {
-    private bool _playbackViewExpanded = true;
-    private int PlaybackViewHeight => 48 + (int)Math.Round(224 * _collapse.Progress(_enterPlaybackTitle));
-    private readonly SvgIconButton _enterPlaybackTitle = new(SvgIconKind.ChevronRight)
-        { IsDisclosureHeader = true, UseInspectorSectionText = true, Text = "Playback settings", AccessibleName = "Playback settings" };
+    private readonly ShotDirectorPanel.CameraSectionToggle _enterPlaybackTitle = new("Playback settings", expanded: false);
+    private int PlaybackViewHeight => Theme.ControlHeight + (int)Math.Round(_collapse.BlockHeight(_enterPlaybackTitle, 144));
     private readonly Label _enterFitCaption = Caption("Playback fit mode");
     private readonly TableLayoutPanel _enterFitRow = new()
     {
@@ -20,12 +18,6 @@ internal sealed partial class DocumentInfoPanel
     private readonly ModernNumericUpDown _enterMargin = new()
         { Minimum = 0, Maximum = 160, Value = 24, DecimalPlaces = 0, Suffix = "px", ShowSuffix = true };
     private readonly ModernToggleSwitch _enterRestore = new() { Text = "Restore view after playback", Checked = true };
-    private readonly Label _enterViewHint = new()
-    {
-        Text = "Playback view preferences apply only to Enter.",
-        Font = Theme.UiFont(), ForeColor = Theme.PanelSecondaryText,
-        BackColor = Color.Transparent, TextAlign = ContentAlignment.TopLeft, UseMnemonic = false
-    };
     private bool _updatingPlaybackView;
 
     internal event EventHandler? PlaybackViewChanged;
@@ -39,13 +31,6 @@ internal sealed partial class DocumentInfoPanel
 
     private void BuildPlaybackViewControls()
     {
-        Theme.StyleStandardButton(_enterPlaybackTitle);
-        _enterPlaybackTitle.TextAlign = ContentAlignment.MiddleLeft;
-        _enterPlaybackTitle.Click += (_, _) =>
-        {
-            _playbackViewExpanded = !_playbackViewExpanded;
-            UpdatePlaybackViewDisclosure();
-        };
         Theme.StyleComboBox(_enterFit);
         Theme.StyleComboBoxSelection(_enterFit, Theme.InspectorLabelFontSize, Theme.ControlHeight);
         _enterFitRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 48));
@@ -68,23 +53,14 @@ internal sealed partial class DocumentInfoPanel
         _enterScale.AccessibleName = "Playback scale (%)";
         _enterMargin.AccessibleName = "Playback margin (px)";
         _enterRestore.AccessibleName = "Restore view after playback";
-        _enterViewHint.AutoEllipsis = false;
-        Controls.AddRange([_enterPlaybackTitle, _enterFitRow, _enterScaleCaption,
-            _enterMarginCaption, _enterScale, _enterMargin, _enterRestore, _enterViewHint]);
+        _toolTip.SetToolTip(_enterPlaybackTitle, UiLocalization.T("Playback view preferences apply only to Enter."));
+        Controls.AddRange([_enterFitRow, _enterScaleCaption,
+            _enterMarginCaption, _enterScale, _enterMargin, _enterRestore]);
         _enterFit.SelectedIndexChanged += (_, _) => RaisePlaybackViewChanged();
         _enterScale.ValueChanged += (_, _) => RaisePlaybackViewChanged();
         _enterMargin.ValueChanged += (_, _) => RaisePlaybackViewChanged();
         _enterRestore.CheckedChanged += (_, _) => RaisePlaybackViewChanged();
         UpdatePlaybackViewEnabled();
-        UpdatePlaybackViewDisclosure();
-    }
-
-    private void UpdatePlaybackViewDisclosure()
-    {
-        _enterPlaybackTitle.Icon = _playbackViewExpanded ? SvgIconKind.ChevronDown : SvgIconKind.ChevronRight;
-        _enterPlaybackTitle.AccessibleDescription = UiLocalization.T(_playbackViewExpanded ? "Expanded" : "Collapsed");
-        _collapse.Toggle(_enterPlaybackTitle, _playbackViewExpanded);
-        Invalidate();
     }
 
     internal void SetPlaybackView(EnterPlaybackViewSettings settings)
@@ -121,20 +97,17 @@ internal sealed partial class DocumentInfoPanel
         void Place(Control control, int offset, int height, int left = 0, int? controlWidth = null) =>
             control.SetBounds(inset + left, ScaleLogical(top + offset), controlWidth ?? width, ScaleLogical(height));
         Place(_enterPlaybackTitle, 0, Theme.ControlHeight);
-        _enterFitRow.Padding = new Padding(ScaleLogical(4), 0, 0, 0);
         Place(_enterFitRow, 40, Theme.ControlHeight);
-        Place(_enterScaleCaption, 84, 24, controlWidth: half);
-        Place(_enterMarginCaption, 84, 24, half + gap, half);
-        Place(_enterScale, 112, Theme.ControlHeight, controlWidth: half);
-        Place(_enterMargin, 112, Theme.ControlHeight, half + gap, half);
-        Place(_enterRestore, 160, Theme.ControlHeight);
-        Place(_enterViewHint, 204, 48);
+        Place(_enterScaleCaption, 80, 24, controlWidth: half);
+        Place(_enterMarginCaption, 80, 24, half + gap, half);
+        Place(_enterScale, 104, Theme.ControlHeight, controlWidth: half);
+        Place(_enterMargin, 104, Theme.ControlHeight, half + gap, half);
+        Place(_enterRestore, 144, Theme.ControlHeight);
         var bottom = ScaleLogical(top + PlaybackViewHeight);
         _enterFitRow.Visible = _enterFitRow.Bottom <= bottom;
         _enterScaleCaption.Visible = _enterMarginCaption.Visible = _enterScaleCaption.Bottom <= bottom;
         _enterScale.Visible = _enterMargin.Visible = _enterScale.Bottom <= bottom;
         _enterRestore.Visible = _enterRestore.Bottom <= bottom;
-        _enterViewHint.Visible = _enterViewHint.Bottom <= bottom;
     }
 
     private sealed record PlaybackFitChoice(string Text)

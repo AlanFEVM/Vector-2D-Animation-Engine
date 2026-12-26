@@ -193,6 +193,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
     private VectorScene _scene;
     private readonly Icon _applicationIcon = new(typeof(MainForm), "Application.ico");
     private VectorScene _sceneEditStage = new();
+    private readonly VectorScene.CompositionCurveCache _editorCurves = new();
     private readonly VectorScene _drawingObjectUnderlayStage = new();
     private readonly VectorScene _onionSkinStage = new();
     private readonly VectorScene _sceneOnionSkinStage = new();
@@ -762,6 +763,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
     }
 
     private sealed record SceneInstanceTransformPreview(
+        DrawingObjectInstanceDefinition Instance,
         InstanceFrameState StartState,
         VectorScene.TransformSession Session);
 
@@ -974,6 +976,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
 
     private MainForm(EditorRestartState? restartState)
     {
+        QueueStageInputPreparation();
         _restoredSession = restartState is not null;
         _scene = _project.DrawingObjects[0].Scene;
         _sceneEditStage.CreateEmpty();
@@ -1049,6 +1052,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         _instanceAppearancePreviewTimer.Tick += (_, _) => FlushInstanceAppearancePreview();
         BuildUi();
         HookEvents();
+        Shown += PreparePanCursors;
         UiLocalization.Watch(this);
         UiLocalization.Watch(_mainMenu);
         UiLocalization.Watch(_menuBar);
@@ -3553,7 +3557,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         if (!preserveHistory && !ReferenceEquals(_scene, nextScene)) ResetUndoHistory();
         _scene = nextScene;
         if (_scene.LayerCount <= 0) _scene.CreateEmpty();
-        _stage.BindScene(_scene);
+        _stage.BindScene(_scene, editingSymbol: drawingObject.IsLibrarySymbol);
         _stage.ConfigureReferenceView(null);
         ApplySymbolEditingReference();
         _timeline.BindContext(drawingObject);
@@ -3668,14 +3672,21 @@ internal sealed partial class MainForm : Form, IMessageFilter
                 && SceneCompositionSourcesMatch(sceneDefinition);
         if (!_lastSceneCompositionReused)
         {
-            _sceneCompositionResult = SceneCompositionBuilder.Build(
-                _sceneEditStage,
-                sceneDefinition,
-                _drawingObjects,
-                _frame,
-                _playbackSettings.Fps,
-                includeDirectDrawing: !IsSceneDrawingContext(),
-                compositeWithHostLayers: IsSceneDrawingContext());
+            var destination = _sceneEditStage;
+            if (!_playing && sceneDefinition is { BlockGrid: null } && IsSceneDrawingContext())
+                destination.CompositionCurves = _editorCurves;
+            try
+            {
+                _sceneCompositionResult = SceneCompositionBuilder.Build(
+                    destination,
+                    sceneDefinition,
+                    _drawingObjects,
+                    _frame,
+                    _playbackSettings.Fps,
+                    includeDirectDrawing: !IsSceneDrawingContext(),
+                    compositeWithHostLayers: IsSceneDrawingContext());
+            }
+            finally { destination.CompositionCurves = null; }
             CaptureSceneCompositionCache(sceneDefinition);
             StoreSceneFrameCompositionCache(sceneDefinition);
         }

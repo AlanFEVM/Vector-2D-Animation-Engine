@@ -3551,6 +3551,18 @@ internal sealed partial class Direct2DStageRenderer
 
     private void DrawReference3DSelection(StageControl stage)
     {
+        if (stage.UsesProjectedSelectionBox)
+        {
+            foreach (var box in stage.ProjectedSelectionBoxes())
+            {
+                var rect = Rect(box.X, box.Y, box.Width, box.Height);
+                if (!stage.SimpleSelectionHighlightEnabled)
+                    _target!.DrawRectangle(in rect, BrushFor(StageControl.Reference3DSelectionHaloColor.ToArgb()), 3.5f);
+                _target!.DrawRectangle(in rect, BrushFor(StageControl.Reference3DSelectionLineColor.ToArgb()),
+                    stage.SelectionArrows.OutlineWidth * stage.DeviceDpi / 96f);
+            }
+            return;
+        }
         if (TryDrawInstanceMoveSelection(stage)) return;
         var previousTransform = _target!.Transform;
         var offset = stage.InstanceMovePreviewOffset;

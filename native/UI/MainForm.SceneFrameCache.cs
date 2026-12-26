@@ -7,22 +7,37 @@ internal sealed partial class MainForm
     private readonly List<SceneFrameComposition> _sceneFrameCompositions = [];
 
     private sealed record SceneFrameComposition(int Frame, VectorScene Scene,
-        SceneCompositionResult Composition, long GeometryRevision, long SummaryRevision);
+        SceneCompositionResult Composition, long GeometryRevision, long SummaryRevision,
+        long ActiveContent, long Presentation, UnderlaySources? Sources);
+
+    private bool CanCacheDrawingUnderlay(SceneDefinition? definition) =>
+        definition is { BlockGrid: null, Instances.Count: > 0, FrameCount: > 1 }
+        && IsSceneDrawingContext() && ShouldUseSceneDrawingSurface(definition)
+        && !_postWorkspace && !_stage.ShotWorkspacePreviewActive;
 
     private bool PrepareSceneFrameCompositionCache(SceneDefinition? definition, bool preserveWorkspaceFrames)
     {
         var enabled = !_playing && IsSceneCompositionContext();
-        if (!enabled || !preserveWorkspaceFrames || !SceneCompositionSourcesMatch(definition))
+        var underlay = enabled && CanCacheDrawingUnderlay(definition);
+        if (!enabled || !preserveWorkspaceFrames
+            || !SceneCompositionSourcesMatch(definition, allowDrawingUnderlay: underlay)
+            || _sceneFrameCompositions.Count > 0 && (underlay
+                ? _sceneFrameCompositions[0].Sources?.Matches(definition!, _drawingObjects) != true
+                : _sceneFrameCompositions[0].Sources is not null))
         {
             _sceneFrameCompositions.Clear();
             ClearPreparedWorkspaceFrames();
         }
         if (!enabled) return false;
-        if (TryBindPreparedWorkspaceFrame()) return true;
+        // Workspace bitmaps contain the host artwork too. An editable host must
+        // always retain its live scene, even when the derived underlay is cached.
+        if (!IsSceneDrawingContext() && TryBindPreparedWorkspaceFrame()) return true;
 
         var cachedIndex = _sceneFrameCompositions.FindIndex(entry => entry.Frame == _frame
             && entry.Scene.GeometryRevision == entry.GeometryRevision
-            && entry.Scene.SummaryRevision == entry.SummaryRevision);
+            && entry.Scene.SummaryRevision == entry.SummaryRevision
+            && entry.Scene.ActiveContentRevision == entry.ActiveContent
+            && entry.Scene.LayerPresentationRevision == entry.Presentation);
         if (cachedIndex >= 0)
         {
             var cached = _sceneFrameCompositions[cachedIndex];
@@ -60,6 +75,20 @@ internal sealed partial class MainForm
     {
         if (_playing || definition is null || !IsSceneCompositionContext()
             || _sceneEditStage.VirtualAtomCount > MaximumSceneFrameCompositionAtoms) return;
+        UnderlaySources? sources = null;
+        if (IsSceneDrawingContext())
+        {
+            if (!CanCacheDrawingUnderlay(definition)) return;
+            // Build can synchronize source timelines. Never associate a previous
+            // frame with a newer set of source revisions.
+            sources = _sceneFrameCompositions.FirstOrDefault()?.Sources;
+            if (sources?.Matches(definition, _drawingObjects) != true)
+            {
+                _sceneFrameCompositions.Clear();
+                sources = UnderlaySources.Capture(definition, _drawingObjects);
+                if (sources is null) return;
+            }
+        }
         _sceneFrameCompositions.RemoveAll(entry => entry.Frame == _frame);
         while (_sceneFrameCompositions.Count > 0
             && (_sceneFrameCompositions.Count >= MaximumSceneFrameCompositions
@@ -67,6 +96,7 @@ internal sealed partial class MainForm
                     + _sceneEditStage.VirtualAtomCount > MaximumSceneFrameCompositionAtoms))
             _sceneFrameCompositions.RemoveAt(0);
         _sceneFrameCompositions.Add(new(_frame, _sceneEditStage, _sceneCompositionResult,
-            _sceneEditStage.GeometryRevision, _sceneEditStage.SummaryRevision));
+            _sceneEditStage.GeometryRevision, _sceneEditStage.SummaryRevision,
+            _sceneEditStage.ActiveContentRevision, _sceneEditStage.LayerPresentationRevision, sources));
     }
 }

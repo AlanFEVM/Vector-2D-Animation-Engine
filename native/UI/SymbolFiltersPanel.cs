@@ -106,7 +106,8 @@ internal sealed partial class SymbolFiltersPanel : Panel
 
     public void SetFilters(SymbolFilters filters, bool mixed = false)
     {
-        _filters = filters;
+        // Older projects remain unchanged until the user actually edits a value.
+        _filters = filters.ToEditableEffects();
         _mixed = mixed;
         RefreshFields();
     }
@@ -172,7 +173,7 @@ internal sealed partial class SymbolFiltersPanel : Panel
         {
             _filters = update(_filters);
             RefreshFields();
-            FiltersChanged?.Invoke(this, new SymbolFiltersChangedEventArgs(update));
+            FiltersChanged?.Invoke(this, new SymbolFiltersChangedEventArgs(f => update(f.ToEditableEffects())));
         }
         catch
         {

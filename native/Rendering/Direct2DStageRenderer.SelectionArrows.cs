@@ -15,32 +15,11 @@ internal sealed partial class Direct2DStageRenderer
         _objectArrowMaskContours = null;
     }
 
-    private void DrawObjectArrowSelection(StageControl stage)
+    private void DrawObjectArrowStipple(StageControl stage)
     {
-        if (stage.SelectionFeedbackSuppressed) return;
-        if (stage.SelectedObjects.Count == 0)
-        {
-            if (stage.DrawingObjectSelectionVisible) DrawObjectArrowAdornments(stage);
-            return;
-        }
-        if (stage.UsesOnlyBlockChunkBoxes)
-        {
-            var chunkOutline = BrushFor(Theme.Accent.ToArgb());
-            var chunkWidth = stage.SelectionArrows.OutlineWidth * stage.DeviceDpi / 96f;
-            foreach (var bounds in stage.BlockChunkSelectionBoxes())
-            {
-                var (topLeft, topRight, bottomRight, bottomLeft) = stage.BlockChunkScreenCorners(bounds);
-                _target!.DrawLine(ToVector(topLeft), ToVector(topRight), chunkOutline, chunkWidth);
-                _target.DrawLine(ToVector(topRight), ToVector(bottomRight), chunkOutline, chunkWidth);
-                _target.DrawLine(ToVector(bottomRight), ToVector(bottomLeft), chunkOutline, chunkWidth);
-                _target.DrawLine(ToVector(bottomLeft), ToVector(topLeft), chunkOutline, chunkWidth);
-            }
-            if (!_recordingSelectionCommands) DrawObjectArrowAdornments(stage);
-            return;
-        }
         stage.PrepareSelectedOutlineOccluders();
-        var outline = BrushFor(Theme.Accent.ToArgb());
-        var width = stage.SelectionArrows.OutlineWidth * stage.DeviceDpi / 96f;
+        var mask = stage.GetObjectArrowStippleMask();
+        if (mask.Contours.Length == 0) return;
         using var stipple = _target!.CreateBitmapBrush(BitmapObjectBitmap(StageControl.ObjectSelectionPattern));
         stipple.ExtendModeX = ExtendMode.Wrap;
         stipple.ExtendModeY = ExtendMode.Wrap;
@@ -51,7 +30,6 @@ internal sealed partial class Direct2DStageRenderer
         {
             _target.Transform = transform * Matrix3x2.CreateTranslation(
                 stage.WorldLengthToScreen(1) * offset.X, stage.WorldLengthToScreen(1) * offset.Y);
-            var mask = stage.GetObjectArrowStippleMask();
             stipple.Transform = Matrix3x2.CreateTranslation(WorldToVector(stage, mask.PatternOrigin));
             if (_objectArrowMaskGeometry is null || !ReferenceEquals(_objectArrowMaskContours, mask.Contours))
             {
@@ -83,6 +61,34 @@ internal sealed partial class Direct2DStageRenderer
             }
         }
         finally { _target.Transform = transform; }
+    }
+
+    private void DrawObjectArrowSelection(StageControl stage)
+    {
+        if (stage.SelectionFeedbackSuppressed) return;
+        if (stage.SelectedObjects.Count == 0)
+        {
+            if (stage.DrawingObjectSelectionVisible) DrawObjectArrowAdornments(stage);
+            return;
+        }
+        if (stage.UsesOnlyBlockChunkBoxes)
+        {
+            var chunkOutline = BrushFor(Theme.Accent.ToArgb());
+            var chunkWidth = stage.SelectionArrows.OutlineWidth * stage.DeviceDpi / 96f;
+            foreach (var bounds in stage.BlockChunkSelectionBoxes())
+            {
+                var (topLeft, topRight, bottomRight, bottomLeft) = stage.BlockChunkScreenCorners(bounds);
+                _target!.DrawLine(ToVector(topLeft), ToVector(topRight), chunkOutline, chunkWidth);
+                _target.DrawLine(ToVector(topRight), ToVector(bottomRight), chunkOutline, chunkWidth);
+                _target.DrawLine(ToVector(bottomRight), ToVector(bottomLeft), chunkOutline, chunkWidth);
+                _target.DrawLine(ToVector(bottomLeft), ToVector(topLeft), chunkOutline, chunkWidth);
+            }
+            if (!_recordingSelectionCommands) DrawObjectArrowAdornments(stage);
+            return;
+        }
+        var outline = BrushFor(Theme.Accent.ToArgb());
+        var width = stage.SelectionArrows.OutlineWidth * stage.DeviceDpi / 96f;
+        DrawObjectArrowStipple(stage);
         foreach (var objectIndex in stage.SelectedObjects)
         {
             if ((uint)objectIndex >= stage.Scene.ObjectCount || !stage.Scene.IsObjectActive(objectIndex, stage.Frame)) continue;
@@ -119,6 +125,11 @@ internal sealed partial class Direct2DStageRenderer
             else
                 _target!.DrawRectangle(Rect(screen.X, screen.Y, screen.Width, screen.Height), outline, width);
         }
+        DrawBoxDecorations(stage, screen, outline, width);
+    }
+
+    private void DrawBoxDecorations(StageControl stage, RectangleF screen, ID2D1SolidColorBrush outline, float width)
+    {
         if (stage.SelectionArrows.ShowCornerMarks)
         {
             foreach (var mark in StageControl.ObjectArrowCornerMarks(screen, stage.DeviceDpi / 96f))

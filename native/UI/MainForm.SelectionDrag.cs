@@ -4,6 +4,48 @@ namespace VectorAnimationEngine;
 
 internal sealed partial class MainForm
 {
+    private sealed record MixedSelectionMove(
+        DrawingObjectInstanceDefinition[] Selected, DrawingObjectInstanceDefinition? Primary)
+    {
+        public SceneTimelineUndoEntry? PendingSceneUndo;
+        public (DrawingObjectInstanceDefinition Instance, PointF Position)[]? Starts;
+    }
+
+    private MixedSelectionMove? _mixedSelectionMove;
+
+    private void RestoreMixedMoveSelection(MixedSelectionMove move)
+    {
+        // Detaching selected strokes or merging fills can replace the local selection.
+        if (move.Selected.Length > 0 && _selectedSceneInstanceIds.Count == 0)
+            SetSceneInstanceSelectionCore(move.Selected, move.Primary,
+                preserveDrawingSelection: true, syncTimelineLayer: false);
+    }
+
+    private void MoveMixedSelectionInstances(MixedSelectionMove move, float dx, float dy)
+    {
+        if (move.Starts is null)
+        {
+            RestoreMixedMoveSelection(move);
+            if (move.PendingSceneUndo is { } undo)
+            {
+                PushSceneTimelineUndo(undo.Scene, undo.Snapshot, undo.LayerSnapshot,
+                    undo.InstanceSnapshot, undo.PlayheadFrame, undo.TimelineSelection);
+                move.PendingSceneUndo = null;
+            }
+            BeginSceneInstanceTransformPreview();
+            move.Starts = MotionTransformInstances().Select(instance =>
+                (instance, instance.EvaluatePosition(ResolveInstanceStateEditFrameForCurrentContext(instance)))).ToArray();
+        }
+        foreach (var (instance, position) in move.Starts)
+        {
+            var frame = PrepareInstanceStateTimelineEdit(instance);
+            instance.SetPositionAtFrame(frame, new PointF(
+                VectorUnits.Quantize(position.X + dx), VectorUnits.Quantize(position.Y + dy)));
+        }
+        _sceneInstanceTimelineDirty = true;
+        if (!PreviewSelectedSceneInstanceStates(translationOnly: true)) RebuildEditableInstanceComposition();
+    }
+
     private void MoveSelectedFromPointer(
         PointF world,
         bool synchronizeLinkedFills = true,
@@ -171,6 +213,7 @@ internal sealed partial class MainForm
                     TranslateGradientFromEditStart(_selectedObject, dxWorld, dyWorld);
                 }
 
+                if (_mixedSelectionMove is { } move) MoveMixedSelectionInstances(move, dxWorld, dyWorld);
                 if (synchronizeLinkedFills && !translatesIndependentStroke) SynchronizeLinkedFillBoundaries();
             }
 
@@ -315,7 +358,12 @@ internal sealed partial class MainForm
         materializeMilliseconds = Stopwatch.GetElapsedTime(materializeStartedAt).TotalMilliseconds;
         if (!materialized.Success || materialized.Parts.Length == 0)
         {
-            if (_undoCapturedForPointerEdit && _undoStack.TryPop(out var undo))
+            if (_mixedSelectionMove?.PendingSceneUndo is { LayerSnapshot.DrawingScene: { } original })
+            {
+                RestoreCanvasMutationSnapshot(original);
+                _mixedSelectionMove.PendingSceneUndo = null;
+            }
+            else if (_undoCapturedForPointerEdit && _undoStack.TryPop(out var undo))
             {
                 RestoreCancelledMarqueeHistory(undo);
                 RestoreCanvasMutationSnapshot(undo.Snapshot);
@@ -330,8 +378,17 @@ internal sealed partial class MainForm
         var primaryObject = primaryPart.Source.IsValid
             ? primaryPart.Result.ObjectIndex
             : materialized.Parts[^1].Result.ObjectIndex;
+        // Whole objects (e.g. imported components) have no entry in selectedParts.
+        // Splitting a partial stroke can compact their indices.
+        var partOwners = selectedParts.Select(key => key.ObjectIndex).ToHashSet();
+        var retainedObjects = _movingMultiSelection
+            ? _selectedObjects.Where(index => !partOwners.Contains(index)
+                    && (uint)index < materialized.OldToNewObjectIndex.Length)
+                .Select(index => materialized.OldToNewObjectIndex[index]).Where(index => index >= 0)
+            : Enumerable.Empty<int>();
         var selectedObjects = materialized.Parts
             .Select(part => part.Result.ObjectIndex)
+            .Concat(retainedObjects)
             .Distinct()
             .Where(index => index != primaryObject)
             .Append(primaryObject)

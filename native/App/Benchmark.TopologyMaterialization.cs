@@ -2436,6 +2436,26 @@ internal static partial class Benchmark
 
     private static void RunFillBoundaryOverlapNormalizationRegression()
     {
+        // Exercise indexed boundaries above the small-contour cutoff, including
+        // a contact at the closing vertex and a non-adjacent self crossing.
+        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.NonPublic
+            | System.Reflection.BindingFlags.Static;
+        var depthMethod = RequireMethod(typeof(VectorScene), "DetermineReferenceContourDepths", flags);
+        var selfMethod = RequireMethod(typeof(VectorScene), "ContourHasProperSelfIntersection", flags);
+        static PointF[] Ring(float radius) => Enumerable.Range(0, 256).Select(i =>
+        {
+            var (sin, cos) = MathF.SinCos(MathF.Tau * i / 256);
+            return new PointF(radius * cos, radius * sin);
+        }).ToArray();
+        var boundary = Ring(1000);
+        PointF[][] rings = [boundary, Ring(100), [new(500, 0), boundary[0], new(500, 100)]];
+        var indexedDepths = (int[])depthMethod.Invoke(null, [rings])!;
+        var folded = boundary.ToArray();
+        (folded[30], folded[100]) = (folded[100], folded[30]);
+        if (!indexedDepths.AsSpan().SequenceEqual([0, 1, 0])
+            || (bool)selfMethod.Invoke(null, [boundary])! || !(bool)selfMethod.Invoke(null, [folded])!)
+            throw new InvalidOperationException("Indexed contour tests lost a hole, contact or self crossing.");
+
         // A self-crossing bow tie contains two filled faces. Retopology must
         // split it even though the even-odd rendered area stays identical.
         var crossedScene = new VectorScene();

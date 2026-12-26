@@ -636,6 +636,9 @@ internal sealed partial class StageControl
     internal object? PrepareFilteredPlaybackFrame() =>
         _direct2DRenderer.PrepareFilteredPlaybackFrame(this);
 
+    internal object? PrepareCompositedPlaybackFrame() =>
+        _direct2DRenderer.PrepareCompositedPlaybackFrame(this);
+
     internal object? PrepareReference3DPlaybackRasterFrame(object? preparedRaster) =>
         _direct2DRenderer.PrepareReference3DPlaybackRasterFrame(this, preparedRaster);
 

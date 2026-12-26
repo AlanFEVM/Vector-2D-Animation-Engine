@@ -62,11 +62,315 @@ internal static partial class Benchmark
         PaintStage(stage);
         AssertTimeline(!stage.VectorPreviewActive, "Disabled navigation preview should not cache vectors.");
         RunComposedVectorNavigationRegression();
+        RunRectangularSelectionRegression();
+        RunDenseOutlineRegression();
+        RunInstanceClickRegression();
+        RunDrawingUnderlayFrameRegression();
         RunFilteredVectorTransformRegression();
         RunMaskedVectorGroupRegression();
         RunNestedFlashEffectRegression();
         RunRetainedMeshRegression();
         RunDarkenMeshReleaseRegression();
+        RunVectorLoopCacheRegression();
+        RunSingleVectorPlaybackRegression();
+    }
+
+    private static void RunRectangularSelectionRegression()
+    {
+        var art = new VectorScene();
+        art.CreateEmpty();
+        int Add(float x) => art.AddObject(0, new PointF(x, 0), new SizeF(800, 800),
+            0, 0, Color.Coral, Color.Transparent, 4, ShapeKind.Ellipse);
+        var a = Add(-2000);
+        var b = Add(-800);
+        var c = Add(1800);
+        art.ObjectImportedComponent[a] = art.ObjectImportedComponent[b] = 7;
+        using var form = new Form { ClientSize = new Size(640, 420), ShowInTaskbar = false,
+            StartPosition = FormStartPosition.Manual, Location = new Point(-3000, -3000) };
+        using var stage = new StageControl(art) { Dock = DockStyle.Fill, WorldGridOpacity = 0 };
+        form.Controls.Add(stage);
+        form.Show();
+        Application.DoEvents();
+        stage.RestoreViewState(stage.CaptureViewState() with { Zoom = 1, CameraX = 0, CameraY = 0 });
+        stage.ConfigureSelectionArrows(new SelectionArrowSettings(), true);
+        PaintStage(stage);
+        var plain = CaptureStageGpuPixels(stage);
+        stage.SetSelectionState([a, b], b, []);
+        AssertTimeline(stage.TryGetVectorSelectionBoxes(out var single) && single.Count == 1
+            && !stage.HitTestMultiSelectionBox(Point.Round(stage.WorldToScreen(-2000, 0))),
+            "Multiple paths of one imported component must share a box.");
+        stage.SetSelectionState([a, b, c], c, []);
+        AssertTimeline(stage.TryGetVectorSelectionBoxes(out var boxes) && boxes.Count == 3
+            && boxes[2].Left < boxes[0].Left && boxes[2].Right > boxes[1].Right
+            && boxes[2].Contains(boxes[0]) && boxes[2].Contains(boxes[1]),
+            "Two selected objects need two independent boxes and one padded outer box.");
+        var gap = Point.Round(stage.WorldToScreen(500, 0));
+        var outer = boxes[^1];
+        AssertTimeline(!boxes[0].Contains(gap) && !boxes[1].Contains(gap)
+            && stage.HitTestMultiSelectionBox(gap)
+            && stage.HitTestMultiSelectionBox(Point.Round(stage.WorldToScreen(1800, 0)))
+            && stage.HitTestMultiSelectionBox(new Point((int)Math.Ceiling(outer.Left), (int)Math.Ceiling(outer.Top)))
+            && !stage.HitTestMultiSelectionBox(new Point((int)Math.Floor(outer.Right) + 1, gap.Y)),
+            "The whole outer box, including its padding and gaps, must be draggable.");
+        var selected = CaptureStageGpuPixels(stage);
+        using var overlay = new Bitmap(stage.Width, stage.Height);
+        using (var graphics = Graphics.FromImage(overlay))
+            RequireMethod(typeof(StageControl), "DrawSelection").Invoke(stage, [graphics]);
+        foreach (var box in boxes)
+        {
+            int x = (int)Math.Round(box.Left), y = (int)Math.Round(box.Top + box.Height / 2);
+            bool Changed(int col) => !plain.AsSpan((y * stage.Width + col) * 4, 4)
+                .SequenceEqual(selected.AsSpan((y * stage.Width + col) * 4, 4));
+            AssertTimeline(Enumerable.Range(x - 1, 3).Any(Changed)
+                && Enumerable.Range(x - 1, 3).Any(col => overlay.GetPixel(col, y).A > 0),
+                "A rectangular member or group edge is missing on GPU or GDI.");
+        }
+        var center = Point.Round(stage.WorldToScreen(1800, 0));
+        var offset = (center.Y * stage.Width + center.X) * 4;
+        AssertTimeline(plain.AsSpan(offset, 4).SequenceEqual(selected.AsSpan(offset, 4))
+            && overlay.GetPixel(center.X, center.Y).A == 0, "Selection painted the ellipse interior.");
+        stage.SetSelectionState([], -1, []);
+        AssertTimeline(plain.AsSpan().SequenceEqual(CaptureStageGpuPixels(stage)), "Stale object box after clearing.");
+        stage.SetLayerContentHighlightLayer(0, Color.Magenta);
+        AssertTimeline(stage.IsLayerBoxRepresentative(a) != stage.IsLayerBoxRepresentative(b)
+            && stage.IsLayerBoxRepresentative(c) && stage.LayerOuterBox() is not null,
+            "Layer highlight split the imported component or omitted the outer box.");
+        stage.SetLayerContentHighlightObjects([a, b], Color.Magenta);
+        AssertTimeline(stage.LayerOuterBox() is null, "One symbol must not get a second box.");
+
+        var symbol = new VectorScene();
+        symbol.CreateEmpty();
+        var fill = symbol.AddPathObject(0, [new(-1400, -500), new(-400, -500), new(-400, 500), new(-1400, 500)],
+            0, Color.Coral, Color.Transparent, 4);
+        var stroke = symbol.AddFreehandStroke(0, [new(400, 0), new(1400, 0)], 500, Color.Blue, false, 4);
+        symbol.ObjectImportedComponent[fill] = symbol.ObjectImportedComponent[stroke] = 7;
+        stage.BindScene(symbol, editingSymbol: true);
+        stage.RestoreViewState(stage.CaptureViewState() with { Zoom = 1, CameraX = 0, CameraY = 0 });
+        var clean = CaptureStageGpuPixels(stage);
+        foreach (var x in new[] { -900, 900 })
+        {
+            var hit = MainForm.HitTestSelectionArrow(symbol, new PointF(x, 0), stage.Frame, 1);
+            AssertTimeline(hit.IsValid && hit.Key.ObjectIndex == (x < 0 ? fill : stroke), "Missing symbol part.");
+            stage.SetSelectionState([hit.Key.ObjectIndex], hit.Key.ObjectIndex, [hit], hit);
+            stage.ConfigureSelectionArrows(new SelectionArrowSettings(), false);
+            AssertTimeline(!stage.ShowSymbolPartStipple, "White arrow enabled symbol stipple.");
+            stage.ConfigureSelectionArrows(new SelectionArrowSettings(), true);
+            var pixels = CaptureStageGpuPixels(stage);
+            using (var graphics = Graphics.FromImage(overlay))
+            {
+                graphics.Clear(Color.Transparent);
+                RequireMethod(typeof(StageControl), "DrawSelection").Invoke(stage, [graphics]);
+            }
+            foreach (var sample in new[] { x, -x })
+            {
+                var point = Point.Round(stage.WorldToScreen(sample, 0));
+                int gpu = 0, gdi = 0;
+                for (var row = point.Y - 3; row < point.Y + 3; row++)
+                for (var col = point.X - 3; col < point.X + 3; col++)
+                {
+                    var pos = (row * stage.Width + col) * 4;
+                    if (!clean.AsSpan(pos, 4).SequenceEqual(pixels.AsSpan(pos, 4))) gpu++;
+                    if (overlay.GetPixel(col, row).A > 0) gdi++;
+                }
+                AssertTimeline(sample == x ? gpu is > 0 and < 36 && gdi is > 0 and < 36 : gpu == 0 && gdi == 0,
+                    $"Unexpected symbol stipple for {hit.Key.Kind}, sample={sample}, GPU={gpu}, GDI={gdi}.");
+            }
+        }
+
+        Console.WriteLine("rectangular_selection=ok members=2 outer=1 interior=clear gpu=ok gdi=ok");
+    }
+
+    private static void RunDenseOutlineRegression()
+    {
+        var host = new VectorScene();
+        host.CreateEmpty();
+        var covered = host.AddPathObject(0, [new(-500, -500), new(500, -500), new(500, 500), new(-500, 500)],
+            0, Color.Coral, Color.Transparent, 3);
+        host.AddObject(0, PointF.Empty, new SizeF(1600, 1600), 0, 0, Color.Blue, 0, ShapeKind.Rectangle);
+        host.RebuildGeometryIndex();
+        var art = new VectorScene();
+        art.CreateEmpty();
+        for (var i = 0; i < 512; i++)
+        {
+            var x = (i % 32 - 16) * 360;
+            var y = i / 32 * 160 + 1200;
+            art.AddPathObject(0, [new(x, y), new(x + 200, y + 100), new(x, y + 100)],
+                0, Color.Coral, Color.Transparent, 3);
+        }
+        using var form = new Form { ClientSize = new Size(640, 420), ShowInTaskbar = false,
+            StartPosition = FormStartPosition.Manual, Location = new Point(-3000, -3000) };
+        using var stage = new StageControl(host) { Dock = DockStyle.Fill, WorldGridOpacity = 0 };
+        stage.BindUnderlayScene(art, new Dictionary<int, (int, int)> { [0] = (0, 1) });
+        form.Controls.Add(stage);
+        form.Show();
+        Application.DoEvents();
+        stage.RestoreViewState(stage.CaptureViewState() with { Zoom = 1, CameraX = 0, CameraY = 0 });
+        PaintStage(stage);
+        var renderer = (Direct2DStageRenderer)RequireField(typeof(StageControl), "_direct2DRenderer").GetValue(stage)!;
+        var plain = CaptureStageGpuPixels(stage);
+        stage.SetLayerContentHighlightObjects([covered], Color.Lime);
+        AssertTimeline(plain.AsSpan().SequenceEqual(CaptureStageGpuPixels(stage)), "Covered path leaked a highlight.");
+        var all = Enumerable.Range(0, art.ObjectCount).ToArray();
+        stage.SetLayerContentHighlightLayer(0, Color.Lime, all);
+        var highlighted = CaptureStageGpuPixels(stage);
+        AssertTimeline(stage.LayerHighlightUnderlayContours.All(c => c.Length == 4 && c[0].Y == c[1].Y
+                && c[1].X == c[2].X && c[2].Y == c[3].Y && c[3].X == c[0].X)
+            && stage.LayerOuterBox() is { } outer && outer.Contains(art.GetObjectWorldBounds(0))
+            && outer.Contains(art.GetObjectWorldBounds(511)), "Layer selection should box each triangle and the full set.");
+        var uploads = renderer.OutlineUploads;
+        AssertTimeline(uploads == 1 && stage.LayerHighlightUnderlayContours.Length == 512,
+            "Missing dense GPU outline batch.");
+        for (int i = 0; i < art.ObjectCount; ++i)
+        {
+            var b = art.GetObjectWorldBounds(i);
+            var p = Point.Round(stage.WorldToScreen(b.Left + b.Width / 2, b.Top));
+            var green = (p.Y * stage.Width + p.X) * 4 + 1;
+            AssertTimeline(highlighted[green] > plain[green] || highlighted[green - stage.Width * 4] > plain[green - stage.Width * 4],
+                $"Missing outline {i} at {p}.");
+        }
+        stage.Pan(4, 3);
+        stage.ZoomAt(new Point(320, 210), 1.1f, interactivePreview: true);
+        var zoomed = CaptureStageGpuPixels(stage);
+        AssertTimeline(stage.LayerContentHighlightVisible && renderer.OutlineDraws >= 2 && renderer.OutlineUploads == uploads
+            && !zoomed.AsSpan().SequenceEqual(highlighted), "Navigation lost or rebuilt GPU outlines.");
+        RequireMethod(typeof(StageControl), "EndZoomLodPreview").Invoke(stage, [true]);
+        art.TranslateObjectsForPreview([0], 0, -500);
+        stage.SetLayerContentHighlightLayer(0, Color.Cyan, all);
+        var edited = CaptureStageGpuPixels(stage);
+        AssertTimeline(renderer.OutlineUploads == uploads + 1 && !edited.AsSpan().SequenceEqual(zoomed),
+            "Changing a contour retained old vertices.");
+        renderer.ReleaseTarget();
+        PaintStage(stage);
+        AssertTimeline(edited.AsSpan().SequenceEqual(CaptureStageGpuPixels(stage)) && renderer.OutlineUploads == uploads + 2,
+            "Device reset changed the outline.");
+        stage.ClearLayerContentHighlight();
+        AssertTimeline(!edited.AsSpan().SequenceEqual(CaptureStageGpuPixels(stage)), "Stale layer highlight after clear.");
+        Console.WriteLine("dense_outline=ok contours=512");
+    }
+
+    private static void RunInstanceClickRegression()
+    {
+        using var form = CreateOffscreenSnapPointForm();
+        var type = typeof(MainForm);
+        var project = (VectorProject)RequireField(type, "_project").GetValue(form)!;
+        var stage = (StageControl)RequireField(type, "_stage").GetValue(form)!;
+        var scene = project.Scenes[0];
+        scene.Dimension = SceneDimension.TwoD;
+        scene.DrawingScene.AddObject(0, new PointF(-2400, -1800), new SizeF(400, 300),
+            0, 0, Color.Coral, Color.Transparent, 4, ShapeKind.Rectangle);
+        var art = project.DrawingObjects[0];
+        art.Scene.CreateEmpty();
+        art.Scene.AddObject(0, PointF.Empty, new SizeF(800, 600), 0, 0, Color.Teal, Color.Transparent, 4, ShapeKind.Rectangle);
+        AssertTimeline(project.TryAddSceneInstance(scene.Id, art.Id, PointF.Empty, 0, out _), "Missing click fixture.");
+        ((WorkspaceTabs)RequireField(type, "_workspaceTabs").GetValue(form)!).SelectedView = WorkspaceView.SceneEditor;
+        form.Show();
+        Application.DoEvents();
+        RequireMethod(type, "BindSceneEditStage", [typeof(bool)]).Invoke(form, [true]);
+        AssertTimeline(ReferenceEquals(stage.Scene, scene.DrawingScene) && stage.UnderlayScene is not null,
+            "Click fixture needs the editable scene and a composed underlay.");
+        RequireField(type, "_tool").SetValue(form, ToolMode.ObjectSelect);
+        stage.RestoreViewState(stage.CaptureViewState() with { Zoom = 1, CameraX = 0, CameraY = 0 });
+        var result = RequireField(type, "_sceneCompositionResult");
+        var original = result.GetValue(form);
+        var revision = stage.PlanarContentRevision;
+        var center = Point.Round(stage.WorldToScreen(0, 0));
+        void Mouse(string method, int dx) => RequireMethod(type, method).Invoke(form,
+            [stage, new MouseEventArgs(MouseButtons.Left, 1, center.X + dx, center.Y, 0)]);
+        Mouse("StageMouseDown", 0);
+        AssertTimeline(stage.DrawingObjectSelectionVisible && RequireField(type, "_spatialTransformEditSession").GetValue(form) is null,
+            "Click did not select the instance or started an edit before dragging.");
+        AssertTimeline(!stage.LayerContentHighlightVisible && stage.TryGetVectorSelectionBoxes(out var boxes)
+            && boxes.Count == 1, "Click highlighted unrelated layer objects.");
+        Mouse("StageMouseUp", 0);
+        Mouse("StageMouseDown", 120);
+        Mouse("StageMouseUp", 120);
+        AssertTimeline(!stage.DrawingObjectSelectionVisible && ReferenceEquals(original, result.GetValue(form))
+            && stage.PlanarContentRevision == revision, "Select or deselect invalidated the artwork.");
+        Mouse("StageMouseDown", 0);
+        Mouse("StageMouseMove", 60);
+        Mouse("StageMouseUp", 60);
+        AssertTimeline(scene.Instances.Single().EvaluatePosition(0).X > 0, "First drag failed to move the selected instance.");
+        RequireMethod(type, "UndoLastEdit", Type.EmptyTypes).Invoke(form, null);
+        AssertTimeline(scene.Instances.Single().EvaluatePosition(0) == PointF.Empty, "First drag failed to undo.");
+        stage.RestoreViewState(stage.CaptureViewState() with { Zoom = 1, CameraX = 0, CameraY = 0 });
+        Mouse("StageMouseDown", 120);
+        Mouse("StageMouseUp", 120);
+        var beforeMarquee = stage.PlanarContentRevision;
+        void MarqueeMouse(string method, int dx, int dy) => RequireMethod(type, method).Invoke(form,
+            [stage, new MouseEventArgs(MouseButtons.Left, 1, center.X + dx, center.Y + dy, 0)]);
+        MarqueeMouse("StageMouseDown", -55, -45);
+        MarqueeMouse("StageMouseMove", 55, 45);
+        MarqueeMouse("StageMouseUp", 55, 45);
+        AssertTimeline(stage.DrawingObjectSelectionVisible && stage.PlanarContentRevision == beforeMarquee,
+            "Marquee missed the instance or invalidated unchanged artwork.");
+        var selectDrawing = RequireMethod(type, "SetSelection", [typeof(int), typeof(bool)]);
+        var selectInstance = RequireMethod(type, "SetSceneInstanceSelection",
+            [typeof(DrawingObjectInstanceDefinition), typeof(bool)]);
+        foreach (var fromMember in new[] { false, true })
+        {
+            selectDrawing.Invoke(form, [0, false]);
+            selectInstance.Invoke(form, [scene.Instances.Single(), true]);
+            var point = fromMember ? center : Point.Round(stage.WorldToScreen(-1200, -900));
+            var x = point.X - center.X;
+            var y = point.Y - center.Y;
+            MarqueeMouse("StageMouseDown", x, y);
+            MarqueeMouse("StageMouseMove", x + 20, y);
+            MarqueeMouse("StageMouseUp", x + 35, y);
+            var delta = scene.Instances.Single().EvaluatePosition(0);
+            AssertTimeline(delta.X > 0 && Math.Abs(scene.DrawingScene.X[0] + 2400 - delta.X) < .01f
+                && stage.TryGetVectorSelectionBoxes(out var moved) && moved.Count == 3,
+                "A drag from a gap or instance must translate and retain the whole mixed selection.");
+            AssertTimeline(RequireMethod(type, "UndoLastEdit", Type.EmptyTypes).Invoke(form, null) is true
+                && scene.DrawingScene.X[0] == -2400 && scene.Instances.Single().EvaluatePosition(0) == PointF.Empty,
+                "One undo must restore both local art and the instance.");
+        }
+        Console.WriteLine("instance_click=ok clear=ok undo=ok marquee=ok mixed_drag=ok");
+    }
+
+    private static void RunDrawingUnderlayFrameRegression()
+    {
+        using var form = CreateOffscreenSnapPointForm();
+        var type = typeof(MainForm);
+        var project = (VectorProject)RequireField(type, "_project").GetValue(form)!;
+        var stage = (StageControl)RequireField(type, "_stage").GetValue(form)!;
+        var scene = project.Scenes[0];
+        scene.Dimension = SceneDimension.TwoD;
+        scene.DrawingScene.AddObject(0, new PointF(-2400, -1800), new SizeF(400, 300),
+            0, 0, Color.Coral, Color.Transparent, 4, ShapeKind.Rectangle);
+        var art = project.DrawingObjects[0];
+        art.Scene.CreateEmpty();
+        art.Scene.AddObject(0, PointF.Empty, new SizeF(800, 600), 0, 0, Color.Teal, Color.Transparent, 4, ShapeKind.Rectangle);
+        AssertTimeline(project.TryAddSceneInstance(scene.Id, art.Id, PointF.Empty, 0, out _), "Missing underlay fixture.");
+        foreach (var track in scene.Timeline.Tracks.ToArray()) scene.Timeline.SetTrackDuration(track.Id, 4);
+        ((WorkspaceTabs)RequireField(type, "_workspaceTabs").GetValue(form)!).SelectedView = WorkspaceView.SceneEditor;
+        form.Show();
+        Application.DoEvents();
+        RequireMethod(type, "BindSceneEditStage", [typeof(bool)]).Invoke(form, [true]);
+        var set = RequireMethod(type, "SetFrame");
+        var reused = RequireField(type, "_lastSceneCompositionReused");
+        VectorScene Seek(int frame)
+        {
+            set.Invoke(form, [frame, true, true, false]);
+            AssertTimeline(stage.Frame == frame && ReferenceEquals(stage.Scene, scene.DrawingScene),
+                "Seeking replaced the editable host or missed the requested frame.");
+            return stage.UnderlayScene ?? throw new InvalidOperationException("Missing drawing underlay.");
+        }
+        var first = Seek(1);
+        var originalX = first.X[0];
+        Seek(0);
+        AssertTimeline(ReferenceEquals(first, Seek(1)) && (bool)reused.GetValue(form)!,
+            "Seeking back did not reuse the immutable underlay.");
+        Seek(0);
+        scene.Instances.Single().X += 600;
+        var moved = Seek(1);
+        AssertTimeline(!(bool)reused.GetValue(form)! && moved.X[0] != originalX,
+            "An instance edit reused stale underlay geometry.");
+        Seek(0);
+        var source = art.Timeline.Tracks.First();
+        art.Timeline.SetTrackDuration(source.Id, source.Duration + 1);
+        Seek(1);
+        AssertTimeline(!(bool)reused.GetValue(form)!, "A symbol timeline edit reused the old underlay.");
+        Console.WriteLine("drawing_underlay_frame_reuse=ok");
     }
 
     private static void RunRetainedMeshRegression()
@@ -76,7 +380,7 @@ internal static partial class Benchmark
         var hostStroke = host.AddFreehandStroke(0, [new(2000, -1000), new(3200, -1000)], 150,
             Color.Lime, false, 3);
         var art = new VectorScene();
-        art.CreateEmpty(layers: 7);
+        art.CreateEmpty(layers: 8);
         art.LayerKinds[0] = DrawingLayerKind.Mask;
         art.LayerKinds[2] = DrawingLayerKind.Folder;
         art.LayerParentIds[3] = art.LayerIds[2];
@@ -99,14 +403,28 @@ internal static partial class Benchmark
         var stroke = art.AddFreehandStroke(4, [new(-600, 1100), new(600, 1100)], 100, Color.Yellow, false, 3);
         art.SetLayerBlendMode(2, LayerBlendMode.Isolate);
         art.SetLayerSymbolFilters(2, new SymbolFilters { Glow = SymbolGlowFilter.Default with { QuantizedBlur = true } });
+        const string imageId = "retained-mesh-bitmap";
+        var image = new BitmapImageRaster(new BitmapImageRasterKey(imageId, 8, 8));
+        for (int i = 0; i < image.Pixels.Length; i += 4)
+        {
+            image.Pixels[i] = 255;
+            image.Pixels[i + 3] = 255;
+        }
+        art.AddBitmapObject(7, new PointF(0, 1100), new BitmapObjectData
+        {
+            ImageAssetId = imageId, PlacedSize = new SizeF(2000, 600)
+        });
         var composition = new SceneCompositionResult
         {
-            HostLayerRanges = new Dictionary<int, (int Start, int Count)> { [0] = (0, 7) },
+            HostLayerRanges = new Dictionary<int, (int Start, int Count)> { [0] = (0, 8) },
             LayerMasks = new(new() { [1] = new[] { 0 } }, new() { [0] = new[] { 0 } }, new())
         };
         using var form = new Form { ClientSize = new Size(560, 360), ShowInTaskbar = false,
             StartPosition = FormStartPosition.Manual, Location = new Point(-3000, -3000) };
-        using var stage = new StageControl(host) { Dock = DockStyle.Fill, WorldGridOpacity = 0 };
+        using var stage = new StageControl(host)
+        {
+            Dock = DockStyle.Fill, WorldGridOpacity = 0, BitmapImageResolver = id => id == imageId ? image : null
+        };
         stage.SetSceneCompositionResult(composition, art);
         stage.BindUnderlayComposition(art, composition);
         form.Controls.Add(stage);
@@ -120,6 +438,14 @@ internal static partial class Benchmark
         var uploads = renderer.MeshUploads;
         AssertTimeline(uploads > 0 && renderer.MeshDraws > 0 && renderer.MeshVertices > 0,
             "Missing retained vectors. " + renderer.MeshFailure);
+        var bitmapPoint = stage.WorldToScreen(800, 1100);
+        var strokePoint = stage.WorldToScreen(0, 1100);
+        int bitmapPixel = ((int)bitmapPoint.Y * stage.Width + (int)bitmapPoint.X) * 4;
+        int strokePixel = ((int)strokePoint.Y * stage.Width + (int)strokePoint.X) * 4;
+        AssertTimeline(stage.LastFrameUsedDirect2D
+            && original[bitmapPixel] > 240 && original[bitmapPixel + 2] < 15
+            && original[strokePixel] < 15 && original[strokePixel + 2] > 240,
+            "The ordinary bitmap must stay in its layer order beside retained vectors.");
         var historyHits = renderer.MeshHistoryHits;
         var originalStroke = art.StrokeArgb[stroke];
         art.StrokeArgb[stroke] = Color.Magenta.ToArgb();
@@ -565,5 +891,117 @@ internal static partial class Benchmark
         AssertTimeline(stage.LastGdiBaseFrameZoomPreviews == 0 && stage.LayerContentHighlightVisible,
             "Disabling preview did not preserve full vector rendering.");
         Console.WriteLine("composed_vector_navigation=ok");
+    }
+
+    private static void RunSingleVectorPlaybackRegression()
+    {
+        using var form = new MainForm { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+            Location = new Point(-3000, -3000), Size = new Size(1280, 900) };
+        var project = (VectorProject)RequireField(typeof(MainForm), "_project").GetValue(form)!;
+        var stage = (StageControl)RequireField(typeof(MainForm), "_stage").GetValue(form)!;
+        var artwork = project.DrawingObjects[0];
+        for (var i = 0; i < 512; i++)
+            artwork.Scene.AddFreehandStroke(0, [new(i, 0), new(i, 100)], 10, Color.Coral, false, 3);
+        var scene = project.Scenes[0];
+        AssertTimeline(project.TryAddSceneInstance(scene.Id, artwork.Id, PointF.Empty, 0, out _),
+            "Could not place the dense vector playback fixture.");
+        foreach (var track in scene.Timeline.Tracks.ToArray()) scene.Timeline.SetTrackDuration(track.Id, 3);
+        form.Show();
+        ((WorkspaceTabs)RequireField(typeof(MainForm), "_workspaceTabs").GetValue(form)!).SelectedView = WorkspaceView.SceneEditor;
+        Application.DoEvents();
+        var simulate = RequireMethod(typeof(MainForm), "UpdateSimulation");
+        var tick = RequireMethod(typeof(MainForm), "TickIdleVectorPlayback");
+        var idle = RequireField(typeof(MainForm), "_idleVectorPlayback");
+        for (var run = 0; run < 2; run++)
+        {
+            tick.Invoke(form, null);
+            tick.Invoke(form, null);
+            var worker = idle.GetValue(form) ?? throw new InvalidOperationException("Single playback skipped idle preparation.");
+            var metrics = worker.GetType().GetProperty("Metrics")!;
+            AssertTimeline(SpinWait.SpinUntil(() =>
+                ((PlaybackCompositionPreloadMetrics)metrics.GetValue(worker)!).ReadyFrames == 3, TimeSpan.FromSeconds(8)),
+                "Idle playback did not prepare the start and both subsequent frames.");
+            RequireMethod(typeof(MainForm), "TogglePlayback").Invoke(form, null);
+            AssertTimeline(stage.Frame == 0 && ReferenceEquals(worker,
+                RequireField(typeof(MainForm), "_playbackCompositionPreloader").GetValue(form)),
+                "Single playback did not adopt the prepared range.");
+            simulate.Invoke(form, [30, 1d / 300]);
+            AssertTimeline(stage.Frame == 1 && stage.ReusableVectorPlaybackScene is not null,
+                "A late update skipped the middle frame of the silent vector clip.");
+            simulate.Invoke(form, [30, 1d / 300]);
+            AssertTimeline(stage.Frame == 2 && !stage.PlaybackActive && !form.PlaybackCompositionPreloadActive,
+                "Single playback did not stop and release the prepared range.");
+        }
+        Console.WriteLine("vector_single_playback_restart=ok");
+    }
+
+    private static void RunVectorLoopCacheRegression()
+    {
+        var a = new VectorScene();
+        var b = new VectorScene();
+        a.CreateEmpty();
+        b.CreateEmpty();
+        a.AddFreehandStroke(0, [new(-500, 0), new(500, 0)], 160, Color.Coral, false, 3);
+        b.AddFreehandStroke(0, [new(0, -500), new(0, 500)], 160, Color.Teal, false, 3);
+        using var form = new Form { ClientSize = new Size(320, 240), ShowInTaskbar = false,
+            StartPosition = FormStartPosition.Manual, Location = new Point(-3000, -3000) };
+        using var stage = new StageControl(a) { Dock = DockStyle.Fill, WorldGridOpacity = 0 };
+        form.Controls.Add(stage);
+        form.Show();
+        Application.DoEvents();
+        var renderer = (Direct2DStageRenderer)RequireField(typeof(StageControl), "_direct2DRenderer").GetValue(stage)!;
+        var composition = new SceneCompositionResult();
+        stage.SetSceneCompositionResult(composition, a);
+        PaintStage(stage);
+        stage.SetReference3DPlaybackActive(true);
+        byte[] ShowFrame(VectorScene scene, int frame)
+        {
+            stage.SetReference3DPlaybackComposition(scene, composition, null, null);
+            stage.ReusableVectorPlaybackScene = scene;
+            stage.SetReference3DPlaybackFrame(frame);
+            stage.InvalidatePreservingWorkspaceFrameCache();
+            return CaptureStageGpuPixels(stage);
+        }
+        var first = ShowFrame(a, 0);
+        var second = ShowFrame(b, 1);
+        AssertTimeline(!first.AsSpan().SequenceEqual(second), "Playback did not present distinct vector frames.");
+        AssertTimeline(first.AsSpan().SequenceEqual(ShowFrame(a, 0)) && stage.LastDirect2DWorkspaceFrameCacheHits == 1,
+            "A loop did not reuse the original vector frame exactly.");
+        // Test the planar presenter independently of the GPU workspace cache above.
+        var gpuOptics = stage.Reference3DGpuOpticsEnabled;
+        stage.Reference3DGpuOpticsEnabled = false;
+        using var worker = new StageControl(new VectorScene()) { Size = stage.Size };
+        worker.ConfigureReference3DPlaybackPreparation(a, composition, 0,
+            stage.CaptureReference3DPlaybackPreparationState());
+        using var original = (IDisposable?)worker.PrepareCompositedPlaybackFrame();
+        AssertTimeline(original is not null, "An unfiltered vector frame was not prepared.");
+        stage.SetReference3DPlaybackComposition(a, composition, null,
+            Direct2DStageRenderer.CopyFilteredPlaybackFrame(original));
+        using var target = new Bitmap(stage.Width, stage.Height);
+        using var output = Graphics.FromImage(target);
+        AssertTimeline(renderer.TryRenderReference3DPlaybackGdi(stage, output, out var stats),
+            $"First vector presentation failed ({renderer.LastReference3DPlaybackGdiStatus}).");
+        AssertTimeline(stats.DrawnObjects == 1, $"Vector presentation drew {stats.DrawnObjects} objects.");
+        AssertTimeline(renderer.TryRenderReference3DPlaybackGdi(stage, output, out _),
+            $"Repeat vector presentation failed ({renderer.LastReference3DPlaybackGdiStatus}).");
+        stage.Reference3DGpuOpticsEnabled = true;
+        AssertTimeline(!renderer.TryRenderReference3DPlaybackGdi(stage, output, out _)
+            && renderer.LastReference3DPlaybackGdiStatus == "gpu_optics",
+            "Planar playback replaced GPU optics.");
+        stage.Reference3DGpuOpticsEnabled = false;
+        composition.LayerMasks = new(new() { [0] = new[] { 0 } }, new() { [0] = Array.Empty<int>() }, new());
+        AssertTimeline(!renderer.TryRenderReference3DPlaybackGdi(stage, output, out _),
+            "A vector surface survived a change of mask plan.");
+        composition.LayerMasks = SceneCompositionMaskPlan.Empty;
+        stage.DollyReferenceCameraByPixels(-50);
+        AssertTimeline(!renderer.TryRenderReference3DPlaybackGdi(stage, output, out _),
+            "A vector surface survived a change of camera.");
+        stage.Reference3DGpuOpticsEnabled = gpuOptics;
+        AssertTimeline(!first.AsSpan().SequenceEqual(ShowFrame(a, 0)) && stage.LastDirect2DWorkspaceFrameCacheHits == 0,
+            "Playback reused a vector frame after zoom.");
+        stage.SetReference3DPlaybackActive(false);
+        AssertTimeline(renderer.Reference3DWorkspaceFrameCacheEntryCount == 0,
+            "Playback retained vector surfaces after stopping.");
+        Console.WriteLine("vector_loop_pixels_zoom_stop=ok");
     }
 }

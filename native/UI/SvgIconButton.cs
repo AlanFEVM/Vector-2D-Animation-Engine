@@ -59,6 +59,38 @@ internal class SvgIconButton : Button
     // Inspector headers keep a stable surface while the chevron shows the expansion state.
     public bool IsDisclosureHeader { get; set; }
     public bool UseInspectorSectionText { get; set; }
+    private Color _lastSectionSurface;
+
+    internal Color SectionHeaderSurface
+    {
+        get
+        {
+            var surface = InspectorModuleStyle.SectionSurface;
+            return !Enabled || IsContextUnavailable || SystemInformation.HighContrast
+                ? surface
+                : Theme.Mix(surface, Theme.Text, Capture ? 0.08f : UiMotion.HoverProgress(this) * 0.045f);
+        }
+    }
+
+    protected override void OnInvalidated(InvalidateEventArgs e)
+    {
+        base.OnInvalidated(e);
+        if (!IsDisclosureHeader || !UseInspectorSectionText || !Visible || Parent is not { } host) return;
+        var surface = SectionHeaderSurface;
+        if (_lastSectionSurface == surface) return;
+        _lastSectionSurface = surface;
+
+        // The card is painted behind the button, sometimes through a transparent layout panel.
+        var top = Top;
+        while (host.BackColor.A == 0 && host.Parent is { } outer)
+        {
+            top += host.Top;
+            host = outer;
+        }
+        var inset = ScaleLogical(InspectorModuleStyle.SectionInset);
+        host.Invalidate(new Rectangle(0, top - inset, host.ClientSize.Width, Height + 2 * inset));
+    }
+
     public bool IsInspectorPageHeader { get; set; }
 
     internal bool IsHeaderAction { get; set; }
@@ -125,7 +157,7 @@ internal class SvgIconButton : Button
         var parentBack = ShowsLabelBelowIcon && IsHeaderAction ? Theme.PanelStrong : Parent?.BackColor ?? Theme.Top;
         var fillsButton = !borderless || active || hover > 0.01f || Capture;
         var section = IsDisclosureHeader && UseInspectorSectionText;
-        var actualBackground = section ? InspectorModuleStyle.SectionSurface
+        var actualBackground = section ? SectionHeaderSurface
             : IsDisclosureHeader || !fillsButton ? parentBack : BackColor;
         var leftPalette = IsHeaderAction && Parent is FlowLayoutPanel { FlowDirection: FlowDirection.TopDown, AccessibleRole: AccessibleRole.ToolBar };
         var paletteButton = leftPalette || (IsHeaderAction && ShowsLabelBelowIcon);
@@ -134,8 +166,6 @@ internal class SvgIconButton : Button
         if (IsHeaderAction && active && !SystemInformation.HighContrast)
             actualBackground = Capture ? Theme.AccentPressedSurface : Theme.Mix(Theme.AccentSurface, Theme.AccentHoverSurface, hover);
         var disclosureEmphasized = IsDisclosureHeader && ((!section && !IsInspectorPageHeader && active) || hover > 0.01f || Capture);
-        if (section && available && !SystemInformation.HighContrast)
-            actualBackground = Theme.Mix(actualBackground, Theme.Text, Capture ? 0.08f : hover * 0.045f);
         var disclosureText = section ? Theme.Text : Theme.PanelSecondaryText;
         var foreground = SystemInformation.HighContrast
             ? IsDisclosureHeader

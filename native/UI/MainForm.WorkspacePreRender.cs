@@ -18,6 +18,7 @@ internal sealed partial class MainForm
 
     private void TickWorkspacePreRender()
     {
+        if (TickIdleVectorPlayback()) return;
         if (TickPreparedWorkspaceFrames()) return;
         // Scene composition + speculative GPU rendering is synchronous on the
         // UI thread. A fast current frame does not bound the cost of the next

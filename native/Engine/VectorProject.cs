@@ -1067,7 +1067,61 @@ internal sealed partial class VectorProject
 
     public static VectorProject CreateEmpty() => new();
 
-    internal ProjectRestartSnapshot CreateRestartSnapshot()
+    // Only the UI thread constructs this handoff. Keep every placement, including
+    // hidden layers and later exposures, but don't clone unrelated library art.
+    internal sealed class PlaybackSnapshot
+    {
+        private readonly ProjectRestartSnapshot _snapshot;
+
+        internal PlaybackSnapshot(VectorProject project, SceneDefinition scene)
+        {
+            if (!project._scenes.Contains(scene)) throw new InvalidOperationException("Unknown playback scene.");
+            var symbols = project._drawingObjects.ToDictionary(item => item.Id, StringComparer.Ordinal);
+            var required = new HashSet<string>(StringComparer.Ordinal);
+            var pending = new Stack<string>(scene.Instances.Select(item => item.DrawingObjectId));
+            // A project needs one symbol even in a scene with only direct drawing.
+            if (pending.Count == 0) pending.Push(project._drawingObjects[0].Id);
+            while (pending.TryPop(out var id))
+            {
+                if (!required.Add(id)) continue;
+                foreach (var child in symbols[id].Instances) pending.Push(child.DrawingObjectId);
+            }
+            // Validate the entire reachable graph once before bulk restoration.
+            // Per-placement AddInstance would rescan the library and resynchronize
+            // the owner's tracks once for each placement, then replace those tracks.
+            var incoming = required.ToDictionary(id => id, _ => 0, StringComparer.Ordinal);
+            foreach (var id in required)
+            {
+                var owner = symbols[id];
+                if (owner.Instances.Count == 0) continue;
+                var ids = owner.Scene.LayerIds.ToHashSet(StringComparer.Ordinal);
+                foreach (var child in owner.Instances)
+                {
+                    if (symbols[child.DrawingObjectId].IsOpenCanvas || !ids.Add(child.Id))
+                        throw new InvalidOperationException("Invalid playback instance.");
+                    incoming[child.DrawingObjectId]++;
+                }
+            }
+            var ready = new Queue<string>(required.Where(id => incoming[id] == 0));
+            var count = 0;
+            while (ready.TryDequeue(out var id))
+            {
+                count++;
+                foreach (var child in symbols[id].Instances)
+                    if (--incoming[child.DrawingObjectId] == 0) ready.Enqueue(child.DrawingObjectId);
+            }
+            if (count != required.Count) throw new InvalidOperationException("Recursive playback instance.");
+            _snapshot = project.CaptureProjectSnapshot(
+                project._drawingObjects.Where(item => required.Contains(item.Id)), [scene]);
+        }
+
+        internal VectorProject Restore() => RestoreProjectSnapshot(_snapshot, playback: true);
+    }
+
+    internal ProjectRestartSnapshot CreateRestartSnapshot() => CaptureProjectSnapshot(_drawingObjects, _scenes);
+
+    private ProjectRestartSnapshot CaptureProjectSnapshot(IEnumerable<DrawingObjectDefinition> drawings,
+        IEnumerable<SceneDefinition> scenes)
     {
         return new ProjectRestartSnapshot
         {
@@ -1096,7 +1150,7 @@ internal sealed partial class VectorProject
                 .ToArray(),
             ExternalSvgAssets = CreateExternalSvgAssetRestartSnapshots(),
             ImageAssets = CreateImageAssetRestartSnapshots(),
-            DrawingObjects = _drawingObjects
+            DrawingObjects = drawings
                 .Select(drawingObject => new DrawingObjectRestartSnapshot
                 {
                     Id = drawingObject.Id,
@@ -1119,7 +1173,7 @@ internal sealed partial class VectorProject
                     Instances = drawingObject.Instances.Select(CreateInstanceRestartSnapshot).ToArray()
                 })
                 .ToArray(),
-            Scenes = _scenes
+            Scenes = scenes
                 .Select(scene => new SceneRestartSnapshot
                 {
                     EditList = scene.EditList,
@@ -1148,6 +1202,9 @@ internal sealed partial class VectorProject
     }
 
     internal static VectorProject RestoreRestartSnapshot(ProjectRestartSnapshot snapshot)
+        => RestoreProjectSnapshot(snapshot, playback: false);
+
+    private static VectorProject RestoreProjectSnapshot(ProjectRestartSnapshot snapshot, bool playback)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
         if (snapshot.DrawingObjects.Length == 0 || snapshot.Scenes.Length == 0)
@@ -1215,7 +1272,9 @@ internal sealed partial class VectorProject
 
         for (var index = 0; index < drawingSnapshots.Length; index++)
         {
-            project._drawingObjects[index].Scene.RestoreSnapshot(drawingSnapshots[index].Scene);
+            var target = project._drawingObjects[index].Scene;
+            if (playback) target.RestorePlaybackGeometry(drawingSnapshots[index].Scene);
+            else target.RestoreSnapshot(drawingSnapshots[index].Scene);
         }
 
         foreach (var item in sceneSnapshots)
@@ -1260,14 +1319,18 @@ internal sealed partial class VectorProject
         for (var index = 0; index < drawingSnapshots.Length; index++)
         {
             var drawingObject = project._drawingObjects[index];
+            var batch = playback && drawingSnapshots[index].Instances.Length > 0
+                ? new List<DrawingObjectInstanceDefinition>(drawingSnapshots[index].Instances.Length) : null;
             foreach (var instance in drawingSnapshots[index].Instances)
             {
                 if (!TryCreateRestartInstance(instance, out var restored))
                 {
                     throw new InvalidOperationException("The editor restart snapshot contains an invalid symbol instance.");
                 }
-                drawingObject.AddInstance(project, restored);
+                if (batch is null) drawingObject.AddInstance(project, restored);
+                else batch.Add(restored);
             }
+            if (batch is not null) drawingObject.RestoreInstanceSnapshot(batch);
         }
 
         var drawingObjectIds = drawingSnapshots.Select(item => item.Id).ToHashSet(StringComparer.Ordinal);

@@ -599,7 +599,11 @@ internal sealed partial class MainForm : Form
 
         if (_tool is not (ToolMode.ObjectSelect or ToolMode.Select or ToolMode.Transform3D)) return true;
         DrawingObjectInstanceDefinition? hitInstance = null;
-        if (TryResolveProjectedSceneInstance(e.Location, out var instance))
+        if (_stage.UsesProjectedSelectionBox && CanMoveMultiSelectionAt(e.Location))
+        {
+            hitInstance = SelectedSceneInstance();
+        }
+        else if (TryResolveProjectedSceneInstance(e.Location, out var instance))
         {
             hitInstance = instance;
             if (!(IsAltPressed() && !IsShiftPressed() && _selectedSceneInstanceIds.Contains(instance.Id)))
@@ -608,6 +612,11 @@ internal sealed partial class MainForm : Form
             {
                 ActivateTool(ToolMode.Transform3D);
             }
+        }
+        else if (IsScene2DFrontView() && IsSelectionArrow(_tool))
+        {
+            BeginStageInstanceMarquee(e.Location, forced: false);
+            return true;
         }
         else if (!IsShiftPressed())
         {

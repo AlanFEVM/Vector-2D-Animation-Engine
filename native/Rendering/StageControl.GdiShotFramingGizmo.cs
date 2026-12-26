@@ -573,8 +573,7 @@ internal sealed partial class StageControl
         SceneShotSettings? parallaxAnchor = null, double? timeSeconds = null,
         SceneShotMicroMotionSettings? microMotion = null, (IntPtr Window, Size Viewport)? gpuOutput = null)
     {
-        var nestedCapture = _shotPreviewCaptureInProgress;
-        _shotPreviewCaptureInProgress = true;
+        var nestedCapture = BeginOffscreenCapture();
         var started = Stopwatch.GetTimestamp();
         var captured = false;
         try
@@ -587,13 +586,7 @@ internal sealed partial class StageControl
             if (!nestedCapture)
                 RecordShotPreviewCapture(Stopwatch.GetElapsedTime(started).TotalMilliseconds,
                     captured ? LastShotPreviewCaptureBackend : "failed", targetSize);
-            _shotPreviewCaptureInProgress = nestedCapture;
-            if (!nestedCapture && _stagePaintDeferredByShotCapture)
-            {
-                _stagePaintDeferredByShotCapture = false;
-                Invalidate();
-            }
-            if (!CacheBitmapLookups) ClearBitmapLookups();
+            EndOffscreenCapture(nestedCapture);
         }
     }
 

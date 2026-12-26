@@ -76,6 +76,11 @@ internal sealed partial class Direct2DStageRenderer
         if (_underlayDrawingRange is not null && !HasVisibleUnderlay()) return 0;
 
         var children = LayerBlendCompositor.BuildLayerTree(scene);
+        var reference = ReferenceEquals(stage, _compositedSymbolReference);
+        var maskPlan = reference ? stage.CompositionMasksFor(scene) : null;
+        // All ranges of a scene share this frame's mask geometry. A nested
+        // underlay uses its own geometry while the host is still drawing.
+        var masks = GetSymbolReferenceMasks(stage, scene, maskPlan);
         int[]? starts = null;
         if (drawLimit < _renderOrder.VisibleCount)
         {
@@ -102,7 +107,7 @@ internal sealed partial class Direct2DStageRenderer
             }
             StopVectorWarmup();
         }
-        DrawChildren(scene.LayerCount);
+        DrawChildren(scene.LayerCount, null);
         return drawn;
 
         bool HasVisibleUnderlay()
@@ -112,7 +117,7 @@ internal sealed partial class Direct2DStageRenderer
             return false;
         }
 
-        void DrawChildren(int folder)
+        void DrawChildren(int folder, HashSet<int>? inherited)
         {
             for (var position = children[folder].Count - 1; position >= 0; position--)
             {
@@ -133,13 +138,25 @@ internal sealed partial class Direct2DStageRenderer
                     position = first;
                     continue;
                 }
-                var color = scene.GetLayerSymbolFilters(layer).ColorTransform;
+                if (reference && !HasArtwork(layer)) continue;
+                var filters = scene.GetLayerSymbolFilters(layer);
+                var color = filters.ColorTransform;
                 var mode = scene.LayerBlendModes[layer];
                 var opacity = scene.LayerOpacity[layer];
-                if (color.Enabled || mode != LayerBlendMode.Normal || opacity != 1f
-                    || scene.GetLayerKind(layer) == DrawingLayerKind.Folder)
-                    DrawPlanarColorGroup(context, color, opacity, PlanarBlendMode(mode), () => DrawLayer(layer),
-                        mode, mode == LayerBlendMode.Dissolve ? LayerBlendCompositor.GetDissolveSeed(scene, layer) : 0);
+                using var clip = masks?.CreateLayerClip(layer, inherited);
+                var deferred = inherited;
+                if (maskPlan is not null && maskPlan.ClipsByLayer.TryGetValue(layer, out var layerMasks))
+                {
+                    deferred = inherited is null ? [] : new(inherited);
+                    deferred.UnionWith(layerMasks);
+                }
+                if (filters.HasEnabled || mode != LayerBlendMode.Normal || opacity != 1f
+                    || scene.GetLayerKind(layer) == DrawingLayerKind.Folder
+                    || clip is not null && stage.TryGetUnderlayLayerRange(scene, layer, out _))
+                    DrawPlanarColorGroup(context, color, opacity, PlanarBlendMode(mode), () => DrawLayer(layer, deferred),
+                        mode, mode == LayerBlendMode.Dissolve ? LayerBlendCompositor.GetDissolveSeed(scene, layer) : 0,
+                        clip, reference ? filters.FlashFilters : null);
+                else if (clip is not null) DrawSelectionMoveOpacity(1f, clip, () => DrawLayer(layer));
                 else DrawLayer(layer);
             }
         }
@@ -148,11 +165,18 @@ internal sealed partial class Direct2DStageRenderer
             && scene.LayerOpacity[layer] == 1 && scene.LayerBlendModes[layer] == LayerBlendMode.Normal
             && !scene.GetLayerSymbolFilters(layer).HasEnabled;
 
-        void DrawLayer(int layer)
+        bool HasArtwork(int layer) => scene.LayerVisible[layer] &&
+            (scene.GetLayerKind(layer) == DrawingLayerKind.Folder
+                ? children[layer].Any(HasArtwork)
+                : scene.ShouldRenderLayerContent(layer)
+                    && (maskPlan is null || !StageControl.IsCompositionMaskArtworkHidden(scene, maskPlan, layer))
+                    && (_renderOrder.GetLayerObjects(layer).Count != 0 || stage.TryGetUnderlayLayerRange(scene, layer, out _)));
+
+        void DrawLayer(int layer, HashSet<int>? inherited = null)
         {
             if (scene.GetLayerKind(layer) == DrawingLayerKind.Folder)
             {
-                DrawChildren(layer);
+                DrawChildren(layer, inherited);
                 return;
             }
             if (!scene.ShouldRenderLayerContent(layer)) return;
@@ -190,7 +214,8 @@ internal sealed partial class Direct2DStageRenderer
     }
 
     private void DrawPlanarColorGroup(ID2D1DeviceContext context, SymbolFlashColorTransform color, float opacity,
-        BlendMode? mode, Action draw, LayerBlendMode layerMode = LayerBlendMode.Normal, uint dissolveSeed = 0)
+        BlendMode? mode, Action draw, LayerBlendMode layerMode = LayerBlendMode.Normal, uint dissolveSeed = 0,
+        ID2D1Geometry? clip = null, SymbolFlashFilterStack? adjustments = null)
     {
         var parent = _planarGroupTarget;
         using var previousTarget = context.Target;
@@ -221,14 +246,24 @@ internal sealed partial class Direct2DStageRenderer
         {
             if (mode is null && layerMode is not (LayerBlendMode.Normal or LayerBlendMode.Isolate))
                 CompositePlanarBlendPixels(context, surface, color, opacity, layerMode, dissolveSeed);
-            else CompositePlanarColorGroup(context, surface, color, opacity, mode);
+            else if (clip is not null)
+                DrawSelectionMoveOpacity(1f, clip, () => CompositePlanarColorGroup(context, surface, color, opacity, mode, adjustments));
+            else CompositePlanarColorGroup(context, surface, color, opacity, mode, adjustments);
         }
         finally { ReturnPlanarSurface(surface); }
     }
 
     private void CompositePlanarColorGroup(ID2D1DeviceContext context, ID2D1Bitmap1 surface,
-        SymbolFlashColorTransform color, float opacity, BlendMode? mode)
+        SymbolFlashColorTransform color, float opacity, BlendMode? mode, SymbolFlashFilterStack? adjustments)
     {
+        using var adjusted = ApplyFlashColorAdjustments(context, surface, color, adjustments);
+        if (adjusted is not null)
+        {
+            using var fade = opacity == 1f ? null : CreatePlanarColorMatrix(context, adjusted, default, opacity);
+            using var faded = fade?.Output;
+            CompositePlanarGroup(context, faded ?? adjusted, mode);
+            return;
+        }
         if (!color.Enabled && opacity == 1f)
         {
             CompositePlanarGroup(context, surface, mode);
@@ -238,6 +273,38 @@ internal sealed partial class Direct2DStageRenderer
         using var effect = CreatePlanarColorMatrix(context, surface, color, opacity);
         using var output = effect.Output;
         CompositePlanarGroup(context, output, mode);
+    }
+
+    private static ID2D1Image? ApplyFlashColorAdjustments(ID2D1DeviceContext context, ID2D1Image surface,
+        SymbolFlashColorTransform color, SymbolFlashFilterStack? adjustments)
+    {
+        if (adjustments?.HasEnabled != true) return null;
+        using var transform = color.Enabled ? CreatePlanarColorMatrix(context, surface, color, 1f) : null;
+        var image = transform?.Output;
+        try
+        {
+            for (var i = 0; i < adjustments.Count; i++)
+            {
+                var item = adjustments[i];
+                if (!item.Enabled) continue;
+                var (blue, green, red) = SymbolFilterRasterizer.FlashAdjustmentRows(item);
+                using var effect = new Vortice.Direct2D1.Effects.ColorMatrix(context)
+                {
+                    Matrix = new Matrix5x4(red.Z, green.Z, blue.Z, 0, red.Y, green.Y, blue.Y, 0,
+                        red.X, green.X, blue.X, 0, 0, 0, 0, 1, red.W, green.W, blue.W, 0),
+                    AlphaMode = ColorMatrixAlphaMode.Premultiplied
+                };
+                effect.SetValue((uint)ColorMatrixProperties.ClampOutput, true);
+                effect.SetInput(0, image ?? surface, true);
+                var output = effect.Output;
+                image?.Dispose();
+                image = output;
+            }
+            var result = image;
+            image = null;
+            return result;
+        }
+        finally { image?.Dispose(); }
     }
 
     private static Vortice.Direct2D1.Effects.ColorMatrix CreatePlanarColorMatrix(

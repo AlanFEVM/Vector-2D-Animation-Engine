@@ -79,7 +79,7 @@ internal sealed partial class Direct2DStageRenderer
     {
         if (!_mergedSelectionActive) return false;
         var scene = stage.Scene;
-        if (scene.GetImportedComponent(objectIndex) > 0)
+        if (stage.SelectionComponent(objectIndex) > 0)
         {
             // An imported component merges as one component box, matching its single-object
             // selection presentation.

@@ -6,8 +6,46 @@ namespace VectorAnimationEngine;
 
 internal static partial class Benchmark
 {
+    private static void RunEditorCurveReuseRegression()
+    {
+        var cache = new VectorScene.CompositionCurveCache();
+        static PathBezierNode Corner(float x, float y) => new(new(x, y), new(x, y), new(x, y));
+        PathBezierNode[][] path = [
+            [Corner(0, 0), Corner(500, 0), Corner(500, 500), Corner(0, 500)],
+            [Corner(50, 50), Corner(100, 50), Corner(100, 100), Corner(50, 100)]];
+        PathBezierNode[] line = [Corner(0, 0) with { OutgoingControl = new(120, 400) }, Corner(500, 100)];
+        VectorScene Build(Color color, float width)
+        {
+            var scene = new VectorScene { CompositionCurves = cache };
+            scene.CreateEmpty();
+            scene.AppendComposedPathBezierObjectContours(0, path, 0, color, Color.Black, 8);
+            scene.AppendComposedFreehandBezierStroke(0, line, [], width, color, 4);
+            return scene;
+        }
+        var first = Build(Color.Red, 20.25f);
+        var second = Build(Color.Blue, 20.25f);
+        AssertTimeline(cache.Hits == 2 && second.Argb[0] == Color.Blue.ToArgb()
+            && second.StrokeArgb[1] == Color.Blue.ToArgb() && first.Height[1] == second.Height[1],
+            "Reusing composed geometry changed the stroke extent or retained stale colors.");
+        if (!second.TryGetPathBezierLocalContours(0, out var curves)
+            || !second.TryGetFreehandLocalPoints(1, out var samples)) throw new InvalidOperationException();
+        curves[1][0] = Corner(999, 999);
+        samples[0] = new(999, 999);
+        var third = Build(Color.Red, 20.25f);
+        AssertTimeline(cache.Hits == 4 && third.TryGetPathBezierLocalContours(0, out var rebuilt)
+            && rebuilt[1][0] != curves[1][0] && third.TryGetFreehandLocalPoints(1, out var points)
+            && points[0] != samples[0], "An edit corrupted cached composition curves.");
+        path[1][0] = path[1][0] with { OutgoingControl = new(65, 40) };
+        var changed = Build(Color.Red, 45);
+        AssertTimeline(cache.Hits == 4 && changed.Stroke[1] == 45
+            && changed.TryGetPathBezierLocalContours(0, out var edited)
+            && edited[1][0].OutgoingControl != edited[1][0].Anchor,
+            "A changed hole or stroke width incorrectly reused the old composition.");
+    }
+
     private static void RunProjectDocumentStructureRegression()
     {
+        RunEditorCurveReuseRegression();
         RunSceneDrawingRegression();
         RunOpenCanvasSymbolRegression();
         var project = new VectorProject();
@@ -56,6 +94,18 @@ internal static partial class Benchmark
             && defaultSceneRoot is { ScaleZ: 0 },
             "New scene roots did not start flat or changed the nested drawing-object Scale Z default.");
         defaultSceneRoot!.ScaleZ = 2.75f;
+        var unused = scaleZDefaultsProject.AddDrawingObject("Unused");
+        scaleZDefaultsProject.AddScene("Inactive");
+        scaleZChild.Scene.AddFreehandStroke(0, [new(0, 0), new(200, 300)], 20, Color.Red, false, 3);
+        var playback = new VectorProject.PlaybackSnapshot(scaleZDefaultsProject, scaleZDefaultsProject.Scenes[0]);
+        scaleZChild.Scene.TranslateObjectsForPreview([0], 300, 0);
+        var playing = playback.Restore();
+        AssertTimeline(playing.Scenes.Count == 1 && playing.DrawingObjects.Count == 2
+            && playing.DrawingObjects.All(item => item.Id != unused.Id)
+            && playing.DrawingObjects[0].Instances.Single().DrawingObjectId == scaleZChild.Id
+            && playing.DrawingObjects[1].Scene.X[0] != scaleZChild.Scene.X[0]
+            && playing.Scenes[0].Instances.Single().ScaleZ == 2.75f,
+            "Playback snapshot lost nested content, retained unused roots or shared editable geometry.");
         var restoredScaleZDefaults = VectorProject.RestoreRestartSnapshot(
             scaleZDefaultsProject.CreateRestartSnapshot());
         AssertTimeline(

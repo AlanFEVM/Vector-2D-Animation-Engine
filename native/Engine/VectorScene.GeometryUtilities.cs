@@ -416,8 +416,14 @@ internal sealed partial class VectorScene
     internal int AppendComposedFreehandBezierStroke(int layer, PathBezierNode[] nodes, PointF[] samples,
         float stroke, Color color, uint atoms)
     {
+        if (CompositionCurves is { } cache && cache.TryAppend(this, layer, null, nodes,
+            stroke, color, color, atoms, out var reused)) return reused;
         var index = AppendFreehandBezierStroke(layer, nodes, stroke, color, atoms);
-        if (index >= 0) return index;
+        if (index >= 0)
+        {
+            CompositionCurves?.Remember(this, index, null, nodes, stroke);
+            return index;
+        }
 
         // Short strokes can round to a single point. Keep their transformed
         // endpoints and samples on the same local origin as the native stroke.
@@ -436,8 +442,14 @@ internal sealed partial class VectorScene
     internal int AppendComposedPathBezierObjectContours(int layer, PathBezierNode[][] worldContours,
         float stroke, Color color, Color strokeColor, uint atoms)
     {
+        if (CompositionCurves is { } cache && cache.TryAppend(this, layer, worldContours, null,
+            stroke, color, strokeColor, atoms, out var reused)) return reused;
         var index = AppendPathBezierObjectContours(layer, worldContours, stroke, color, strokeColor, atoms);
-        if (index >= 0) return index;
+        if (index >= 0)
+        {
+            CompositionCurves?.Remember(this, index, worldContours, null, stroke);
+            return index;
+        }
 
         // A valid source contour can collapse on the authoring grid after
         // rotation or scaling. Preserve all islands and holes together in
@@ -748,6 +760,8 @@ internal sealed partial class VectorScene
             && _pathBezierLocalContours.TryGetValue(i, out var bezierContours)
             && bezierContours.Length > 0)
         {
+            var cosAngle = MathF.Cos(Angle[i]);
+            var sinAngle = MathF.Sin(Angle[i]);
             var hasCurve = false;
             var bounds = RectangleF.Empty;
             foreach (var contour in bezierContours)
@@ -757,10 +771,10 @@ internal sealed partial class VectorScene
                     var current = contour[segmentIndex];
                     var next = contour[(segmentIndex + 1) % contour.Length];
                     var curveBounds = CubicCurveBounds(
-                        LocalToWorld(i, current.Anchor.X, current.Anchor.Y),
-                        LocalToWorld(i, current.OutgoingControl.X, current.OutgoingControl.Y),
-                        LocalToWorld(i, next.IncomingControl.X, next.IncomingControl.Y),
-                        LocalToWorld(i, next.Anchor.X, next.Anchor.Y));
+                        LocalToWorld(current.Anchor, X[i], Y[i], cosAngle, sinAngle),
+                        LocalToWorld(current.OutgoingControl, X[i], Y[i], cosAngle, sinAngle),
+                        LocalToWorld(next.IncomingControl, X[i], Y[i], cosAngle, sinAngle),
+                        LocalToWorld(next.Anchor, X[i], Y[i], cosAngle, sinAngle));
                     bounds = hasCurve ? RectangleF.Union(bounds, curveBounds) : curveBounds;
                     hasCurve = true;
                 }
@@ -822,16 +836,18 @@ internal sealed partial class VectorScene
             && freehandBezierNodes.Length >= 2)
         {
             var bounds = RectangleF.Empty;
+            var cosAngle = MathF.Cos(Angle[i]);
+            var sinAngle = MathF.Sin(Angle[i]);
             var hasCurve = false;
             for (var segmentIndex = 0; segmentIndex < freehandBezierNodes.Length - 1; segmentIndex++)
             {
                 var current = freehandBezierNodes[segmentIndex];
                 var next = freehandBezierNodes[segmentIndex + 1];
                 var curveBounds = CubicCurveBounds(
-                    LocalToWorld(i, current.Anchor.X, current.Anchor.Y),
-                    LocalToWorld(i, current.OutgoingControl.X, current.OutgoingControl.Y),
-                    LocalToWorld(i, next.IncomingControl.X, next.IncomingControl.Y),
-                    LocalToWorld(i, next.Anchor.X, next.Anchor.Y));
+                    LocalToWorld(current.Anchor, X[i], Y[i], cosAngle, sinAngle),
+                    LocalToWorld(current.OutgoingControl, X[i], Y[i], cosAngle, sinAngle),
+                    LocalToWorld(next.IncomingControl, X[i], Y[i], cosAngle, sinAngle),
+                    LocalToWorld(next.Anchor, X[i], Y[i], cosAngle, sinAngle));
                 bounds = hasCurve ? RectangleF.Union(bounds, curveBounds) : curveBounds;
                 hasCurve = true;
             }
@@ -847,14 +863,16 @@ internal sealed partial class VectorScene
             && _freehandLocalPoints.TryGetValue(i, out var freehandPoints)
             && freehandPoints.Length > 0)
         {
-            var first = LocalToWorld(i, freehandPoints[0].X, freehandPoints[0].Y);
+            var cosAngle = MathF.Cos(Angle[i]);
+            var sinAngle = MathF.Sin(Angle[i]);
+            var first = LocalToWorld(freehandPoints[0], X[i], Y[i], cosAngle, sinAngle);
             var left = first.X;
             var right = first.X;
             var top = first.Y;
             var bottom = first.Y;
             for (var p = 1; p < freehandPoints.Length; p++)
             {
-                var point = LocalToWorld(i, freehandPoints[p].X, freehandPoints[p].Y);
+                var point = LocalToWorld(freehandPoints[p], X[i], Y[i], cosAngle, sinAngle);
                 left = Math.Min(left, point.X);
                 right = Math.Max(right, point.X);
                 top = Math.Min(top, point.Y);

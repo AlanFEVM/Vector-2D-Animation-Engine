@@ -1243,6 +1243,8 @@ internal static partial class Benchmark
         AssertTimeline(project.TryAddSceneInstance(scene.Id, symbol.Id, new PointF(-700, 0), 0, out var selected)
             && project.TryAddSceneInstance(scene.Id, symbol.Id, new PointF(700, 0), 0, out _),
             "In-place editing fixture could not place two shared instances.");
+        scene.DrawingScene.AddObject(0, new PointF(12_000, 0), new SizeF(400, 400), 0, 0,
+            Color.Lime, 4, ShapeKind.Rectangle);
         selected!.RotationZ = 30;
         selected.ScaleX = selected.ScaleY = 1.3f;
         form.Show();
@@ -1251,10 +1253,10 @@ internal static partial class Benchmark
         RequireMethod(typeof(MainForm), "SetFrame").Invoke(form, [3, true, true, false]);
         var parentView = stage.CaptureViewState();
         var parentFrame = stage.Frame;
-        AssertTimeline(stage.TryProjectScenePosition(new System.Numerics.Vector3(-700, 0, 0), out var activePoint, out _)
-            && stage.TryProjectScenePosition(new System.Numerics.Vector3(700, 0, 0), out _, out _),
-            "In-place editing fixture could not project scene instances.");
-        stage.TryProjectScenePosition(new System.Numerics.Vector3(700, 0, 0), out var otherPoint, out _);
+        var activePoint = stage.WorldToScreen(-700, 0);
+        if (stage.RendersReferenceProjection)
+            AssertTimeline(stage.TryProjectScenePosition(new System.Numerics.Vector3(-700, 0, 0), out activePoint, out _),
+                "In-place editing fixture could not project the selected scene instance.");
         var sourceCount = symbol.Scene.ObjectCount;
         var sourceLayers = symbol.Scene.LayerCount;
         var visibleLayers = symbol.Scene.LayerVisible.ToArray();
@@ -1265,16 +1267,286 @@ internal static partial class Benchmark
             && stage.SymbolEditingReference is not null,
             "Double-click did not bind the shared source symbol and timeline inside Scene & Animation.");
         var reference = stage.SymbolEditingReference!;
-        var hiddenPixel = reference.GetPixel((int)activePoint.X, (int)activePoint.Y);
-        var otherPixel = reference.GetPixel((int)otherPoint.X, (int)otherPoint.Y);
+        stage.SymbolEditingVeilOpacityPercent = 50;
+        var isolated = stage.GetSymbolEditingReferenceRaster(out var rasterToScreen)!;
+        AssertTimeline(System.Numerics.Matrix3x2.Invert(rasterToScreen, out var screenToRaster),
+            "Symbol reference raster has a non-invertible viewport transform.");
+        Point ReferencePoint(float x) => Point.Round(ToPoint(System.Numerics.Vector2.Transform(
+            new System.Numerics.Vector2(x, 0), reference.ParentToLocal
+                * stage.GetSymbolEditingScreenTransform() * screenToRaster)));
+        var hiddenPoint = ReferencePoint(-700);
+        var otherReferencePoint = ReferencePoint(700);
+        var hiddenPixel = isolated.GetPixel(hiddenPoint.X, hiddenPoint.Y);
+        var otherPixel = isolated.GetPixel(otherReferencePoint.X, otherReferencePoint.Y);
         AssertTimeline(!(hiddenPixel.R > 230 && hiddenPixel.G < 50)
             && otherPixel.R > 230 && otherPixel.G < 50
             && symbol.Scene.LayerVisible.SequenceEqual(visibleLayers) && symbol.Scene.LayerCount == sourceLayers,
             "Scene reference hid another placement, retained the edited placement, or modified source layers.");
-        var mapped = System.Numerics.Vector2.Transform(new(activePoint.X, activePoint.Y), stage.SymbolReferenceToScreen());
+        var mapped = System.Numerics.Vector2.Transform(new(-700, 0),
+            reference.ParentToLocal * stage.GetSymbolEditingScreenTransform());
         var localOrigin = stage.WorldToScreen(0, 0);
         AssertTimeline(System.Numerics.Vector2.Distance(mapped, new(localOrigin.X, localOrigin.Y)) < 1,
             "Rotated/scaled instance reference did not align with symbol-local editing coordinates.");
+        AssertTimeline(ReferenceEquals(isolated, stage.GetSymbolEditingReferenceRaster(out _)),
+            "An unchanged symbol viewport rebuilt the reference raster.");
+        var entryView = stage.CaptureViewState();
+        var rasterField = RequireField(typeof(StageControl), "_symbolReferenceBitmap");
+        var jobField = RequireField(typeof(StageControl), "_symbolReferenceRasterJob");
+        var renderer = (Direct2DStageRenderer)RequireField(typeof(StageControl), "_direct2DRenderer").GetValue(stage)!;
+        stage.NavigationPreviewEnabled = true;
+        stage.ZoomAtSmooth(new Point(stage.Width / 2, stage.Height / 2), 1.25f);
+        stage.Refresh();
+        AssertTimeline(stage.SmoothZoomActive && stage.Zoom > entryView.Zoom && jobField.GetValue(stage) is null,
+            "Wheel zoom did not present a current-view parent frame during input.");
+        if (!renderer.LastSymbolReferenceDrawnLive)
+        {
+            var presented = rasterField.GetValue(stage);
+            AssertTimeline(presented is Bitmap && !ReferenceEquals(isolated, presented)
+                && ReferenceEquals(presented, stage.GetSymbolEditingReferenceRaster(out _)),
+                "The first wheel frame reused the parent raster at the previous zoom.");
+        }
+        stage.CancelSmoothZoom();
+        var marker = System.Numerics.Vector2.Transform(new(12_000, 0), reference.ParentToLocal);
+        stage.RestoreViewState(entryView with { Zoom = 5 });
+        var cropped = stage.GetSymbolEditingReferenceRaster(out _)!;
+        stage.ZoomAtSmooth(new Point(stage.Width / 2, stage.Height / 2), .02f);
+        stage.Refresh();
+        WaitForSettledReference(cropped, renderer.LastSymbolReferenceDrawnLive);
+        var zoomRaster = stage.GetSymbolEditingReferenceRaster(out var toScreen)!;
+        AssertTimeline(System.Numerics.Matrix3x2.Invert(toScreen, out var inverse), "Invalid wheel reference transform.");
+        var screen = stage.WorldToScreen(marker.X, marker.Y);
+        var pixel = System.Numerics.Vector2.Transform(new(screen.X, screen.Y), inverse);
+        var ink = zoomRaster.GetPixel((int)pixel.X, (int)pixel.Y);
+        AssertTimeline(ink.G > 230 && ink.R < 50, "Settled wheel zoom-out omitted newly visible parent artwork.");
+        Console.WriteLine("symbol_reference_settled_zoom_quality=ok");
+        stage.RestoreViewState(entryView);
+        var distantLocal = System.Numerics.Vector2.Transform(new(12_000, 0), reference.ParentToLocal);
+        var panStart = stage.GetSymbolEditingReferenceRaster(out _)!;
+        if (reference.ReferenceScene?.LightingInitialized != true)
+        {
+            var center = stage.WorldToScreen(distantLocal.X, distantLocal.Y);
+            var dx = stage.Width * .5f - center.X;
+            var dy = stage.Height * .5f - center.Y;
+            for (var step = 0; step < 4; step++)
+            {
+                stage.Pan(dx / 4, dy / 4);
+                stage.Refresh();
+                AssertTimeline(ReferenceEquals(panStart, rasterField.GetValue(stage)) && jobField.GetValue(stage) is null,
+                    "Dragging inside a symbol rebuilt the parent reference before idle.");
+            }
+            if (renderer.LastSymbolReferenceDrawnLive)
+            {
+                AssertLiveMarker();
+                Console.WriteLine("symbol_reference_live_pan_pixels=ok");
+            }
+            else
+            {
+                WaitForSettledReference(panStart);
+                Console.WriteLine("symbol_reference_deferred_pan_refresh=ok");
+            }
+        }
+        else
+        {
+            stage.RestoreViewState(entryView with { CameraX = distantLocal.X, CameraY = distantLocal.Y, Zoom = 5 });
+        }
+        var zoomed = stage.GetSymbolEditingReferenceRaster(out _)!;
+        var distantPixel = zoomed.GetPixel(zoomed.Width / 2, zoomed.Height / 2);
+        AssertTimeline(!ReferenceEquals(isolated, zoomed) && distantPixel.G > 230 && distantPixel.R < 50,
+            "Zoom and pan did not render artwork outside the original symbol-entry viewport.");
+        stage.RestoreViewState(entryView);
+
+        if (reference.ReferenceScene?.LightingInitialized != true)
+        {
+            RunExplicitGpuRegression(() =>
+            {
+                renderer.ReleaseTarget();
+                try
+                {
+                    // Exercise dense ordinary artwork without retained mesh rendering.
+                    var planarParent = new VectorScene();
+                    planarParent.RestoreSnapshot(reference.Scene.CreateSnapshot());
+                    for (var i = 0; i < 128; i++)
+                        planarParent.AddObject(0, new PointF(100_000 + i * 100, 0), new SizeF(20, 20),
+                            0, 0, Color.Blue, 4, ShapeKind.Rectangle);
+                    stage.SetSymbolEditingReference(reference with
+                    {
+                        Scene = planarParent,
+                        Projected = false,
+                        Composition = null,
+                        CompositionScene = null
+                    });
+                    stage.NavigationPreviewEnabled = false;
+                    stage.RestoreViewState(entryView with { Zoom = 5 });
+                    PaintStage(stage);
+                    var anchor = new Point(stage.Width / 2, stage.Height / 2);
+                    stage.ZoomAt(anchor, .02f, interactivePreview: true);
+                    AssertLiveMarker();
+                    AssertTimeline(jobField.GetValue(stage) is null,
+                        "Live symbol navigation queued a parent raster.");
+                    stage.RestoreViewState(entryView);
+                    var location = stage.WorldToScreen(marker.X, marker.Y);
+                    stage.Pan(anchor.X - location.X, anchor.Y - location.Y);
+                    AssertLiveMarker();
+                    Console.WriteLine("symbol_reference_live_without_mesh_zoom_and_pan_pixels=ok");
+
+                    var mirrored = reference with
+                    {
+                        Scene = planarParent,
+                        Projected = false,
+                        Composition = null,
+                        CompositionScene = null,
+                        ParentToLocal = reference.ParentToLocal * System.Numerics.Matrix3x2.CreateScale(-1f, 1f)
+                    };
+                    stage.SetSymbolEditingReference(mirrored);
+                    stage.RestoreViewState(entryView);
+                    var mirroredMarker = System.Numerics.Vector2.Transform(new(12_000, 0), mirrored.ParentToLocal);
+                    var markerScreen = stage.WorldToScreen(mirroredMarker.X, mirroredMarker.Y);
+                    var target = new Point(anchor.X - 47, anchor.Y + 19);
+                    stage.Pan(target.X - markerScreen.X, target.Y - markerScreen.Y);
+                    stage.ZoomAt(target, 1.35f, interactivePreview: true);
+                    AssertLiveMarker(mirroredMarker);
+                    Console.WriteLine("symbol_reference_mirror_zoom_pixels=ok");
+
+                    var filteredParent = new VectorScene();
+                    filteredParent.CreateEmpty();
+                    var maskLayer = filteredParent.AddMaskLayer("Reference mask");
+                    var artworkLayer = maskLayer + 1;
+                    filteredParent.EditFrame = reference.Frame;
+                    filteredParent.AddObject(artworkLayer, new PointF(12_000, 0), new SizeF(2000, 2000),
+                        0, 0, Color.Red, 0, ShapeKind.Rectangle);
+                    filteredParent.AddObject(maskLayer, new PointF(12_000, 0), new SizeF(800, 2000),
+                        0, 0, Color.White, 0, ShapeKind.Rectangle);
+                    filteredParent.SetLayerLocked(maskLayer, true);
+                    filteredParent.CompleteDeferredBuild();
+                    filteredParent.SetLayerSymbolFilters(artworkLayer, new SymbolFilters
+                    {
+                        FlashFilters = new([new SymbolFlashFilter
+                        {
+                            Kind = SymbolFlashFilterKind.AdjustColor, Enabled = true, Saturation = -100
+                        }])
+                    });
+                    var maskComposition = new SceneCompositionResult
+                    {
+                        LayerMasks = new(new() { [artworkLayer] = [maskLayer] }, new() { [maskLayer] = [maskLayer] }, new())
+                    };
+                    var parentHost = new VectorScene();
+                    parentHost.CreateEmpty();
+                    stage.ZoomAt(target, 1.3f, interactivePreview: true);
+                    var adjustedReference = mirrored with
+                    {
+                        Scene = parentHost, Underlay = filteredParent, UnderlayComposition = maskComposition,
+                        UnderlayRanges = new Dictionary<int, (int Start, int Count)> { [0] = (0, 2) },
+                        Canvas = null, GridOpacity = 0
+                    };
+                    stage.SetSymbolEditingReference(adjustedReference);
+                    stage.SymbolEditingVeilOpacityPercent = 0;
+                    var filteredPixels = CaptureStageGpuPixels(stage);
+                    AssertTimeline(renderer.LastSymbolReferenceDrawnLive,
+                        $"Masked Flash color adjustment used a software parent raster (fixture={ReferenceEquals(stage.SymbolEditingReference, adjustedReference)}, parent={stage.PrepareLiveSymbolReference(out _) is not null}, veil={stage.SymbolEditingReferenceOpacity}).");
+                    var software = stage.GetSymbolEditingReferenceRaster(out var softwareToScreen)!;
+                    AssertTimeline(System.Numerics.Matrix3x2.Invert(softwareToScreen, out var toSoftware),
+                        "Masked reference regression could not map the software capture.");
+                    CheckPixel(12_000, inside: true);
+                    CheckPixel(12_800, inside: false);
+                    Console.WriteLine("symbol_reference_live_mask_and_flash_color_pixels=ok");
+
+                    void CheckPixel(float x, bool inside)
+                    {
+                        var local = System.Numerics.Vector2.Transform(new(x, 0), mirrored.ParentToLocal);
+                        var screen = stage.WorldToScreen(local.X, local.Y);
+                        var point = Point.Round(screen);
+                        AssertTimeline(stage.ClientRectangle.Contains(point), "Mask probe left the viewport.");
+                        var source = System.Numerics.Vector2.Transform(new(point.X, point.Y), toSoftware);
+                        var expected = software.GetPixel((int)MathF.Floor(source.X), (int)MathF.Floor(source.Y));
+                        var index = (point.Y * stage.Width + point.X) * 4;
+                        AssertTimeline(Math.Abs(filteredPixels[index] - expected.B) <= 2
+                            && Math.Abs(filteredPixels[index + 1] - expected.G) <= 2
+                            && Math.Abs(filteredPixels[index + 2] - expected.R) <= 2
+                            && (expected.ToArgb() != stage.BackColor.ToArgb()) == inside,
+                            $"Masked Flash color output differs at {point}, expected {expected}, got {filteredPixels[index + 2]},{filteredPixels[index + 1]},{filteredPixels[index]}.");
+                    }
+                }
+                finally
+                {
+                    stage.SymbolEditingVeilOpacityPercent = 50;
+                    stage.NavigationPreviewEnabled = true;
+                    stage.RestoreViewState(entryView);
+                    stage.SetSymbolEditingReference(reference);
+                    renderer.ReleaseTarget();
+                }
+            });
+        }
+
+        if (reference.ReferenceScene?.LightingInitialized != true)
+        {
+            var denseParent = new VectorScene();
+            denseParent.RestoreSnapshot(reference.Scene.CreateSnapshot());
+            for (var i = 0; i < 512; i++)
+                denseParent.AddObject(0, new PointF(100_000 + i * 100, 0), new SizeF(20, 20),
+                    0, 0, Color.Blue, 4, ShapeKind.Rectangle);
+            stage.SetSymbolEditingReference(reference with
+            {
+                Scene = denseParent,
+                CompositionScene = ReferenceEquals(reference.CompositionScene, reference.Scene)
+                    ? denseParent : reference.CompositionScene
+            });
+            var initial = stage.GetSymbolEditingReferenceRaster(out _)!;
+            var anchor = new Point(stage.Width / 2, stage.Height / 2);
+            var start = stage.Zoom;
+            stage.ZoomAtSmooth(anchor, 2);
+            stage.Refresh();
+            var zoomFrame = rasterField.GetValue(stage);
+            AssertTimeline(stage.Zoom > start && zoomFrame is Bitmap && !ReferenceEquals(initial, zoomFrame)
+                && ReferenceEquals(zoomFrame, stage.GetSymbolEditingReferenceRaster(out _))
+                && jobField.GetValue(stage) is null,
+                "A complex parent reference was resampled from an older zoom during the first wheel frame.");
+            var beforeReversal = stage.Zoom;
+            stage.ZoomAtSmooth(anchor, .25f);
+            AssertTimeline(stage.Zoom < beforeReversal, "Wheel reversal did not immediately change zoom direction.");
+            WaitForSettledReference(initial);
+            AssertTimeline(stage.Zoom == start * .5f
+                && ReferenceEquals(rasterField.GetValue(stage), stage.GetSymbolEditingReferenceRaster(out _)),
+                "The settled zoom did not publish a reference for the final viewport.");
+            stage.RestoreViewState(entryView);
+            stage.SetSymbolEditingReference(reference);
+            Console.WriteLine("symbol_reference_software_zoom_and_reversal=ok");
+        }
+
+        void AssertLiveMarker(System.Numerics.Vector2? localMarker = null)
+        {
+            var pixels = CaptureStageGpuPixels(stage);
+            var location = localMarker ?? marker;
+            var point = Point.Round(stage.WorldToScreen(location.X, location.Y));
+            AssertTimeline(renderer.LastSymbolReferenceDrawnLive && stage.ClientRectangle.Contains(point),
+                "Parent artwork did not use the current viewport during symbol navigation.");
+            var offset = (point.Y * stage.Width + point.X) * 4;
+            AssertTimeline(pixels[offset + 1] > pixels[offset + 2] + 40,
+                "The presented frame omitted newly visible parent artwork during symbol navigation.");
+        }
+
+        void WaitForSettledReference(Bitmap previous, bool live = false)
+        {
+            var timeout = Stopwatch.StartNew();
+            while ((stage.SmoothZoomActive || !live && (ReferenceEquals(previous, rasterField.GetValue(stage))
+                || jobField.GetValue(stage) is not null)) && timeout.Elapsed < TimeSpan.FromSeconds(10))
+            {
+                Application.DoEvents();
+                Thread.Sleep(5);
+            }
+            if (live)
+            {
+                AssertTimeline(!stage.SmoothZoomActive, "Live symbol zoom did not settle.");
+                return;
+            }
+            var prepared = rasterField.GetValue(stage) as Bitmap;
+            AssertTimeline(!stage.SmoothZoomActive && prepared is not null && !ReferenceEquals(previous, prepared)
+                && jobField.GetValue(stage) is null,
+                "Settled symbol navigation did not deliver a new reference raster.");
+            AssertTimeline(ReferenceEquals(prepared, stage.GetSymbolEditingReferenceRaster(out _)),
+                "The prepared reference did not match the settled viewport.");
+        }
+
+        static PointF ToPoint(System.Numerics.Vector2 value) => new(value.X, value.Y);
         var toolVisible = RequireMethod(typeof(MainForm), "IsToolVisibleForCurrentContext");
         AssertTimeline(Enum.GetValues<ToolMode>().Where(tool => tool is not (ToolMode.Transform3D or ToolMode.BlockPaint or ToolMode.BlockErase))
             .All(tool => toolVisible.Invoke(form, [tool]) is true),
@@ -1302,9 +1574,16 @@ internal static partial class Benchmark
         var editedCount = symbol.Scene.ObjectCount;
         AssertTimeline(RequireMethod(typeof(MainForm), "ExitSceneSymbolEditing").Invoke(form, null) is true
             && ReferenceEquals(timeline.Context, scene) && stage.SymbolEditingReference is null
-            && stage.Frame == parentFrame && stage.CaptureViewState() == parentView
-            && stage.Scene.ObjectCount == editedCount * 2,
-            "Returning to scene did not restore the frame/view or rebuild both shared placements.");
+            && stage.Frame == parentFrame && stage.CaptureViewState() == parentView,
+            "Returning to scene did not restore the frame and view.");
+        var composed = (VectorScene)RequireMethod(typeof(MainForm), "ActiveInstanceCompositionScene").Invoke(form, null)!;
+        var owners = (SceneCompositionResult)RequireMethod(typeof(MainForm), "ActiveInstanceCompositionResult").Invoke(form, null)!;
+        foreach (var placement in scene.Instances.Where(instance => instance.DrawingObjectId == symbol.Id))
+        {
+            var count = Enumerable.Range(0, composed.ObjectCount).Count(index =>
+                owners.TryGetOwner(index, out var placementOwner) && placementOwner.RootInstanceId == placement.Id);
+            AssertTimeline(count == editedCount, "Returning to scene did not rebuild a shared placement.");
+        }
         AssertTimeline(toolVisible.Invoke(form, [ToolMode.Rectangle]) is true,
             "Returning to the 2D scene hid an available drawing tool.");
         var owner = new SceneCompositionObjectOwner(selected.Id, symbol.Id, selected.Id);
@@ -1331,12 +1610,21 @@ internal static partial class Benchmark
         var parent = project.AddDrawingObject("Character & props");
         var child = project.AddDrawingObject("Arm");
         var leaf = project.AddDrawingObject("Hand");
-        leaf.Scene.AddObject(0, PointF.Empty, new SizeF(300, 300), 0, 0, Color.Red, 4, ShapeKind.Rectangle);
+        var fill = leaf.Scene.AddPathObject(0,
+            [new(-150, -150), new(150, -150), new(150, 150), new(-150, 150)], 0, Color.Red, Color.Transparent, 4);
+        var stroke = leaf.Scene.AddFreehandStroke(0, [new(-150, 400), new(150, 400)], 30, Color.Black, false, 4);
+        leaf.Scene.ObjectImportedComponent[fill] = leaf.Scene.ObjectImportedComponent[stroke] = 7;
         AssertTimeline(project.TryAddDrawingObjectInstance(parent.Id, child.Id, PointF.Empty, out var arm),
             "Recursive editing fixture could not create its parent placement.");
         AssertTimeline(project.TryAddDrawingObjectInstance(child.Id, leaf.Id, PointF.Empty, out var hand),
             "Recursive editing fixture could not create nested placements.");
         var scene = project.Scenes[0];
+        scene.DrawingScene.AddObject(0, new PointF(0, -650), new SizeF(240, 240), 0, 0,
+            Color.Blue, 4, ShapeKind.Rectangle);
+        parent.Scene.AddObject(0, new PointF(-650, 0), new SizeF(240, 240), 0, 0,
+            Color.Green, 4, ShapeKind.Rectangle);
+        child.Scene.AddObject(0, new PointF(650, 0), new SizeF(240, 240), 0, 0,
+            Color.Yellow, 4, ShapeKind.Rectangle);
         AssertTimeline(project.TryAddSceneInstance(scene.Id, parent.Id, PointF.Empty, 0, out var root),
             "Recursive editing fixture could not place the parent symbol.");
         arm!.RotationZ = 25;
@@ -1365,13 +1653,36 @@ internal static partial class Benchmark
             && stage.SymbolEditingReference is not null && !ReferenceEquals(stage.SymbolEditingReference, parentReference),
             "Double-clicking a nested placement left scene editing or lost its own reference.");
         var childReference = stage.SymbolEditingReference;
+        var childRaster = stage.GetSymbolEditingReferenceRaster(out _)!;
+        AssertTimeline(ContainsColor(childRaster, Color.Green) && !ContainsColor(childRaster, Color.Blue),
+            "Third breadcrumb level retained scene artwork or lost its direct parent.");
         var childView = stage.CaptureViewState();
         var childFrame = stage.Frame;
         DoubleClickOrigin();
+        var leafRaster = stage.GetSymbolEditingReferenceRaster(out _)!;
+        AssertTimeline(ContainsColor(leafRaster, Color.Yellow)
+            && !ContainsColor(leafRaster, Color.Green) && !ContainsColor(leafRaster, Color.Blue)
+            && leafRaster.GetPixel(0, 0).ToArgb() == stage.BackColor.ToArgb(),
+            "Deeper symbol editing did not isolate the direct parent over the workspace color.");
         var names = pathPanel.Controls.OfType<Button>().Where(button => button.Visible).Select(button => button.Text).ToArray();
         AssertTimeline(ReferenceEquals(timeline.Context, leaf)
             && names.SequenceEqual(new[] { scene.Name, $"› {parent.Name}", $"› {child.Name}", $"› {leaf.Name}" }),
             "Recursive editing did not show the complete ordered scene-to-leaf breadcrumb.");
+        var select = RequireMethod(typeof(MainForm), "SetSelection", [typeof(DrawingElementHit), typeof(bool)]);
+        void PickPart(PointF world, int index, DrawingElementKind kind)
+        {
+            var hit = MainForm.HitTestSelectionArrow(leaf.Scene, world, stage.Frame, 1);
+            select.Invoke(form, [hit, false]);
+            AssertTimeline(hit.IsValid && hit.Key.ObjectIndex == index && hit.Key.Kind == kind
+                && stage.SelectedElement.Key == hit.Key && stage.SelectedObjects.SequenceEqual(new[] { index })
+                && stage.ImportedComponentSelectionBoxes().Count == 0 && leaf.Scene.GetImportedComponent(index) == 7,
+                $"Selecting an imported {kind} inside a nested symbol grouped or lost the editable part.");
+        }
+        PickPart(PointF.Empty, fill, DrawingElementKind.Fill);
+        PickPart(new PointF(0, 400), stroke, DrawingElementKind.Stroke);
+        RequireMethod(typeof(MainForm), "SetSelection", [typeof(int), typeof(bool)]).Invoke(form, [fill, false]);
+        AssertTimeline(stage.SelectedObjects.SequenceEqual(new[] { fill }),
+            "Selecting a local path expanded to its imported siblings.");
         object?[] escapeArguments = [default(Message), Keys.Escape];
         AssertTimeline(command.Invoke(form, escapeArguments) is true
             && ReferenceEquals(timeline.Context, child) && ReferenceEquals(stage.SymbolEditingReference, childReference)
@@ -1400,6 +1711,14 @@ internal static partial class Benchmark
         RequireField(typeof(MainForm), "_projectDirty").SetValue(form, false);
         form.Hide();
         Console.WriteLine("recursive_symbol_editing=ok,complete_breadcrumb=ok,parent_escape=ok,ancestor_return=ok,recursive_cleanup=ok");
+
+        static bool ContainsColor(Bitmap bitmap, Color color)
+        {
+            for (var y = 0; y < bitmap.Height; y += 3)
+                for (var x = 0; x < bitmap.Width; x += 3)
+                    if (bitmap.GetPixel(x, y).ToArgb() == color.ToArgb()) return true;
+            return false;
+        }
     }
 
     private static void RunReferenceCameraRightLookPointerRegression()

@@ -2149,6 +2149,17 @@ internal sealed partial class StageControl
     private void DrawReference3DSelection(Graphics graphics)
     {
         if (_reference3DSelectedObjects.Length == 0) return;
+        if (UsesProjectedSelectionBox)
+        {
+            using var border = new Pen(Reference3DSelectionLineColor, SelectionArrows.OutlineWidth * DeviceDpi / 96f);
+            foreach (var box in ProjectedSelectionBoxes())
+            {
+                if (!SimpleSelectionHighlightEnabled)
+                    graphics.DrawRectangle(_drawingObjectSelectionOuterGlowPen, box.X, box.Y, box.Width, box.Height);
+                graphics.DrawRectangle(border, box.X, box.Y, box.Width, box.Height);
+            }
+            return;
+        }
         using var glow = new Pen(Reference3DSelectionHaloColor, 3.5f)
         {
             DashStyle = DashStyle.Solid,

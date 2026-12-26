@@ -74,6 +74,38 @@ internal sealed partial class MainForm
         return false;
     }
 
+    private bool _movingMultiSelection;
+
+    private bool CanMoveMultiSelectionAt(Point screen) =>
+        IsSelectionArrow(_tool) && !_playing
+        && !IsShiftPressed() && !IsControlPressed() && !IsAltPressed()
+        && _selectedObjects.Count + _selectedSceneInstanceIds.Count >= 2
+        && _stage.HitTestMultiSelectionBox(screen);
+
+    private bool TryBeginMultiSelectionMove(MouseEventArgs e)
+    {
+        if (e.Button != MouseButtons.Left || !CanMoveMultiSelectionAt(e.Location)) return false;
+
+        // Resolve the visible selection before picking a member or starting a marquee.
+        if (_selectedObjects.Count > 0 && IsEditableDrawingContext())
+        {
+            if ((uint)_selectedObject >= _scene.ObjectCount) return false;
+            _movingMultiSelection = true;
+            if (_selectedSceneInstanceIds.Count > 0)
+            {
+                ClearInstanceTimelineEditTracking();
+                _mixedSelectionMove = new(SelectedSceneInstances().ToArray(), SelectedSceneInstance());
+            }
+            BeginObjectArrowSelectionMove(e, _selectedObject, syncTimelineLayer: false);
+            return true;
+        }
+
+        if (_selectedSceneInstanceIds.Count < 2) return false;
+        _movingMultiSelection = true;
+        BeginSceneCompositionPointer(e);
+        return true;
+    }
+
     private bool TryBeginObjectArrowSelectionMove(MouseEventArgs eventArgs)
     {
         if (eventArgs.Button != MouseButtons.Left

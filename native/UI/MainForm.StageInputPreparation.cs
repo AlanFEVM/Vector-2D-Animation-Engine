@@ -1,0 +1,117 @@
+using System.Reflection;
+using System.Runtime.CompilerServices;
+
+namespace VectorAnimationEngine;
+
+internal sealed partial class MainForm
+{
+    private static int _stageInputPreparationQueued;
+
+    // Release uses full optimization on the first call. Compile the cold input
+    // paths once per process, concurrently with form construction. Never dispatch
+    // synthetic input, touch the document, or wait for the worker on the UI thread.
+    private static void QueueStageInputPreparation()
+    {
+        if (!RuntimeFeature.IsDynamicCodeCompiled ||
+            Interlocked.Exchange(ref _stageInputPreparationQueued, 1) != 0) return;
+        _ = Task.Run(static () =>
+        {
+            StageInputPreparation.Compile(typeof(MainForm),
+                nameof(StageMouseDown), nameof(StageMouseMove), nameof(StageMouseUp), nameof(StageMouseUpCore),
+                nameof(BeginCanvasRotationPointer), nameof(UpdateCanvasRotationPointer),
+                nameof(BeginGlobalViewDrag), nameof(UpdateCanvasViewDrag), nameof(EndGlobalViewDrag),
+                nameof(HandleReferenceCameraRightLookMouseDown), nameof(HandleReferenceCameraRightLookMouseMove),
+                nameof(HandleReferenceCameraRightLookMouseUp), nameof(ClearCanvasNavigationFeedback),
+                nameof(IsSceneReferenceView), nameof(IsControlPressed), nameof(IsShiftPressed),
+                nameof(HandleSpatialTransformKeyboardMouseDown), nameof(HandleSpatialTransformKeyboardMouseUp),
+                nameof(HandleNativeExtensionStageClick), nameof(HandleNativeExtensionStagePointerUp),
+                nameof(CancelFreehandStroke), nameof(ClearBrushPreviewTrajectory),
+                nameof(ClearShapeGradientBrushPreview), "get_" + nameof(IsBrushAreaPreviewBound),
+                nameof(StageMouseCaptureChanged), nameof(FinishLostPointerCapture), nameof(FlushLineDragPreview),
+                nameof(ApplyPendingLineToolPreview), nameof(ApplyPendingLineDragPreview),
+                nameof(ApplyPendingFillEdgeBezierPreview), nameof(ApplyPendingDrawingTransformPreview),
+                nameof(RefreshInteractionCursorAtPointer), nameof(StageMouseWheel),
+                nameof(BeginTransientViewNavigation), nameof(UpdateNavigationStatusThrottled),
+                nameof(ApplySceneInstanceTransform), nameof(MoveSelectedSceneInstance),
+                nameof(CaptureNestedInstancePointerUndo), nameof(PrepareInstanceStateTimelineEdit),
+                nameof(TranslateCustomTransformFocus), nameof(PreviewSelectedSceneInstanceStates));
+            StageControl.PrepareNavigationCode();
+            Direct2DStageRenderer.PrepareNavigationCode();
+            StageInputPreparation.Compile(typeof(VectorScene), nameof(VectorScene.ApplyTranslationSessionForPreview),
+                nameof(VectorScene.TryPreviewPathRotation), nameof(VectorScene.UpdateFillBoundaryLineLinks));
+            StageInputPreparation.Compile(typeof(DrawingObjectInstanceDefinition),
+                nameof(DrawingObjectInstanceDefinition.SetPositionAtFrame));
+            StageInputPreparation.Compile(typeof(MainForm),
+                nameof(TryBeginProjectedScenePointer), nameof(BeginMotionTrackPointer),
+                nameof(TryBeginShotFramingGizmoPointer), nameof(TryBeginModifiedStageInstanceMarquee),
+                nameof(TryBeginNestedDrawingObjectPointer), nameof(TryResolveSceneInstanceAt),
+                nameof(TryResolveCompositionInstance), nameof(TryResolveCompositionObjectOwner),
+                nameof(BeginSceneCompositionPointer), nameof(BeginSceneInstanceMovePointer),
+                nameof(SetSceneInstanceSelection), nameof(RefreshSelectedSceneInstanceObjectIndices),
+                nameof(TryGetSelectedSceneInstanceBounds), nameof(FinishPointerInteraction),
+                nameof(SelectionToleranceWorld), nameof(UpdateInteractionCursor), nameof(CompleteMarqueeSelection),
+                nameof(ResolveMarqueeInstanceSelection), nameof(FindCompositionInstancesTouchingMarquee),
+                nameof(TrySetNestedInstanceMarqueeSelection), nameof(SetMixedSelection), nameof(SetSceneInstanceSelectionCore),
+                nameof(BeginSceneInstanceTransformPreview), nameof(BeginSpatialTransformEdit),
+                nameof(UpdateSceneInstanceSelectionOverlay), nameof(SceneMaskSelectionObjectContours),
+                nameof(TryGetObjectArrowMoveTarget), nameof(UpdateSpatialTransformCursor),
+                nameof(RefreshSceneLayerContentHighlight), nameof(GetLayerCompositionHighlightObjects));
+            StageInputPreparation.Compile(typeof(StageControl), nameof(StageControl.InstanceBoxes),
+                nameof(StageControl.TryGetVectorSelectionBoxes));
+            StageInputPreparation.Compile(typeof(VectorScene), nameof(VectorScene.MaterializeMarqueeSelectionParts),
+                nameof(VectorScene.QuerySelectableDrawingObjects), nameof(VectorScene.ContoursIntersectPolygon),
+                nameof(VectorScene.BeginTransformSession));
+            StageInputPreparation.Compile(typeof(TimelineStrip), nameof(TimelineStrip.SelectSingleLayerTarget));
+            StageInputPreparation.Compile(typeof(VectorScene), "HitTestElementCore", "CollectHitCandidates",
+                "ObjectMayContainHitPoint", "HitElement", "CollectTopologyCandidates", "HitStrokeElement",
+                "FillContainsRawPoint", "PointInCompoundPolygonOrOnBoundary", "CurveSamplesHit",
+                // Instance picking also walks the editable fill and stroke topology.
+                // Prepare the code only. The scene and its caches stay on the UI thread.
+                "TryInverseMapObjectHitPoint", "OwnsFillUnit", "FillPartIndex", "BuildFillPartition",
+                "BuildFillPartitionCore", "BuildTopologyCutterPaths", "TryJoinClipperPaths",
+                "ExecuteFillRegions", "CollectFillRegions", "IsSelectionHitExposed", "IsSelectionPointExposed",
+                "QuerySelectionFillOccluders", "IsOpaqueSelectionFill", "HitBoundaryStrokeElement",
+                "StrokeSplits", "SegmentIntersectionParameters", "BuildBoundaryStrokeParts",
+                "BuildPathBezierBoundaryStrokeParts", "BuildCurveParts", "PrepareTopologyLineCurves");
+        });
+    }
+
+    private void PreparePanCursors(object? sender, EventArgs e)
+    {
+        Shown -= PreparePanCursors;
+        // The existing Stage cache owns the two handles and their DPI lifetime.
+        if (IsDisposed || Disposing || _stage.IsDisposed) return;
+        try
+        {
+            EngineCursor(StageControl.SelectionArrowCursorFeedback.PanHand);
+            EngineCursor(StageControl.SelectionArrowCursorFeedback.PanHandGrab);
+        }
+        catch (Exception ex) when (ex is System.Runtime.InteropServices.ExternalException or ArgumentException)
+        {
+            AppLog.Warn("Could not prepare pan cursors: " + ex.Message);
+        }
+    }
+}
+
+internal static class StageInputPreparation
+{
+    internal static void Compile(Type owner, params string[] names)
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly
+            | BindingFlags.Public | BindingFlags.NonPublic;
+        foreach (string name in names)
+        {
+            try
+            {
+                foreach (var member in owner.GetMember(name, MemberTypes.Method, flags))
+                    if (member is MethodInfo { ContainsGenericParameters: false, IsAbstract: false } method)
+                        RuntimeHelpers.PrepareMethod(method.MethodHandle);
+            }
+            catch (Exception ex) when (ex is NotSupportedException or InvalidOperationException or ArgumentException)
+            {
+                // Preparation is optional. The runtime can still compile on demand.
+                System.Diagnostics.Debug.WriteLine(ex);
+            }
+        }
+    }
+}

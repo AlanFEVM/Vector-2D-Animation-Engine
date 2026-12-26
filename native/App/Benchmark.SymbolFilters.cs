@@ -121,6 +121,29 @@ internal static partial class Benchmark
             AssertTimeline(translucent.GetPixel(80, 80).A == 255, "Flash alpha multiplier was applied after the glow instead of before its alpha mask.");
         }
         var blur = glow with { Kind = SymbolFlashFilterKind.Blur, BlurX = 3.75f, BlurY = 7, Quality = 2 };
+        var shadow = glow with { Kind = SymbolFlashFilterKind.Shadow, Distance = 3.5f, Angle = -137, HideObject = true };
+        foreach (var legacy in new SymbolFilters[]
+        {
+            new() { FlashFilters = new([glow]) },
+            new() { FlashFilters = new([shadow, glow]) },
+            new() { FlashFilters = new([glow with { Inner = true, Knockout = true }, blur, shadow]) }
+        })
+        {
+            var editable = legacy.ToEditableEffects();
+            AssertTimeline(editable.FlashFilters is null && editable.Glow.Enabled && editable == editable.ToEditableEffects()
+                && SymbolFilterRasterizer.GetPadding(legacy, 1.35f) == SymbolFilterRasterizer.GetPadding(editable, 1.35f),
+                "Editable effects changed filter support or failed to normalize.");
+            using var original = Draw();
+            using var mapped = Draw();
+            SymbolFilterRasterizer.Apply(original, legacy, 1.35f);
+            SymbolFilterRasterizer.Apply(mapped, editable, 1.35f);
+            for (var y = 0; y < original.Height; y++)
+            for (var x = 0; x < original.Width; x++)
+                AssertTimeline(original.GetPixel(x, y) == mapped.GetPixel(x, y), "Editable effects changed pixels.");
+        }
+        var repeated = new SymbolFilters { FlashFilters = new([glow, glow]) };
+        AssertTimeline(repeated.ToEditableEffects() == repeated && adjusted.ToEditableEffects() == adjusted,
+            "An unsupported chain was partially mapped.");
         using var ordered = Draw();
         using var sequential = Draw();
         using var reversed = Draw();
@@ -561,6 +584,10 @@ internal static partial class Benchmark
         RunFlashFilterOrderPixelRegression();
         RunSymbolBlendRenderRegression();
         AssertNormalCompositingFastPath();
+        AssertBoundedVectorCompositing();
+        AssertBoundedFilterCompositing();
+        AssertLocalFlashEffects();
+        AssertSmallFilterRasters();
         AssertEdgeFilters();
         AssertSymbolFilterGpuParity();
         AssertFilterThroughput();
@@ -653,6 +680,292 @@ internal static partial class Benchmark
         Console.WriteLine("symbol_filters_pixels_groups_stage_projection=ok");
     }
 
+    private static void AssertSmallFilterRasters()
+    {
+        using var cache = new SymbolFilterGpuRasterizer();
+        var filters = new SymbolFilters { Blur = SymbolBlurFilter.Default, Glow = SymbolGlowFilter.Default };
+        for (int i = 0; i < 12; i++) Check(i, filters, 1, false);
+        for (int i = 0; i < 12; i++) Check(i, filters, 1, true);
+        Check(12, filters, 1, false);
+        Check(12, filters, 1.25f, false);
+        Check(12, filters with { Glow = filters.Glow with { ColorArgb = Color.Cyan.ToArgb() } }, 1, false);
+        AssertTimeline(cache.CompletedApplications == 0, "Tiny filter fixture unexpectedly used GPU dispatch.");
+
+        void Check(int input, SymbolFilters effect, float scale, bool hit)
+        {
+            using var source = new Bitmap(32, 32, PixelFormat.Format32bppPArgb);
+            using (var graphics = Graphics.FromImage(source)) graphics.FillRectangle(Brushes.White, 12, 12, 8, 8);
+            source.SetPixel(15, 15, Color.FromArgb(255, input, 64, 32));
+            using var reference = (Bitmap)source.Clone();
+            var hits = cache.CacheHits;
+            var expected = SymbolFilterRasterizer.Apply(reference, effect, scale);
+            var actual = SymbolFilterRasterizer.Apply(source, effect, scale, cache);
+            AssertTimeline(expected == actual && cache.CacheHits == hits + (hit ? 1 : 0),
+                "Small blur/glow cache missed a match or reused different pixels, parameters or scale.");
+            for (int y = 0; y < source.Height; y++)
+                for (int x = 0; x < source.Width; x++)
+                    if (source.GetPixel(x, y).ToArgb() != reference.GetPixel(x, y).ToArgb())
+                        throw new InvalidOperationException($"Small filter raster mismatch at ({x},{y}).");
+        }
+    }
+
+    private static void AssertLocalFlashEffects()
+    {
+        var scene = new VectorScene();
+        scene.CreateEmpty(2);
+        scene.LayerKinds[0] = DrawingLayerKind.Folder;
+        scene.LayerParentIds[1] = scene.LayerIds[0];
+        var glow = RegressionFlashGlow with { BlurX = 4, BlurY = 4, Quality = 1, ColorArgb = Color.Yellow.ToArgb() };
+        var blur = glow with { Kind = SymbolFlashFilterKind.Blur, Quality = 3 };
+        using var clip = new Region();
+        using var compositor = new LayerBlendCompositor(new Size(96, 64), new(24, 24, 24, 24));
+        var viewport = new Rectangle(0, 0, 96, 64);
+        var box = new Rectangle(-3, 16, 18, 14);
+        Region? Mask(int layer) => new Region(layer == 0 ? new Rectangle(0, 0, 16, 64) : new Rectangle(-8, 8, 20, 32));
+        var draws = 0;
+        void Draw(Graphics g, int layer) { draws++; g.FillRectangle(Brushes.Red, box); }
+        foreach (var effect in new SymbolFilters[]
+        {
+            new() { FlashFilters = new([blur]) },
+            new() { FlashFilters = new([glow, blur]) },
+            new() { FlashFilters = new([blur, glow]) }
+        })
+        {
+            scene.SetLayerSymbolFilters(0, effect.ToEditableEffects());
+            scene.LayerBlendModes[0] = effect.FlashFilters!.Count == 1 ? LayerBlendMode.LinearDodge : LayerBlendMode.Isolate;
+            foreach (var color in new[] { Color.Teal, Color.MidnightBlue })
+            {
+                using var full = new Bitmap(compositor.SurfaceSize.Width, compositor.SurfaceSize.Height, PixelFormat.Format32bppPArgb);
+                using var local = new Bitmap(full.Width, full.Height, PixelFormat.Format32bppPArgb);
+                using (var g = Graphics.FromImage(full)) g.Clear(color);
+                using (var g = Graphics.FromImage(local)) g.Clear(color);
+                compositor.CompositeRangeOnto(full, scene, 0, 2, clip, Draw, Mask, _ => true, viewport);
+                var before = draws;
+                compositor.CompositeRangeOnto(local, scene, 0, 2, clip, Draw, Mask, _ => true, viewport,
+                    _ => box, (layer, key) => { key.Add(layer); return true; });
+                AssertTimeline(draws == before + (color == Color.Teal ? 1 : 0), "Incorrect filtered source reuse.");
+                AssertTimeline(full.GetPixel(29, 45).ToArgb() != color.ToArgb(), "Empty filtered reference.");
+                for (int y = 0; y < full.Height; y++)
+                for (int x = 0; x < full.Width; x++)
+                    AssertTimeline(full.GetPixel(x, y) == local.GetPixel(x, y), $"Local Flash effect changed ({x},{y}).");
+            }
+        }
+    }
+
+    private static void AssertBoundedFilterCompositing()
+    {
+        var scene = new VectorScene();
+        scene.CreateEmpty(3);
+        scene.LayerKinds[0] = DrawingLayerKind.Folder;
+        scene.LayerParentIds[1] = scene.LayerIds[0];
+        scene.LayerBlendModes[0] = LayerBlendMode.Isolate;
+        using var clip = new Region();
+        using var compositor = new LayerBlendCompositor(new Size(80, 48), new(32, 24, 32, 24));
+        var viewport = new Rectangle(0, 0, 80, 48);
+        foreach (var nested in new[] { false, true })
+        foreach (var masked in new[] { false, true })
+        foreach (var distance in new[] { 19f, 17f })
+        {
+            scene.LayerOpacity[1] = nested ? .6f : 1f;
+            scene.SetLayerSymbolFilters(0, new SymbolFilters
+            {
+                Shadow = SymbolShadowFilter.Default with { Distance = distance, Angle = 0, BlurX = 4, BlurY = 3, Opacity = 1 }
+            });
+            Rectangle Bounds(int layer) => layer == 1 ? new(-15, 8, 12, 12) : new(42, 17, 15, 12);
+            Region? Mask(int layer) => masked && layer == 0 ? new Region(new Rectangle(0, 0, 8, 48)) : null;
+            void Draw(Graphics g, int layer) => g.FillRectangle(Brushes.Red, Bounds(layer));
+            using var full = new Bitmap(compositor.SurfaceSize.Width, compositor.SurfaceSize.Height, PixelFormat.Format32bppPArgb);
+            compositor.CompositeRangeOnto(full, scene, 0, 3, clip, Draw, Mask, _ => true, viewport);
+            AssertTimeline(full.GetPixel(32 + 6, 24 + 14).A > 0, "Offscreen shadow reference was empty.");
+            for (var repeat = 0; repeat < 2; repeat++)
+            {
+                using var actual = new Bitmap(full.Width, full.Height, PixelFormat.Format32bppPArgb);
+                compositor.CompositeRangeOnto(actual, scene, 0, 3, clip, Draw, Mask, _ => true, viewport,
+                    layer => Bounds(layer), (layer, key) => { key.Add(layer); return true; });
+                for (var y = 0; y < full.Height; y++)
+                for (var x = 0; x < full.Width; x++)
+                    AssertTimeline(full.GetPixel(x, y) == actual.GetPixel(x, y), "Bounded shadow or mask changed pixels.");
+            }
+        }
+        Console.WriteLine("bounded_filter_pixels=ok");
+    }
+
+    private static void AssertBoundedVectorCompositing()
+    {
+        AssertRadialReplay();
+        AssertPreviewVectorInvalidation();
+        var scene = new VectorScene();
+        scene.CreateEmpty(3);
+        using var clip = new Region();
+        using var compositor = new LayerBlendCompositor(new Size(80, 48), new SymbolFilterPadding(5, 4, 3, 6));
+        using var ink = new SolidBrush(Color.FromArgb(123, 180, 30, 220));
+        foreach (var offset in new[] { 0, 12, -7 })
+        {
+            Rectangle Bounds(int layer) => new(offset + 4 + layer * 13, 3 + layer * 4, 25, 24);
+            void Draw(Graphics graphics, int layer)
+            {
+                var box = Rectangle.Inflate(Bounds(layer), -2, -2);
+                graphics.FillEllipse(ink, box);
+                graphics.FillRectangle(ink, box.X + 4, box.Y, 5, 7);
+            }
+            using var full = new Bitmap(compositor.SurfaceSize.Width, compositor.SurfaceSize.Height, PixelFormat.Format32bppPArgb);
+            using var bounded = new Bitmap(full.Width, full.Height, PixelFormat.Format32bppPArgb);
+            using var cached = new Bitmap(full.Width, full.Height, PixelFormat.Format32bppPArgb);
+            bool Describe(int layer, List<int> key) { key.Add(ink.Color.ToArgb()); return true; }
+            compositor.CompositeRangeOnto(full, scene, 0, 3, clip, Draw, null, _ => true, new Rectangle(0, 0, 80, 48));
+            compositor.CompositeRangeOnto(bounded, scene, 0, 3, clip, Draw, null, _ => true,
+                new Rectangle(0, 0, 80, 48), layer => Bounds(layer), Describe);
+            var before = compositor.VectorLayerHits;
+            compositor.CompositeRangeOnto(cached, scene, 0, 3, clip, Draw, null, _ => true,
+                new Rectangle(0, 0, 80, 48), layer => Bounds(layer), Describe);
+            AssertTimeline(compositor.VectorLayerHits == before + 3, "Unchanged layers were not reused.");
+            AssertTimeline(full.GetPixel(offset + 19, 17).A > 0, "Missing vector reference pixels.");
+            for (var y = 0; y < full.Height; y++)
+                for (var x = 0; x < full.Width; x++)
+                    AssertTimeline(full.GetPixel(x, y) == bounded.GetPixel(x, y) && full.GetPixel(x, y) == cached.GetPixel(x, y),
+                        "Bounded vector composition changed translucent pixels or retained previous layer content.");
+            ink.Color = Color.FromArgb(123, 180, 30, 220 + offset + 8);
+            compositor.CompositeRangeOnto(cached, scene, 0, 3, clip, Draw, null, _ => true,
+                new Rectangle(0, 0, 80, 48), layer => Bounds(layer), Describe);
+            AssertTimeline(compositor.VectorLayerHits == before + 3, "A color edit reused old pixels.");
+            compositor.BeginVectorFrame(offset, 0, 1, 0);
+            compositor.CompositeRangeOnto(cached, scene, 0, 3, clip, Draw, null, _ => true,
+                new Rectangle(0, 0, 80, 48), layer => Bounds(layer), Describe);
+            AssertTimeline(compositor.VectorLayerHits == before + 3, "A camera change reused old pixels.");
+        }
+
+        // A cropped source needs the original backdrop, absolute dissolve
+        // coordinates and the actual bitmap stride. Change the backdrop
+        // between passes to catch accidental replay of a blended result.
+        foreach (var mode in Enum.GetValues<LayerBlendMode>())
+        foreach (var backdrop in new[] { Color.Teal, Color.OrangeRed })
+        {
+            scene.LayerBlendModes[0] = mode;
+            scene.LayerOpacity[0] = .57f;
+            Rectangle Bounds(int layer) => layer == 0 ? new(11, 6, 14, 14) : new(2, 1, 62, 33);
+            using var brush = new SolidBrush(backdrop);
+            void Draw(Graphics g, int layer) => g.FillRectangle(layer == 0 ? ink : brush, Bounds(layer));
+            using var full = new Bitmap(compositor.SurfaceSize.Width, compositor.SurfaceSize.Height, PixelFormat.Format32bppPArgb);
+            using var actual = new Bitmap(full.Width, full.Height, PixelFormat.Format32bppPArgb);
+            compositor.CompositeRangeOnto(full, scene, 0, 2, clip, Draw, null, _ => true, null);
+            compositor.CompositeRangeOnto(actual, scene, 0, 2, clip, Draw, null, _ => true, null,
+                layer => Bounds(layer), (layer, key) => { key.Add(layer == 0 ? ink.Color.ToArgb() : backdrop.ToArgb()); return true; });
+            for (var y = 0; y < full.Height; y++)
+            for (var x = 0; x < full.Width; x++)
+                AssertTimeline(full.GetPixel(x, y) == actual.GetPixel(x, y), $"Cropped {mode} changed pixels at ({x},{y}).");
+        }
+        Console.WriteLine("bounded_blend_modes=ok");
+    }
+
+    private static void AssertPreviewVectorInvalidation()
+    {
+        var scene = new VectorScene();
+        scene.CreateEmpty();
+        int Polygon(float x) => scene.AddPathObject(0, [new(x, 0), new(x + 150, 0), new(x, 200)],
+            0, Color.Blue, Color.Transparent, 3);
+        var a = Polygon(0);
+        var b = Polygon(600);
+        var order = new SceneRenderOrderBuffer();
+        var view = new RectangleF(-50, -50, 900, 400);
+        order.Collect(scene, view, 0);
+        var session = scene.BeginTransformSession([a]);
+        var before = scene.GeometryRevision;
+        scene.ApplyTranslationSessionForPreview(session, -500, 0);
+        order.Collect(scene, view, 0);
+        AssertTimeline(scene.PreviewBoundsChangesSince(before).SequenceEqual([a])
+            && order.GetLayerObjects(0).SequenceEqual([b]), "Preview did not cull the moved polygon.");
+        scene.ApplyTransformSession(session, p => new PointF(300 - p.Y, p.X), false, false);
+        order.Collect(scene, view, 0);
+        AssertTimeline(order.VisibleCount == 2 && order.CollectedWorldBounds(a) == scene.GetObjectWorldBounds(a),
+            "Rotated preview reused the previous bounds.");
+        // Two edits before the next paint require the complete collection.
+        scene.TranslateObjectsForPreview([b], 900, 0);
+        scene.ApplyTranslationSessionForPreview(session, 100, 0);
+        order.Collect(scene, view, 0);
+        AssertTimeline(order.GetLayerObjects(0).SequenceEqual([a]), "A skipped revision left another polygon visible.");
+
+        List<int> Describe()
+        {
+            var key = new List<int>();
+            AssertTimeline(VectorLayerCache.AppendPaint(key, scene, b)
+                && VectorLayerCache.AppendObject(key, scene, b, allowPolygons: true), "Polygon was not retained.");
+            return key;
+        }
+        scene.SetLinearGradient(b, Color.Blue, Color.Red);
+        var first = Describe();
+        scene.SetLinearGradient(b, Color.Blue, Color.Green);
+        var second = Describe();
+        AssertTimeline(!first.SequenceEqual(second), "Linear paint changed without invalidating the layer.");
+        if (!scene.TryGetPathLocalContours(b, out var rings)) throw new InvalidOperationException("Missing polygon.");
+        rings[0][0].X += 1;
+        AssertTimeline(!second.SequenceEqual(Describe()), "An in-place polygon edit reused old pixels.");
+        Console.WriteLine("vector_preview_bounds_and_paint=ok");
+    }
+
+    private static void AssertRadialReplay()
+    {
+        var cache = new RadialGradientCache();
+        using var shape = new System.Drawing.Drawing2D.GraphicsPath();
+        shape.AddEllipse(11.25f, 4.5f, 140, 80);
+        GradientStop[] stops = [new(0, Color.FromArgb(111, 150, 100, 60).ToArgb()),
+            new(1, Color.FromArgb(56, 90, 130, 180).ToArgb())];
+        var center = new PointF(80, 46);
+        var repeat = 0;
+        foreach (var color in new[] { Color.Teal, Color.OrangeRed })
+        foreach (var radius in new[] { 70f, 64f })
+        {
+            using var expected = Render(false);
+            for (var attempt = 0; attempt < 2; attempt++)
+            {
+                using var actual = Render(true);
+                for (var y = 0; y < actual.Height; y++)
+                for (var x = 0; x < actual.Width; x++)
+                    AssertTimeline(actual.GetPixel(x, y) == expected.GetPixel(x, y), "Radial gradient replay changed pixels.");
+                AssertTimeline(cache.Hits == repeat + attempt, "Gradient replay lost a hit or ignored the backdrop or radius.");
+            }
+            repeat++;
+            Bitmap Render(bool useCache)
+            {
+                var target = new Bitmap(186, 120, PixelFormat.Format32bppPArgb);
+                using var g = Graphics.FromImage(target);
+                g.Clear(color);
+                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                g.TranslateTransform(3, 7);
+                void Draw() => StageControl.DrawGradientRings(g, shape, center, radius, stops);
+                if (!useCache || !cache.TryDraw(target, g, 0, shape, center, radius, stops, Draw)) Draw();
+                return target;
+            }
+        }
+        cache.Clear();
+        var hits = cache.Hits;
+        using var ink = new SolidBrush(Color.FromArgb(110, 150, 120, 110));
+        foreach (var background in new[] { Color.Teal, Color.OrangeRed })
+        {
+            using var expected = new Bitmap(186, 120, PixelFormat.Format32bppPArgb);
+            using (var g = Graphics.FromImage(expected))
+            {
+                g.Clear(background);
+                StageControl.FillPathAntialiased(g, shape, ink);
+            }
+            for (var attempt = 0; attempt < 2; attempt++)
+            {
+                using var actual = new Bitmap(186, 120, PixelFormat.Format32bppPArgb);
+                using (var g = Graphics.FromImage(actual))
+                {
+                    g.Clear(background);
+                    AssertTimeline(cache.TryDrawSolid(actual, g, 0, shape, ink) && cache.Hits == hits + attempt,
+                        "Solid fill replay ignored a backdrop edit or missed an identical surface.");
+                }
+                for (var y = 0; y < actual.Height; y++)
+                for (var x = 0; x < actual.Width; x++)
+                    AssertTimeline(actual.GetPixel(x, y) == expected.GetPixel(x, y), "Solid replay changed pixels.");
+            }
+            hits++;
+        }
+        cache.Clear();
+        Console.WriteLine("radial_pixels_backdrop=ok");
+    }
+
     private static void AssertNormalCompositingFastPath()
     {
         const int size = 256;
@@ -672,7 +985,7 @@ internal static partial class Benchmark
             .CreateDelegate(typeof(Action<Bitmap, Bitmap, LayerBlendMode, float, uint>), compositor);
         int maxError = 0;
         // Include the old fractional-opacity and non-Normal routes as controls.
-        foreach (var mode in new[] { LayerBlendMode.Normal, LayerBlendMode.Multiply })
+        foreach (var mode in new[] { LayerBlendMode.Normal, LayerBlendMode.Multiply, LayerBlendMode.Dissolve })
         foreach (var opacity in new[] { 1f, 0.43f })
         foreach (var crop in new[] { false, true })
         {
@@ -783,6 +1096,9 @@ internal static partial class Benchmark
                       RedOffset = 0.1f, GreenOffset = -0.2f, BlueOffset = 0.7f },
                     FlashFilters = new SymbolFlashFilterStack([RegressionFlashGlow]) },
                 new SymbolFilters { FlashFilters = new SymbolFlashFilterStack([RegressionFlashGlow]) },
+                new SymbolFilters { FlashFilters = new([RegressionFlashGlow]) }.ToEditableEffects(),
+                new SymbolFilters { FlashFilters = new([RegressionFlashGlow with { Inner = true, Knockout = true },
+                    RegressionFlashGlow with { Kind = SymbolFlashFilterKind.Shadow, HideObject = true, Distance = 3.5f }]) }.ToEditableEffects(),
                 new SymbolFilters { FlashFilters = new SymbolFlashFilterStack([RegressionFlashGlow,
                     new() { Enabled = true, Kind = SymbolFlashFilterKind.AdjustColor,
                         Saturation = -18, Hue = 75, Brightness = 20, Contrast = 45 }]) },
@@ -1135,7 +1451,9 @@ internal static partial class Benchmark
             front.CaptureReference3DPlaybackPreparationState());
         var filtered = worker.PrepareFilteredPlaybackFrame();
         AssertTimeline(filtered is not null, "A filtered 2D vector frame was not prepared.");
-        front.SetReference3DPlaybackComposition(scene, composition, null, filtered);
+        using var retained = (IDisposable)filtered!;
+        front.SetReference3DPlaybackComposition(scene, composition, null,
+            Direct2DStageRenderer.CopyFilteredPlaybackFrame(filtered));
         var presenter = (Direct2DStageRenderer)RequireField(typeof(StageControl), "_direct2DRenderer").GetValue(front)!;
         using var target = new Bitmap(front.Width, front.Height, PixelFormat.Format32bppPArgb);
         using var output = Graphics.FromImage(target);
@@ -1143,6 +1461,11 @@ internal static partial class Benchmark
         AssertTimeline(presenter.TryRenderReference3DPlaybackGdi(front, output, out var stats)
             && stats.DrawnObjects == 1 && presenter.TryRenderReference3DPlaybackGdi(front, output, out _),
             "A prepared filtered frame could not be presented and repainted.");
+        front.SetReference3DPlaybackRasterFrame(null);
+        front.SetReference3DPlaybackComposition(scene, composition, null,
+            Direct2DStageRenderer.CopyFilteredPlaybackFrame(filtered));
+        AssertTimeline(presenter.TryRenderReference3DPlaybackGdi(front, output, out _),
+            "Releasing a presented frame disposed the retained filtered loop surface.");
         AssertTimeline(front.TryProjectScenePosition(Vector3.Zero, out var origin, out _),
             "Could not project the filtered symbol.");
         var sample = Point.Round(origin);
