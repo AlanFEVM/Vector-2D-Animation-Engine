@@ -15,7 +15,9 @@ The user guide describes the current source tree. Versioned release notes descri
 
 ## Development Run
 
-Source development requires the stable .NET 8 SDK selected by `global.json`.
+Source development requires the stable .NET 8 SDK selected by `global.json`, stable Rust for Windows MSVC (including Cargo), and the Visual Studio C++ build tools. Both Debug and Release build the [FLA importer](tools/q0fla/README.md). Its first build needs access to GitHub and crates.io.
+
+On Windows, the build uses Cargo from `PATH` first. If needed, it looks in `%CARGO_HOME%\bin` and then `%USERPROFILE%\.cargo\bin` for `cargo.exe`. Only the importer build receives the extra directory.
 
 ```powershell
 scripts\publish-development-launcher.ps1

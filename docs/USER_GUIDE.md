@@ -273,6 +273,8 @@ The startup screen randomly displays Dusk, Coast or Lighthouse. Choose a scene o
 - 保存失败时仍保留原工程的保存目标和未保存状态；从 `.v2d` 另存为文件夹工程失败后，可继续用 `Ctrl+S` 保存回原 `.v2d`。图片或 SVG 工程在打包失败后也可解除文件占用或修复磁盘问题再重试，不必重新导入资源。
 - A failed save preserves the original save target and unsaved state. If folder Save As fails for a `.v2d` project, `Ctrl+S` still saves to the original package; image and SVG assets remain available for retry after packaging fails.
 - 启动或运行环境安装失败时，先查看程序目录下的 `logs/bootstrap.log`；应用运行异常查看 `logs/native-*.log`。
+- 双击仓库根目录的开发启动器后若一直在编译，请查看 `logs/launcher.log`。若日志提示找不到 `cargo`，请检查 Rust MSVC 稳定版和 Visual Studio C++ 构建工具。源码构建会优先使用 `PATH` 中的 Cargo，再查找 `%CARGO_HOME%\bin` 和 `%USERPROFILE%\.cargo\bin`。正式版已包含 FLA 解析器，无需安装 Rust。
+- If the development launcher stays on the build screen, check `logs/launcher.log`. If Cargo is missing, check the stable Rust MSVC toolchain and Visual Studio C++ build tools. Source builds look for Cargo on `PATH`, then in `%CARGO_HOME%\bin` and `%USERPROFILE%\.cargo\bin`. The packaged app includes the FLA importer and runs without Rust.
 - 从源码使用仓库根目录开发启动器时，进程级热更新会先保存当前工程，再显示启动状态窗，直到新编辑器窗口完成恢复。若源码暂时无法编译，状态窗会继续保留；修正编译错误后 `dotnet watch` 会继续启动，不需要重复打开启动器。
 - 源码开发启动器使用仓库内 `artifacts/development-temp` 保存开发临时文件、NuGet 临时锁和编辑器重启暂存，不依赖系统临时目录的权限，也不修改系统环境变量。开发进程退出后才能清理该目录；未保存工程与重启恢复所需资源也可能位于其中。
 - 源码开发版将语言等用户设置保存在 `artifacts/development-user-data/<Windows SID>/settings.json`，按 Windows 用户隔离。首次读取沿用原有 AppData 设置，保存时写入工作区；请保留该目录以保留偏好。正式发行版继续使用 AppData。

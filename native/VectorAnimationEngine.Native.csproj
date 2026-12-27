@@ -15,7 +15,14 @@
     <Q0FlaRoot>$(MSBuildProjectDirectory)\..\tools\q0fla</Q0FlaRoot>
   </PropertyGroup>
   <Target Name="BuildQ0Fla" BeforeTargets="PrepareForBuild" Condition="'$(DesignTimeBuild)' != 'true'">
-    <Exec WorkingDirectory="$(Q0FlaRoot)" Command="cargo build --locked --release --target-dir target" />
+    <PropertyGroup Condition="'$(OS)' == 'Windows_NT'">
+      <_Q0FlaCargoBin Condition="'$(CARGO_HOME)' != '' and Exists('$(CARGO_HOME)\bin\cargo.exe')">$(CARGO_HOME)\bin</_Q0FlaCargoBin>
+      <_Q0FlaCargoBin Condition="'$(_Q0FlaCargoBin)' == '' and '$(USERPROFILE)' != '' and Exists('$(USERPROFILE)\.cargo\bin\cargo.exe')">$(USERPROFILE)\.cargo\bin</_Q0FlaCargoBin>
+      <!-- Exec takes a list of variables. Keep PATH as one entry and prefer the configured toolchain. -->
+      <_Q0FlaEnvironment Condition="'$(_Q0FlaCargoBin)' != ''">PATH=$([MSBuild]::Escape('$(PATH);$(_Q0FlaCargoBin)'))</_Q0FlaEnvironment>
+    </PropertyGroup>
+    <Exec WorkingDirectory="$(Q0FlaRoot)" EnvironmentVariables="$(_Q0FlaEnvironment)"
+          Command="cargo build --locked --release --target-dir target" />
   </Target>
   <ItemGroup>
     <None Include="$(Q0FlaRoot)\target\release\v2d-q0fla.exe;$(Q0FlaRoot)\LICENSE;$(Q0FlaRoot)\README.md"
