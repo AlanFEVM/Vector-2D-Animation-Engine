@@ -453,6 +453,29 @@ internal sealed partial class StageControl
             : current;
     }
 
+    internal void TransferFrontView(bool toComposition)
+    {
+        if (ReferenceDimension != SceneDimension.TwoD || Reference2DViewDirection != ReferenceViewDirection.Front
+            || UsesSpatialFrontProjection == toComposition) return;
+        CompleteReferenceCameraTransition(invalidate: false);
+        if (toComposition)
+        {
+            var front = Ordinary2DReferenceCameraFrame(CaptureCurrentReferenceCameraFrame());
+            _referenceZoomScale = front.ZoomScale;
+            _referenceTargetX = front.TargetX;
+            _referenceTargetY = front.TargetY;
+            _referenceTargetZ = front.TargetZ;
+        }
+        else
+        {
+            // Invert Ordinary2DReferenceCameraFrame at the current viewport height.
+            var scale = ReferenceProjectionScale * _referenceZoomScale;
+            Zoom = scale / VectorUnits.PixelsPerUnit;
+            CameraX = _referenceTargetX;
+            CameraY = -_referenceTargetY - Height * 0.08f / scale;
+        }
+    }
+
     private ReferenceCameraFrame Ordinary2DReferenceCameraFrame(ReferenceCameraFrame template)
     {
         var screenScale = Math.Max(0.000001f, VectorUnits.PixelsPerUnit * Zoom);

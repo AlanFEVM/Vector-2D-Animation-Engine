@@ -374,7 +374,6 @@ internal sealed partial class MainForm : Form, IMessageFilter
     private readonly TweenCurveEditorPanel _tweenCurveEditorPanel = new();
     private readonly SelectionSummaryPanel _objectInspector = new();
     private readonly ThemedScrollPanel _sceneEditPage = new() { IsInspectorPage = true };
-    private readonly Panel _animationPage = new();
     private readonly FlowLayoutPanel _toolPalette = new();
     private const int StageActionRowLogicalHeight = 36;
     private const int StageActionRowBottomPadding = 2;
@@ -1475,7 +1474,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         // A short Stage can otherwise leave only the categories visible above the tool row.
         void FitVaultContent()
         {
-            var minimumHeight = ScaleResponsive(320, vaultScroll.DeviceDpi / 96d);
+            var minimumHeight = ScaleResponsive(164, vaultScroll.DeviceDpi / 96d);
             _libraryVaultPanel.MinimumSize = new Size(0, minimumHeight);
             vaultScroll.ShowScrollBar = vaultScroll.ClientSize.Height < minimumHeight;
         }
@@ -1543,10 +1542,22 @@ internal sealed partial class MainForm : Form, IMessageFilter
         metrics.Controls.Add(_sceneProjectionButton);
         metrics.Controls.Add(zoomIn);
         metrics.Controls.Add(zoomOut);
+        var vaultButton = new SvgIconButton(SvgIconKind.Vault)
+        {
+            IsHeaderAction = true,
+            AccessibleName = "Vault",
+            AccessibleRole = AccessibleRole.CheckButton
+        };
+        _vaultButton = vaultButton;
+        UpdateToolbarTogglePresentation(vaultButton, active: false, name: "Vault");
+        vaultButton.MouseEnter += (_, _) => _toolTip.ShowFor(vaultButton, "Vault");
+        vaultButton.MouseLeave += (_, _) => _toolTip.HideTip();
+        vaultButton.Click += (_, _) => ToggleVaultDrawer();
+        metrics.Controls.Add(vaultButton);
         metrics.Controls.Add(_propertiesPanelButton);
         metrics.Controls.Add(_timelinePanelButton);
         metrics.Controls.Add(_drawSnappingStrip);
-        var viewActions = new[] { _propertiesPanelButton, _timelinePanelButton, zoomOut, zoomIn };
+        var viewActions = new[] { vaultButton, _propertiesPanelButton, _timelinePanelButton, zoomOut, zoomIn };
         var layingOutMetricActions = false;
         void LayoutMetricActions()
         {
@@ -1594,7 +1605,8 @@ internal sealed partial class MainForm : Form, IMessageFilter
             zoomOut.Left = zoomIn.Left - pairGap - zoomOut.Width;
             _timelinePanelButton.Left = zoomOut.Left - groupGap - _timelinePanelButton.Width;
             _propertiesPanelButton.Left = _timelinePanelButton.Left - pairGap - _propertiesPanelButton.Width;
-            var contentRight = _propertiesPanelButton.Left - actionGap;
+            vaultButton.Left = _propertiesPanelButton.Left - pairGap - vaultButton.Width;
+            var contentRight = vaultButton.Left - actionGap;
             if (_eraserOptionsStrip.Visible)
             {
                 var preferred = _eraserOptionsStrip.GetPreferredSize(Size.Empty);
@@ -1670,27 +1682,32 @@ internal sealed partial class MainForm : Form, IMessageFilter
         AddNativeExtensionToolbarOptions(tools);
         AddObjectDrawingToggle(tools);
 
-        var vaultButton = new SvgIconButton(SvgIconKind.Vault)
-        {
-            Margin = new Padding(0, 4, 0, 0),
-            AccessibleName = "Vault",
-            AccessibleRole = AccessibleRole.CheckButton
-        };
-        _vaultButton = vaultButton;
-        UpdateToolbarTogglePresentation(vaultButton, active: false, name: "Vault");
-        vaultButton.MouseEnter += (_, _) => _toolTip.ShowFor(vaultButton, "Vault");
-        vaultButton.MouseLeave += (_, _) => _toolTip.HideTip();
-        vaultButton.Click += (_, _) => ToggleVaultDrawer();
-        tools.Controls.Add(vaultButton);
         stagePanel.Controls.Add(tools);
         tools.VisibleChanged += (_, _) => LayoutToolPalette();
         tools.BringToFront();
         AttachSceneSpatialControls(stagePanel, metrics);
         AttachShotPreviewOverlay(stagePanel, metrics);
+        var lastStageHeight = stagePanel.ClientSize.Height;
         stagePanel.ClientSizeChanged += (_, _) =>
         {
+            var previousHeight = lastStageHeight;
+            lastStageHeight = stagePanel.ClientSize.Height;
             if (!TimelineHeightResizeActive) RefreshWorkspaceNavigationLayout();
             LayoutToolPalette();
+            // The fixed palette never moves, so newly exposed child windows need
+            // their own paint before the next timeline preview arrives.
+            if (TimelineHeightResizeActive && ToolPaletteOnLeft && tools.Visible && lastStageHeight > previousHeight)
+            {
+                var exposed = Rectangle.Intersect(tools.ClientRectangle,
+                    new Rectangle(0, previousHeight - tools.Top, tools.Width, lastStageHeight - previousHeight));
+                if (exposed.Height > 0)
+                {
+                    tools.Invalidate(exposed, invalidateChildren: true);
+                    tools.Update();
+                    foreach (Control button in tools.Controls)
+                        if (button.Visible && button.Bounds.IntersectsWith(exposed)) button.Update();
+                }
+            }
             // The drawer bottoms out at the stage edge, which the timeline band moves.
             LayoutVaultDrawer();
         };
@@ -1822,23 +1839,21 @@ internal sealed partial class MainForm : Form, IMessageFilter
     {
         _mainMenu.Items.Clear();
         _menuBar.Items.Clear();
-        var newProject = new ToolStripMenuItem("New Project") { Tag = ShortcutCommandIds.NewProject };
+        var newProject = new ToolStripMenuItem("New") { Tag = ShortcutCommandIds.NewProject };
         newProject.Click += (_, _) => CreateNewProjectFromCommand();
-        var openProject = new ToolStripMenuItem("Open Project") { Tag = ShortcutCommandIds.OpenProject };
+        var openProject = new ToolStripMenuItem("Open") { Tag = ShortcutCommandIds.OpenProject };
         openProject.Click += (_, _) => OpenProjectFromDialog();
-        var importFlash = new ToolStripMenuItem("Import Flash Project");
-        importFlash.Click += (_, _) => ImportFlashProjectFromDialog();
         var flashVisualBridge = new ToolStripMenuItem("Create Flash Visual Bridge");
         flashVisualBridge.Click += (_, _) => PrepareFlashVisualBridgeFromDialog();
         var importSvg = new ToolStripMenuItem("Import SVG");
         importSvg.Click += (_, _) => ImportSvgFromDialog();
         var importImage = new ToolStripMenuItem("Import Image");
         importImage.Click += (_, _) => ImportImageAsset();
-        var saveProject = new ToolStripMenuItem("Save Project") { Tag = ShortcutCommandIds.SaveProject };
+        var saveProject = new ToolStripMenuItem("Save") { Tag = ShortcutCommandIds.SaveProject };
         saveProject.Click += (_, _) => SaveProject();
-        var saveProjectAs = new ToolStripMenuItem("Save Project As") { Tag = ShortcutCommandIds.SaveProjectAs };
+        var saveProjectAs = new ToolStripMenuItem("Save As") { Tag = ShortcutCommandIds.SaveProjectAs };
         saveProjectAs.Click += (_, _) => SaveProjectAs();
-        var renameProject = new ToolStripMenuItem("Rename Project");
+        var renameProject = new ToolStripMenuItem("Rename");
         renameProject.Click += (_, _) => BeginProjectTitleEdit();
         // Match the document panel's wording so this is not mistaken for the app-wide Settings dialog.
         var canvasSettings = new ToolStripMenuItem("Canvas & background…");
@@ -1891,7 +1906,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
             Command("Delete", () => DeleteSelectedObject(), ShortcutCommandIds.Delete)
         ]);
 
-        var showExtensions = new ToolStripMenuItem("Show Extensions");
+        var showExtensions = new ToolStripMenuItem("Extensions");
 
         var view = Root("View");
         view.DropDownItems.AddRange([
@@ -1905,9 +1920,9 @@ internal sealed partial class MainForm : Form, IMessageFilter
         ]);
 
         var insert = Root("Insert");
-        insert.DropDownItems.AddRange([Command("Import Flash Animation…", () => ImportFlashProjectFromDialog(animationOnly: true)),
-            importFlash, flashVisualBridge, importSvg, importImage,
-            new ToolStripSeparator(), Command("Text Tool", () => ActivateTool(ToolMode.Text))]);
+        insert.DropDownItems.AddRange([
+            flashVisualBridge, importSvg, importImage,
+            new ToolStripSeparator(), Command("Text", () => ActivateTool(ToolMode.Text))]);
 
         edit.DropDownItems.AddRange([
             new ToolStripSeparator(),
@@ -1944,7 +1959,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         showExtensions.Click += (_, _) =>
         {
             extensions.Available = !extensions.Available;
-            showExtensions.Text = extensions.Available ? "Hide Extensions" : "Show Extensions";
+            showExtensions.Checked = extensions.Available;
             LayoutTopBar();
         };
         foreach (var root in _menuBar.Items.OfType<ToolStripMenuItem>())
@@ -3661,6 +3676,10 @@ internal sealed partial class MainForm : Form, IMessageFilter
         if (!ReferenceEquals(_scene, editable))
         {
             ClearSelection();
+            if (sceneDefinition is not null && IsSceneWorkspaceSelected &&
+                ((ReferenceEquals(_scene, sceneDefinition.DrawingScene) && ReferenceEquals(editable, _sceneEditStage)) ||
+                 (ReferenceEquals(_scene, _sceneEditStage) && ReferenceEquals(editable, sceneDefinition.DrawingScene))))
+                _stage.TransferFrontView(toComposition: ReferenceEquals(editable, _sceneEditStage));
             _scene = editable;
             _stage.BindScene(editable);
             _libraryVaultPanel.BindScene(editable, () => _selectedObject);

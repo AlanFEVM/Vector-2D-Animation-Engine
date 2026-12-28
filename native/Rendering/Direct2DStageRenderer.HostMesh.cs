@@ -73,6 +73,7 @@ internal sealed partial class Direct2DStageRenderer
     private bool TryDrawHostMesh(StageControl stage, VectorScene scene, int layer,
         IReadOnlyList<int> objects, int start)
     {
+        using var navigationTrace = NavigationTrace.Measure();
         if (start != 0 || objects.Count == 0 || _hostStream is null || _hostKey?.Scene != scene
             || !_hostRuns.TryGetValue(layer, out var runs) || stage.RequiresObjectRendererForDragPreview(scene)
             || _target!.Transform != System.Numerics.Matrix3x2.Identity) return false;

@@ -193,7 +193,7 @@ internal static class ImportedSvgBreakApart
     // inheritance or element transforms. Preserve the normal curve, winding,
     // precision and output limits used by editable SVG conversion.
     internal static ImportedSvgBreakResult ExtractGeneratedPath(SvgPath path, ISvgRenderer renderer,
-        RectangleF bounds, SizeF placement)
+        RectangleF bounds, SizeF placement, GraphicsPath? geometry = null)
     {
         ValidateSize(bounds.Size);
         var sx = placement.Width / bounds.Width;
@@ -205,7 +205,7 @@ internal static class ImportedSvgBreakApart
         using var translate = new Matrix(1, 0, 0, 1, -bounds.X, -bounds.Y);
         try
         {
-            ExtractVisual(path, "path", [translate], 1f, state.CreateLayer("Path"), state, renderer);
+            ExtractVisual(path, "path", [translate], 1f, state.CreateLayer("Path"), state, renderer, geometry);
             if (state.Parts.Count == 0)
                 throw new InvalidDataException("The SVG contains no editable vector geometry; the original SVG was retained.");
             return new(bounds.Size, state.ResultLayers(), state.Parts.ToArray(), state.Approximations);
@@ -381,7 +381,8 @@ internal static class ImportedSvgBreakApart
         float opacity,
         int layerKey,
         ExtractionState state,
-        ISvgRenderer renderer)
+        ISvgRenderer renderer,
+        GraphicsPath? geometry = null)
     {
         if (!string.IsNullOrWhiteSpace(element.Clip) && !string.Equals(element.Clip, "auto", StringComparison.OrdinalIgnoreCase)
             || element.ClipPath is not null
@@ -393,7 +394,7 @@ internal static class ImportedSvgBreakApart
             throw Unsupported(elementName, "rendered presentation");
         }
 
-        var sourcePath = element.Path(renderer);
+        var sourcePath = geometry ?? element.Path(renderer);
         if (sourcePath is null || sourcePath.PointCount == 0) return;
         using var path = (GraphicsPath)sourcePath.Clone();
         foreach (var transform in transforms) path.Transform(transform);

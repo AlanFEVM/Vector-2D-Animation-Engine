@@ -49,6 +49,7 @@ internal sealed partial class Direct2DStageRenderer
     // backdrop-dependent blend or a mask crossing this boundary needs the full compositor.
     private bool PrepareFilteredRange(StageControl stage, bool meshOnly = false)
     {
+        using var navigationTrace = NavigationTrace.Measure();
         var host = stage.Scene;
         if (_target is not ID2D1DeviceContext context || _gpuDevice is null || _capturingShotPreview
             || stage.RenderingCanvasOutput || stage.RenderingPlanarShot || stage.ShotWorkspacePreviewActive

@@ -58,7 +58,8 @@ internal static partial class FlashDocumentImporter
 
         // Use the native path extractor's paint vocabulary. No SVG file, Flash
         // edge decoding or q0 raster pass is needed for these cubic contours.
-        private DrawingObjectDefinition Vector(IEnumerable<JsonElement> vectors, JsonElement gradient)
+        private DrawingObjectDefinition Vector(IEnumerable<JsonElement> vectors, JsonElement gradient,
+            List<FlashImportDiagnostic> notes, System.Drawing.Drawing2D.GraphicsPath? geometry = null)
         {
             var leaf = DrawingObjectDefinition.CreateForImport("Shape");
             leaf.Scene.CreateEmpty(frameCount: 1);
@@ -81,25 +82,25 @@ internal static partial class FlashDocumentImporter
             }
             foreach (var v in vectors)
             {
-                var d = v.GetProperty("d").GetString();
-                if (string.IsNullOrEmpty(d)) continue;
+                var d = geometry is null ? v.GetProperty("d").GetString() : null;
+                if (geometry is null && string.IsNullOrEmpty(d)) continue;
                 if (v.GetProperty("fill") is { ValueKind: JsonValueKind.Object } fill)
                 {
                     var c = Rgba(fill);
                     bool shaded = gradient.ValueKind == JsonValueKind.Object;
-                    source.Add(new XElement("path", new XAttribute("d", d), new XAttribute("fill", shaded ? "url(#g)" : Rgb(c)),
+                    source.Add(new XElement("path", d is null ? null : new XAttribute("d", d), new XAttribute("fill", shaded ? "url(#g)" : Rgb(c)),
                         new XAttribute("fill-opacity", shaded ? 1 : c.A / 255f)));
                 }
                 if (v.GetProperty("stroke") is { ValueKind: JsonValueKind.Object } stroke)
                 {
                     var c = Rgba(stroke.GetProperty("color"));
-                    source.Add(new XElement("path", new XAttribute("d", d), new XAttribute("stroke", Rgb(c)),
+                    source.Add(new XElement("path", d is null ? null : new XAttribute("d", d), new XAttribute("stroke", Rgb(c)),
                         new XAttribute("stroke-opacity", c.A / 255f), new XAttribute("stroke-width", F(stroke,"width")),
                         new XAttribute("stroke-linecap", stroke.GetProperty("cap").GetString()!.ToLowerInvariant()),
                         new XAttribute("stroke-linejoin", stroke.GetProperty("join").GetString()!.ToLowerInvariant())));
                 }
             }
-            AppendNativeShapeSource(commands, leaf.Scene, source, "q0fla", _notes, true, progress, token, 0, 0);
+            AppendNativeShapeSource(commands, leaf.Scene, source, "q0fla", notes, true, progress, token, 0, 0, geometry);
             leaf.Scene.CompleteDeferredBuild();
             return leaf;
         }
@@ -135,7 +136,7 @@ internal static partial class FlashDocumentImporter
                     if (item.GetProperty("morph") is { ValueKind: JsonValueKind.Array } morph)
                     {
                         key = "m" + ++_morphs;
-                        _assets.Add(key, Vector(morph.EnumerateArray(), default));
+                        _assets.Add(key, Vector(morph.EnumerateArray(), default, _notes));
                     }
                     var m = item.GetProperty("matrix");
                     var placement = new XElement(symbol ? "DOMSymbolInstance" : "DOMBitmapInstance",

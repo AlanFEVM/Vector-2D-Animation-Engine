@@ -281,13 +281,17 @@ internal sealed partial class MainForm : Form
 
     private bool AllowsTimelineCellsInCurrentWorkspace(IReadOnlyList<TimelineFrameCell> cells)
     {
-        if (!IsShotDirectorContext()) return true;
-        if (cells.Count == 0 || _timeline.Context is not SceneDefinition scene) return false;
+        if (_timeline.Context is not SceneDefinition scene) return !IsShotDirectorContext();
+        var camerasOnly = IsShotDirectorContext() && (_timeline.HasShotFilter
+            || scene.Timeline.ActiveTabGroupId != AnimationTimeline.AllTabGroupId);
+        if (camerasOnly && cells.Count == 0) return false;
 
         return cells.All(cell =>
         {
             var track = scene.Timeline.FindTrack(cell.TrackId);
-            return track is not null && scene.FindShot(track.TargetId) is not null;
+            if (track is null) return false;
+            var shot = scene.FindShot(track.TargetId);
+            return shot is null ? !camerasOnly : !shot.Locked;
         });
     }
 
@@ -459,6 +463,8 @@ internal sealed partial class MainForm : Form
         {
             cells = [new TimelineFrameCell(_timeline.ActiveTrackId, _frame)];
         }
+        if (context is SceneDefinition editScene)
+            cells = cells.Where(cell => editScene.FindShot(timeline.FindTrack(cell.TrackId)?.TargetId)?.Locked != true).ToArray();
         if (cells.Length == 0) return false;
         if (!AllowsTimelineCellsInCurrentWorkspace(cells)) return false;
         if (edit == TimelineEditKind.ClearFrames && !CanClearTimelineFrames(context, timeline, cells)) return false;
@@ -1328,7 +1334,12 @@ internal sealed partial class MainForm : Form
     private void HandleTimelineCommand(TimelineCommand command, IReadOnlyList<TimelineFrameCell> cells)
     {
         if (_timeline.Context is SceneBlockChunkTimeline) return;
-        if (!AllowsTimelineCellsInCurrentWorkspace(cells)) return;
+        // Frame edits filter locked rows as a batch in ExecuteTimelineEdit.
+        if (command is not (TimelineCommand.InsertFrames or TimelineCommand.DeleteFrames
+            or TimelineCommand.InsertKeyframes or TimelineCommand.InsertBlankKeyframes
+            or TimelineCommand.ConvertToKeyframes or TimelineCommand.ConvertToBlankKeyframes
+            or TimelineCommand.ClearFrames or TimelineCommand.ClearKeyframes)
+            && !AllowsTimelineCellsInCurrentWorkspace(cells)) return;
 
         switch (command)
         {
@@ -1663,6 +1674,7 @@ internal sealed partial class MainForm : Form
 
         var track = context.Timeline.FindTrack(selected.TrackId);
         if (track is null) return false;
+        if (sceneDefinition?.FindShot(track.TargetId)?.Locked == true) return false;
         if (IsShotDirectorContext() && sceneDefinition?.FindShot(track.TargetId) is null) return false;
         var layer = drawingScene is null ? -1 : Array.IndexOf(drawingScene.LayerIds, track.TargetId);
         if (sceneDefinition is null && drawingScene is not null && (uint)layer >= drawingScene.LayerCount
@@ -1921,7 +1933,7 @@ internal sealed partial class MainForm : Form
         }
         if (keyframePairs.Count == 0 || !TryPlanTimelineTweenMoves(timeline, keyframePairs, out var tweenMoves))
             return false;
-        if (IsShotDirectorContext()
+        if (_timeline.Context is SceneDefinition
             && (!AllowsTimelineCellsInCurrentWorkspace(pairs.Select(pair => pair.Source).ToArray())
                 || !AllowsTimelineCellsInCurrentWorkspace(pairs.Select(pair => pair.Destination).ToArray())))
         {

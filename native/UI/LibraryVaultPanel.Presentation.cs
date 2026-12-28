@@ -4,7 +4,7 @@ namespace VectorAnimationEngine;
 
 internal sealed partial class LibraryVaultPanel
 {
-    private const int ProjectAssetRowHeight = 46;
+    private const int ProjectAssetRowHeight = 26;
     private readonly Label _assetFooter = new();
     private readonly Font _assetNameFont = Theme.UiFont(9f);
     private readonly Font _assetDetailFont = Theme.UiFont(8f);
@@ -113,20 +113,6 @@ internal sealed partial class LibraryVaultPanel
         return stage.TryCaptureShotPreview(settings, new Size(size, size), out var result) ? result : null;
     }
 
-    private Control BuildAssetHeading()
-    {
-        return new Label
-        {
-            Text = "Project Assets", Dock = DockStyle.Fill,
-            Margin = new Padding(0, 0, 0, 8),
-            BackColor = Theme.Panel,
-            Font = Theme.UiFont(9.5f, FontStyle.Bold),
-            ForeColor = Theme.Text,
-            TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true,
-            UseMnemonic = false
-        };
-    }
-
     private Control BuildAssetFooter()
     {
         _assetFooter.Dock = DockStyle.Fill;
@@ -181,7 +167,7 @@ internal sealed partial class LibraryVaultPanel
         var foreground = highlighted ? SystemColors.HighlightText : !Enabled ? Theme.DisabledText
             : Theme.ReadableText(surface, selected ? Theme.AccentLabel : Theme.Text);
         var muted = highlighted || !Enabled ? foreground : Theme.ReadableText(surface, Theme.PanelSecondaryText);
-        var card = Rectangle.Inflate(rowBounds, -S(1), -S(2));
+        var card = Rectangle.Inflate(rowBounds, -S(1), -S(1));
         if (card.Width <= 0 || card.Height <= 0) return;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         if (surface != _projectObjects.BackColor)
@@ -195,7 +181,7 @@ internal sealed partial class LibraryVaultPanel
             Theme.FillUiRectangle(g, marker, new Rectangle(card.Left, card.Top + card.Height / 4, S(2), card.Height / 2));
         }
 
-        var left = S(8) + node.Level * _projectObjects.Indent;
+        var left = S(6) + node.Level * _projectObjects.Indent;
         if (node.Nodes.Count > 0)
         {
             // Same hit rectangle as Theme.TreeExpandGlyphBounds.
@@ -204,7 +190,7 @@ internal sealed partial class LibraryVaultPanel
             SvgIcons.Draw(g, node.IsExpanded ? SvgIconKind.ChevronDown : SvgIconKind.ChevronRight, expand, muted);
             left = Math.Max(left, expand.Right + S(6));
         }
-        var tile = new Rectangle(left, card.Top + (card.Height - S(32)) / 2, S(32), S(32));
+        var tile = new Rectangle(left, card.Top + (card.Height - S(20)) / 2, S(20), S(20));
         var missing = row.ImageAssetMissing || row.ExternalSvgMissing;
         var tint = highlighted ? foreground : missing ? Theme.Warning : row.Folder is not null ? muted : Theme.AccentLabel;
         using (var tileFill = new SolidBrush(Theme.Mix(surface, tint, 0.12f)))
@@ -215,23 +201,29 @@ internal sealed partial class LibraryVaultPanel
             && AssetThumbnail(row, tile.Width) is { } thumbnail)
             g.DrawImageUnscaled(thumbnail, tile.Location);
         else SvgIcons.Draw(g, row.LeadingIcon, Rectangle.Inflate(tile, -S(3), -S(3)), tint);
-        var textLeft = tile.Right + S(8);
+        var textLeft = tile.Right + S(4);
         var markerCount = Math.Min(row.TrailingColors.Count, 4);
         var textRight = card.Right - S(12) - markerCount * S(9);
         var textWidth = Math.Max(0, textRight - textLeft);
-        var split = card.Top + (card.Height + _assetNameFont.Height - _assetDetailFont.Height) / 2;
-        TextRenderer.DrawText(g, row.Item.Name, _assetNameFont,
-            new Rectangle(textLeft, card.Top + S(2), textWidth, split - card.Top - S(2)), foreground, flags);
         var detail = row.Folder is not null
-            ? string.Format(UiLocalization.T("Folder · Items: {0}"), node.Nodes.Count)
+            ? node.Nodes.Count.ToString()
             : missing ? UiLocalization.T(row.ImageAssetMissing ? "Missing image" : "Missing link")
-            : row.ImageAsset is { } image ? $"{UiLocalization.T("Image")} · {image.PixelWidth} × {image.PixelHeight}"
-            : row.ExternalSvgAsset is not null ? UiLocalization.T("SVG Assets")
+            : row.ImageAsset is { } image ? $"{image.PixelWidth}×{image.PixelHeight}"
+            : row.ExternalSvgAsset is not null ? "SVG"
             : row.DrawingObject is { } symbol
-                ? string.Format(UiLocalization.T("Symbol · Frames: {0}"), symbol.FrameCount) : row.Item.Kind;
-        TextRenderer.DrawText(g, detail, _assetDetailFont,
-            new Rectangle(textLeft, split, textWidth, card.Bottom - split - S(2)),
-            missing && !highlighted ? Theme.ReadableText(surface, Theme.Warning) : muted, flags);
+                ? string.Format(UiLocalization.T("{0}f"), symbol.FrameCount) : row.Item.Kind;
+        var detailWidth = Math.Min(textWidth / 2,
+            TextRenderer.MeasureText(g, detail, _assetDetailFont, Size.Empty, flags).Width);
+        if (textWidth < S(64) && !missing) detailWidth = 0;
+        var nameWidth = Math.Max(0, textWidth - detailWidth - S(4));
+        if (nameWidth > 0)
+            TextRenderer.DrawText(g, row.Item.Name, _assetNameFont,
+                new Rectangle(textLeft, card.Top, nameWidth, card.Height), foreground, flags);
+        if (detailWidth > 0)
+            TextRenderer.DrawText(g, detail, _assetDetailFont,
+                new Rectangle(textRight - detailWidth, card.Top, detailWidth, card.Height),
+                missing && !highlighted ? Theme.ReadableText(surface, Theme.Warning) : muted,
+                flags | TextFormatFlags.Right);
         for (var index = 0; index < markerCount; index++)
         {
             using var marker = new SolidBrush(row.TrailingColors[index]);

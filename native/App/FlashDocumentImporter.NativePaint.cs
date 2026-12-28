@@ -8,7 +8,8 @@ internal static partial class FlashDocumentImporter
 {
     private static int AppendNativeShapeSource(IProjectImportCommands commands, VectorScene scene, XElement xml,
         string location, List<FlashImportDiagnostic> diagnostics, bool animationOnly,
-        IProgress<FlashParseProgress>? progress, CancellationToken cancellation, int pathOffset, int pathCount)
+        IProgress<FlashParseProgress>? progress, CancellationToken cancellation, int pathOffset, int pathCount,
+        System.Drawing.Drawing2D.GraphicsPath? suppliedGeometry = null)
     {
         cancellation.ThrowIfCancellationRequested();
         var definitions = xml.Elements(xml.Name.Namespace + "defs").Elements()
@@ -40,7 +41,6 @@ internal static partial class FlashDocumentImporter
             var paint = new Svg.SvgColourServer(gradient is null ? ColorTranslator.FromHtml(value) : Color.White);
             var path = new Svg.SvgPath
             {
-                PathData = Svg.SvgPathBuilder.Parse(node.Attribute("d")!.Value),
                 Fill = stroke ? Svg.SvgPaintServer.None : paint,
                 Stroke = stroke ? paint : Svg.SvgPaintServer.None
             };
@@ -58,7 +58,9 @@ internal static partial class FlashDocumentImporter
                 };
                 path.StrokeMiterLimit = Number(node, "stroke-miterlimit", 3, 1, 100);
             }
-            using var geometry = path.Path(renderer);
+            if (suppliedGeometry is null) path.PathData = Svg.SvgPathBuilder.Parse(node.Attribute("d")!.Value);
+            using var parsed = suppliedGeometry is null ? path.Path(renderer) : null;
+            var geometry = suppliedGeometry ?? parsed!;
             var bounds = geometry.GetBounds();
             if (strokeWidth == 0 && (bounds.Width == 0 || bounds.Height == 0))
             {
@@ -70,7 +72,7 @@ internal static partial class FlashDocumentImporter
             var height = Math.Max(2, VectorUnits.FromPixels(bounds.Height));
             var center = new PointF(VectorUnits.FromPixels(bounds.Left + bounds.Width / 2),
                 VectorUnits.FromPixels(bounds.Top + bounds.Height / 2));
-            var extracted = ImportedSvgBreakApart.ExtractGeneratedPath(path, renderer, bounds, new SizeF(width, height));
+            var extracted = ImportedSvgBreakApart.ExtractGeneratedPath(path, renderer, bounds, new SizeF(width, height), geometry);
             var first = scene.ObjectCount;
             try { commands.AppendPath(scene, extracted, center, new SizeF(width, height)); }
             catch (InvalidDataException exception) when (scene.ObjectCount == first && width <= 25 && height <= 25

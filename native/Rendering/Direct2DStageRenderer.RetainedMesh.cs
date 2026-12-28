@@ -68,6 +68,7 @@ internal sealed partial class Direct2DStageRenderer
         IReadOnlyDictionary<int, (int Start, int Count)> ranges, SceneCompositionMaskPlan? plan,
         SymbolFilterPadding padding)
     {
+        using var navigationTrace = NavigationTrace.Measure();
         if (DisableRenderCoreForRegression || !stage.NavigationPreviewEnabled || _gpuDevice is null
             || _target != _gpuDevice.Context || stage.RequiresObjectRendererForDragPreview(scene)
             || scene.ObjectCount > 65000) return false;
@@ -427,6 +428,7 @@ internal sealed partial class Direct2DStageRenderer
 
     private int DrawMeshRange(StageControl stage, (int Start, int Count) range)
     {
+        using var navigationTrace = NavigationTrace.Measure();
         var camera = WorldToScreenTransform(stage);
         var runs = _mesh.Runs[range];
         for (int i = 0; i < runs.Count;)
@@ -460,6 +462,7 @@ internal sealed partial class Direct2DStageRenderer
     private void DrawMeshRuns(StageControl stage, Matrix3x2 camera, List<MeshRun> runs,
         int start, int end, Rectangle viewport, GpuTriangleStream stream)
     {
+        using var navigationTrace = NavigationTrace.Measure();
         var context = _gpuDevice!.Context;
         var pad = _meshPadding;
         for (int i = start; i < end; ++i)

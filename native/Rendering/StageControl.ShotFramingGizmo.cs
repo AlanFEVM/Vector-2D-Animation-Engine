@@ -174,7 +174,8 @@ internal sealed partial class StageControl
         _shotOutlineCache.Clear();
     }
 
-    internal readonly record struct ShotFrameDisplay(string Id, SceneShotSettings Settings, bool Selected);
+    internal readonly record struct ShotFrameDisplay(string Id, SceneShotSettings Settings, bool Selected, bool Locked = false);
+    private bool SelectedShotLocked => _shotFrameDisplays.Any(frame => frame.Selected && frame.Locked);
     private ShotFrameDisplay[] _shotFrameDisplays = [];
     internal bool ShotFrameCollectionVisible { get; private set; }
     internal bool HasSelectedShotFrame => _shotFrameDisplays.Any(frame => frame.Selected);
@@ -222,7 +223,8 @@ internal sealed partial class StageControl
                 Handles = geometry.Handles.Where(handle => handle.Kind != ShotFramingHandleKind.CameraPositionZ).ToArray()
             };
         }
-        if (!ShowShotRotationHandles)
+        if (SelectedShotLocked) geometry = geometry with { Handles = [] };
+        if (!ShowShotRotationHandles || SelectedShotLocked)
         {
             geometry = geometry with
             {
@@ -234,12 +236,12 @@ internal sealed partial class StageControl
         return true;
     }
 
-    internal IEnumerable<ShotFrameDisplay> UnselectedShotFrameDisplays => SimpleShotFraming
+    internal IEnumerable<ShotFrameDisplay> UnselectedShotFrameDisplays => SimpleShotFraming && HasSelectedShotFrame
         ? Enumerable.Empty<ShotFrameDisplay>()
         : ShotFrameDisplays.Where(frame => !frame.Selected);
 
     internal IEnumerable<(ShotFramingHandleKind Kind, PointF Point)> VisibleShotFramingHandles(
-        ShotFramingGizmoGeometry geometry) => EnumerateShotFramingHandles(geometry)
+        ShotFramingGizmoGeometry geometry) => SelectedShotLocked ? [] : EnumerateShotFramingHandles(geometry)
         .Where(handle => ShowShotRotationHandles || handle.Kind != ShotFramingHandleKind.Rotate)
         .Where(handle => !SimpleShotFraming || handle.Kind is
             ShotFramingHandleKind.TopLeft or ShotFramingHandleKind.TopRight or
@@ -1327,7 +1329,7 @@ internal sealed partial class StageControl
     /// <summary>Screen hit test. Only handles and the border band react, so the frame interior stays editable.</summary>
     internal ShotFramingHandleHit HitTestShotFramingGizmo(Point screen)
     {
-        if (ShotFrameCollectionVisible && !HasSelectedShotFrame) return ShotFramingHandleHit.None;
+        if (ShotFrameCollectionVisible && (!HasSelectedShotFrame || SelectedShotLocked)) return ShotFramingHandleHit.None;
         if (!_shotFramingVisible) return ShotFramingHandleHit.None;
         if (!TryGetShotFramingGizmoGeometry(out var geometry)) return ShotFramingHandleHit.None;
         var hitRadius = ShotFramingHandleHitRadiusPixels * SpatialGizmoDpiScale;

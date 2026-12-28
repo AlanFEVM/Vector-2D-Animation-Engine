@@ -15,8 +15,10 @@ use std::{
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-// Protocol v1: length-prefixed UTF-8 JSON records, with raw straight RGBA
-// immediately following bitmap records. No filenames are accepted from a movie.
+// Protocol v2: length-prefixed UTF-8 JSON, then straight RGBA for bitmaps
+// or pointCount little-endian (f32 x, f32 y, u8 type) tuples for vector assets.
+// Type 0 starts a figure, 1 is a line, 3 occurs in cubic triples, bit 7 closes.
+// Morph drawings remain inline in their layer record.
 fn record(out: &mut impl Write, value: Value) -> Result<()> {
     let bytes = serde_json::to_vec(&value)?;
     if bytes.len() > 64 * 1024 * 1024 {
@@ -24,6 +26,50 @@ fn record(out: &mut impl Write, value: Value) -> Result<()> {
     }
     out.write_all(&(bytes.len() as u32).to_le_bytes())?;
     out.write_all(&bytes)?;
+    Ok(())
+}
+
+fn geometry(vector: &VectorAsset, bytes: &mut Vec<u8>) -> Result<()> {
+    bytes.clear();
+    let point = |bytes: &mut Vec<u8>, x: f32, y: f32, kind: u8| -> Result<()> {
+        if bytes.len() + 9 > 64 * 1024 * 1024 || !x.is_finite() || !y.is_finite() {
+            return Err("invalid or oversized vector geometry".into());
+        }
+        bytes.extend_from_slice(&x.to_le_bytes());
+        bytes.extend_from_slice(&y.to_le_bytes());
+        bytes.push(kind);
+        Ok(())
+    };
+    for path in &vector.paths {
+        let Some(first) = path.anchors.first() else {
+            continue;
+        };
+        let start = bytes.len();
+        point(bytes, first.point.x, first.point.y, 0)?;
+        let mut prev = first;
+        for next in path
+            .anchors
+            .iter()
+            .skip(1)
+            .chain(path.closed.then_some(first))
+        {
+            if prev.out_handle.is_some() || next.in_handle.is_some() {
+                let a = prev.out_handle.unwrap_or(prev.point);
+                let b = next.in_handle.unwrap_or(next.point);
+                point(bytes, a.x, a.y, 3)?;
+                point(bytes, b.x, b.y, 3)?;
+                point(bytes, next.point.x, next.point.y, 3)?;
+            } else if !std::ptr::eq(next, first) {
+                point(bytes, next.point.x, next.point.y, 1)?;
+            }
+            prev = next;
+        }
+        if bytes.len() == start + 9 {
+            bytes.truncate(start);
+        } else if path.closed {
+            *bytes.last_mut().unwrap() |= 0x80;
+        }
+    }
     Ok(())
 }
 
@@ -167,12 +213,13 @@ fn run() -> Result<()> {
     let mut out = io::BufWriter::new(io::stdout().lock());
     record(
         &mut out,
-        json!({"version":1,"source":imported.report.source_kind,"warnings":imported.report.warnings,
+        json!({"version":2,"source":imported.report.source_kind,"warnings":imported.report.warnings,
         "missingFonts":imported.missing_fonts().iter().map(|f| &f.name).collect::<Vec<_>>(),
         "media":!p.audio_clips.is_empty() || p.assets.iter().any(|a|matches!(a,Asset::Q0v(_))),
         "meta":p.meta,"scenes":scenes,"timelines":timelines,"folders":p.runtime.library_folders,
         "assets":p.assets.iter().filter(|a|matches!(a,Asset::Vector(_)|Asset::Bitmap(_))).count()}),
     )?;
+    let mut buffer = Vec::new();
     for asset in &p.assets {
         let id = asset.id();
         match asset {
@@ -189,10 +236,13 @@ fn run() -> Result<()> {
                     .asset_appearances
                     .get(&id)
                     .and_then(|a| a.fill_gradient.as_ref());
+                geometry(v, &mut buffer)?;
                 record(
                     &mut out,
-                    json!({"id":id,"vector":drawing(v),"gradient":gradient}),
+                    json!({"id":id,"vector":{"pointCount":buffer.len()/9,
+                            "fill":v.fill,"stroke":v.stroke},"gradient":gradient}),
                 )?;
+                out.write_all(&buffer)?;
             }
             _ => {}
         }

@@ -901,12 +901,11 @@ internal sealed partial class StageControl : Control
 
     /// <summary>
     /// Scale of the camera that actually presents the current view, as a multiple of 100%.
-    /// Basic Drawing and the 2D Front scene view are driven by the 2D drawing camera
-    /// (<see cref="Zoom"/>); every reference-projected view (3D scenes, side/top directions and the
-    /// Shots workspace) is driven by the reference camera. Reporting the wrong one would show a zoom
-    /// that does not match what the operator sees, because the three workspaces zoom independently.
+    /// Both 2D front surfaces report scale relative to the drawing camera's pixels per unit.
     /// </summary>
-    public float ActiveViewZoom => UsesReferenceProjection ? _referenceZoomScale : Zoom;
+    public float ActiveViewZoom => UsesSpatialFrontProjection
+        ? _referenceZoomScale * ReferenceProjectionScale / VectorUnits.PixelsPerUnit
+        : UsesReferenceProjection ? _referenceZoomScale : Zoom;
     public float ReferenceTargetX => _referenceTargetX;
     public float ReferenceTargetY => _referenceTargetY;
     public float ReferenceTargetZ => _referenceTargetZ;
@@ -2395,6 +2394,7 @@ internal sealed partial class StageControl : Control
 
     public void Pan(float dx, float dy)
     {
+        using var navigationTrace = NavigationTrace.Measure();
         // 零位移或异常增量不产生视图变化，跳过整帧失效与 ViewChanged 通知。
         if (!float.IsFinite(dx) || !float.IsFinite(dy) || (dx == 0 && dy == 0)) return;
         if (SymbolEditingReference is not null) CancelSmoothZoom();
@@ -2443,6 +2443,7 @@ internal sealed partial class StageControl : Control
 
     private void ApplyZoomAt(Point screen, float requestedZoom, bool interactivePreview)
     {
+        using var navigationTrace = NavigationTrace.Measure();
         CompleteReferenceCameraTransitionForDirectInput();
         if (!float.IsFinite(requestedZoom) || requestedZoom <= 0) return;
         var newZoom = (float)Math.Clamp((double)requestedZoom, MinimumZoom, MaximumZoom);
@@ -3361,6 +3362,7 @@ internal sealed partial class StageControl : Control
 
     protected override void OnPaint(PaintEventArgs e)
     {
+        using var navigationTrace = NavigationTrace.Measure();
         // A parallel render-plan build on the UI thread can dispatch a nested WM_PAINT.
         // Never start a second BeginDraw or release the active target on that stack.
         if (_paintInProgress)
@@ -3553,6 +3555,7 @@ internal sealed partial class StageControl : Control
 
     private void DrawGdiFrame(Graphics graphics)
     {
+        using var navigationTrace = NavigationTrace.Measure();
         if (ShotWorkspacePreviewActive)
         {
             ClearGdiBaseFrameCache();
@@ -3759,6 +3762,7 @@ internal sealed partial class StageControl : Control
 
     private void DrawCachedGdi2D(Graphics graphics)
     {
+        using var navigationTrace = NavigationTrace.Measure();
         if (_gdiRasterZoomPreviewActive && TryDrawGdiRasterZoomPreview(graphics)) return;
 
         var overscan = 0;
@@ -3995,6 +3999,7 @@ internal sealed partial class StageControl : Control
 
     private void DrawGdi(Graphics g)
     {
+        using var navigationTrace = NavigationTrace.Measure();
         if (RendersReferenceProjection)
         {
             DrawGdiReferenceBase(g);

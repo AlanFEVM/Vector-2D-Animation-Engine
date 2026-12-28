@@ -35,8 +35,16 @@ internal sealed partial class MainForm
 
     private void InitializeShotDirector()
     {
-        _shotDirectorPanel.Dock = DockStyle.Fill;
-        _shotDirectorPanel.Visible = false;
+        _timeline.ShotSwitchRequested += (id, toggleLock) =>
+        {
+            if (_playing || ActiveScene() is not { } scene || scene.FindShot(id) is not { } shot) return;
+            ApplySceneShotEdit(scene, () =>
+            {
+                if (toggleLock) shot.Locked = !shot.Locked;
+                else shot.Hidden = !shot.Hidden;
+                return true;
+            }, refreshTimelineOnComplete: true);
+        };
         _shotDirectorPanel.NewShotRequested += (_, _) => AddSceneShot();
         _shotDirectorPanel.CameraPreviewRequested += (_, _) => ToggleShotPreview();
         _shotDirectorPanel.PreviewModeChanged += (_, _) =>
@@ -84,12 +92,6 @@ internal sealed partial class MainForm
         _shotDirectorPanel.ShotFramingCommitted += (_, e) => ApplySceneShotFraming(e);
         _shotDirectorPanel.ShotFramingResetRequested += (_, e) => ResetSceneShotFraming(e.ShotId);
         InitializeCameraParallax();
-
-        // The director is an inspector page, not another stage dock. Keeping it inside the existing
-        // right host makes the stage reclaim the old left-side width and guarantees that the ordinary
-        // scene inspector is replaced only while this workspace is active.
-        _inspectorHost.Controls.Add(_shotDirectorPanel);
-        _shotDirectorPanel.BringToFront();
 
         _shotDirectorInitialized = true;
     }
@@ -230,7 +232,6 @@ internal sealed partial class MainForm
         if (_shotDirectorVisible != visible)
         {
             _shotDirectorVisible = visible;
-            _shotDirectorPanel.Visible = _inspectorCategory == InspectorCategory.Camera && IsSceneWorkspaceSelected;
             // Joining or leaving the docked stack changes the stage area; re-run the body layout so the
             // stage preview reclaims or releases the panel width immediately.
             _shotDirectorPanel.Parent?.PerformLayout(_shotDirectorPanel, "Visible");
@@ -365,7 +366,7 @@ internal sealed partial class MainForm
 
     private bool IsShotFramingEditable(SceneDefinition scene, string shotId)
     {
-        if (scene.FindShot(shotId) is not { } shot || !IsSceneShotAllowed(shot)) return false;
+        if (scene.FindShot(shotId) is not { Locked: false } shot || !IsSceneShotAllowed(shot)) return false;
         if (_timeline.AutoKeyframeEnabled) return true;
         var track = scene.FindShotTrack(shotId);
         if (track is null) return false;
@@ -380,7 +381,7 @@ internal sealed partial class MainForm
     private bool TryResolveSceneShotEditFrame(SceneDefinition scene, string shotId, out int editFrame)
     {
         editFrame = Math.Max(0, _frame);
-        if (scene.FindShot(shotId) is not { } shot || !IsSceneShotAllowed(shot)) return false;
+        if (scene.FindShot(shotId) is not { Locked: false } shot || !IsSceneShotAllowed(shot)) return false;
         if (_timeline.AutoKeyframeEnabled) return true;
         var track = scene.FindShotTrack(shotId);
         if (track is null) return false;
@@ -522,6 +523,8 @@ internal sealed partial class MainForm
             hash.Add(shot.PlaybackFps);
             hash.Add(shot.MicroMotion);
             hash.Add(shot.FramingAlignmentLayerId);
+            hash.Add(shot.Hidden);
+            hash.Add(shot.Locked);
             foreach (var keyframe in shot.StateKeyframes)
             {
                 hash.Add(keyframe.Frame);
@@ -815,6 +818,7 @@ internal sealed partial class MainForm
                 || left.Settings != right.Settings
                 || left.PlaybackFps != right.PlaybackFps
                 || left.MicroMotion != right.MicroMotion
+                || left.Hidden != right.Hidden || left.Locked != right.Locked
                 || left.FramingAlignmentLayerId != right.FramingAlignmentLayerId
                 || !left.StateKeyframes.SequenceEqual(right.StateKeyframes))
             {

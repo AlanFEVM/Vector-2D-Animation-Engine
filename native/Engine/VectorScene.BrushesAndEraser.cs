@@ -221,7 +221,12 @@ internal sealed partial class VectorScene
         {
             return -1;
         }
+        return AppendPreparedPath(layer, exactContours, sampledContours, bounds, stroke, color, strokeColor, atoms);
+    }
 
+    private int AppendPreparedPath(int layer, PathBezierNode[][] exactContours, PointF[][] sampledContours,
+        RectangleF bounds, float stroke, Color color, Color strokeColor, uint atoms)
+    {
         var center = VectorUnits.Quantize(new PointF(
             bounds.Left + bounds.Width * 0.5f,
             bounds.Top + bounds.Height * 0.5f));
@@ -2143,7 +2148,12 @@ internal sealed partial class VectorScene
         {
             return -1;
         }
+        return AppendPreparedStroke(layer, exactNodes, sampledPoints, bounds, stroke, color, atoms);
+    }
 
+    private int AppendPreparedStroke(int layer, PathBezierNode[] exactNodes, PointF[] sampledPoints,
+        RectangleF bounds, float stroke, Color color, uint atoms)
+    {
         stroke = Math.Max(VectorUnits.MinimumStrokeUnits, stroke);
         var center = VectorUnits.Quantize(new PointF(
             bounds.Left + bounds.Width * 0.5f,

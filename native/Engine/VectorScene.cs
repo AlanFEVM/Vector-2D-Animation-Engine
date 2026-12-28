@@ -639,8 +639,21 @@ internal sealed partial class VectorScene : ITimelineContext
         }
     }
 
-    public int[] CellStart { get; private set; } = new int[IndexColumns * IndexRows + 1];
-    public int[] CellObjects { get; private set; } = [];
+    // A temporary import drawing is usually copied into a symbol without a
+    // spatial query. Publish both arrays together on the first actual read.
+    private sealed record SpatialCells(int[] Starts, int[] Objects);
+    private volatile SpatialCells? _cells;
+    private SpatialCells Cells => _cells ?? MaterializeCells();
+    public int[] CellStart => Cells.Starts;
+    public int[] CellObjects => Cells.Objects;
+
+    private SpatialCells MaterializeCells()
+    {
+        lock (_summaryGate)
+        {
+            return _cells ??= BuildSpatialCells();
+        }
+    }
     public int IndexColumnCount => IndexColumns;
     public int IndexRowCount => IndexRows;
 
@@ -650,7 +663,11 @@ internal sealed partial class VectorScene : ITimelineContext
 
     private VectorScene(bool allocateSummaries)
     {
-        if (allocateSummaries) _summaries = new SummaryBuffers();
+        if (allocateSummaries)
+        {
+            _summaries = new SummaryBuffers();
+            _cells = new(new int[IndexColumns * IndexRows + 1], []);
+        }
         Timeline.Changed += (_, _) => InvalidateQueryActiveKeyframes();
         Timeline.ApplyTabGroupLayerOrder = ApplyTabGroupLayerOrder;
         Timeline.AssignTabGroupToLayerBlock = AssignTabGroupToLayerBlock;

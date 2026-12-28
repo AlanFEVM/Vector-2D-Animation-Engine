@@ -98,6 +98,7 @@ internal sealed partial class StageControl : Control
 
     private RenderStats DrawObjects(Graphics g, int drawLimit)
     {
+        using var navigationTrace = NavigationTrace.Measure();
         var scene = Scene;
         var bounds = VisibleWorldBounds();
         if (scene.HasSymbolFilters)
@@ -115,6 +116,7 @@ internal sealed partial class StageControl : Control
 
     private RenderStats DrawCollectedObjects(Graphics g, int drawLimit)
     {
+        using var navigationTrace = NavigationTrace.Measure();
         var scene = Scene;
         if (scene.RequiresIsolatedLayerCompositing
             || IsUnderlayHostScene(scene) && UnderlayScene?.RequiresIsolatedLayerCompositing == true)
@@ -565,6 +567,7 @@ internal sealed partial class StageControl : Control
 
     private void DrawLayerContents(Graphics graphics, VectorScene scene, int layer, IReadOnlyList<int> objects, int start)
     {
+        using var navigationTrace = NavigationTrace.Measure();
         DrawLayerObjectsUnmasked(graphics, scene, layer, objects, start);
         if (!TryGetUnderlayLayerRange(scene, layer, out var range) || UnderlayScene is not { } underlay) return;
         var renderOrder = _renderOrder;
@@ -599,6 +602,7 @@ internal sealed partial class StageControl : Control
         IReadOnlyList<int> objects,
         int start)
     {
+        using var navigationTrace = NavigationTrace.Measure();
         var outlineLayerColor = scene.GetEffectiveLayerOutlineColor(layer);
         if (!outlineLayerColor.IsEmpty)
         {
@@ -841,6 +845,7 @@ internal sealed partial class StageControl : Control
 
     private void DrawObject(Graphics g, int i, SceneRenderPass pass)
     {
+        using var navigationTrace = NavigationTrace.Measure();
         DrawWithSceneCompositionMaskClips(
             g,
             i,

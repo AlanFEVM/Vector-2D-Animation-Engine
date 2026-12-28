@@ -13,21 +13,6 @@ internal sealed partial class MainForm
     private CancellationTokenSource? _flashImportCancellation;
     private bool _closeAfterFlashImport;
 
-    private void ImportFlashProjectFromDialog(bool animationOnly = false)
-    {
-        if (_flashImportCancellation is not null || !CommitTextEdit()) return;
-        using var dialog = new OpenFileDialog
-        {
-            Title = UiLocalization.T(animationOnly ? "Import Flash Animation…" : "Import Flash Project"),
-            Filter = "Flash / Animate (*.fla;*.xfl;DOMDocument.xml)|*.fla;*.xfl;DOMDocument.xml|Flash visual bridge (manifest.json)|manifest.json",
-            CheckFileExists = true,
-            Multiselect = false
-        };
-        if (dialog.ShowDialog(this) != DialogResult.OK) return;
-
-        _ = ImportFlashProjectAsync(Path.GetFullPath(dialog.FileName), animationOnly);
-    }
-
     private async Task ImportFlashProjectAsync(string sourcePath, bool animationOnly)
     {
         if (_flashImportCancellation is not null) return;
@@ -314,7 +299,7 @@ internal sealed partial class MainForm
         if (folder.ShowDialog(this) != DialogResult.OK) return;
         var plan = FlashLegacyConversionBridge.Prepare(Path.GetFullPath(sourcePath), folder.SelectedPath);
         ModernMessageDialog.Show(this,
-            UiLocalization.T("In Flash or Animate, run the script below using Commands > Run Command. After conversion, choose Insert > Import Flash Animation or Import Flash Project and select converted.fla.")
+            UiLocalization.T("In Flash or Animate, run the script below using Commands > Run Command. After conversion, choose File > Open and select converted.fla.")
             + $"\r\n\r\n{plan.ScriptPath}\r\n\r\n{plan.ExpectedFlaPath}",
             UiLocalization.T("Flash Import"), MessageBoxButtons.OK, MessageBoxIcon.Information);
     }

@@ -94,7 +94,7 @@ internal sealed partial class TimelineStrip : Control
     private void DrawShell(Graphics graphics, TimelineLayout layout, Rectangle clipBounds)
     {
         using var headerBrush = new SolidBrush(Theme.Panel);
-        using var gutterBrush = new SolidBrush(Theme.PanelStrong);
+        using var gutterBrush = new SolidBrush(TrackGutterColor);
         using var softPen = new Pen(SystemInformation.HighContrast ? SystemColors.ControlText : Theme.App);
 
         var headerPaintBounds = Rectangle.Intersect(layout.HeaderBounds, clipBounds);
@@ -247,7 +247,7 @@ internal sealed partial class TimelineStrip : Control
 
     private void DrawGutterDivider(Graphics graphics, TimelineLayout layout)
     {
-        using var border = new SolidBrush(SystemInformation.HighContrast ? SystemColors.WindowText : Theme.Border);
+        using var border = new SolidBrush(TrackDividerColor);
         FillAlignedRectangle(graphics, border, new Rectangle(layout.TrackLeft - 1, HeaderHeight, 1, layout.ScrollTop - HeaderHeight));
         DrawGutterSplitterHandle(graphics, layout);
     }
@@ -720,13 +720,35 @@ internal sealed partial class TimelineStrip : Control
         };
     }
 
+    private static bool UseNeutralTracks => !SystemInformation.HighContrast
+        && Theme.ColorTheme is ApplicationColorTheme.Dark or ApplicationColorTheme.Charcoal
+        && Theme.ThemeHueDegrees == ApplicationSettings.DefaultThemeHueDegrees
+        && Theme.ThemeSaturationPercent == ApplicationSettings.DefaultThemeSaturationPercent
+        && Theme.ThemeBrightnessPercent == ApplicationSettings.DefaultThemeBrightnessPercent;
+
+    private static Color TrackGutterColor => UseNeutralTracks ? Color.FromArgb(50, 50, 50) : Theme.PanelStrong;
+    private static Color TrackDividerColor => SystemInformation.HighContrast ? SystemColors.WindowText
+        : UseNeutralTracks ? Color.FromArgb(35, 35, 35) : Theme.Border;
+
+    private static Color ActiveLayerColor => Theme.AccentHueDegrees == ApplicationSettings.DefaultAccentHueDegrees
+        && Theme.AccentSaturationPercent == ApplicationSettings.DefaultAccentSaturationPercent
+        && Theme.AccentBrightnessPercent == ApplicationSettings.DefaultAccentBrightnessPercent
+        ? Color.FromArgb(54, 96, 142)
+        : Theme.Mix(TrackGutterColor, Theme.Accent, 0.55f);
+
     private void DrawTrackRows(Graphics graphics, TimelineLayout layout, Rectangle clipBounds)
     {
         if (!graphics.IsVisible(new Rectangle(0, layout.RowTop, layout.TrackRight, layout.RowBottom - layout.RowTop))) return;
-        using var rowBrush = new SolidBrush(Theme.Panel);
-        using var alternateRowBrush = new SolidBrush(Theme.Mix(Theme.Panel, Theme.Text, 0.018f));
-        using var activeRowBrush = new SolidBrush(Theme.Mix(Theme.Panel, Theme.AccentSurface, 0.55f));
-        using var activeEdgeBrush = new SolidBrush(Theme.Accent);
+        var neutralTracks = UseNeutralTracks;
+        var gridBackground = neutralTracks ? Color.FromArgb(46, 46, 46) : Theme.Panel;
+        var alternateBackground = neutralTracks ? gridBackground : Theme.Mix(Theme.Panel, Theme.Text, 0.018f);
+        var activeBackground = neutralTracks ? gridBackground : Theme.Mix(Theme.Panel, Theme.AccentSurface, 0.55f);
+        var neutralGutter = SystemInformation.HighContrast ? SystemColors.Window
+            : neutralTracks ? TrackGutterColor : Theme.Panel;
+        var activeLayer = neutralTracks ? ActiveLayerColor : Theme.Mix(Theme.PanelStrong, Theme.Accent, 0.16f);
+        var selectedLayerColor = neutralTracks ? Theme.Mix(neutralGutter, activeLayer, 0.65f)
+            : Theme.Mix(Theme.PanelStrong, Theme.Accent, 0.09f);
+        using var rowDivider = new SolidBrush(TrackDividerColor);
         using var classicTweenBrush = new SolidBrush(Color.FromArgb(220, 92, 151, 222));
         using var shapeTweenBrush = new SolidBrush(Color.FromArgb(220, 78, 181, 132));
         var editingPulse = EditingHighlightPulse;
@@ -745,7 +767,7 @@ internal sealed partial class TimelineStrip : Control
         var paintLayerGutter = graphics.IsVisible(layout.GutterBounds) && clipBounds.Left < layout.TrackLeft;
         var paintGrid = clipBounds.IntersectsWith(layout.GridBounds) && graphics.IsVisible(layout.GridBounds);
         var controlsLeft = LayerControlsLeft(layout.TrackLeft);
-        var labelsRight = _shotFilterActive ? layout.TrackLeft - ScaleTimelineMetric(3) : controlsLeft;
+        var labelsRight = controlsLeft;
         using var layerNameFont = paintLayerGutter && rowCount > 0
             ? Theme.UiFont(_frameHeightPreset switch
             {
@@ -784,27 +806,27 @@ internal sealed partial class TimelineStrip : Control
             if (!graphics.IsVisible(rowBounds)) continue;
             var active = trackIndex == activeTrack;
             var rowBackground = SystemInformation.HighContrast ? SystemColors.Window
-                : active ? activeRowBrush.Color
-                : visibleRow % 2 == 0 ? rowBrush.Color : alternateRowBrush.Color;
+                : active ? activeBackground
+                : visibleRow % 2 == 0 ? gridBackground : alternateBackground;
             using var trackRowBrush = new SolidBrush(rowBackground);
             FillAlignedRectangle(graphics, trackRowBrush, rowBounds);
             var visible = IsTrackVisible(trackIndex);
             if (paintLayerGutter)
             {
                 var selectedLayer = IsTrackSelected(trackIndex);
-                var neutralGutter = SystemInformation.HighContrast ? SystemColors.Window : Theme.Panel;
                 var highlighted = active || selectedLayer;
                 var rowHovered = !UsesAllTabGroupCollapse && _hoverTrack == trackIndex;
                 var layerItemBackground = SystemInformation.HighContrast
                     ? highlighted ? SystemColors.Highlight : SystemColors.Window
-                    : highlighted ? Theme.Mix(Theme.PanelStrong, Theme.Accent, active ? 0.16f : 0.09f)
-                    : rowHovered ? Theme.Mix(Theme.Panel, Theme.Text, 0.045f) : neutralGutter;
+                    : active ? activeLayer
+                    : selectedLayer ? selectedLayerColor
+                    : rowHovered ? Theme.Mix(neutralGutter, Theme.Text, 0.045f) : neutralGutter;
                 var layerItemBounds = Rectangle.FromLTRB(DockContentBounds.Left, y, layout.TrackLeft, y + _rowHeight);
-                using (var baseBrush = new SolidBrush(neutralGutter))
+                using (var baseBrush = new SolidBrush(neutralTracks ? layerItemBackground : neutralGutter))
                     FillAlignedRectangle(graphics, baseBrush, layerItemBounds);
                 var inset = ScaleTimelineMetric(2);
                 var surfaceBounds = Rectangle.Inflate(layerItemBounds, -inset, -inset);
-                if (surfaceBounds.Width > 0 && surfaceBounds.Height > 0)
+                if (!neutralTracks && surfaceBounds.Width > 0 && surfaceBounds.Height > 0)
                 {
                     using var surfaceBrush = new SolidBrush(layerItemBackground);
                     Theme.FillUiRectangle(graphics, surfaceBrush, surfaceBounds);
@@ -821,9 +843,15 @@ internal sealed partial class TimelineStrip : Control
                 var textBackground = layerItemBackground;
                 var preferredTextColor = SystemInformation.HighContrast
                     ? highlighted ? SystemColors.HighlightText : SystemColors.WindowText
-                    : !visible || locked ? Theme.SecondaryText : Theme.Text;
+                    : !visible || locked ? Theme.SecondaryText
+                    : neutralTracks && !highlighted ? Color.FromArgb(204, 204, 204) : Theme.Text;
                 var outlined = IsTrackOutlined(trackIndex);
-                if (!IsSceneLightTrack(trackIndex) && !IsSceneShotTrack(trackIndex))
+                if (IsSceneShotTrack(trackIndex))
+                {
+                    DrawLayerSwitches(graphics, controlsLeft, y, _rowHeight, visible, locked,
+                        layerItemBackground, rowHovered || highlighted, preferredTextColor, showUnlocked: true);
+                }
+                else if (!IsSceneLightTrack(trackIndex))
                 {
                     DrawLayerSwitches(graphics, controlsLeft, y, _rowHeight, visible, locked,
                         layerItemBackground, rowHovered || highlighted, preferredTextColor, showUnlocked: _hoveringLayerGutter && _hoverTrack == trackIndex);
@@ -851,20 +879,25 @@ internal sealed partial class TimelineStrip : Control
                 graphics.Restore(labelState);
             }
 
-            if (!paintGrid) continue;
-            DrawTrackCells(
-                graphics,
-                layout,
-                track,
-                trackIndex,
-                y,
-                visible,
-                rowBackground,
-                classicTweenBrush,
-                shapeTweenBrush,
-                hiddenBrush,
-                hoverCellBrush,
-                clipBounds);
+            if (paintGrid)
+            {
+                DrawTrackCells(
+                    graphics,
+                    layout,
+                    track,
+                    trackIndex,
+                    y,
+                    visible,
+                    rowBackground,
+                    classicTweenBrush,
+                    shapeTweenBrush,
+                    hiddenBrush,
+                    hoverCellBrush,
+                    clipBounds);
+            }
+
+            FillAlignedRectangle(graphics, rowDivider,
+                Rectangle.FromLTRB(DockContentBounds.Left, rowBounds.Bottom - 1, layout.TrackRight, rowBounds.Bottom));
         }
 
         if (paintGrid)
@@ -928,8 +961,10 @@ internal sealed partial class TimelineStrip : Control
         graphics.SetClip(new Rectangle(layout.TrackLeft, y, layout.TrackRight - layout.TrackLeft, _rowHeight), CombineMode.Intersect);
         var cameraTrack = IsSceneShotTrack(trackIndex);
         var highContrast = SystemInformation.HighContrast;
+        var neutralTracks = UseNeutralTracks;
         var rowInk = highContrast ? SystemColors.WindowText : Theme.ReadableUiColor(rowBackground, Theme.Text);
         var exposureEdge = highContrast ? rowInk
+            : neutralTracks && _exposureColorMode == TimelineExposureColorMode.Default ? Color.FromArgb(110, 110, 110)
             : Theme.ReadableUiColor(rowBackground, Theme.Mix(rowBackground, rowInk, 0.62f));
         var useExposureTint = !highContrast && _exposureColorMode != TimelineExposureColorMode.Default;
         var exposureInk = useExposureTint
@@ -938,10 +973,10 @@ internal sealed partial class TimelineStrip : Control
         using var populatedExposureBrush = new SolidBrush(Theme.Mix(rowBackground, exposureInk, useExposureTint ? 0.52f : 0.20f));
         using var paleExposureBrush = new SolidBrush(Theme.Mix(rowBackground, exposureInk, useExposureTint ? 0.13f : 0.05f));
         using var exposureLinePen = _showExposureOutline ? new Pen(exposureEdge, Math.Max(1f, DeviceDpi / 96f)) : null;
-        using var gridPen = new Pen(highContrast ? rowInk : Theme.Mix(rowBackground, rowInk, 0.065f));
-        using var unusedPen = new Pen(highContrast ? rowInk : Theme.Mix(rowBackground, rowInk, 0.03f));
-        using var rowPen = new Pen(highContrast ? rowInk : Theme.Mix(rowBackground, Color.Black, 0.13f));
-        using var majorGridPen = new Pen(highContrast ? rowInk : Theme.Mix(rowBackground, rowInk, 0.15f),
+        var gridInk = neutralTracks ? Color.Black : rowInk;
+        using var gridPen = new Pen(highContrast ? rowInk : Theme.Mix(rowBackground, gridInk, neutralTracks ? 0.22f : 0.065f));
+        using var unusedPen = new Pen(highContrast ? rowInk : Theme.Mix(rowBackground, gridInk, neutralTracks ? 0.12f : 0.03f));
+        using var majorGridPen = new Pen(highContrast ? rowInk : Theme.Mix(rowBackground, gridInk, neutralTracks ? 0.38f : 0.15f),
             Math.Max(1f, DeviceDpi / 96f));
         var (firstColumn, lastColumnExclusive) = VisibleFramePaintRange(layout, Rectangle.Inflate(clipBounds, 2, 2));
         var maximumSelectableFrame = MaximumSelectableFrame(layout);
@@ -1077,8 +1112,6 @@ internal sealed partial class TimelineStrip : Control
             {
                 graphics.DrawLine(cellGridPen, x, y, x, y + _rowHeight);
             }
-            graphics.DrawLine(rowPen, x, y + _rowHeight - 1, x + _frameCellWidth, y + _rowHeight - 1);
-
         }
 
         graphics.Restore(state);

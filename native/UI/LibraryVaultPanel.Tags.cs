@@ -60,26 +60,23 @@ internal sealed partial class LibraryVaultPanel
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             BackColor = Theme.Panel,
-            ColumnCount = 2,
-            RowCount = 2,
+            ColumnCount = 3,
+            RowCount = 1,
             Margin = Padding.Empty,
-            Padding = new Padding(0, 0, 0, 6)
+            Padding = Padding.Empty
         };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 32));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 36));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 88));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 28));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
 
         _assetSearchBox.Dock = DockStyle.Fill;
-        _assetSearchBox.Margin = new Padding(0, 0, 0, 8);
         Theme.StyleTextBox(_assetSearchBox);
         _assetSearchBox.Font = Theme.UiFont(9f);
         _assetSearchBox.TextChanged += (_, _) => QueueAssetFilterRefresh();
         layout.Controls.Add(_assetSearchBox, 0, 0);
-        layout.SetColumnSpan(_assetSearchBox, 2);
 
-        _assetTagFilter.Anchor = AnchorStyles.Left;
-        _assetTagFilter.Margin = new Padding(0, 0, 6, 2);
+        _assetTagFilter.Anchor = AnchorStyles.Left | AnchorStyles.Right;
         Theme.StyleComboBox(_assetTagFilter);
         Theme.StyleComboBoxSelection(_assetTagFilter, 8.5f, 24, quiet: true);
         _assetTagFilter.SelectedIndexChanged += (_, _) =>
@@ -88,14 +85,14 @@ internal sealed partial class LibraryVaultPanel
             _projectRowsDirty = true;
             RefreshProjectObjects();
         };
-        layout.Controls.Add(_assetTagFilter, 0, 1);
+        layout.Controls.Add(_assetTagFilter, 1, 0);
 
         _manageTagsButton.Dock = DockStyle.Fill;
-        _manageTagsButton.Margin = new Padding(0, 0, 0, 2);
+        _manageTagsButton.Margin = Padding.Empty;
         Theme.StyleToolbarButton(_manageTagsButton);
         _manageTagsButton.Click += (_, _) => { if (!RaiseBatchAction("ManageTags")) RaiseSelectedAssetTagsRequest(); };
         _toolTip.SetToolTip(_manageTagsButton, "Manage tags for selected asset");
-        layout.Controls.Add(_manageTagsButton, 1, 1);
+        layout.Controls.Add(_manageTagsButton, 2, 0);
 
         _assetSearchTimer.Tick += (_, _) =>
         {
@@ -105,23 +102,16 @@ internal sealed partial class LibraryVaultPanel
         };
         void UpdateFilterMetrics()
         {
-            var scale = DeviceDpi / 96f;
-            var gap = Math.Max(1, (int)Math.Ceiling(2 * scale));
-            var footer = Math.Max(1, (int)Math.Ceiling(2 * scale));
-            layout.Padding = new Padding(0, 0, 0, (int)Math.Ceiling(6 * scale));
-            _assetSearchBox.Margin = new Padding(0, 0, 0, gap);
-            _assetTagFilter.Margin = new Padding(0, 0, (int)Math.Ceiling(6 * scale), footer);
-            _manageTagsButton.Margin = new Padding(0, 0, 0, footer);
-            var buttonWidth = (int)Math.Ceiling(24 * scale);
-            _assetTagFilter.Width = Math.Min((int)Math.Ceiling(132 * scale),
-                Math.Max(1, layout.ClientSize.Width - buttonWidth - _assetTagFilter.Margin.Horizontal));
-            var searchRowHeight = _assetSearchBox.PreferredFieldHeight + gap;
-            var filterRowHeight = Math.Max(_assetTagFilter.Height, (int)Math.Ceiling(24 * scale)) + footer;
-            if (layout.ColumnStyles[1].Width != buttonWidth) layout.ColumnStyles[1].Width = buttonWidth;
-            if (layout.RowStyles[0].Height != searchRowHeight) layout.RowStyles[0].Height = searchRowHeight;
-            if (layout.RowStyles[1].Height != filterRowHeight) layout.RowStyles[1].Height = filterRowHeight;
+            int Scale(int value) => (int)Math.Ceiling(value * DeviceDpi / 96f);
+            var gap = Scale(4);
+            layout.Padding = new Padding(0, 0, 0, gap);
+            _assetSearchBox.Margin = new Padding(0, 0, gap, 0);
+            _assetTagFilter.Margin = new Padding(0, 0, gap, 0);
+            _assetTagFilter.DropDownWidth = Scale(180);
+            layout.ColumnStyles[1].Width = Math.Clamp(layout.ClientSize.Width / 3, Scale(76), Scale(112));
+            layout.ColumnStyles[2].Width = Scale(28);
+            layout.RowStyles[0].Height = Math.Max(_assetSearchBox.PreferredFieldHeight, _assetTagFilter.Height);
         }
-        _assetTagFilter.SizeChanged += (_, _) => UpdateFilterMetrics();
         layout.SizeChanged += (_, _) => UpdateFilterMetrics();
         _assetSearchBox.FontChanged += (_, _) => UpdateFilterMetrics();
         DpiChangedAfterParent += (_, _) => UpdateFilterMetrics();

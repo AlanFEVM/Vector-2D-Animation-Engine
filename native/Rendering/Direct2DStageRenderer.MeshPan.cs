@@ -35,6 +35,7 @@ internal sealed partial class Direct2DStageRenderer
     private bool TryDrawMeshPanSurface(StageControl stage, Matrix3x2 camera,
         List<MeshRun> runs, int start, int end, GpuTriangleStream stream, int key)
     {
+        using var navigationTrace = NavigationTrace.Measure();
         var context = _gpuDevice!.Context;
         if (stage.PlaybackActive || stage.SmoothZoomActive || stage.PlanarCanvasRotation != 0
             || (key >= 0 && stage.VectorTransformPreviewActive && stage.Capture)

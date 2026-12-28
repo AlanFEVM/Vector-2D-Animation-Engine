@@ -15,12 +15,9 @@ internal sealed partial class MainForm
     {
         _documentInfoPanel.Dock = DockStyle.Top;
         _documentInfoPanel.Height = _documentInfoPanel.PreferredHeight;
-        _documentInspectorPage.Dock = DockStyle.Fill;
         _documentInspectorPage.ShowScrollBar = true;
         _documentInspectorPage.ContentPadding = new Padding(0, 0, 2, 0);
-        _documentInspectorPage.Visible = false;
         _documentInspectorPage.Content.Controls.Add(_documentInfoPanel);
-        _inspectorHost.Controls.Add(_documentInspectorPage);
         _documentInfoPanel.RenameCommitted += (_, name) => ApplyDocumentInfoRename(name);
         _documentInfoPanel.LayerEditingChanged += (_, editLayers) => ChangeBlockSceneEditingMode(editLayers);
         InitializeEnterPlaybackView();

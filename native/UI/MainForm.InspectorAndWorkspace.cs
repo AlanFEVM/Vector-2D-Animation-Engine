@@ -1716,8 +1716,9 @@ internal sealed partial class MainForm : Form
                 if (!_stage.DeferResizePaint) _stage.Update();
             }
         }
-        if (_stage.DeferResizePaint) tools.Invalidate(invalidateChildren: true);
-        else tools.Refresh();
+        // Paint the moved buttons together before the next timeline preview,
+        // even when the stage frame is deferred.
+        tools.Refresh();
     }
 
     private sealed class DrawingObjectNameDialog : ModernDialogForm

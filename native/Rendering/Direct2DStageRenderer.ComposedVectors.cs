@@ -92,6 +92,7 @@ internal sealed partial class Direct2DStageRenderer
     private bool PrepareComposedVectors(StageControl stage, VectorScene scene,
         IReadOnlyDictionary<int, (int Start, int Count)> ranges, SceneCompositionMaskPlan plan, bool meshOnly = false)
     {
+        using var navigationTrace = NavigationTrace.Measure();
         var liveBlend = HasLiveBlendGroup(scene);
         bool hasBitmap = false;
         for (var i = 0; i < scene.ObjectCount; i++)
@@ -265,6 +266,7 @@ internal sealed partial class Direct2DStageRenderer
     private int DrawComposedVectors(StageControl stage, VectorScene scene, (int Start, int Count) range,
         CompositionMaskGeometries? masks, SceneCompositionMaskPlan? plan, int singleRoot = -1)
     {
+        using var navigationTrace = NavigationTrace.Measure();
         var tree = _vectorTree!;
         var context = (ID2D1DeviceContext)_target!;
         var roots = tree[scene.LayerCount];
@@ -518,6 +520,7 @@ internal sealed partial class Direct2DStageRenderer
     private void DrawFilterTile(ID2D1DeviceContext context, StageControl stage, int folder, IReadOnlyList<int> objects,
         SymbolFilters filters, SceneCompositionMaskPlan? plan, bool retain, List<SymbolFilters>? nested = null)
     {
+        using var navigationTrace = NavigationTrace.Measure();
         var origin = stage.WorldToScreen(0, 0);
         for (var node = retain ? _filterTiles.First : null; node is not null; node = node.Next)
         {

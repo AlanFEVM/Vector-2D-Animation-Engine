@@ -1457,6 +1457,13 @@ internal sealed partial class MainForm : Form
         return EngineCursor(feedback);
     }
 
+    private void ApplyShapeSettings(ShapeSettingsState state)
+    {
+        if (state.Shape == ShapeKind.Polygon) _drawSettings.PolygonSides = state.VertexCount;
+        else if (state.Shape == ShapeKind.Star) _drawSettings.StarPoints = state.VertexCount;
+        _drawSettings.NotifyChanged();
+    }
+
     private void HookEvents()
     {
         HookSceneOpticsEvents();
@@ -1956,14 +1963,6 @@ internal sealed partial class MainForm : Form
             }
         };
         _hierarchyPanel.HierarchyFocusRequested += (_, e) => HandleHierarchyFocusRequested(e);
-        _shapeSettingsPanel.SettingsChanged += (_, e) =>
-        {
-            if (e.State.Shape == ShapeKind.Polygon) _drawSettings.PolygonSides = e.State.VertexCount;
-            else if (e.State.Shape == ShapeKind.Star) _drawSettings.StarPoints = e.State.VertexCount;
-            _drawSettings.NotifyChanged();
-        };
-        _imageInspector.SettingsRequested += (_, e) => EditImageAssetImportSettings(e.AssetId);
-        _imageInspector.DisplayModeChanged += SetInspectorImageDisplayMode;
         _drawSettings.Changed += (_, _) =>
         {
             SyncBrushTipSettings();
@@ -2125,10 +2124,14 @@ internal sealed partial class MainForm : Form
     {
         if (!CommitTextEdit()) return;
 
+        var projects = $"*{ProjectPackageStore.PackageExtension};*{ProjectVaultStore.ProjectExtension}";
+        const string flash = "*.fla;*.xfl;DOMDocument.xml;manifest.json";
         using var dialog = new OpenFileDialog
         {
-            Title = UiLocalization.T("Open Project"),
-            Filter = $"{UiLocalization.T("Vector 2D Project")} (*{ProjectPackageStore.PackageExtension};*{ProjectVaultStore.ProjectExtension})|*{ProjectPackageStore.PackageExtension};*{ProjectVaultStore.ProjectExtension}|{UiLocalization.T("All files")} (*.*)|*.*",
+            Title = UiLocalization.T("Open"),
+            Filter = $"{UiLocalization.T("Supported files")}|{projects};{flash}|" +
+                $"{UiLocalization.T("Vector 2D Project")} ({projects})|{projects}|" +
+                $"Flash / Animate ({flash})|{flash}|{UiLocalization.T("All files")} (*.*)|*.*",
             CheckFileExists = true,
             Multiselect = false
         };
@@ -2139,6 +2142,15 @@ internal sealed partial class MainForm : Form
                 : "";
         if (!string.IsNullOrWhiteSpace(initialDirectory)) dialog.InitialDirectory = initialDirectory;
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        var name = Path.GetFileName(dialog.FileName);
+        if (name.EndsWith(".fla", StringComparison.OrdinalIgnoreCase) ||
+            name.EndsWith(".xfl", StringComparison.OrdinalIgnoreCase) ||
+            name.Equals("DOMDocument.xml", StringComparison.OrdinalIgnoreCase) ||
+            name.Equals("manifest.json", StringComparison.OrdinalIgnoreCase))
+        {
+            _ = ImportFlashProjectAsync(dialog.FileName, animationOnly: false);
+            return;
+        }
         OpenProjectFile(dialog.FileName);
     }
 

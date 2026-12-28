@@ -144,7 +144,8 @@ internal enum SvgIconKind
     MediaList,
     MediaGrid,
     MediaFilter,
-    MediaSort
+    MediaSort,
+    FlaDiagnostics
 }
 
 internal static partial class SvgIcons
@@ -988,6 +989,15 @@ internal static partial class SvgIcons
                 g.DrawLine(thinPen, P(r, 2, 12), P(r, 22, 12));
                 g.DrawLine(thinPen, P(r, 5, 5), P(r, 19, 19));
                 g.DrawLine(thinPen, P(r, 19, 5), P(r, 5, 19));
+                break;
+            case SvgIconKind.FlaDiagnostics:
+                g.DrawLines(pen, new[] { P(r, 3, 6), P(r, 3, 2), P(r, 15, 2), P(r, 21, 8), P(r, 15, 8), P(r, 15, 2) });
+                g.DrawLines(pen, new[] { P(r, 3, 20), P(r, 3, 22), P(r, 21, 22), P(r, 21, 20) });
+                g.DrawLines(pen, new[] { P(r, 6, 10), P(r, 2, 10), P(r, 2, 17) });
+                g.DrawLine(pen, P(r, 2, 13), P(r, 5, 13));
+                g.DrawLines(pen, new[] { P(r, 9, 10), P(r, 9, 17), P(r, 13, 17) });
+                g.DrawLines(pen, new[] { P(r, 15, 17), P(r, 18, 10), P(r, 21, 17) });
+                g.DrawLine(pen, P(r, 16, 15), P(r, 20, 15));
                 break;
             case SvgIconKind.PropertiesPanel:
                 DrawRectangle(g, pen, Rect(r, 3, 4, 18, 16));

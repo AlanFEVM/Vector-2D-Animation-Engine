@@ -3,52 +3,73 @@ namespace VectorAnimationEngine;
 // Composition root: leaf controls know nothing about these hosts or their siblings.
 internal sealed partial class MainForm
 {
+    private InspectorRegistry _inspectorPages = null!;
+    private InspectorColumn _objectColumn = null!;
+    private InspectorColumn _sceneColumn = null!;
+
+    private InspectorRegistry RegisterInspectorPages()
+    {
+        WorkspaceView? SceneWorkspace() => IsSceneWorkspaceSelected ? null : WorkspaceView.SceneEditor;
+        WorkspaceView? DrawingWorkspace() => IsDrawingInspectorContext() || IsSceneWorkspaceSelected
+            ? null : WorkspaceView.BasicDrawing;
+
+        List<InspectorRegistry.Group> groups =
+        [
+            new(InspectorCategory.None, "Properties", SvgIconKind.InspectorSettings, _inspectorPropertyNavigation,
+                new(InspectorCategory.None, "Object", SvgIconKind.InspectorObject, _basicInspectorPage, Keys.D1, HasInspectorObjectTarget),
+                new(InspectorCategory.Tools, "Tool", SvgIconKind.InspectorTools, _toolInspectorPage, Keys.D6, RequiredWorkspace: DrawingWorkspace),
+                new(InspectorCategory.Document, "Document", SvgIconKind.InspectorProperties, _documentInspectorPage, Keys.D7),
+                InspectorComponents.Diagnostics(_flaDiagnostics, RunFlaDiagnostics)),
+            new(new InspectorRegistry.Page(InspectorCategory.Color, "Appearance", SvgIconKind.InspectorColor, _colorInspectorPage, Keys.D2)),
+            new(new InspectorRegistry.Page(InspectorCategory.Camera, "Camera", SvgIconKind.InspectorCamera,
+                _shotDirectorPanel, Keys.D4, RequiredWorkspace: SceneWorkspace)),
+            new(new InspectorRegistry.Page(InspectorCategory.Scene, "Scene", SvgIconKind.InspectorScene,
+                _sceneEditPage, Keys.D5, RequiredWorkspace: SceneWorkspace))
+        ];
+
+        CreateNativeExtensionInspector(ref _extensionInspectorPage);
+        if (_extensionInspectorPage is { } extension)
+        {
+            CreateNativeEnvironmentInspector(ref _environmentInspectorPage);
+            var generator = new InspectorRegistry.Page(InspectorCategory.Extension, "Minecraft Scene",
+                SvgIconKind.MinecraftImportFile, extension);
+            groups.Add(_environmentInspectorPage is { } environment
+                ? new(InspectorCategory.Extension, "Extensions", SvgIconKind.MinecraftScene, new Panel(), generator,
+                    new(InspectorCategory.Environment, "MC Environment", SvgIconKind.MinecraftEnvironment,
+                        environment, RequiredWorkspace: SceneWorkspace))
+                : new(InspectorCategory.Extension, "Extensions", SvgIconKind.MinecraftScene, null, generator));
+        }
+        return new(_inspectorUnavailablePage, [.. groups]);
+    }
+
     private void BuildInspectorPages(Control inspector)
     {
         _basicInspectorPage.ShowScrollBar = true;
         _sceneEditPage.ShowScrollBar = true;
-        _basicInspectorPage.Dock = DockStyle.Fill;
         _basicInspectorPage.BackColor = Theme.Panel;
         _basicInspectorPage.ContentPadding = new Padding(0, 0, 2, 0);
-        UiComposition.MountVertical(_basicInspectorPage.Content,
-        [
-            new(_objectInspector, _objectInspector.PreferredHeight),
-            new(_drawingObjectInstancePanel, _drawingObjectInstancePanel.PreferredPanelHeight),
-            new(_textSettingsPanel, _textSettingsPanel.PreferredHeight),
-            new(_tweenCurveEditorPanel, _tweenCurveEditorPanel.PreferredPanelHeight),
-            new(_imageInspector, _imageInspector.PreferredHeight),
-            new(_objectAppearancePanel, _objectAppearancePanel.PreferredHeight),
-            new(_objectGeometryPanel, _objectGeometryPanel.PreferredHeight)
-        ]);
-        foreach (var control in new Control[]
-        {
-            _objectInspector, _objectGeometryPanel, _objectAppearancePanel, _brushTipPanel, _drawingObjectInstancePanel, _textSettingsPanel,
-            _mixingBrushSettingsPanel, _drawSettingsPanel, _shapeSettingsPanel,
-            _tweenCurveEditorPanel, _imageInspector
-        }) control.Visible = false;
-
-        _sceneEditPage.Dock = DockStyle.Fill;
         _sceneEditPage.BackColor = Theme.Panel;
-        // Scene and playback are peers, each with its own state and events.
-        UiComposition.MountVertical(_sceneEditPage.Content,
-        [
+        _objectColumn = new(_basicInspectorPage,
+            InspectorComponents.Hidden(_objectInspector, _objectInspector.PreferredHeight),
+            InspectorComponents.Hidden(_tweenCurveEditorPanel, _tweenCurveEditorPanel.PreferredPanelHeight),
+            InspectorComponents.Hidden(_drawingObjectInstancePanel, _drawingObjectInstancePanel.PreferredPanelHeight),
+            InspectorComponents.Hidden(_spatialMaterialPanel, _spatialMaterialPanel.PreferredPanelHeight),
+            InspectorComponents.Hidden(_textSettingsPanel, _textSettingsPanel.PreferredHeight),
+            InspectorComponents.Image(_imageInspector, EditImageAssetImportSettings, SetInspectorImageDisplayMode),
+            InspectorComponents.Hidden(_objectAppearancePanel, _objectAppearancePanel.PreferredHeight),
+            InspectorComponents.Hidden(_objectGeometryPanel, _objectGeometryPanel.PreferredHeight));
+        _sceneColumn = new(_sceneEditPage,
+            InspectorComponents.Hidden(_sceneLightingPanel, _sceneLightingPanel.PreferredPanelHeight),
             new(_sceneEditorPanel, _sceneEditorPanel.PreferredPanelHeight),
-            new(_playbackSettings, _playbackSettings.PreferredPanelHeight)
-        ]);
+            new(_playbackSettings, _playbackSettings.PreferredPanelHeight));
         _hierarchyWindow = new HierarchyWindow(_hierarchyPanel, ProcessCmdKey);
-        BuildSceneOpticsInspectorPanels();
-        UiComposition.MountVertical(_basicInspectorPage.Content, [new(_spatialMaterialPanel)]);
-        ArrangeBasicDrawingInspectorPanels();
+        _inspectorPages = RegisterInspectorPages();
+        BuildInspectorContextPages();
+        _inspectorPages.Mount(inspector);
         BuildInspectorCategoryRail(inspector);
-
-        _animationPage.Dock = DockStyle.Fill;
-        _animationPage.BackColor = Theme.Panel;
-        inspector.Controls.Add(_animationPage);
-        inspector.Controls.Add(_sceneEditPage);
-        inspector.Controls.Add(_basicInspectorPage);
-        // Added after the pages so it docks before them: the summary owns the top
-        // strip of whichever page is active, in every workspace.
         BuildDocumentInfoPanel();
+
+        // The selection summary docks above the active page.
         _layerBlendModePanel.Dock = DockStyle.Top;
         _layerBlendModePanel.Height = _layerBlendModePanel.PreferredPanelHeight;
         inspector.Controls.Add(_layerBlendModePanel);
@@ -62,6 +83,19 @@ internal sealed partial class MainForm
         inspector.Layout += (_, _) => inspector.Invalidate();
         _layerBlendModePanel.VisibleChanged += (_, _) => inspector.Invalidate();
         ShowWorkspace(WorkspaceView.BasicDrawing);
+    }
+
+    private void BuildToolInspectorColumn()
+    {
+        UiComposition.MountVertical(_toolInspectorPage.Content,
+        [
+            new(_toolContextPanel),
+            new(_textToolSettingsPanel, _textToolSettingsPanel.PreferredHeight),
+            InspectorComponents.Hidden(_brushTipPanel, _brushTipPanel.PreferredHeight),
+            InspectorComponents.Hidden(_mixingBrushSettingsPanel, _mixingBrushSettingsPanel.PreferredPanelHeight),
+            InspectorComponents.Hidden(_drawSettingsPanel, _drawSettingsPanel.PreferredHeight),
+            InspectorComponents.Shape(_shapeSettingsPanel, ApplyShapeSettings)
+        ]);
     }
 
     private bool PlaceDrawingObjectInstancePanel(bool showOnAppearancePage)
@@ -85,30 +119,12 @@ internal sealed partial class MainForm
         return moved;
     }
 
-    private void ArrangeBasicDrawingInspectorPanels() => UiComposition.OrderVertical(
-        _basicInspectorPage.Content,
-        [
-            _objectInspector, _tweenCurveEditorPanel, _drawingObjectInstancePanel,
-            _spatialMaterialPanel, _textSettingsPanel, _imageInspector, _objectAppearancePanel, _objectGeometryPanel
-        ]);
+    private void ArrangeBasicDrawingInspectorPanels() => _objectColumn.RestoreOrder();
 
-    private void ArrangeSceneMaskInspectorPanels() => UiComposition.OrderVertical(
-        _sceneEditPage.Content,
-        [
-            _sceneLightingPanel, _sceneEditorPanel, _playbackSettings
-        ]);
+    private void ArrangeSceneMaskInspectorPanels() => _sceneColumn.RestoreOrder();
 
     private void ArrangeSceneInspectorSections()
     {
-        if (!ReferenceEquals(_sceneEditorPanel.Parent, _sceneEditPage.Content)) return;
-        if (IsSceneMaskDrawingInspectorContext())
-        {
-            ArrangeSceneMaskInspectorPanels();
-            return;
-        }
-        UiComposition.OrderVertical(_sceneEditPage.Content,
-        [
-            _sceneLightingPanel, _sceneEditorPanel, _playbackSettings
-        ]);
+        if (ReferenceEquals(_sceneEditorPanel.Parent, _sceneEditPage.Content)) _sceneColumn.RestoreOrder();
     }
 }

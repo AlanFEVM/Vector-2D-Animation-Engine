@@ -19,7 +19,7 @@ internal sealed partial class Direct2DStageRenderer
                 var brush = BrushFor((frame.Selected ? GdiColor.FromArgb(248, 255, 196, 96)
                     : GdiColor.FromArgb(232, 112, 204, 255)).ToArgb());
                 var width = (frame.Selected ? 2.4f : 1.2f) * stage.SpatialGizmoDpiScale;
-                if (stage.TryGetShotCameraWireframeGeometry(frame.Settings, out var wire, handlesVisible: false))
+                if (!stage.SimpleShotFraming && stage.TryGetShotCameraWireframeGeometry(frame.Settings, out var wire, handlesVisible: false))
                     foreach (var segment in wire.Segments) _target!.DrawLine(ToVector(segment.Start), ToVector(segment.End), brush, width);
                 if (stage.TryGetShotDisplayFrame(frame.Settings, out var outline))
                 {

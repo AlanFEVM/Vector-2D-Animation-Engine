@@ -199,6 +199,8 @@ internal sealed partial class SceneDefinition
                 Settings = shot.Settings,
                 PlaybackFps = shot.PlaybackFps,
                 MicroMotion = shot.MicroMotion,
+                Hidden = shot.Hidden,
+                Locked = shot.Locked,
                 FramingAlignmentLayerId = shot.FramingAlignmentLayerId,
                 StateKeyframes = shot.StateKeyframes.ToArray()
             })
@@ -223,6 +225,8 @@ internal sealed partial class SceneDefinition
                     PlaybackFps = Math.Clamp(item.PlaybackFps,
                         SceneShotDefinition.MinimumPlaybackFps, SceneShotDefinition.MaximumPlaybackFps),
                     MicroMotion = item.MicroMotion.Normalized(),
+                    Hidden = item.Hidden,
+                    Locked = item.Locked,
                     FramingAlignmentLayerId = item.FramingAlignmentLayerId ?? ""
                 };
                 // Legacy LayerIds are intentionally not restored.

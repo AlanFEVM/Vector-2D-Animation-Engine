@@ -74,6 +74,11 @@ internal static class HotReloadModuleResolver
         nameof(SceneEnvironmentPainter),
         nameof(LayerBlendModePanel),
         nameof(DocumentInfoPanel),
+        nameof(InspectorRegistry),
+        nameof(InspectorCategory),
+        nameof(InspectorColumn),
+        nameof(InspectorComponents),
+        nameof(FlaDiagnosticsPanel),
         nameof(DocumentInfo),
         nameof(DrawingObjectInstancePanel),
         nameof(SymbolFiltersPanel),
@@ -306,6 +311,10 @@ internal static class HotReloadModuleResolver
             or nameof(InspectorTransitionOverlay)
             or nameof(CollapseMotion)
             or nameof(InspectorModuleStyle)
+            or nameof(InspectorRegistry)
+            or nameof(InspectorCategory)
+            or nameof(InspectorColumn)
+            or nameof(InspectorComponents)
             or nameof(UiComposition)
             or nameof(UiSection)
             or nameof(SelectionSummaryPanel)
@@ -337,6 +346,7 @@ internal static class HotReloadModuleResolver
             or nameof(ShapeSettingsPanel)
             or nameof(LayerBlendModePanel)
             or nameof(DocumentInfoPanel)
+            or nameof(FlaDiagnosticsPanel)
             or nameof(DocumentInfo)
             or nameof(EnterPlaybackViewSettings)
             or nameof(EnterPlaybackFitMode)

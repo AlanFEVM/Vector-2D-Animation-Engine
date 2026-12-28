@@ -35,6 +35,7 @@ internal sealed partial class Direct2DStageRenderer
     private int? TryDrawVectorGroups(StageControl stage, VectorScene scene, int limit,
         CompositionMaskGeometries? masks, SceneCompositionMaskPlan? plan)
     {
+        using var navigationTrace = NavigationTrace.Measure();
         if (_underlayDrawingRange is not { } range || scene.ObjectCount < 512 || limit < _renderOrder.VisibleCount
             || !stage.NavigationPreviewEnabled || _target is not ID2D1DeviceContext context || _gpuDevice is null || _capturingShotPreview
             || _recordingPlanarColorGroup || _drawPlanarColorGroups || stage.RenderingCanvasOutput
@@ -184,6 +185,7 @@ internal sealed partial class Direct2DStageRenderer
     private bool DrawVectorGroup(StageControl stage, VectorScene scene, ID2D1DeviceContext context,
         PointF origin, int high, int low, bool prepareOnly = false, Action? record = null)
     {
+        using var navigationTrace = NavigationTrace.Measure();
         if (_vectorGroups.TryGetValue(high, out var group))
         {
             if (prepareOnly) return true;
@@ -274,6 +276,7 @@ internal sealed partial class Direct2DStageRenderer
 
     private void ReplayVectorGroup(ID2D1DeviceContext context, VectorGroup group, PointF origin, float ratio)
     {
+        using var navigationTrace = NavigationTrace.Measure();
         var x = origin.X + (group.Area.Left - group.Origin.X) * ratio;
         var y = origin.Y + (group.Area.Top - group.Origin.Y) * ratio;
         var snap = Math.Abs(x - MathF.Round(x)) < .001f && Math.Abs(y - MathF.Round(y)) < .001f && ratio == 1;

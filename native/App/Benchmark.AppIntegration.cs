@@ -492,7 +492,16 @@ internal static partial class Benchmark
             }
             Refresh();
             AssertTimeline(!objectButton.Enabled, "Object navigation must be disabled without an inspection target.");
+            var diagnostics = (FlaDiagnosticsPanel)RequireField(typeof(MainForm), "_flaDiagnostics").GetValue(form)!;
+            var diagnosticsButton = propertyNavigation.Controls.OfType<SvgIconButton>()
+                .Single(button => button.Icon == SvgIconKind.FlaDiagnostics);
+            diagnosticsButton.PerformClick();
+            Refresh();
+            AssertCategory("FlaDiagnostics");
+            AssertTimeline(diagnostics.Visible && !page.Visible && !diagnostics.Running,
+                "Opening the registered diagnostics page should only display it.");
             Reveal(7);
+            AssertTimeline(!diagnostics.Visible, "Document navigation left diagnostics visible.");
             Reveal(1);
             AssertCategory("Document");
             activate.Invoke(form, [ToolMode.Rectangle]);
@@ -1043,8 +1052,70 @@ internal static partial class Benchmark
         }
     }
 
+    private static void RunInspectorRegistryRegression()
+    {
+        using var host = new Panel();
+        using var navigation = new Panel();
+        using var unavailable = new Panel();
+        using var document = new Panel();
+        using var tools = new Panel();
+        var enabled = false;
+        WorkspaceView? required = WorkspaceView.BasicDrawing;
+        var doc = new InspectorRegistry.Page(InspectorCategory.Document, "Document",
+            SvgIconKind.InspectorProperties, document, Keys.D7);
+        var tool = new InspectorRegistry.Page(InspectorCategory.Tools, "Tool",
+            SvgIconKind.InspectorTools, tools, Keys.D6, () => enabled, () => required);
+        InspectorRegistry Register(InspectorRegistry.Page other) => new(unavailable,
+            new InspectorRegistry.Group(doc.Id, "Properties", SvgIconKind.InspectorSettings, navigation, other, doc));
+
+        foreach (var invalid in new[] { tool with { Id = doc.Id }, tool with { View = document },
+            tool with { Shortcut = Keys.D7 } })
+        {
+            var rejected = false;
+            try { Register(invalid); }
+            catch (ArgumentException) { rejected = true; }
+            AssertTimeline(rejected && document.Parent is null && tools.Parent is null,
+                "Duplicate page IDs, controls and shortcuts must fail before mounting.");
+        }
+
+        var registry = Register(tool);
+        AssertTimeline(registry.GroupOf(tool.Id) == doc.Id && registry.Groups.Single().Pages[0] == tool
+            && registry.TryGetShortcut(Keys.D7, out var shortcut) && shortcut == doc.Id
+            && !registry.CanOpen(tool.Id) && !registry.CanOpen(InspectorCategory.Extension),
+            "Reordering pages changed the default page, shortcut or eligibility.");
+        registry.Mount(host);
+        enabled = true;
+        AssertTimeline(registry.CanOpen(tool.Id) && registry.Present(tool.Id, out var workspace) == unavailable
+            && workspace == required && !tools.Visible && !document.Visible && unavailable.Visible,
+            "An unavailable workspace exposed the wrong inspector page.");
+        required = null;
+        AssertTimeline(registry.Present(tool.Id, out _) == tools && tools.Visible && !unavailable.Visible,
+            "Workspace eligibility was cached across navigation.");
+        registry.Mount(host);
+        AssertTimeline(host.Controls.Count == 3 && tools.Visible && registry.Present(doc.Id, out _) == document
+            && document.Visible && !tools.Visible, "Remount changed the active page or duplicated views.");
+
+        using var columnPage = new ThemedScrollPanel();
+        using var shape = new ShapeSettingsPanel();
+        using var tail = new Panel();
+        var edits = 0;
+        var section = InspectorComponents.Shape(shape, _ => edits++);
+        var column = new InspectorColumn(columnPage, section, new(tail));
+        host.Controls.Add(shape);
+        column.RestoreOrder();
+        AssertTimeline(shape.Parent == host, "Restoring section order stole a temporarily reparented control.");
+        UiComposition.MountVertical(columnPage.Content, [section]);
+        column.RestoreOrder();
+        shape.SetState(new(ShapeKind.Star, 7));
+        var count = (ModernNumericUpDown)RequireField(typeof(ShapeSettingsPanel), "_vertexCount").GetValue(shape)!;
+        count.Value = 8;
+        AssertTimeline(edits == 1 && shape.TabIndex < tail.TabIndex,
+            "Reparenting lost visual order or registered multiple edit handlers.");
+    }
+
     private static void RunUiCompositionRegression()
     {
+        RunInspectorRegistryRegression();
         var output = Path.Combine(Directory.GetCurrentDirectory(), "artifacts", "ui-composition");
         Directory.CreateDirectory(output);
         using var host = new Form
@@ -1172,6 +1243,7 @@ internal static partial class Benchmark
         using var geometry = new ObjectGeometryPanel();
         geometry.SetGeometry(new RectangleF(-10, 20, 100, 200));
         var routing = HotReloadModuleResolver.Resolve([typeof(UiComposition), typeof(UiSection),
+            typeof(InspectorRegistry.Page), typeof(InspectorCategory), typeof(InspectorColumn), typeof(InspectorComponents),
             typeof(SelectionSummaryPanel), typeof(ImageInspectorPanel), typeof(ShapeSettingsState),
             typeof(ToolContextPanel), typeof(ToolOptionKind), typeof(ObjectGeometryPanel), typeof(ObjectTransformField)]);
         AssertTimeline(routing.Modules == HotReloadModule.Inspector && routing.RequiresProcessRestart,
@@ -1268,12 +1340,19 @@ internal static partial class Benchmark
                 foreach (var width in new[] { 360, 800 })
                 {
                     Capture(workspaces, width, 38, "workspaces-" + currentLanguage + "-" + width);
-                    var index = 1;
-                    foreach (var button in buttons.Values)
+                    foreach (var (view, button) in buttons)
                     {
-                        AssertTimeline((tips.GetToolTip(button) ?? string.Empty).Contains("Ctrl+" + index++, StringComparison.Ordinal)
-                            && tips.GetToolTip(button) == button.AccessibleDescription,
-                            "Workspace help omitted its registered shortcut or accessible description.");
+                        var tip = tips.GetToolTip(button) ?? string.Empty;
+                        var correctShortcut = view switch
+                        {
+                            WorkspaceView.BasicDrawing => tip.EndsWith("Ctrl+1", StringComparison.Ordinal),
+                            WorkspaceView.SceneEditor => tip.EndsWith("Ctrl+2", StringComparison.Ordinal),
+                            WorkspaceView.PostProduction => !tip.Contains("Ctrl+", StringComparison.Ordinal)
+                                && tip.Contains(UiLocalization.T("Review camera tracks and edit scene audio."), StringComparison.Ordinal),
+                            _ => false
+                        };
+                        AssertTimeline(correctShortcut && tip == button.AccessibleDescription,
+                            $"Incorrect workspace help or accessibility for {view} ({currentLanguage}, {width}): {tip}");
                     }
                 }
                 AssertTimeline((tips.GetToolTip(buttons[WorkspaceView.BasicDrawing]) ?? string.Empty).Contains(
@@ -1282,6 +1361,14 @@ internal static partial class Benchmark
             }
             AssertTimeline(settingsChanges == 4 && buttons.Values.SequenceEqual(originalButtons),
                 "Help refresh changed settings or rebuilt workspace controls.");
+            // Post is the third visible tab. Ctrl+3 opens the scene's Shots page.
+            var shotRequests = 0;
+            var enteredPost = false;
+            workspaces.ShotPageRequested += (_, _) => shotRequests++;
+            workspaces.PostModeChanged += active => enteredPost |= active;
+            AssertTimeline(workspaces.TrySelectWorkspaceShortcut(Keys.Control | Keys.D3)
+                && workspaces.SelectedView == WorkspaceView.SceneEditor && shotRequests == 1 && !enteredPost,
+                "Ctrl+3 must request Shots in Scene & Animation.");
         }
         finally { UiLocalization.SetLanguage(language); }
         Console.WriteLine("ui_discoverability=ok,languages=2,workspace_widths=360/800");

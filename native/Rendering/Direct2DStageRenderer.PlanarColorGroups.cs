@@ -72,6 +72,7 @@ internal sealed partial class Direct2DStageRenderer
 
     private int DrawPlanarColorLayers(StageControl stage, VectorScene scene, int drawLimit, ID2D1DeviceContext context)
     {
+        using var navigationTrace = NavigationTrace.Measure();
         var range = _underlayDrawingRange ?? (Start: 0, Count: scene.LayerCount);
         if (_underlayDrawingRange is not null && !HasVisibleUnderlay()) return 0;
 
@@ -217,6 +218,7 @@ internal sealed partial class Direct2DStageRenderer
         BlendMode? mode, Action draw, LayerBlendMode layerMode = LayerBlendMode.Normal, uint dissolveSeed = 0,
         ID2D1Geometry? clip = null, SymbolFlashFilterStack? adjustments = null)
     {
+        using var navigationTrace = NavigationTrace.Measure();
         var parent = _planarGroupTarget;
         using var previousTarget = context.Target;
         var previousTransform = context.Transform;

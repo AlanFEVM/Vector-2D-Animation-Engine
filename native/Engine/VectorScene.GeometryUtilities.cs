@@ -414,11 +414,12 @@ internal sealed partial class VectorScene
     }
 
     internal int AppendComposedFreehandBezierStroke(int layer, PathBezierNode[] nodes, PointF[] samples,
-        float stroke, Color color, uint atoms)
+        float stroke, Color color, uint atoms, PreparedCurve? prepared = null)
     {
         if (CompositionCurves is { } cache && cache.TryAppend(this, layer, null, nodes,
             stroke, color, color, atoms, out var reused)) return reused;
-        var index = AppendFreehandBezierStroke(layer, nodes, stroke, color, atoms);
+        var index = prepared is null ? AppendFreehandBezierStroke(layer, nodes, stroke, color, atoms)
+            : AppendPreparedStroke(layer, prepared.Nodes[0], prepared.Samples[0], prepared.Bounds, stroke, color, atoms);
         if (index >= 0)
         {
             CompositionCurves?.Remember(this, index, null, nodes, stroke);
@@ -440,11 +441,12 @@ internal sealed partial class VectorScene
     }
 
     internal int AppendComposedPathBezierObjectContours(int layer, PathBezierNode[][] worldContours,
-        float stroke, Color color, Color strokeColor, uint atoms)
+        float stroke, Color color, Color strokeColor, uint atoms, PreparedCurve? prepared = null)
     {
         if (CompositionCurves is { } cache && cache.TryAppend(this, layer, worldContours, null,
             stroke, color, strokeColor, atoms, out var reused)) return reused;
-        var index = AppendPathBezierObjectContours(layer, worldContours, stroke, color, strokeColor, atoms);
+        var index = prepared is null ? AppendPathBezierObjectContours(layer, worldContours, stroke, color, strokeColor, atoms)
+            : AppendPreparedPath(layer, prepared.Nodes, prepared.Samples, prepared.Bounds, stroke, color, strokeColor, atoms);
         if (index >= 0)
         {
             CompositionCurves?.Remember(this, index, worldContours, null, stroke);

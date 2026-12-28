@@ -151,6 +151,7 @@ internal sealed class SceneRenderOrderBuffer
 
     public void Collect(VectorScene scene, RectangleF bounds, int frame)
     {
+        using var navigationTrace = NavigationTrace.Measure();
         var phaseStarted = Stopwatch.GetTimestamp();
         EnsureLayerCapacity(scene.LayerCount);
         EnsureWorldBounds(scene, frame);
@@ -255,6 +256,7 @@ internal sealed class SceneRenderOrderBuffer
 
     private void EnsureWorldBounds(VectorScene scene, int frame)
     {
+        using var navigationTrace = NavigationTrace.Measure();
         // World bounds depend only on the geometry revision, the materialized
         // active-content revision and the frame, never on the camera. Camera
         // panning therefore keeps the cached boxes for the whole frame.

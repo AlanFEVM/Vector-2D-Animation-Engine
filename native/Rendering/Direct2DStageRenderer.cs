@@ -662,6 +662,7 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
 
     public bool TryRender(StageControl stage, out RenderStats stats)
     {
+        using var navigationTrace = NavigationTrace.Measure();
         stats = default;
         DrewBlockTilesThisFrame = false;
         BlockTileSourceProbeMilliseconds = 0;
@@ -1123,10 +1124,15 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
 
             LastCommandMilliseconds = Stopwatch.GetElapsedTime(commandStarted).TotalMilliseconds;
             var framePresentStarted = Stopwatch.GetTimestamp();
-            var result = _target.EndDraw();
+            SharpGen.Runtime.Result result;
+            using (NavigationTrace.Measure("EndDraw")) result = _target.EndDraw();
             DiagnosticEndDrawMilliseconds = Stopwatch.GetElapsedTime(framePresentStarted).TotalMilliseconds;
             var swapChainPresentStarted = Stopwatch.GetTimestamp();
-            if (result.Success) _gpuDevice?.Present();
+            if (result.Success)
+            {
+                using var presentTrace = NavigationTrace.Measure("Present");
+                _gpuDevice?.Present();
+            }
             DiagnosticSwapChainPresentMilliseconds = Stopwatch.GetElapsedTime(swapChainPresentStarted).TotalMilliseconds;
             LastPresentMilliseconds = Stopwatch.GetElapsedTime(framePresentStarted).TotalMilliseconds;
             drawingStarted = false;
@@ -1179,6 +1185,7 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
 
     private void DrawPlanarEditorOverlays(StageControl stage)
     {
+        using var navigationTrace = NavigationTrace.Measure();
         if (!stage.PlaybackActive)
         {
             DrawBlockChunkEditingMask(stage);
@@ -1711,6 +1718,7 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
         int objectDrawLimit,
         bool forceObjectRenderer = false)
     {
+        using var navigationTrace = NavigationTrace.Measure();
         // Keep the original geometry during zoom and camera navigation.
         LastSceneDrawPath = "detail-objects";
         return DrawObjects(stage, int.MaxValue);
@@ -1878,6 +1886,7 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
 
     private RenderStats DrawObjects(StageControl stage, int drawLimit)
     {
+        using var navigationTrace = NavigationTrace.Measure();
         var scene = stage.Scene;
         var bounds = _vectorTree is null ? stage.VisibleWorldBounds() : stage.VisibleWorldBounds(_vectorMargin);
         var collectStarted = Stopwatch.GetTimestamp();
@@ -1889,6 +1898,7 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
 
     private RenderStats DrawCollectedObjects(StageControl stage, int drawLimit)
     {
+        using var navigationTrace = NavigationTrace.Measure();
         var scene = stage.Scene;
         var drawStarted = Stopwatch.GetTimestamp();
         if (_drawPlanarColorGroups && _target is ID2D1DeviceContext context
@@ -2144,6 +2154,7 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
 
     private void DrawLayerContents(StageControl stage, VectorScene scene, int layer, IReadOnlyList<int> objects, int start)
     {
+        using var navigationTrace = NavigationTrace.Measure();
         if (_meshFrame ? !TryDrawHostMesh(stage, scene, layer, objects, start)
             : _vectorTree is null || !TryDrawComposedHost(stage, scene, layer, objects, start))
             DrawLayerObjectsUnmasked(stage, scene, layer, objects, start);
@@ -2177,6 +2188,7 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
         IReadOnlyList<int> objects,
         int start)
     {
+        using var navigationTrace = NavigationTrace.Measure();
         var outlineLayerColor = scene.GetEffectiveLayerOutlineColor(layer);
         if (!outlineLayerColor.IsEmpty)
         {
@@ -2431,6 +2443,7 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
 
     private void DrawObject(StageControl stage, int i, SceneRenderPass pass)
     {
+        using var navigationTrace = NavigationTrace.Measure();
         DrawWithSceneCompositionMaskClips(
             stage,
             i,
@@ -2915,6 +2928,7 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
 
     private void DrawGradientFill(StageControl stage, VectorScene scene, int objectIndex)
     {
+        using var navigationTrace = NavigationTrace.Measure();
         var gradientStops = scene.GetGradientStops(objectIndex);
         var localPath = scene.ShapeKind[objectIndex] == ShapeKind.Path
             ? ObjectPathGeometry(scene, objectIndex)
@@ -3085,6 +3099,7 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
         float edgeCoverageWidth = FillEdgeCoverageWidthPixels,
         bool reinforceEdge = true)
     {
+        using var navigationTrace = NavigationTrace.Measure();
         // Reinforce less than one screen pixel with the fill material before the
         // regular coverage pass. This avoids a dark fringe on pale fills over a
         // dark Stage without hardening the silhouette or changing the interior.
@@ -4645,6 +4660,7 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
 
     private ID2D1PathGeometry? ObjectPathGeometry(VectorScene scene, int objectIndex)
     {
+        using var navigationTrace = NavigationTrace.Measure();
         scene.TryGetPathLocalContours(objectIndex, out var pathContoursIdentity);
         GdiPointF[][]? pathIdentity = pathContoursIdentity.Length > 0 ? pathContoursIdentity : null;
         scene.TryGetPathBezierLocalContours(objectIndex, out var pathBezierContoursIdentity);
@@ -4923,6 +4939,7 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
         ID2D1SolidColorBrush strokeBrush,
         SceneRenderPass pass)
     {
+        using var navigationTrace = NavigationTrace.Measure();
         var old = _target!.Transform;
         try
         {

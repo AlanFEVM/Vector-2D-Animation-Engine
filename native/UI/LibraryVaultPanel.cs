@@ -239,7 +239,7 @@ internal sealed partial class LibraryVaultPanel : UserControl
     {
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         BackColor = Theme.Panel;
-        Padding = new Padding(16, 12, 16, 8);
+        Padding = new Padding(6, 4, 6, 2);
 
         Theme.StyleToolTip(_toolTip);
         BuildVaultWorkspace();
@@ -408,16 +408,15 @@ internal sealed partial class LibraryVaultPanel : UserControl
             Dock = DockStyle.Fill,
             BackColor = Theme.Panel,
             ColumnCount = 1,
-            RowCount = 5,
+            RowCount = 4,
             Margin = Padding.Empty,
             Padding = Padding.Empty
         };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 68));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
         Controls.Add(layout);
 
         var header = new TableLayoutPanel
@@ -431,26 +430,26 @@ internal sealed partial class LibraryVaultPanel : UserControl
         };
         header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 36));
-        header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 32));
-        header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 32));
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 28));
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 28));
         header.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         header.Paint += (_, e) =>
         {
             using var divider = new Pen(SystemInformation.HighContrast ? SystemColors.ControlText : Theme.Mix(Theme.Panel, Theme.Text, 0.16f));
             e.Graphics.DrawLine(divider, 0, header.Height - 1, header.Width, header.Height - 1);
         };
-        header.Controls.Add(BuildAssetHeading(), 0, 0);
+        header.Controls.Add(BuildAssetCategoryBar(), 0, 0);
         _vaultSummary.Dock = DockStyle.Fill;
         _vaultSummary.ForeColor = Theme.PanelSecondaryText;
         _vaultSummary.BackColor = Theme.Panel;
         _vaultSummary.Font = Theme.UiFont(8.5f, FontStyle.Bold);
         _vaultSummary.TextAlign = ContentAlignment.MiddleCenter;
         _vaultSummary.AutoEllipsis = true;
-        _vaultSummary.Margin = new Padding(0, 5, 6, 11);
+        _vaultSummary.Margin = new Padding(0, 0, 4, 4);
         _vaultSummary.AccessibleName = "Project asset count";
         header.Controls.Add(_vaultSummary, 1, 0);
         _newFolderButton.Dock = DockStyle.Fill;
-        _newFolderButton.Margin = new Padding(2, 0, 2, 8);
+        _newFolderButton.Margin = new Padding(1, 0, 1, 4);
         _newFolderButton.Click += (_, _) => RequestPrimaryAssetCreation();
         header.Controls.Add(_newFolderButton, 2, 0);
         Theme.StyleToolbarButton(_newFolderButton);
@@ -459,7 +458,7 @@ internal sealed partial class LibraryVaultPanel : UserControl
         _openButton = new SvgIconButton(SvgIconKind.AssetOpen)
         {
             Dock = DockStyle.Fill,
-            Margin = new Padding(2, 0, 2, 8),
+            Margin = new Padding(1, 0, 1, 4),
             IsHeaderAction = true,
             AccessibleName = "Open selected symbol"
         };
@@ -468,21 +467,20 @@ internal sealed partial class LibraryVaultPanel : UserControl
         Theme.StyleToolbarButton(_openButton);
         _toolTip.SetToolTip(_openButton, "Open selected symbol");
         layout.Controls.Add(header, 0, 0);
-        layout.Controls.Add(BuildAssetCategoryBar(), 0, 1);
-        layout.Controls.Add(BuildAssetFilterBar(), 0, 2);
+        layout.Controls.Add(BuildAssetFilterBar(), 0, 1);
 
         _contentHost.Dock = DockStyle.Fill;
         _contentHost.BackColor = Theme.Panel;
         _contentHost.Margin = Padding.Empty;
-        _contentHost.Padding = new Padding(6);
+        _contentHost.Padding = new Padding(3);
         _contentHost.Paint += (_, e) =>
         {
             using var surface = new SolidBrush(Theme.Field);
             using var edge = new Pen(SystemInformation.HighContrast ? SystemColors.ControlText : Theme.Mix(Theme.Field, Theme.Text, 0.12f));
             Theme.PaintUiSurface(e.Graphics, surface, edge, _contentHost.ClientRectangle);
         };
-        layout.Controls.Add(_contentHost, 0, 3);
-        layout.Controls.Add(BuildAssetFooter(), 0, 4);
+        layout.Controls.Add(_contentHost, 0, 2);
+        layout.Controls.Add(BuildAssetFooter(), 0, 3);
         ConfigureContentLists();
 
         ActivateSource(VaultSource.Project, refresh: false);

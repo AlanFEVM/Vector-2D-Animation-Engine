@@ -82,7 +82,7 @@ internal sealed partial class MainForm
         _stage.SetShotFramingAlignmentLayer(activeScene?.FindLayer(alignmentLayerId) is
             { Kind: SceneLayerKind.Content, ParallaxEnabled: true } ? alignmentLayerId : "");
         ClearShotFramingFeedback();
-        if (!IsShotDirectorContext()
+        if (!IsSceneWorkspaceSelected
             || !IsSceneCompositionContext() || ActiveScene() is not { } scene)
         {
             _stage.ClearShotFramingGizmo();
@@ -117,11 +117,18 @@ internal sealed partial class MainForm
     {
         // Blank exposures and out-of-range frames still retain a camera outline.
         var frame = Math.Max(0, _frame);
-        var frames = scene.Shots.Where(IsSceneShotAllowed).Select(shot => new StageControl.ShotFrameDisplay(
+        var editingCamera = IsShotDirectorContext();
+        var shots = scene.Shots.Where(shot => !shot.Hidden && IsSceneShotAllowed(shot));
+        if (!editingCamera && _stage.SimpleShotFraming)
+        {
+            var remembered = _activeShotBySceneId.GetValueOrDefault(scene.Id, "");
+            shots = shots.OrderByDescending(shot => shot.Id == remembered).Take(1);
+        }
+        var frames = shots.Select(shot => new StageControl.ShotFrameDisplay(
             shot.Id,
             TryEvaluateShotPresentation(scene, shot.Id, frame, out var settings)
                 ? settings : shot.EvaluateSettings(frame),
-            shot.Id == _activeShotId)).OrderBy(display => display.Selected).ToArray();
+            editingCamera && shot.Id == _activeShotId, shot.Locked)).OrderBy(display => display.Selected).ToArray();
         _stage.SetShotFrameDisplays(frames);
         if (scene.FindShot(_activeShotId) is { } activeShot && _stage.HasSelectedShotFrame)
             _stage.SetShotPreviewTime(ResolveShotPreviewTime(activeShot, frame));

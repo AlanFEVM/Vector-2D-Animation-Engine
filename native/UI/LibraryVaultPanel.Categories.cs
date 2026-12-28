@@ -112,8 +112,8 @@ internal sealed partial class LibraryVaultPanel
             BackColor = Theme.Panel,
             ColumnCount = 4,
             RowCount = 1,
-            Margin = new Padding(0, 5, 0, 7),
-            Padding = new Padding(3),
+            Margin = new Padding(0, 0, 0, 4),
+            Padding = new Padding(2),
             AccessibleName = "Asset categories",
             AccessibleRole = AccessibleRole.Grouping
         };
@@ -151,20 +151,12 @@ internal sealed partial class LibraryVaultPanel
         })
         {
             IsHeaderAction = true,
-            ShowsLabelBelowIcon = true,
+            LogicalIconSize = 21,
             BackColor = Theme.PanelStrong,
-            CompactLabel = category switch
-            {
-                AssetCategory.BasicSymbols => "Basic",
-                AssetCategory.ThreeDimensionalSymbols => "3D",
-                AssetCategory.ExternalSvg => "SVG",
-                _ => null
-            },
             Dock = DockStyle.Fill,
-            Text = text,
             TextAlign = ContentAlignment.MiddleCenter,
             AutoEllipsis = true,
-            Margin = new Padding(column == 0 ? 0 : 4, 0, 0, 0),
+            Margin = new Padding(column == 0 ? 0 : 2, 0, 0, 0),
             AccessibleName = text,
             AccessibleRole = AccessibleRole.RadioButton,
             Tag = category,

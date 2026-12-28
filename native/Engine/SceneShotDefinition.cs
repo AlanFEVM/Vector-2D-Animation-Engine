@@ -433,6 +433,8 @@ internal sealed class SceneShotDefinition
     public SceneShotSettings Settings { get; private set; } = SceneShotSettings.Default;
     public decimal PlaybackFps { get; internal set; } = DefaultPlaybackFps;
     public SceneShotMicroMotionSettings MicroMotion { get; internal set; } = new();
+    internal bool Hidden { get; set; }
+    internal bool Locked { get; set; }
     internal string FramingAlignmentLayerId { get; set; } = "";
 
     public IReadOnlyList<SceneShotStateKeyframe> StateKeyframes => _stateKeyframeView;
@@ -600,6 +602,8 @@ internal sealed class SceneShotSnapshot
     public SceneShotSettings Settings { get; init; } = SceneShotSettings.Default;
     public decimal PlaybackFps { get; init; } = SceneShotDefinition.DefaultPlaybackFps;
     public SceneShotMicroMotionSettings MicroMotion { get; init; } = new();
+    public bool Hidden { get; init; }
+    public bool Locked { get; init; }
     public string FramingAlignmentLayerId { get; init; } = "";
     public SceneShotStateKeyframe[] StateKeyframes { get; init; } = [];
 }

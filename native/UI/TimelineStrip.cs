@@ -466,6 +466,7 @@ internal sealed partial class TimelineStrip : Control
     public event EventHandler? LayerRenameRequested;
     public event EventHandler? LayerColorRequested;
     public event EventHandler? LayerLockRequested;
+    internal event Action<string, bool>? ShotSwitchRequested;
     public event EventHandler? LayerOutlineRequested;
     /// <summary>Raised when a chunk depth row toggles its own Z slice instead of a scene layer.</summary>
     internal event Action<int, bool>? ChunkDepthVisibilityRequested;
@@ -1646,6 +1647,12 @@ internal sealed partial class TimelineStrip : Control
         {
             if (e.X < layout.TrackLeft)
             {
+                var controlOffset = e.X - LayerControlsLeft(LayerGutterRight(layout));
+                if (IsSceneShotTrack(trackIndex) && controlOffset is >= 0 and < LockColumnRight)
+                {
+                    ShotSwitchRequested?.Invoke(_timeline.Tracks[trackIndex].TargetId, controlOffset >= VisibilityColumnWidth);
+                    return;
+                }
                 if (_shotFilterActive)
                 {
                     if (IsTrackEditableInCurrentPresentation(trackIndex))
@@ -1657,7 +1664,6 @@ internal sealed partial class TimelineStrip : Control
                     return;
                 }
 
-                var controlOffset = e.X - LayerControlsLeft(LayerGutterRight(layout));
                 if (controlOffset is >= 0 and < VisibilityColumnWidth)
                 {
                     if (IsTrackLayer(trackIndex))
@@ -4624,6 +4630,8 @@ internal sealed partial class TimelineStrip : Control
 
     private bool IsTrackLocked(int trackIndex)
     {
+        if (IsSceneShotTrack(trackIndex))
+            return _sceneDefinition?.FindShot(_timeline.Tracks[trackIndex].TargetId)?.Locked == true;
         if (_context is SceneBlockChunkTimeline chunkEditor && ChunkTrackDepth(trackIndex) is var chunkDepth && chunkDepth >= 0)
             return chunkEditor.IsDepthLocked(chunkDepth);
         var drawingScene = DrawingScene() ?? _sceneDefinition?.DrawingScene;
@@ -4790,7 +4798,7 @@ internal sealed partial class TimelineStrip : Control
 
         if (_sceneDefinition is not null)
         {
-            if (_sceneDefinition.FindShot(targetId) is not null) return true;
+            if (_sceneDefinition.FindShot(targetId) is { } shot) return !shot.Hidden;
             if (_sceneDefinition.FindLight(targetId) is { } light)
             {
                 return _sceneDefinition.TryEvaluateLightSettings(light.Id, _currentFrame, out var settings)
@@ -4892,8 +4900,7 @@ internal sealed partial class TimelineStrip : Control
     {
         if (trackIndex < 0 || trackIndex >= TrackCount) return false;
         var targetId = _timeline.Tracks[trackIndex].TargetId;
-        // Shot columns have no visibility toggle; they are always presented while shown.
-        if (IsSceneShotTrack(trackIndex)) return true;
+        if (IsSceneShotTrack(trackIndex)) return IsTrackVisible(trackIndex);
 
         var drawingScene = DrawingScene();
         var layerIndex = drawingScene is null ? -1 : GetTrackLayerIndex(trackIndex);

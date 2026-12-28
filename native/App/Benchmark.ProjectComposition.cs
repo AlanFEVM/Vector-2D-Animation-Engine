@@ -23,6 +23,26 @@ internal static partial class Benchmark
             return scene;
         }
         var first = Build(Color.Red, 20.25f);
+        var imported = VectorScene.CreateForImport();
+        imported.CreateEmpty(frameCount: 1);
+        var preparedPath = VectorScene.PrepareComposedPath(path) ?? throw new InvalidOperationException();
+        var preparedStroke = VectorScene.PrepareComposedStroke(line) ?? throw new InvalidOperationException();
+        imported.AppendComposedPathBezierObjectContours(0, path, 0, Color.Red, Color.Black, 8, preparedPath);
+        imported.AppendComposedFreehandBezierStroke(0, line, [], 20.25f, Color.Red, 4, preparedStroke);
+        imported.CompleteDeferredBuild();
+        first.CompleteDeferredBuild();
+        var revision = imported.GeometryRevision;
+        AssertTimeline(imported.CellStart.SequenceEqual(first.CellStart)
+            && imported.CellObjects.SequenceEqual(first.CellObjects) && imported.GeometryRevision == revision
+            && imported.TryGetFreehandLocalPoints(1, out var preparedPoints)
+            && first.TryGetFreehandLocalPoints(1, out var originalPoints) && preparedPoints.SequenceEqual(originalPoints)
+            && imported.TryGetPathBezierLocalContours(0, out var preparedContours)
+            && first.TryGetPathBezierLocalContours(0, out var originalContours)
+            && preparedContours.Length == 2 && preparedContours[1].SequenceEqual(originalContours[1]),
+            "Precomputed curves or deferred import cells differ from serial composition.");
+        imported.CreateEmpty();
+        AssertTimeline(imported.CellStart.All(offset => offset == 0) && imported.CellObjects.Length == 0,
+            "Resetting an imported scene retained stale geometry.");
         var second = Build(Color.Blue, 20.25f);
         AssertTimeline(cache.Hits == 2 && second.Argb[0] == Color.Blue.ToArgb()
             && second.StrokeArgb[1] == Color.Blue.ToArgb() && first.Height[1] == second.Height[1],

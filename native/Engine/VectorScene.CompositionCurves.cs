@@ -6,6 +6,18 @@ internal sealed partial class VectorScene
     // index is a lookup hint, never an identity or a substitute for comparison.
     internal CompositionCurveCache? CompositionCurves { get; set; }
 
+    // Quantization and adaptive sampling depend only on this object's world
+    // coordinates. The ordered append still decides cache hits and ownership.
+    internal sealed record PreparedCurve(PathBezierNode[][] Nodes, PointF[][] Samples, RectangleF Bounds);
+
+    internal static PreparedCurve? PrepareComposedPath(PathBezierNode[][] contours) =>
+        TryPreparePathBezierContours(contours, out var nodes, out var samples, out var bounds)
+            ? new(nodes, samples, bounds) : null;
+
+    internal static PreparedCurve? PrepareComposedStroke(PathBezierNode[] line) =>
+        TryPrepareFreehandBezierNodes(line, out var nodes, out var samples, out var bounds)
+            ? new([nodes], [samples], bounds) : null;
+
     internal sealed class CompositionCurveCache
     {
         private const long Capacity = 16 * 1024 * 1024;
@@ -15,6 +27,10 @@ internal sealed partial class VectorScene
 
         private sealed record Entry(PathBezierNode[][] World, PathBezierNode[][] Local, PointF[][] Samples,
             PointF Center, SizeF Size, float Stroke, bool Open, long Bytes);
+
+        // During parallel preparation this is a hint only. Earlier objects
+        // can collapse, so TryAppend must check the actual index and geometry.
+        internal bool HasCandidate(int index) => _entries.ContainsKey(index);
 
         internal bool TryAppend(VectorScene scene, int layer, PathBezierNode[][]? contours, PathBezierNode[]? line,
             float stroke, Color fill, Color outline, uint atoms, out int index)

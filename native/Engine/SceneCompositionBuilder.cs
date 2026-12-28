@@ -264,6 +264,7 @@ internal static partial class SceneCompositionBuilder
         public PointF[][] ShapeGradientMappingContours { get; init; } = [];
         public PathBezierNode[][] PathBezierContours { get; init; } = [];
         public PathBezierNode[] FreehandBezierNodes { get; init; } = [];
+        public VectorScene.PreparedCurve? Curve { get; init; }
         public int ShapeVertexCount { get; init; }
         public PointF Control2 { get; init; }
         public string ImportedSvgSource { get; init; } = "";
@@ -1462,9 +1463,22 @@ internal static partial class SceneCompositionBuilder
         for (var offset = 0; offset < workItems.Length; offset += preparedObjects.Length)
         {
             var count = Math.Min(preparedObjects.Length, workItems.Length - offset);
+            var first = destination.ObjectCount;
             ParallelBatch.For(count, 256, (_, start, end) =>
             {
-                for (var index = start; index < end; index++) preparedObjects[index] = PrepareObject(workItems[offset + index]);
+                for (var index = start; index < end; index++)
+                {
+                    var item = PrepareObject(workItems[offset + index]);
+                    if (!item.UseSourceLocalPathGeometry && (item.PathBezierContours.Length > 0 || item.FreehandBezierNodes.Length >= 2)
+                        && destination.CompositionCurves?.HasCandidate(first + index) != true)
+                    {
+                        var curve = item.PathBezierContours.Length > 0
+                            ? VectorScene.PrepareComposedPath(item.PathBezierContours)
+                            : VectorScene.PrepareComposedStroke(item.FreehandBezierNodes);
+                        item = item with { Curve = curve };
+                    }
+                    preparedObjects[index] = item;
+                }
             });
 
             for (var index = 0; index < count; index++)
@@ -2576,7 +2590,7 @@ internal static partial class SceneCompositionBuilder
                         item.Stroke,
                         Color.FromArgb(item.FillArgb),
                         Color.FromArgb(item.StrokeArgb),
-                        item.Atoms)
+                        item.Atoms, item.Curve)
                     : destination.AppendPathObjectContours(
                         item.DestinationLayer,
                         item.Contours,
@@ -2591,7 +2605,7 @@ internal static partial class SceneCompositionBuilder
                     item.Points,
                     item.Stroke,
                     Color.FromArgb(item.StrokeArgb),
-                    item.Atoms)
+                    item.Atoms, item.Curve)
                 : destination.AppendFreehandStroke(
                     item.DestinationLayer,
                     item.Points,

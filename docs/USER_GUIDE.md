@@ -112,7 +112,7 @@ Merged outlines for large selections retain world coordinates and reuse drawing 
 
 界面刷新会复用当前元件标签和添加按钮；灯光参数变化采用列表增量更新，保持当前选择与滚动位置。主动选择其他灯光时，列表仍会定位到所选项。此优化不改变元件切换、拖放或灯光编辑命令。
 
-所有外观预设和自定义配色共用一套规则。面板底色决定边框和悬停层次，高亮色用于选中、按下和输入焦点。时间轴标尺和图层行随主题切换。
+所有外观预设和自定义配色共用一套规则。面板底色决定边框和悬停层次，高亮色用于选中、按下和输入焦点。时间轴标尺和图层行随主题切换。使用「深色」或「炭灰」预设时，图层栏以中性深灰为底，当前图层的名称行以蓝色整行高亮，帧网格保留灰底。自定义强调色后，当前图层高亮随之调整。曝光条颜色由时间轴的曝光配色设置单独控制。图层之间的细分界线从图层名称栏延伸到帧网格，展开父子关系栏时也保持对齐。
 
 输入框和下拉框获得焦点时显示主题色细边。面板和时间轴的滚动条在悬停时提亮，拖动时显示主题色。检查器右侧用主题色底板标出当前分类，相机参数的 X、Y、Z 分别用红、绿、蓝色区分。
 
@@ -303,7 +303,7 @@ The startup screen randomly displays Dusk, Coast or Lighthouse. Choose a scene o
 
 - 顶部栏：宽屏下，“基础绘制”、“场景与动画”和“后期”位于主菜单与 FPS 之间。窗口变窄或进入元件内部编辑时，工作区按钮回到画布上方。工作区和工程标签使用粗体。当前工程以实心文件夹图标标识，标签与下方工具栏连成一片。属性、时间轴布局按钮位于画布工具栏右侧、缩放按钮左侧；工作区颜色位于“编辑 → 设置 → 外观”。
 - 横向主菜单为右上角设置（齿轮）、最小化、最大化／还原和关闭按钮预留独立空间。齿轮按钮直接打开设置窗口，替代原来的刷新／重启按钮；原有菜单设置入口仍可使用。窗口变窄时菜单可通过溢出入口访问其余分类，工程标题和 FPS 按可用空间收紧，避免互相遮挡。悬停各按钮显示对应操作提示，最大化按钮的提示随窗口状态切换。The top-right gear opens Settings instead of restarting the editor; the existing Settings menu remains available. The horizontal menu reserves space for the window controls, keeps overflow access in narrow windows, and adjusts the title/FPS presentation to prevent overlap. Hover tips identify each action, with Maximize/Restore following the window state.
-- 普通窗口下，绘图工具栏在舞台底部居中横排。最大化后，工具栏悬浮在舞台左上方，工具组之间留有间距，空间充足时显示短分隔线，当前工具以主题色底板和左侧短条突出显示。画布上方的吸附栏将网格和角度数值分开排列，标尺通过刻度的长短和明暗区分主次。点击末尾的 Vault 按钮，素材库从舞台左缘展开，竖排工具栏同步向右移动。收起素材库时工具栏随之归位。素材库与左侧工具栏使用相同的悬停底色，当前分类下方有主题色短线。素材名称下方显示尺寸、帧数或文件夹项目数，选中行左侧显示短条。
+- 普通窗口下，绘图工具栏在舞台底部居中横排。最大化后，工具栏悬浮在舞台左上方，工具组之间留有间距，空间充足时显示短分隔线，当前工具以主题色底板和左侧短条突出显示。画布上方的吸附栏将网格和角度数值分开排列，标尺通过刻度的长短和明暗区分主次。点击画布顶部「属性」左侧的 Vault 按钮，素材库从舞台左缘展开，竖排工具栏同步向右移动。收起素材库时工具栏随之归位。素材库与左侧工具栏使用相同的悬停底色，当前分类下方有主题色短线。素材名称下方显示尺寸、帧数或文件夹项目数，选中行左侧显示短条。
 - 中央舞台：绘制、选择、预览和场景装配。
 - 右侧检查器：基础着色、对象、图层混合、场景和动画参数。在场景与动画的“镜头”分组或“全部”中选中相机时，显示相机管理面板和取景预览；选回普通图层恢复原检查器。
 - 底部时间轴：图层、帧、关键帧、洋葱皮和播放头。
@@ -312,16 +312,16 @@ The startup screen randomly displays Dusk, Coast or Lighthouse. Choose a scene o
 
 Toolbar, inspector and timeline icons grow slightly on hover, compress on a left click or Space press, and spring back on release. Text buttons change color. The hit area stays fixed and you can click again immediately. Buttons switch states instantly in Windows high contrast mode or when menu animations are off.
 
-绘图工具栏的吸管、文本、填充、橡皮擦和 Vault 分别使用滴管、衬线 T、倾斜颜料桶与液滴、斜切橡皮和分层素材盒图标，采用细描边和局部浅色填充，随当前主题和按钮状态调整；工具操作与快捷键不变。
+绘图工具栏的吸管、文本、填充、橡皮擦和画布顶部的 Vault 分别使用滴管、衬线 T、倾斜颜料桶与液滴、斜切橡皮和分层素材盒图标，采用细描边和局部浅色填充，随当前主题和按钮状态调整；工具操作与快捷键不变。
 
 画布工具栏左侧的元件入口以主题色图标和粗体名称显示，悬停时在下方显示提示。工作区标签和元件标签会随 Windows 显示缩放比例同步调整按钮尺寸；顶部工程标题按实际字体高度居中。在高 DPI 或大屏幕缩放环境中，图标放大时文字仍会保留足够显示空间；工作区标签过长时使用省略号，元件名过长时在元件入口内来回滚动。
 
-工程页签固定在主菜单下方，独占一行。相邻的非活动页签之间用细线分隔。当前工程的页签下方有一条高亮线，单击当前工程名即可重命名，按 Enter 确认或 Esc 取消。点击「+」或用「文件 → 新建工程」添加空白工程。「文件 → 打开工程」在新标签页中打开文件，已打开的文件会切换到现有标签。点击标签可切换工程，点击「×」或按鼠标中键可关闭。星号表示有未保存的更改，关闭这类工程时会询问是否保存。空间不足时可用下拉箭头访问其余标签。切换工程会恢复各自的工作区、播放头、视图和撤销历史。关闭最后一个工程时会显示新的空白工程。编辑器热重载重启会恢复打开的工程和未保存的内容。
+工程页签固定在主菜单下方，独占一行。相邻的非活动页签之间用细线分隔。当前工程的页签下方有一条高亮线，单击当前工程名即可重命名，按 Enter 确认或 Esc 取消。点击「+」或用「文件 → 新建」添加空白工程。「文件 → 打开」在新标签页中打开文件，已打开的文件会切换到现有标签。点击标签可切换工程，点击「×」或按鼠标中键可关闭。星号表示有未保存的更改，关闭这类工程时会询问是否保存。空间不足时可用下拉箭头访问其余标签。切换工程会恢复各自的工作区、播放头、视图和撤销历史。关闭最后一个工程时会显示新的空白工程。编辑器热重载重启会恢复打开的工程和未保存的内容。
 The drawing toolbar sits along the bottom of the Stage in a restored window and vertically on the left when maximized. Wide windows combine workspace switching and canvas tools on one row. The workspace buttons keep their background when idle. In Basic Drawing, click **+** beside the canvas selector to open **New Symbol**. The snapping controls share an outlined panel near the center with about 4 logical pixels of space above and below. Zoom and view options stay near the grid controls on the right. In narrower windows the workspace switcher and grid controls use a separate row. The snapping menu provides grid spacing and angle step when the numeric fields are folded away.
 
 两个工作区的标签行右侧都集中放置网格类型、透明度滑条、百分比。空间很紧时，标签行收起透明度滑条和百分比。仅在隐藏标尺时显示尺子图标。画布工具行右侧是属性、时间轴和缩放按钮。
 
-Project tabs always occupy a separate row below the main menu. Thin dividers separate adjacent inactive tabs. The active tab has an underline. Click the active project name to rename it, then press Enter to confirm or Esc to cancel. Use **+** or **File → New Project** to add a blank project. **File → Open Project** opens a new tab or switches to the existing tab for that file. Click a tab to switch projects. Click its **×** or middle-click it to close it. An asterisk marks unsaved changes, and closing an edited project prompts you to save. Use the dropdown arrow to reach tabs that do not fit. Switching projects restores the workspace, playhead, view, and undo history for each project. Closing the last tab opens a blank project. Editor restarts during hot reload restore open projects and unsaved content.
+Project tabs always occupy a separate row below the main menu. Thin dividers separate adjacent inactive tabs. The active tab has an underline. Click the active project name to rename it, then press Enter to confirm or Esc to cancel. Use **+** or **File → New** to add a blank project. **File → Open** opens a new tab or switches to the existing tab for that file. Click a tab to switch projects. Click its **×** or middle-click it to close it. An asterisk marks unsaved changes, and closing an edited project prompts you to save. Use the dropdown arrow to reach tabs that do not fit. Switching projects restores the workspace, playhead, view, and undo history for each project. Closing the last tab opens a blank project. Editor restarts during hot reload restore open projects and unsaved content.
 
 画布工具行底部有约 2 个逻辑像素的留白。工程标签栏位于主菜单与工作区工具栏之间。 The canvas toolbar has about 2 logical pixels of bottom padding. The project tabs sit between the main menu and the workspace toolbar.
 
@@ -1108,11 +1108,11 @@ Black Arrow selects fills and strokes independently. Selection feedback never ch
 
 绘图工具栏开头依次是“选择”“套索”和“变换”三个工具组。“选择”包含黑箭头和白箭头。“套索”包含 `Polygon Lasso` 和 `Freehand Lasso`。“变换”默认使用 `Free Transform`，还包含 `3D Transform`、`Distort` 和 `Gradient`。可用工具跟随当前视图变化。
 
-带小三角的按钮会记住组内上次使用的工具。悬停或右键可展开列表，横排时向上展开，竖排时向右展开。单击按钮会同时启用当前工具。选中子工具后，列表收起。窗口变窄时，按钮间距和宽度会缩小，整条工具栏仍保持一行。拖动时间轴上沿会收起列表，工具栏随舞台高度调整。按 `F2` 收起时间轴后，工具栏仍然可见。
+带小三角的按钮会记住组内上次使用的工具。悬停或右键可展开列表，横排时向上展开，竖排时向右展开。单击按钮会同时启用当前工具。选中子工具后，列表收起。窗口变窄时，按钮间距和宽度会缩小，整条工具栏仍保持一行。拖动时间轴上沿会收起列表，最大化窗口时，时间轴向上覆盖左侧工具栏下部，按钮大小和间距保持不变，向下拖动可重新露出按钮，右侧标尺开启时也会同步更新刻度。按 `F2` 收起时间轴后，工具栏仍然可见。
 
 The first three groups on the drawing toolbar are Select, Lasso and Transform. Select includes Black Arrow and White Arrow. Lasso includes Polygon Lasso and Freehand Lasso. Transform defaults to Free Transform and also includes 3D Transform, Distort and Gradient. Available tools depend on the current view.
 
-A small triangle marks a group. Hover or right-click to open its list above the horizontal toolbar or to the right of the vertical toolbar. Clicking the group also activates its last used tool. Selecting a tool closes the list. In narrow windows, spacing and button widths shrink to keep the toolbar on one row. Dragging the timeline divider closes open lists and adjusts the toolbar to the available height. The toolbar stays visible when you press `F2` to collapse the timeline.
+A small triangle marks a group. Hover or right-click to open its list above the horizontal toolbar or to the right of the vertical toolbar. Clicking the group also activates its last used tool. Selecting a tool closes the list. In narrow windows, spacing and button widths shrink to keep the toolbar on one row. Dragging the timeline divider closes open lists. In a maximized window, raising the timeline covers the lower toolbar buttons without resizing or moving them. Drag down to reveal them again. If the right ruler is visible, its ticks update as you drag. The toolbar stays visible when you press `F2` to collapse the timeline.
 
 开发模式下变更工具栏分组结构时，旧窗口会沿用保状态重启流程以重建工具按钮；新工具组尚未初始化时不会中断旧窗口布局或阻止重启。
 
@@ -1788,6 +1788,14 @@ The floating shot monitor continues updating during playback and camera drags, p
 
 The `2D Camera` Stage overlay shows only the active frame, four corner handles, top rotation handle and name. Camera bodies, frustums, axes, rotation rings, lens sliders and other camera outlines are hidden. Drag the border to move, corners to resize with the aspect ratio preserved, or the top handle to rotate. The interior and hidden controls do not accept camera drags. The lower-left monitor still shows the actual view. Parameters and animation are preserved; `3D Camera` keeps its original style.
 
+在普通图层上，舞台保留只读取景框。简易样式显示上次选中的相机，首次使用时显示第一台可用相机。选中相机轨道后可拖动手柄。二维正视图在普通图层和相机轨道之间切换时保留缩放百分比和视图中心。
+
+On ordinary layers, camera frames remain visible as guides. Simple style shows the last selected camera or the first available camera. Select a camera track to edit its handles. Switching between ordinary layers and camera tracks preserves the zoom percentage and view center in 2D Front.
+
+在时间轴「全部」中，框选相机和普通图层的帧，在选区内右键可一起插入帧、关键帧或空白关键帧。相机行的眼睛控制舞台取景框显示，锁定后无法拖动取景框，批量插帧会跳过锁定的相机。两个开关均可撤销，状态随工程保存。
+
+In All, drag across camera and layer cells, then right-click inside the selection to insert frames, keyframes or blank keyframes together. The eye toggles the camera guide. Locking a camera prevents framing drags and skips that camera during batch insertion. Both switches support undo and are saved with the project.
+
 每组相机有 `Type` 参数，可选择 `2D Camera` 或 `3D Camera`。两种类型都保留真实场景与透视纵深，区别在于可编辑的通道：
 
 | 类型 | 可编辑参数 | 手柄 |
@@ -2166,8 +2174,8 @@ For ordinary 2D bitmap scenes, zooming and panning reuse unchanged world-space h
 
 ### Vault
 
-点击绘图工具栏末尾的 Vault，从舞台左侧打开项目素材库。面板标题沿用右侧检查器页脚的 8.5pt 常规字重，去除副标题文案，并配合数量徽标、图标分类导航，以及 26 逻辑像素高的紧凑素材行（比时间轴默认图层行高 5 像素）：左侧显示素材真实内容的缩略图与名称，右侧显示元件帧数、图片尺寸、SVG 类型或文件夹内当前列出的项目数；元件缩略图显示当前帧内容，图片和 SVG 显示素材原貌；空内容或不可用内容保留状态图标。失效素材显示警告状态，已分配的标签保留颜色标记。卡片具有独立的悬停、选中和键盘焦点反馈；选中行使用轻量强调色底，不绘制整块实色卡片和强调色描边，悬停、选中与键盘焦点仍可清楚区分。底部显示筛选后的素材数量与拖放提示。搜索框、标签筛选与右侧标签管理入口集中在分类下方；右上角保留新建／导入和打开／放置操作。文件夹展开、Ctrl／Shift 多选、拖放、悬停预览与右键操作沿用原有行为。颜色与边角随主题及直角／圆角偏好变化。
-The Vault panel uses a muted heading, consistent category buttons and compact themed search/tag filters. Asset rows are 26 logical pixels tall, five pixels taller than default timeline layer rows; actual-content thumbnails, names and metadata share one line. Symbols show their current-frame content, while images and SVGs show their source appearance. Empty or unavailable content retains a status icon. Selected rows use a soft accent tint instead of a solid filled card with an accent outline, while hover, selection and keyboard focus stay distinguishable. The tag icon manages tags for the selected asset; controls follow the theme and corner preference.
+点击画布顶部「属性」左侧的 Vault 打开素材库。顶部分类图标与数量、新建／导入、打开／放置按钮共用一行，悬停图标可查看分类名称。下方可搜索、按标签筛选或管理标签。每行高 26 个逻辑像素，左侧显示缩略图和名称，右侧显示帧数、尺寸、SVG 类型或文件夹项目数。元件缩略图显示当前帧内容，图片和 SVG 显示素材原貌；空内容或不可用内容保留状态图标。失效素材显示警告状态，已分配的标签保留颜色标记。卡片具有独立的悬停、选中和键盘焦点反馈；选中行使用轻量强调色底，不绘制整块实色卡片和强调色描边，悬停、选中与键盘焦点仍可清楚区分。底部显示筛选后的素材数量与拖放提示。右上角保留新建／导入和打开／放置操作。文件夹展开、Ctrl／Shift 多选、拖放、悬停预览与右键操作沿用原有行为。颜色与边角随主题及直角／圆角偏好变化。
+Hover over a category icon for its name. The top row also shows the count and asset actions. Search and tag controls share the next row. Each 26-pixel asset row shows the thumbnail and name on the left and details on the right. Symbols show their current-frame content, while images and SVGs show their source appearance. Empty or unavailable content retains a status icon. Selected rows use a soft accent tint instead of a solid filled card with an accent outline, while hover, selection and keyboard focus stay distinguishable. The tag icon manages tags for the selected asset; controls follow the theme and corner preference.
 
 图片列表缩略图在后台按当前可见行逐张生成；尚未就绪时先显示图片图标，完成后自动补齐。快速滚动会丢弃已离开视口的待处理请求。小尺寸缩略图使用独立缓存，返回已浏览区域或重新筛选时复用，不占用舞台的原图纹理缓存；更换工程或修改素材后更新。缩略图保留裁剪、翻转、透明度和采样设置。
 
@@ -2179,9 +2187,9 @@ Image row thumbnails load one at a time in the background for the visible viewpo
 
 Symbols, images and SVG assets support names, folders and tags. Ctrl adds to the selection, Shift selects a range, and right-clicking a selected row preserves the selection. Refreshes preserve selection and browsing position. With list focus, F2 renames and Delete removes. Duplicate, delete, folder moves and tag assignment operate on the selection; assigning tags replaces the selected assets' assignments. Deleting a folder moves its contents to its parent. Asset deletion explains affected references, supports one Undo and retains canvas dimensions when removing an image background. Batch SVG export accepts symbols and SVG assets; symbol-file export accepts symbols only. Export chooses a folder once, preserves existing files and reports failures together.
 
-素材库会避开底部工具栏，最大化时从竖排工具栏右侧展开。空间较矮时，可拖动素材库右缘的滚动条查看下方的素材列表。
+点击画布顶部「属性」左侧的 Vault 按钮可开关素材库。素材库从舞台左侧展开，最大化时竖排工具栏随之右移。空间较矮时，可拖动素材库右缘的滚动条查看下方的素材列表。
 
-Click Vault at the end of the drawing toolbar to open the library from the left. The drawer stops above the horizontal toolbar or opens to the right of the vertical toolbar. In short windows, drag the scrollbar at the right edge of the drawer to reach the asset list.
+Click Vault just left of Properties above the canvas to toggle the library. It opens from the left edge of the Stage and shifts the vertical toolbar to the right in maximized windows. In short windows, drag the scrollbar at the right edge of the drawer to reach the asset list.
 
 素材库重新打开时复用未变化的素材列表，仍检查项目变化与当前列表中的文件失效状态。开合动画按实际经过时间推进，重复位置不触发裁剪更新；动画中再次点击可从当前位置反向开合。
 
@@ -2485,7 +2493,7 @@ MP4、WebM 和动态 WebP 需要包含 `libx264`、`libvpx-vp9` 和 `libwebp_ani
 
 ## 12. 保存、打开与工程结构
 
-主菜单和右键菜单采用统一的圆角外框、柔和悬停底色和淡色快捷键提示。参数下拉列表采用相同配色的圆角选中底色，长列表最多展开八行，其余选项可滚动选择。`File / 文件` 包含新建、打开、保存、另存为、重命名、动画导出与画布设置。`Insert / 插入` 包含 Flash 动画与工程、视觉转换桥、SVG 与图片入口。`Control / 控制` 包含播放、停止和配音。设置位于 `Edit / 编辑`，更新公告与鸣谢位于 `Help / 帮助`。子菜单显示当前方案的快捷键。
+主菜单和右键菜单采用统一的圆角外框、柔和悬停底色和淡色快捷键提示。参数下拉列表采用相同配色的圆角选中底色，长列表最多展开八行，其余选项可滚动选择。`File / 文件` 包含新建、打开、保存、另存为、重命名、动画导出与画布设置。`Insert / 插入` 包含视觉转换桥、SVG 与图片入口。`Control / 控制` 包含播放、停止和配音。设置位于 `Edit / 编辑`，更新公告与鸣谢位于 `Help / 帮助`。子菜单显示当前方案的快捷键。
 
 参数下拉列表使用居中的内缩选中底色；焦点提示遵循系统键盘提示状态，使用短下划线，不在鼠标悬浮的选项外叠加矩形边框。
 
@@ -2493,36 +2501,44 @@ Parameter dropdowns use centered inset selection fills. Focus cues follow the sy
 
 | 菜单项 | 快捷键 / 说明 |
 | --- | --- |
-| `New Project` | `Ctrl+N` |
-| `Open Project...` | `Ctrl+O` |
-| `Insert → Import Flash Animation…` | 导入动画素材，保留可映射的图稿与时间轴，报告近似和省略项 |
-| `Import Flash Project...` | 单向导入 Flash / Animate `.fla`、未压缩 `.xfl` 或视觉桥的 `manifest.json`，生成新的 V2D 工程 |
+| `New` | `Ctrl+N` |
+| `File → Open` | `Ctrl+O`，支持 V2D 工程、.fla、.xfl、DOMDocument.xml 和视觉桥 manifest.json |
 | `Control → Dubbing and Audio Tracks…` | 为当前场景录制、编辑与混合多条音轨 |
 | `Create Flash Visual Bridge...` | 生成 Adobe Animate 逐帧 SVG 转换脚本，用于直接导入不能表示的画面内容 |
 | `Import SVG...` | 仅在可绘制上下文（Basic Drawing，或 Scene Mask 编辑面）中可用 |
 | `Import Image...` | 同上；可多选导入图片素材库，通过 Vault 使用或拖到舞台后作为整体位图对象放置 |
-| `Save Project` | `Ctrl+S` |
-| `Save Project As...` | `Ctrl+Shift+S` |
+| `Save` | `Ctrl+S` |
+| `Save As` | `Ctrl+Shift+S` |
 | `Settings...` | 语言、主题、操作偏好、快捷键与 Codex / MCP 接口，见[设置与快捷键](#13-设置与快捷键) |
 | `Help → Release Notes...` | 更新日志跟随编辑器主题和强调色。各版本从新到旧排列，版本号下方显示发布日期，正文按功能分组。滚动或按 Page Up、Page Down 翻页，按 Esc 关闭。 |
 
+### FLA 性能分析 / FLA performance
+
+打开工程，暂停播放并退出元件编辑。在二维画布右侧的「属性」栏点文档下方的 **FLA** 图标，再点 **开始诊断**。面板会自动平移、放大和缩小，各绘制 24 帧，无需滚动鼠标。接近缩放上限时先缩小再放大。完成或点「取消诊断」、按 Esc 后恢复原视图。
+
+从下拉框选择一组操作的全部帧、最慢帧或指定帧。摘要中的平均、P95 和最大耗时针对整组。「复制调用树」复制当前范围。点击方法名展开下一层，百分比以所选范围的总耗时为基准。「含下级」包含子调用，「未细分」是扣除已计时子调用后的剩余时间。这里测量从更新视图到同步绘制返回的时间，包含计时开销。调用树只显示已计时的 UI 线程方法，无法分解驱动内部或 GPU 异步耗时。
+
+Pause playback, leave symbol editing and open the **FLA** subtab below Document on the right Properties rail in a 2D view. Select **Start diagnostics** to run 24 frames each of pan, zoom in and zoom out. Near maximum zoom, zoom out runs first. The original view returns on completion, Cancel or Esc.
+
+Choose an action and inspect all frames, its slowest frame or a specific frame. Mean, P95 and maximum refer to the whole action. Click a method to expand its timed callees. Percentages and **Copy call tree** use the selected range. Inclusive time includes children. The remainder excludes timed children only. Timings cover the UI thread from the view update through synchronous painting, including instrumentation overhead. Driver internals and asynchronous GPU execution are outside the tree.
+
 ### Flash / Animate → V2D 单向转换
 
-选择 **插入 → 导入 Flash 动画…** 或 **插入 → 导入 Flash 工程**。选中 `.fla` 时，两者都调用随程序提供的 q0editor Rust 解析器 `q0fla`。V2D 将解析结果写入原生场景、元件和时间轴，使用自己的舞台渲染和播放。结果在新的未保存标签页打开，按 **Ctrl+S** 选择保存位置。源文件和原工程保持不变。
+选择 **文件 → 打开**（Ctrl+O）并选中 `.fla`。软件调用随程序提供的 q0editor Rust 解析器 `q0fla`。V2D 将解析结果写入原生场景、元件和时间轴，使用自己的舞台渲染和播放。结果在新的未保存标签页打开，按 **Ctrl+S** 选择保存位置。源文件和原工程保持不变。
 
 `q0fla` 将小数帧率取整，文字可能转为轮廓，补间和相机运动可能转成逐帧状态。请在 **Flash 导入报告** 核对缺失字体和上游转换警告。脚本不会执行，原声和视频不会迁移。解析失败时可以手动使用视觉转换桥。
 
-Both **Insert → Import Flash Animation…** and **Import Flash Project** read `.fla` files locally with q0editor’s Rust importer, `q0fla`. V2D creates native scenes, symbols and timelines and handles stage rendering and playback. Save the new tab with **Ctrl+S**. Fractional frame rates are rounded, text may become outlines, and tweens or camera motion may become frame states. Check **Flash import report** for missing fonts and conversion warnings. Scripts do not run. Audio and video are omitted.
+**File → Open** (Ctrl+O) reads `.fla` files locally with q0editor’s Rust importer, `q0fla`. V2D creates native scenes, symbols and timelines and handles stage rendering and playback. Save the new tab with **Ctrl+S**. Fractional frame rates are rounded, text may become outlines, and tweens or camera motion may become frame states. Check **Flash import report** for missing fonts and conversion warnings. Scripts do not run. Audio and video are omitted.
 
 #### 未压缩 XFL 与原有映射规则 / Uncompressed XFL and existing mapping rules
 
-选择 `.xfl` 或 `DOMDocument.xml` 时，**导入 Flash 工程** 先尝试严格映射，遇到不兼容的映射会自动切到动画导入。下文的 XFL 映射细节和兼容读取器的 ZIP 规则不代表 q0fla 的支持范围。
+选择 `.xfl` 或 `DOMDocument.xml` 时，**文件 → 打开** 先尝试严格映射，遇到不兼容的映射会自动切到动画导入。下文的 XFL 映射细节和兼容读取器的 ZIP 规则不代表 q0fla 的支持范围。
 
 导入后，舞台直接显示图稿，默认选中的图层不会自动叠加彩色高亮。手动切换到其他可见图层时，仍可看到图层高亮。源文件中明确设置的轮廓模式会保留。
 
 有转换提示时，点击当前工程底部的 **Flash 导入报告** 查看各类提示的数量和首个位置。日志按类别记录前 20 项。未知混合方式改用正常混合，无法映射的滤镜单独跳过，三维变换只保留已有的二维矩阵。未知元件类型沿用素材库时间轴，未知播放方式按正向循环处理。无法采样的运动补间保留关键帧和曝光时长。视频等不支持的元素会跳过，同帧其他图稿继续导入。若跳过后没有可用图稿或位图，软件会提示失败。需要对照原画检查降级效果时，可使用下方的视觉转换桥。
 
-- 两个菜单入口都按原舞台尺寸居中场景。文件中明确指定的背景色会成为可编辑的场景背景，可在“设置画布与背景”中修改。元件保留局部坐标，共享同一份库定义。任一边超过 32,768 像素时不套用原画布，请按报告提示在导出前检查取景。
+- 打开后按原舞台尺寸居中场景。文件中明确指定的背景色会成为可编辑的场景背景，可在“设置画布与背景”中修改。元件保留局部坐标，共享同一份库定义。任一边超过 32,768 像素时不套用原画布，请按报告提示在导出前检查取景。
 - 保留库元件、实例、曝光及可表示的二维动画。可转换的组件保留设计时画面，矩形、圆角矩形和椭圆转为矢量路径，曲线部分采用二次贝塞尔近似。按钮保留库内状态帧，按钮实例显示弹起状态。动态或输入文字使用设计时内容，多样式文字与部分 TLF 段落保留文字和颜色，字体和排版可能变化。
 - 支持的经典补间旋转、分属性缓动、运动对象曲线和结构匹配的形状补间会采样为逐帧状态。转成可编辑路径时，导入器会保留形状中心的小数坐标，直到生成路径节点时才取整，避免中间帧因重复取整变宽或变窄。部分端点不匹配的补间只保留关键帧及其间的延续曝光。请在报告中检查 `tween-keys-retained`，并复核中间帧。
 - 单个形状、元件实例、位图或文本所在帧的 `frameFilters` 和 `frameColor` 可保留支持的模糊、发光、投影和颜色变换。形状仍可编辑，效果随该帧的曝光显示。遮罩、组、多元素或与实例效果冲突的帧会保留图稿，并在报告中以 `flash-effect-omitted` 标明未映射的效果。
@@ -2535,7 +2551,7 @@ Both **Insert → Import Flash Animation…** and **Import Flash Project** read 
 
 兼容导入保留小于一像素的文字框。字号为零时优先使用 `bitmapSize`，两者都不可用时按文字框高度估算，最高 12 像素。斜接描边的限制为零时使用默认值 3。请在导入报告中查看 `text-zero-size` 和 `stroke-zero-miter-limit`，复核文字换行和尖角。
 
-For `.xfl` and `DOMDocument.xml`, **Import Flash Project** tries strict mapping first and retries incompatible mappings in animation mode. **Import Flash Animation…** starts in animation mode. The XFL mapping and compatibility reader’s ZIP rules below do not describe q0fla support.
+For `.xfl` and `DOMDocument.xml`, **File → Open** tries strict mapping first and retries incompatible mappings in animation mode. The XFL mapping and compatibility reader’s ZIP rules below do not describe q0fla support.
 
 Compatibility import preserves subpixel text boxes. For zero font sizes it uses `bitmapSize`, falling back to the text box height capped at 12 pixels. A zero limit on a miter join defaults to 3. Check `text-zero-size` and `stroke-zero-miter-limit` in the import report and review line wrapping and corners.
 
@@ -2543,7 +2559,7 @@ After import, the stage shows the artwork without highlighting the automatically
 
 When there are conversion notes, click **Flash import report** in the status bar for counts and a sample location per category. The log includes the first 20 entries in each category. Unknown blend modes use Normal. Unsupported filters are skipped individually. For 3D placements, only the existing 2D matrix is used. Unknown symbol types use the authored timeline. Unknown playback modes loop forward. Unreadable motion curves fall back to held keys. Unsupported elements such as video are skipped while other artwork on the same frame remains. Unclosed fills beyond the repair tolerance are omitted by style, preserving independent strokes and fills. Import fails if these omissions leave no usable artwork or bitmap.
 
-Both menu commands center the scene on the original Flash stage. An explicit stage color becomes an editable scene background in Canvas and Background settings. Instances share their library definition and keep local symbol coordinates. If either dimension exceeds 32,768 pixels, check framing before export. Supported components retain their design-time artwork. Rectangles, rounded rectangles and ovals become vector paths with quadratic approximations for curves.
+The importer centers the scene on the original Flash stage. An explicit stage color becomes an editable scene background in Canvas and Background settings. Instances share their library definition and keep local symbol coordinates. If either dimension exceeds 32,768 pixels, check framing before export. Supported components retain their design-time artwork. Rectangles, rounded rectangles and ovals become vector paths with quadratic approximations for curves.
 
 For a frame containing one shape, symbol instance, bitmap or text object, animation import preserves supported blur, glow, drop shadow and color transforms from `frameFilters` and `frameColor`. Shapes remain editable through the exposure. For masks, groups, multiple elements or conflicting instance effects, check the report for `flash-effect-omitted` and review the artwork.
 
@@ -2620,7 +2636,7 @@ The bundled q0fla importer handles both ZIP and legacy OLE files without a separ
 
 For ZIP/XFL documents from Flash CS5 onward, select the FLA, XFL or DOMDocument.xml directly. If FLA conversion fails, **Create Flash Visual Bridge** in the error dialog reuses the selected file. Run the generated script in Animate 2020 or newer and import `manifest.json` for a sequence of SVG frames. This loses the original library structure and editable tweens.
 
-以下说明以未压缩 XFL 的 **导入 Flash 工程** 严格模式为准。
+以下说明以未压缩 XFL 的 **文件 → 打开** 严格模式为准。
 
 The following mapping details describe strict project import for uncompressed XFL.
 
@@ -2640,11 +2656,11 @@ Expand a mask in the timeline to see the indented layers it clips. Scene layers 
 
 **元件滤镜永久栅格化 / Permanent rasterization of symbol filters**
 
-从菜单导入 Flash 项目或动画时，带有已启用的模糊、发光或投影的元件实例会改用带透明底的 PNG 位图元件。导入器按实例在父级中的尺寸和角度绘制，留出光晕和阴影边距，把同一实例上的调色和滤镜一起写入图片。保存后 PNG 随 `.v2d` 打包。放大时可能看到像素。场景背景不会写进图片。
+打开 Flash 文件时，带有已启用的模糊、发光或投影的元件实例会改用带透明底的 PNG 位图元件。导入器按实例在父级中的尺寸和角度绘制，留出光晕和阴影边距，把同一实例上的调色和滤镜一起写入图片。保存后 PNG 随 `.v2d` 打包。放大时可能看到像素。场景背景不会写进图片。
 
 动画按画面切换位图，重复姿态复用图片。位置、整体透明度与混合模式仍由实例控制。原始库元件仍可用于其他实例。只有调色的实例、独立文字或图形的图层效果，以及作为矢量遮罩轮廓的内容不触发这项转换。导入报告列出转换数量和遮罩例外。打开旧工程不会自动转换，需重新导入 FLA/XFL 才能应用此行为。
 
-Both Flash import commands turn symbol instances with active blur, glow or drop shadow into bitmap symbols. The importer renders the full effect chain, including color adjustments, at the placement’s size and angle in its parent. It leaves room for the effect edges and excludes the stage background. The transparent PNGs are saved inside the `.v2d` file and may show pixels when enlarged.
+The Flash importer turns symbol instances with active blur, glow or drop shadow into bitmap symbols. The importer renders the full effect chain, including color adjustments, at the placement’s size and angle in its parent. It leaves room for the effect edges and excludes the stage background. The transparent PNGs are saved inside the `.v2d` file and may show pixels when enlarged.
 
 Animated poses switch between bitmap frames. Repeated poses reuse the same image. Position, overall opacity and blending remain on the instance. The original library symbol remains available. Color-only adjustments, layer effects on standalone text or shapes, and vector clipping artwork are excluded. The import report lists conversion counts and mask exceptions. Reimport the FLA/XFL to apply this behavior to a new project. Opening a saved project leaves it unchanged.
 
@@ -2712,7 +2728,7 @@ Project Name.v2d          ← 一个文件就是完整工程（ZIP 容器）
   └─ .TimeLine/
 ```
 
-需要直接查看或处理内部文件时，可以设置环境变量 `V2D_DEV_TOOLS=1` 后启动，再使用菜单中的“另存为开发模式”，一步保存为传统文件夹工程（`.v2dProject`，与旧版行为一致）；该入口默认隐藏。也可以在“工程另存为”的格式下拉中选择传统文件夹工程（`.v2dProject`）：
+需要直接查看或处理内部文件时，可以设置环境变量 `V2D_DEV_TOOLS=1` 后启动，再使用菜单中的“另存为开发模式”，一步保存为传统文件夹工程（`.v2dProject`，与旧版行为一致）；该入口默认隐藏。也可以在“另存为”的格式下拉中选择传统文件夹工程（`.v2dProject`）：
 
 ```text
 Project Folder/

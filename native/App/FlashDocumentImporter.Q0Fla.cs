@@ -90,7 +90,7 @@ internal static partial class FlashDocumentImporter
         {
             using var header = Record();
             var root = header.RootElement;
-            if (root.GetProperty("version").GetInt32() != 1) throw new InvalidDataException("Unknown q0fla protocol.");
+            if (root.GetProperty("version").GetInt32() != 2) throw new InvalidDataException("Unknown q0fla protocol.");
             var meta = root.GetProperty("meta");
             _width = meta.GetProperty("stage_width").GetUInt16();
             _height = meta.GetProperty("stage_height").GetUInt16();
@@ -118,16 +118,7 @@ internal static partial class FlashDocumentImporter
             string Folder(JsonElement item) => item.GetProperty("folder").GetString() is { Length: > 0 } path
                 ? folders[path] : "";
 
-            for (int i = 0; i < count; i++)
-            {
-                using var record = Record();
-                var asset = record.RootElement;
-                string key = asset.GetProperty("id").GetUInt16().ToString(Invariant);
-                if (!_assets.TryAdd(key, asset.TryGetProperty("vector", out var vector)
-                    ? Vector([vector], asset.GetProperty("gradient")) : BitmapAsset(asset, key, Folder(asset))))
-                    throw new InvalidDataException("Duplicate q0fla asset.");
-                if (i % 64 == 0) progress?.Report(new("Converting Flash paths", i, count));
-            }
+            ReadAssets(count, Folder);
             var roots = new Dictionary<ushort, TimelineSpec>();
             foreach (var entry in timelines.EnumerateArray().OrderBy(t => sceneIds.Contains(t.GetProperty("id").GetUInt16())))
             {

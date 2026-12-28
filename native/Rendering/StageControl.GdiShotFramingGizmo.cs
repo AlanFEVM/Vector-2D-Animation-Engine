@@ -116,7 +116,7 @@ internal sealed partial class StageControl
                 {
                     using var pen = new Pen(frame.Selected ? ShotFramingAccent : ShotCameraWireframeFrame,
                         (frame.Selected ? 2.4f : 1.2f) * SpatialGizmoDpiScale);
-                    if (TryGetShotCameraWireframeGeometry(frame.Settings, out var wire, handlesVisible: false))
+                    if (!SimpleShotFraming && TryGetShotCameraWireframeGeometry(frame.Settings, out var wire, handlesVisible: false))
                         foreach (var segment in wire.Segments) graphics.DrawLine(pen, segment.Start, segment.End);
                     if (TryGetShotDisplayFrame(frame.Settings, out var outline)) graphics.DrawPolygon(pen, outline.Corners);
                 }

@@ -105,10 +105,10 @@ internal sealed partial class TimelineStrip
         using var panel = new SolidBrush(Theme.Panel);
         var state = graphics.Save();
         graphics.SetClip(bounds, CombineMode.Intersect);
-        using var body = new SolidBrush(Theme.PanelStrong);
+        using var body = new SolidBrush(TrackGutterColor);
         graphics.FillRectangle(body, bounds);
         graphics.FillRectangle(panel, bounds.Left, bounds.Top, bounds.Width, RulerHeight);
-        using var border = new Pen(Theme.Border);
+        using var border = new Pen(TrackDividerColor);
         graphics.DrawLine(border, bounds.Left, bounds.Top, bounds.Left, bounds.Bottom);
         graphics.DrawLine(border, bounds.Right - 1, bounds.Top, bounds.Right - 1, bounds.Bottom);
         graphics.DrawLine(border, bounds.Left, layout.RowTop - 1, bounds.Right, layout.RowTop - 1);
@@ -134,6 +134,7 @@ internal sealed partial class TimelineStrip
         var ancestor = active;
         while (ancestor >= 0 && related.Add(ancestor)) ancestor = MotionParentTrackIndex(MotionParentTarget(ancestor));
         var links = new List<(int Child, int Parent, PointF Start, PointF End)>();
+        using var rowDivider = new SolidBrush(TrackDividerColor);
         for (var row = _firstVisibleTrack; row < lastRow; row++)
         {
             var index = tracks[row];
@@ -141,10 +142,10 @@ internal sealed partial class TimelineStrip
             if (rowTop + _rowHeight / 2f >= layout.RowBottom) continue;
             if (index == selectedTrack || index == active)
             {
-                using var selected = new SolidBrush(Color.FromArgb(40, Theme.Accent));
+                using var selected = new SolidBrush(UseNeutralTracks ? ActiveLayerColor : Color.FromArgb(40, Theme.Accent));
                 graphics.FillRectangle(selected, bounds.Left + 1, rowTop, Math.Max(0, bounds.Width - 2), _rowHeight);
             }
-            graphics.DrawLine(border, bounds.Left, rowTop + _rowHeight - 1, bounds.Right, rowTop + _rowHeight - 1);
+            FillAlignedRectangle(graphics, rowDivider, new Rectangle(bounds.Left, rowTop + _rowHeight - 1, bounds.Width, 1));
             if (child >= 0 && MotionParentTargetAllowed(child, index))
             {
                 using var targetBrush = new SolidBrush(Color.FromArgb(35, Theme.Accent));

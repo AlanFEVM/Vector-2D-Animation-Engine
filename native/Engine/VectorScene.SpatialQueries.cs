@@ -955,7 +955,7 @@ internal sealed partial class VectorScene
     {
         var cellCount = IndexColumns * IndexRows;
         if (objectIndex != ObjectCount - 1
-            || CellStart.Length != cellCount + 1
+            || _cells is null || CellStart.Length != cellCount + 1
             || objectIndex != _spatialBaseObjectCount + _spatialPendingObjectCount)
         {
             RebuildGeometryIndex();
@@ -987,7 +987,7 @@ internal sealed partial class VectorScene
         if (count <= 0
             || firstIndex < 0
             || firstIndex + count != ObjectCount
-            || CellStart.Length != cellCount + 1
+            || _cells is null || CellStart.Length != cellCount + 1
             || firstIndex != _spatialBaseObjectCount + _spatialPendingObjectCount)
         {
             return false;
@@ -1015,7 +1015,7 @@ internal sealed partial class VectorScene
     private bool TryRemapSpatialIndexAfterCompaction(IReadOnlyList<int> oldToNew)
     {
         var cellCount = IndexColumns * IndexRows;
-        if (CellStart.Length != cellCount + 1 || oldToNew.Count == 0) return false;
+        if (_cells is null || CellStart.Length != cellCount + 1 || oldToNew.Count == 0) return false;
 
         for (var position = 0; position < CellObjects.Length; position++)
         {
@@ -1062,15 +1062,21 @@ internal sealed partial class VectorScene
 
     private void RebuildSpatialIndex()
     {
+        // An unmaterialized import has no base or pending cell entries to
+        // patch. Its first query will index the current packed coordinates.
+        if (_cells is not null) _cells = BuildSpatialCells();
+        ResetSpatialAppendBuffer();
+        GeometryRevision++;
+    }
+
+    private SpatialCells BuildSpatialCells()
+    {
         var cellCount = IndexColumns * IndexRows;
         if (ObjectCount == 0)
         {
-            if (CellStart.Length != cellCount + 1) CellStart = new int[cellCount + 1];
-            else Array.Clear(CellStart);
-            CellObjects = [];
-            ResetSpatialAppendBuffer();
-            GeometryRevision++;
-            return;
+            var empty = _cells?.Starts ?? new int[cellCount + 1];
+            Array.Clear(empty);
+            return new(empty, []);
         }
         var workers = ParallelBatch.WorkerCount(ObjectCount, 8192);
         if (workers == 1)
@@ -1092,11 +1098,7 @@ internal sealed partial class VectorScene
             for (var cell = cellCount; cell > 0; cell--) starts[cell] = starts[cell - 1];
             starts[0] = 0;
 
-            CellStart = starts;
-            CellObjects = objects;
-            ResetSpatialAppendBuffer();
-            GeometryRevision++;
-            return;
+            return new(starts, objects);
         }
 
         var localCounts = new int[workers][];
@@ -1149,10 +1151,7 @@ internal sealed partial class VectorScene
                 }
             }, workers);
 
-            CellStart = starts;
-            CellObjects = objects;
-            ResetSpatialAppendBuffer();
-            GeometryRevision++;
+            return new(starts, objects);
         }
         finally
         {

@@ -21,20 +21,6 @@ internal sealed partial class MainForm
         string SelectedLightId,
         bool ProjectDirty);
 
-    // BuildInspectorPages hook: call after _sceneEditPage.Content has been created.
-    private void BuildSceneOpticsInspectorPanels()
-    {
-        _sceneLightingPanel.Dock = DockStyle.Top;
-        _sceneLightingPanel.Height = _sceneLightingPanel.PreferredPanelHeight;
-        _sceneLightingPanel.Visible = false;
-        _spatialMaterialPanel.Dock = DockStyle.Top;
-        _spatialMaterialPanel.Height = _spatialMaterialPanel.PreferredPanelHeight;
-        _spatialMaterialPanel.Visible = false;
-        _sceneEditPage.Content.Controls.Add(_sceneLightingPanel);
-        _sceneEditPage.Content.Controls.Add(_spatialMaterialPanel);
-        ArrangeSceneOpticsInspectorPanels();
-    }
-
     // HookEvents hook: safe to call more than once during workbench reconstruction.
     private void HookSceneOpticsEvents()
     {

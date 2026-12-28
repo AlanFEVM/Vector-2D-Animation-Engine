@@ -25,27 +25,24 @@ internal sealed partial class MainForm
         var buttons = tools.Controls.Cast<Control>().Where(control => control.Visible).ToArray();
         if (buttons.Length == 0) return;
         var separators = buttons.Count(EndsToolCategory);
-        var available = Math.Max(1, vertical ? bottom - _stage.Top : host.ClientSize.Width - host.Padding.Horizontal);
-        var spareHeight = Math.Max(0, available - buttons.Length * Scale(Theme.IconButtonSize));
-        var verticalPad = Math.Min(Scale(7), spareHeight / 2);
-        var floatInset = vertical ? Math.Min(Scale(10), spareHeight / 2 - verticalPad) : 0;
-        available -= floatInset * 2;
-        var padding = vertical ? new Padding(Scale(6), verticalPad, Scale(6), verticalPad)
+        // The stage host clips the fixed column at the timeline edge.
+        var available = Math.Max(1, host.ClientSize.Width - host.Padding.Horizontal);
+        var padding = vertical ? new Padding(Scale(6), Scale(7), Scale(6), Scale(7))
             : new Padding(Scale(8), Scale(4), Scale(8), Scale(4));
-        var innerLength = Math.Max(1, available - (vertical ? padding.Vertical : padding.Horizontal));
+        var innerLength = Math.Max(1, available - padding.Horizontal);
         var thickness = Scale(Theme.IconButtonSize);
-        // Reduce spacing before shrinking buttons along the row or column.
+        // Only the horizontal row compresses to fit.
         var extra = Math.Max(0, innerLength - buttons.Length * thickness);
-        var categoryGap = separators == 0 ? 0 : Math.Min(Scale(10), extra / separators);
-        var gap = Math.Min(Scale(vertical ? 4 : 8), (extra - categoryGap * separators) / Math.Max(1, buttons.Length - 1));
+        var categoryGap = vertical ? Scale(10) : separators == 0 ? 0 : Math.Min(Scale(10), extra / separators);
+        var gap = vertical ? Scale(4) : Math.Min(Scale(8), (extra - categoryGap * separators) / Math.Max(1, buttons.Length - 1));
         var spacing = categoryGap * separators + gap * (buttons.Length - 1);
-        var buttonLength = Math.Clamp((innerLength - spacing) / buttons.Length, 1, vertical ? thickness : Scale(60));
+        var buttonLength = vertical ? thickness : Math.Clamp((innerLength - spacing) / buttons.Length, 1, Scale(60));
         var length = buttonLength * buttons.Length + spacing;
         var size = vertical ? new Size(thickness, buttonLength) : new Size(buttonLength, thickness);
         var width = padding.Horizontal + (vertical ? thickness : length);
         var height = padding.Vertical + (vertical ? length : thickness);
         var bounds = vertical
-            ? new Rectangle(VerticalPaletteLeft(host), _stage.Top + floatInset, width, height)
+            ? new Rectangle(VerticalPaletteLeft(host), _stage.Top + Scale(10), width, height)
             : new Rectangle(host.Padding.Left + (available - width) / 2, Math.Max(0, bottom - height), width, height);
         var previous = tools.Bounds;
         tools.SuspendLayout();

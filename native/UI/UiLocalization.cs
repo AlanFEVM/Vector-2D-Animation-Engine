@@ -33,6 +33,7 @@ internal static class UiLocalization
     private static readonly IReadOnlyDictionary<string, string> SimplifiedChinese =
         new Dictionary<string, string>(StringComparer.Ordinal)
         {
+            ["{0}f"] = "{0} 帧",
             ["Symbol · Frames: {0}"] = "元件 · {0} 帧",
             ["Assets: {0} · Drag to stage"] = "{0} 项素材 · 拖到舞台使用",
             ["Folder · Items: {0}"] = "文件夹 · {0} 项",
@@ -396,7 +397,7 @@ internal static class UiLocalization
             ["Draw each gesture as an independent editable group"] = "将每次绘制创建为独立可编辑的组（不加入库）",
             ["Play / Stop"] = "播放 / 停止",
             ["Play / Pause"] = "播放 / 暂停",
-            ["Stop playback"] = "停止播放",
+            ["Stop playback"] = "停止",
             ["Previous Frame"] = "上一帧",
             ["Next Frame"] = "下一帧",
             ["First Playback Frame"] = "播放范围首帧",
@@ -1208,8 +1209,8 @@ internal static class UiLocalization
             ["Hue"] = "色相",
             ["Hand"] = "手形",
             ["Import"] = "导入",
-            ["Import Flash Project"] = "导入 Flash 工程",
-            ["Import Flash Animation…"] = "导入 Flash 动画…",
+            ["Save As"] = "另存为",
+            ["Supported files"] = "支持的文件",
             ["Download missing Flash conversion tools from GitHub? V2D will verify and install JPEXS FLA Convert and, if needed, Temurin Java in its local tools folder (up to 43 MiB). Conversion runs locally. Choose No to use the Adobe bridge."] = "从 GitHub 下载缺少的 Flash 转换工具吗？V2D 将验证并安装 JPEXS FLA Convert，若缺少 Java，还会安装 Temurin Java。下载总量不超过 43 MiB，仅存入应用本地工具目录。转换在本机进行。选「否」可使用 Adobe 转换桥。",
             ["Downloading Flash conversion tools"] = "正在下载 Flash 转换工具",
             ["Installing Flash conversion tools"] = "正在安装 Flash 转换工具",
@@ -1296,7 +1297,7 @@ internal static class UiLocalization
             ["Flash import report"] = "Flash 导入报告",
             ["The Adobe bridge requires a compatible installation of Flash CS5 or newer or Animate. It creates a JSFL script and a copy of the original FLA."] = "Adobe 转换桥需要能打开原文件的 Flash CS5 或更新版本，也可以使用 Animate。转换桥会创建 JSFL 脚本和原始 FLA 的副本。",
             ["Choose an empty folder for the Flash conversion bridge."] = "为 Flash 转换桥选择一个空文件夹。",
-            ["In Flash or Animate, run the script below using Commands > Run Command. After conversion, choose Insert > Import Flash Animation or Import Flash Project and select converted.fla."] = "在 Flash 或 Animate 中选择「命令 → 运行命令」运行以下脚本。转换完成后，通过「插入」下的「导入 Flash 动画」或「导入 Flash 工程」选择 converted.fla。",
+            ["In Flash or Animate, run the script below using Commands > Run Command. After conversion, choose File > Open and select converted.fla."] = "在 Flash 或 Animate 中选择「命令 → 运行命令」运行以下脚本。转换完成后，通过「文件 → 打开」选择 converted.fla。",
             ["Import SVG"] = "导入 SVG",
             ["Import 128x128 Brush Tip"] = "导入 128x128 笔尖",
             ["Import brush tip"] = "导入笔尖",
@@ -2498,6 +2499,7 @@ internal static class UiLocalization
             ["Quick colors"] = "常用颜色",
             ["Standard"] = "标准",
             ["Transparent"] = "透明",
+            ["FLA performance"] = "FLA 性能分析",
             ["Nothing here yet. Drag a symbol from the library onto the stage."] = "这里还是空的。从左侧素材栏拖一个元件到舞台。"
         };
 
