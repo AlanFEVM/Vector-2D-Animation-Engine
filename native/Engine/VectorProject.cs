@@ -968,6 +968,19 @@ internal sealed partial class VectorProject
         return true;
     }
 
+    internal bool TryRenameSceneLayers(SceneDefinition scene, IReadOnlyDictionary<string, string> names)
+    {
+        if (!OwnsScene(scene) || names.Count == 0) return false;
+        // Validate the entire batch before notifying any project observers.
+        var targets = scene.Layers.Where(layer => names.ContainsKey(layer.Id)).ToArray();
+        if (targets.Length != names.Count || targets.Any(layer =>
+            string.IsNullOrWhiteSpace(names[layer.Id]) || names[layer.Id].Trim().Length > 80)) return false;
+        var changed = false;
+        foreach (var layer in targets) changed |= scene.RenameLayer(this, layer.Id, names[layer.Id]);
+        if (changed) Changed?.Invoke(this, EventArgs.Empty);
+        return changed;
+    }
+
     internal bool OwnsDrawingObject(DrawingObjectDefinition drawingObject)
     {
         ArgumentNullException.ThrowIfNull(drawingObject);

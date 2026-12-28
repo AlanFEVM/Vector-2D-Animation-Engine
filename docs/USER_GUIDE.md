@@ -416,6 +416,21 @@ Light-theme selectors no longer produce black text ghosting. Expanding Harmony r
 
 Inspector numeric fields scroll their surrounding column by default. With Windows set to three lines per notch, panels smoothly scroll 30 logical pixels per notch. Consecutive wheel inputs and small touchpad deltas accumulate, and the system's zero-line setting is respected. Type, use steppers or scrub to edit. Invalid and out-of-range input shows an error without silently clamping it. Esc restores the value from the start of editing. Tab reveals the next focused field. Mixed numeric values are identified before a new value is applied to the selection.
 
+### 本地插件 / Local plugins
+
+1. 在 **视图 → 扩展** 显示顶栏入口，打开 **扩展 → 插件管理器**，选择 **安装或更新**。也可以直接从 **扩展 → 导入扩展** 拖入 ZIP。通用插件的 ZIP 根目录应有 `plugin.json`。
+2. 重新展开 **扩展** 菜单即可使用已启用的插件。资源包可以把 PNG 导入素材库，或从 **笔刷配色** 选择颜色。图片沿用现有导入设置和自动放置规则。选择配色会保留当前填色的不透明度。
+3. 在基础绘制、元件编辑或场景主时间轴中运行图层命令。先核对预览，再点 **应用**。批量改名和显隐会跳过锁定的绘图图层（含父级锁定），每次应用可用一次 `Ctrl+Z` 撤销。数量超过 200 时，面板只显示前 200 项，应用范围以总数为准。
+4. 管理器按插件 ID 识别更新。确认替换后保留上一版和原来的启停状态。**回退版本** 交换当前版与上一版，**卸载** 移除这两个版本。已导入的素材和已应用的图层修改保留在工程里。通用插件的更改无需重启。MC 场景扩展沿用下文的独立安装和重启流程。
+
+本地插件的作者由制作者填写，未经身份认证。请核对来源和命令预览。首版只支持声明式命令、配色和 PNG，安装包不能附带脚本或 DLL。制作方法和示例见 [插件 SDK](../extensions/PluginSdk/README.md)。
+
+Use **View → Extensions** to reveal **Extensions → Plugin Manager**. Choose **Install / Update** or drop a ZIP into **Import Extension**. Generic packages have a root-level `plugin.json`. Reopen the Extensions menu to find enabled plugins. Image imports use the library's normal import and placement settings. Brush colors preserve fill opacity.
+
+Run layer commands from a drawing, symbol or main scene timeline. Check the preview and click **Apply**. Rename and visibility commands skip locked drawing layers, including descendants of locked folders. One `Ctrl+Z` undoes a batch. For more than 200 changes, the preview lists the first 200 and shows the full count.
+
+Replacing a matching ID requires confirmation and retains the previous version and enabled state. **Roll back** swaps versions. **Uninstall** removes both versions and keeps imported assets and applied changes in the project. Local plugins take effect without restarting. Author names are unverified. Only declarative commands, colors and PNGs are allowed. Minecraft Scene still uses the separate workflow below.
+
 ### 原生扩展 / Native Extensions
 
 高草、大型蕨等双格植物根据剖面里的 `props.half` 选择上半部和下半部贴图，不需要将两张 PNG 手动改成同名文件。

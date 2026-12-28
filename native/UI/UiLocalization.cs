@@ -2292,6 +2292,8 @@ internal static class UiLocalization
             ["Width × height (px)"] = "宽 × 高（像素）",
             ["Extensions"] = "扩展",
             ["Import Extension…"] = "导入扩展…",
+            ["Plugin Manager…"] = "插件管理器…",
+            ["Layer names must contain 1 to 80 characters."] = "图层名称须包含 1 到 80 个字符。",
             ["Drop an extension ZIP here"] = "将扩展 ZIP 拖到此处",
             ["Installing extension..."] = "正在安装扩展...",
             ["Extension installed. Restart the editor to use it."] = "扩展已安装，重启编辑器后即可使用。",

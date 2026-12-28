@@ -1,0 +1,21 @@
+{
+  "apiVersion": 1,
+  "id": "example.dusk",
+  "version": "1.0.0",
+  "name": "Dusk",
+  "nameZh": "暮色",
+  "author": "Vector 2D",
+  "description": "A twilight palette and a transparent star for the library.",
+  "descriptionZh": "一组暮色笔刷配色和一张透明背景的星芒素材。",
+  "colors": [
+    "#1D2343",
+    "#444685",
+    "#9171AF",
+    "#F78987",
+    "#FFBE83",
+    "#FFE5AB"
+  ],
+  "images": [
+    "star.png"
+  ]
+}

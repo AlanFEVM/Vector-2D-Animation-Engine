@@ -1,0 +1,57 @@
+{
+  "apiVersion": 1,
+  "id": "example.layer-tools",
+  "version": "1.0.0",
+  "name": "Layer Tools",
+  "nameZh": "图层小助手",
+  "author": "Vector 2D",
+  "description": "Number layers, create a layer or hide and show drafts.",
+  "descriptionZh": "批量编号、新建图层，或按图层名称显隐草稿。",
+  "commands": [
+    {
+      "id": "number",
+      "title": "Number unlocked layers",
+      "titleZh": "批量重命名未锁定图层",
+      "action": "renameLayers",
+      "input": "Prefix",
+      "inputZh": "名称前缀",
+      "defaultText": "Shot ",
+      "template": "{text}{index}"
+    },
+    {
+      "id": "prefix",
+      "title": "Prefix the active layer",
+      "titleZh": "给当前图层添加前缀",
+      "action": "renameLayers",
+      "scope": "active",
+      "input": "Prefix",
+      "inputZh": "名称前缀",
+      "defaultText": "Draft · ",
+      "template": "{text}{name}"
+    },
+    {
+      "id": "add",
+      "title": "Create a layer",
+      "titleZh": "新建图层",
+      "action": "createLayer",
+      "input": "Name",
+      "inputZh": "图层名称",
+      "defaultText": "Draft",
+      "template": "{text}"
+    },
+    {
+      "id": "hide",
+      "title": "Hide draft layers",
+      "titleZh": "隐藏名称含 Draft 的图层",
+      "action": "hideLayers",
+      "contains": "Draft"
+    },
+    {
+      "id": "show",
+      "title": "Show draft layers",
+      "titleZh": "显示名称含 Draft 的图层",
+      "action": "showLayers",
+      "contains": "Draft"
+    }
+  ]
+}

@@ -1,3 +1,6 @@
+using System.IO.Compression;
+using Vector2D.ExtensionContracts;
+
 namespace VectorAnimationEngine;
 
 internal static partial class Benchmark
@@ -9,6 +12,7 @@ internal static partial class Benchmark
     /// </summary>
     private static void RunSymbolPackageRegression()
     {
+        RunLocalPluginRegression();
         RunSymbolPackageImageRegression();
         var project = VectorProject.CreateEmpty();
         var root = project.DrawingObjects[0];
@@ -225,6 +229,113 @@ internal static partial class Benchmark
         {
             DeleteTemporaryDirectory(temporaryRoot);
         }
+    }
+
+    private static void RunLocalPluginRegression()
+    {
+        var root = CreateTemporaryDirectory("local-plugins");
+        try
+        {
+            var store = new PluginStore(Path.Combine(root, "store"));
+            var command = new PluginCommand
+            {
+                Id = "rename", Title = "Rename", Action = "renameLayers",
+                Template = "{text}{index} {name}", Input = "Prefix"
+            };
+            var tools = new PluginManifest
+            {
+                ApiVersion = 1, Id = "sample.tools", Version = "1.0.0", Name = "Tools", Commands = [command]
+            };
+            var resources = tools with { Id = "sample.art", Commands = [], Images = ["star.png"], Colors = ["#EE9977"] };
+            string Package(PluginManifest manifest, string? extra = null, bool broken = false)
+            {
+                var path = Path.Combine(root, Guid.NewGuid().ToString("N") + ".zip");
+                using var zip = ZipFile.Open(path, ZipArchiveMode.Create);
+                using (var json = zip.CreateEntry("plugin.json").Open()) json.Write(manifest.ToJson());
+                if (extra is not null) zip.CreateEntry(extra);
+                foreach (var file in manifest.Files)
+                {
+                    using var output = zip.CreateEntry(file).Open();
+                    using var bitmap = new Bitmap(4, 4);
+                    if (broken) output.WriteByte(0);
+                    else
+                    {
+                        using var pixels = new MemoryStream();
+                        bitmap.Save(pixels, System.Drawing.Imaging.ImageFormat.Png);
+                        pixels.WriteTo(output);
+                    }
+                }
+                return path;
+            }
+            static void Rejected(Action action)
+            {
+                try { action(); }
+                catch (InvalidDataException) { return; }
+                throw new InvalidOperationException("Accepted an invalid local plugin.");
+            }
+
+            var zip = Package(tools);
+            AssertTimeline(PluginStore.IsPluginZip(zip), "The generic ZIP was routed to MC.");
+            store.Install(zip);
+            var art = store.Install(Package(resources));
+            AssertTimeline(store.List().Count == 2 && File.Exists(Path.Combine(art.Directory, "star.png")),
+                "Resource and command packages did not coexist.");
+            Rejected(() => store.Install(Package(tools, "../outside"), replace: true));
+            Rejected(() => store.Install(Package(tools, "untrusted.dll"), replace: true));
+            Rejected(() => store.Install(Package(tools, "plugin.json"), replace: true));
+            Rejected(() => store.Install(Package(resources, broken: true), replace: true));
+            Rejected(() => (tools with { ApiVersion = 2 }).ToJson());
+            Rejected(() => (tools with { Commands = [command with { Action = "unsupported" }] }).ToJson());
+            Rejected(() => (resources with { Images = ["../star.png"] }).ToJson());
+            store.SetEnabled(tools.Id, false);
+            var update = Package(tools with { Version = "2.0.0" });
+            var conflict = false;
+            try { store.Install(update); }
+            catch (PluginConflictException) { conflict = true; }
+            var next = store.Install(update, replace: true);
+            AssertTimeline(conflict && !next.Enabled && next.PreviousVersion == "1.0.0", "Update lost state.");
+            store = new PluginStore(Path.Combine(root, "store"));
+            store.Rollback(tools.Id);
+            var original = store.List().Single(x => x.Manifest.Id == tools.Id);
+            AssertTimeline(!original.Enabled && original.Manifest.Version == "1.0.0" && original.PreviousVersion == "2.0.0",
+                "Rollback failed after reopening the store.");
+            store.SetEnabled(tools.Id, true);
+            store.Remove(resources.Id);
+            AssertTimeline(store.List().Single().Enabled && !Directory.Exists(art.Directory), "Uninstall affected another plugin.");
+
+            using var form = new MainForm();
+            var tabs = (WorkspaceTabs)RequireField(typeof(MainForm), "_workspaceTabs").GetValue(form)!;
+            tabs.SelectedView = WorkspaceView.BasicDrawing;
+            var drawing = (VectorScene)RequireField(typeof(MainForm), "_scene").GetValue(form)!;
+            drawing.AddLayer("Draft");
+            drawing.SetLayerLocked(drawing.AddLayer("Protected"), true);
+            var before = PluginLayerPlan.Read(drawing);
+            var edits = PluginLayerPlan.Build(original.Manifest.Commands.Single(), "{name}", before);
+            AssertTimeline(edits.Length >= 2 && edits[0].Name.StartsWith("{name}1 ", StringComparison.Ordinal)
+                && edits.All(edit => edit.Source is { Locked: false }), "Incorrect token expansion or lock handling.");
+            RequireMethod(typeof(MainForm), "ApplyPluginDrawingEdits").Invoke(form, [drawing, edits]);
+            AssertTimeline(edits.All(edit => drawing.LayerNames[Array.IndexOf(drawing.LayerIds, edit.Source!.Id)] == edit.Name)
+                && RequireMethod(typeof(MainForm), "UndoLastEdit").Invoke(form, null) is true
+                && before.SequenceEqual(PluginLayerPlan.Read(drawing)), "Batch rename did not undo as one command.");
+            var project = (VectorProject)RequireField(typeof(MainForm), "_project").GetValue(form)!;
+            var scene = project.Scenes[0];
+            AssertTimeline(project.TryAddSceneLayer(scene.Id, "Draft", out _), "Could not create the scene fixture.");
+            tabs.SelectedView = WorkspaceView.SceneEditor;
+            var sceneBefore = PluginLayerPlan.Read(scene);
+            var sceneEdits = PluginLayerPlan.Build(command, "Scene ", sceneBefore);
+            var notifications = 0;
+            void Count(object? sender, EventArgs args) => notifications++;
+            project.Changed += Count;
+            try
+            {
+                RequireMethod(typeof(MainForm), "ApplyPluginSceneEdits").Invoke(form, [scene, sceneEdits]);
+            }
+            finally { project.Changed -= Count; }
+            AssertTimeline(notifications == 1 && sceneEdits.All(e => scene.FindLayer(e.Source!.Id)?.Name == e.Name)
+                && RequireMethod(typeof(MainForm), "UndoLastEdit").Invoke(form, null) is true
+                && sceneBefore.SequenceEqual(PluginLayerPlan.Read(scene)), "Scene batch was not atomic and undoable.");
+        }
+        finally { DeleteTemporaryDirectory(root); }
     }
 
     private static void RunSymbolPackageImageRegression()

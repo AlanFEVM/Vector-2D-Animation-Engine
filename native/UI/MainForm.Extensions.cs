@@ -45,7 +45,7 @@ internal sealed partial class MainForm
 
     partial void InstallNativeExtensionPackage(string path, ref bool installed);
 
-    private void ShowExtensionImportDialog()
+    private void ShowExtensionImportDialog(IWin32Window owner)
     {
         using var dialog = new Form
         {
@@ -83,6 +83,34 @@ internal sealed partial class MainForm
             dropArea.Text = UiLocalization.T("Installing extension...");
             try
             {
+                using var archiveLock = File.OpenRead(path);
+                if (await Task.Run(() => PluginStore.IsPluginZip(path)))
+                {
+                    InstalledPlugin plugin;
+                    try
+                    {
+                        plugin = await Task.Run(() => PluginStore.Default.Install(path));
+                    }
+                    catch (PluginConflictException conflict)
+                    {
+                        var current = conflict.Existing.Manifest;
+                        var incoming = conflict.Incoming;
+                        var prompt = PluginUi.Text("Replace this local plugin? The publisher is unverified.",
+                            "要替换这个本地插件吗？发布者身份未经验证。");
+                        if (ModernMessageDialog.Show(dialog,
+                            $"{prompt}\n{current.Id}\n{current.Name}  {current.Version} → {incoming.Name}  {incoming.Version}",
+                            dialog.Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2)
+                            != DialogResult.Yes) return;
+                        plugin = await Task.Run(() => PluginStore.Default.Install(path, replace: true));
+                    }
+                    var message = plugin.Enabled
+                        ? PluginUi.Text("Installed. Open the Extensions menu to use it.", "安装完成，可在「扩展」菜单中使用。")
+                        : PluginUi.Text("Installed. The plugin remains disabled.", "安装完成，插件仍处于停用状态。");
+                    ModernMessageDialog.Show(dialog, PluginUi.Name(plugin.Manifest) + "\n" + message, dialog.Text);
+                    importing = false;
+                    dialog.DialogResult = DialogResult.OK;
+                    return;
+                }
                 var installed = await Task.Run(() =>
                 {
                     var result = false;
@@ -99,7 +127,8 @@ internal sealed partial class MainForm
                     dialog.DialogResult = DialogResult.OK;
                 }
             }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException
+                or System.Text.Json.JsonException or NotSupportedException or ArgumentException)
             {
                 ModernMessageDialog.Show(dialog,
                     UiLocalization.T("Could not install the extension ZIP.") + Environment.NewLine + exception.Message,
@@ -133,6 +162,6 @@ internal sealed partial class MainForm
             if (picker.ShowDialog(dialog) == DialogResult.OK) await ImportAsync(picker.FileName);
         };
         dialog.FormClosing += (_, args) => args.Cancel = importing;
-        dialog.ShowDialog(this);
+        dialog.ShowDialog(owner);
     }
 }

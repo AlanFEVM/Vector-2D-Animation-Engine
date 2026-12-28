@@ -1948,8 +1948,10 @@ internal sealed partial class MainForm : Form, IMessageFilter
 
         var extensions = Root("Extensions");
         extensions.Available = false;
-        extensions.DropDownItems.Add(Command("Import Extension…", ShowExtensionImportDialog));
+        extensions.DropDownItems.Add(Command("Plugin Manager…", ShowPluginManager));
+        extensions.DropDownItems.Add(Command("Import Extension…", () => ShowExtensionImportDialog(this)));
         AddNativeExtensionCommands(extensions);
+        AttachPluginMenu(extensions);
 
         var help = Root("Help");
         help.DropDownItems.AddRange([releaseNotes, acknowledgements]);

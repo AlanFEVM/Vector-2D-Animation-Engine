@@ -1082,7 +1082,7 @@ internal static partial class Theme
         input.MinimumSize = new Size(0, ControlHeightCompact);
     }
 
-    public static void StyleListBox(ListBox list)
+    public static void StyleListBox(ListBox list, bool localizeItems = true)
     {
         list.BackColor = Panel;
         list.ForeColor = Text;
@@ -1094,7 +1094,7 @@ internal static partial class Theme
         StyleNativeFrame(list);
         StyleNativeScrollBars(list);
         if (StyledListBoxes.TryGetValue(list, out _)) return;
-        var state = new ListBoxInteractionState(list);
+        var state = new ListBoxInteractionState(list) { LocalizeItems = localizeItems };
         StyledListBoxes.Add(list, state);
         list.DrawItem += DrawListBoxItem;
     }
@@ -1361,7 +1361,7 @@ internal static partial class Theme
         var textBounds = new Rectangle(e.Bounds.Left + 10, e.Bounds.Top, Math.Max(0, e.Bounds.Width - 14), e.Bounds.Height);
         TextRenderer.DrawText(
             e.Graphics,
-            UiLocalization.T(list.GetItemText(list.Items[e.Index])),
+            state?.LocalizeItems == false ? list.GetItemText(list.Items[e.Index]) : UiLocalization.T(list.GetItemText(list.Items[e.Index])),
             list.Font,
             textBounds,
             list.Enabled
@@ -1735,6 +1735,7 @@ internal static partial class Theme
     private sealed class ListBoxInteractionState
     {
         private readonly ListBox _list;
+        public bool LocalizeItems { get; init; }
 
         public ListBoxInteractionState(ListBox list)
         {
