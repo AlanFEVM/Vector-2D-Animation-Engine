@@ -40,7 +40,7 @@ internal static partial class FlashDocumentImporter
             var reader = new Q0Reader(input, commands, files, progress, token);
             try
             {
-                reader.Read();
+                reader.Read(path);
                 if (input.BaseStream.ReadByte() != -1) throw new InvalidDataException("Unexpected q0fla data.");
             }
             catch (EndOfStreamException error)
@@ -86,7 +86,7 @@ internal static partial class FlashDocumentImporter
             return JsonDocument.Parse(data);
         }
 
-        public void Read()
+        public void Read(string path)
         {
             using var header = Record();
             var root = header.RootElement;
@@ -120,6 +120,7 @@ internal static partial class FlashDocumentImporter
 
             ReadAssets(count, Folder);
             var roots = new Dictionary<ushort, TimelineSpec>();
+            using var glows = new Q0GlowSource(path, sceneIds, timelines, _notes, token);
             foreach (var entry in timelines.EnumerateArray().OrderBy(t => sceneIds.Contains(t.GetProperty("id").GetUInt16())))
             {
                 var id = entry.GetProperty("id").GetUInt16();
@@ -135,7 +136,7 @@ internal static partial class FlashDocumentImporter
                 for (var i = 0; i < layerCount; i++)
                 {
                     using var record = Record();
-                    layers.Add(Layer(record.RootElement, indices, i, duration));
+                    layers.Add(Layer(record.RootElement, indices, i, duration, id, glows));
                 }
                 var xml = new XElement("DOMTimeline", layers);
                 if (sceneIds.Contains(id)) roots.Add(id, new(name, xml, duration));

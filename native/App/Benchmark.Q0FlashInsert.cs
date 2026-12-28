@@ -5,6 +5,7 @@ internal static partial class Benchmark
     private static void AssertQ0FlashInsert(string root, string fla)
     {
         AssertQ0Geometry();
+        AssertImportedLiveGlows(root);
         foreach (var animation in new[] { false, true })
         {
             var result = MainForm.LoadFlashImportSource(fla, animationOnly: animation);
@@ -77,5 +78,115 @@ internal static partial class Benchmark
         bytes[17] = 3;
         BitConverter.TryWriteBytes(bytes.AsSpan(), float.NaN);
         ExpectInvalidData(() => FlashDocumentImporter.ReadQ0Geometry(bytes, default), "Non-finite point accepted.");
+    }
+
+    private static void AssertImportedLiveGlows(string root)
+    {
+        var folder = Path.Combine(root, "GlowSources");
+        Directory.CreateDirectory(Path.Combine(folder, "LIBRARY"));
+        var fla = Path.Combine(folder, "Effects.fla");
+        var xfl = Path.Combine(folder, "Effects.xfl");
+        var symbol = FlashSymbolFixture();
+        File.WriteAllText(xfl, "PROXY-CS5");
+        File.WriteAllText(Path.Combine(folder, "LIBRARY", "Leaf.xml"), symbol);
+        const string glow = """<GlowFilter blurX="8" blurY="6" quality="3" color="#FFCC33" strength="6" alpha="0.5"/>""";
+        static string Instance(int x, string filters) => $"""
+            <DOMSymbolInstance libraryItemName="Leaf" symbolType="graphic">
+              <matrix><Matrix tx="{x}" ty="30"/></matrix><filters>{filters}</filters>
+            </DOMSymbolInstance>
+            """;
+        static string Document(string frames) => $"""
+            <DOMDocument xmlns="{FlashFixtureNamespace}" width="160" height="120" frameRate="24">
+              <symbols><Include href="Leaf.xml"/></symbols>
+              <timelines><DOMTimeline name="Scene"><layers><DOMLayer name="Art"><frames>
+                {frames}
+              </frames></DOMLayer></layers></DOMTimeline></timelines>
+            </DOMDocument>
+            """;
+        void Write(string document)
+        {
+            WriteFlashZipFixture(fla, ("DOMDocument.xml", document), ("LIBRARY/Leaf.xml", symbol));
+            File.WriteAllText(Path.Combine(folder, "DOMDocument.xml"), document);
+        }
+        Write(Document("<DOMFrame index='0' duration='1'><elements>"
+            + Instance(20, glow + "<BlurFilter blurX='3'/>")
+            + Instance(50, "<GlowFilter isEnabled='false' strength='8'/>")
+            + Instance(80, glow + "<GlowFilter strength='14' inner='true' knockout='true'/>")
+            + Instance(110, "<GlowFilter hideObject='true'/>")
+            + "</elements></DOMFrame>"));
+        foreach (var file in new[] { fla, xfl })
+        foreach (var animation in new[] { false, true })
+        {
+            var result = MainForm.LoadFlashImportSource(file, animationOnly: animation);
+            AssertTimeline(!result.Diagnostics.Any(n => n.Code is "flash-glow-fallback" or "flash-filter-bitmaps")
+                && (file != fla || result.Diagnostics.Any(n => n.Code == "flash-glow-source")),
+                "Flash import did not recover live glow from the original placement.");
+            Check(result.Project);
+            var output = Path.Combine(root, "GlowSaved" + Path.GetExtension(file) + animation);
+            Check(ProjectVaultStore.Load(MainForm.SaveImportedFlashProject(result, output)));
+        }
+        static void Check(VectorProject project)
+        {
+            var filters = project.Scenes.Single().Instances.Select(i => i.EvaluateState(0))
+                .OrderBy(state => state.X).Select(state => state.Filters).ToArray();
+            AssertTimeline(project.ImageAssets.Count == 0 && filters.Length == 4
+                && filters[0].Glow is { QuantizedBlur: true, Strength: 6, Opacity: 0.5f, BlurX: 8, BlurY: 6, Quality: 3 }
+                && filters[0].Order?[0] == SymbolFilterKind.Glow && filters[0].Order?[1] == SymbolFilterKind.Blur
+                && filters[1].Glow is { Enabled: false, QuantizedBlur: true, Strength: 8 }
+                && filters[2].FlashFilters is { Count: 2 } stack && stack[0].Strength == 6
+                && stack[1] is { Strength: 14, Inner: true, Knockout: true }
+                && filters[3].FlashFilters?[0].HideObject == true,
+                "Glow identity, source order, modes, precision or strength was lost.");
+        }
+
+        var end = glow.Replace("strength=\"6\"", "strength=\"10\"", StringComparison.Ordinal)
+            .Replace("blurX=\"8\"", "blurX=\"16\"", StringComparison.Ordinal);
+        foreach (var start in new[] { glow, "" })
+        {
+            Write(Document("<DOMFrame index='0' duration='2' tweenType='motion'><elements>" + Instance(20, start)
+                + "</elements></DOMFrame><DOMFrame index='2' duration='1'><elements>" + Instance(60, end)
+                + "</elements></DOMFrame>"));
+            foreach (var file in new[] { fla, xfl })
+            {
+                var scene = MainForm.LoadFlashImportSource(file).Project.Scenes.Single();
+                var middle = scene.Instances.Select(i => i.EvaluateState(1)).Single(s => s.Visible);
+                var actual = middle.Filters.Glow;
+                AssertTimeline(actual is { Opacity: 0.5f, QuantizedBlur: true }
+                    && actual.Strength == (start == "" ? 5 : 8) && actual.BlurX == (start == "" ? 16 : 12),
+                    "A sampled glow tween reused q0's clamped strength or held the first key.");
+            }
+        }
+
+        var holder = $"""
+            <DOMSymbolItem xmlns="{FlashFixtureNamespace}" name="Holder" symbolType="graphic">
+              <timeline><DOMTimeline name="Holder"><layers><DOMLayer name="Child"><frames>
+                <DOMFrame index="0"><elements>{Instance(10, glow)}</elements></DOMFrame>
+              </frames></DOMLayer></layers></DOMTimeline></timeline>
+            </DOMSymbolItem>
+            """;
+        var nested = Document("<DOMFrame index='0'><elements>"
+            + Instance(10, "<BlurFilter blurX='3'/>").Replace("Leaf", "Holder", StringComparison.Ordinal)
+            + "</elements></DOMFrame>").Replace("</symbols>", "<Include href='Holder.xml'/></symbols>", StringComparison.Ordinal);
+        File.WriteAllText(Path.Combine(folder, "LIBRARY", "Holder.xml"), holder);
+        File.WriteAllText(Path.Combine(folder, "DOMDocument.xml"), nested);
+        WriteFlashZipFixture(fla, ("DOMDocument.xml", nested), ("LIBRARY/Leaf.xml", symbol), ("LIBRARY/Holder.xml", holder));
+        foreach (var file in new[] { fla, xfl })
+        {
+            var project = MainForm.LoadFlashImportSource(file).Project;
+            var parent = project.DrawingObjects.Single(s => s.Name == "Holder");
+            AssertTimeline(project.ImageAssets.Count == 0 && project.Scenes.Single().Instances.Single().Filters.Blur.Enabled
+                && parent.Instances.Single().Filters.Glow is { Strength: 6, Opacity: 0.5f },
+                "A parent blur baked the nested glow or lost its library parameters.");
+        }
+
+        Write(Document("<DOMFrame index='0'><elements>" + Instance(20, "<GlowFilter strength='300'/>")
+            + Instance(60, glow + "<BevelFilter/>") + "</elements></DOMFrame>"));
+        var fallback = MainForm.LoadFlashImportSource(fla);
+        var recovered = fallback.Project.Scenes.Single().Instances.OrderBy(i => i.X).ToArray();
+        AssertTimeline(fallback.Diagnostics.Any(d => d.Code == "flash-glow-fallback")
+            && fallback.Diagnostics.Any(d => d.Code == "flash-effect-omitted")
+            && recovered[0].Filters.Glow.Strength == 4 && recovered[1].Filters.Glow.Strength == 6,
+            "An unsupported parameter or adjacent filter silently lost another placement's original glow.");
+        Console.WriteLine("flash_live_glow_order_modes_tween_save=ok");
     }
 }

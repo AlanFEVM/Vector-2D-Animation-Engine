@@ -129,6 +129,23 @@ fn layer_data(
     keys.push(limit);
     let clock = LayerTimeline::new(layer);
     let camera = p.is_scene_root(owner) && p.camera_on(owner);
+    // The q0s model keeps one glow per placement. Let the host recover the
+    // original ordered stack without inferring identity from sampled geometry.
+    // Use the same per-key, same-target occurrence rule as LayerTimeline.
+    let mut counts = HashMap::<(u16, u16), usize>::new();
+    let mut slots = Vec::new();
+    if layer.placements.iter().any(|x| x.fx.glow.is_some()) {
+        for item in &layer.placements {
+            let slot = if let Target::Q0rg(id) = item.target {
+                let count = counts.entry((item.frame, id)).or_default();
+                *count += 1;
+                *count - 1
+            } else {
+                0
+            };
+            slots.push(slot);
+        }
+    }
     let mut frames = Vec::new();
     for span in keys.windows(2) {
         let (start, end) = (span[0], span[1]);
@@ -175,10 +192,27 @@ fn layer_data(
                     .as_ref()
                     .and_then(|m| m.for_placement(active.index))
                     .map(|v| v.iter().map(drawing).collect::<Vec<_>>());
-                items.push(
-                    json!({"id":id,"symbol":symbol,"local":local,"matrix":affine,
-                                  "fx":active.fx,"morph":vectors}),
-                );
+                let mut record = json!({"id":id,"symbol":symbol,"local":local,"matrix":affine,
+                                        "fx":active.fx,"morph":vectors});
+                if symbol && active.fx.glow.is_some() {
+                    let slot = slots[active.index];
+                    let mut source = json!({"key": item.frame, "slot": slot,
+                                            "count": counts[&(item.frame, id)]});
+                    if let Some(to) = item.tween.to_frame().filter(|&to| {
+                        !item.tween.is_shape()
+                            && (frame > item.frame || item.fx.glow.is_none())
+                            && to > frame
+                    }) {
+                        if let Some(&count) = counts.get(&(to, id)).filter(|&&n| slot < n) {
+                            let t = f32::from(frame - item.frame) / f32::from(to - item.frame);
+                            source["to"] = json!(to);
+                            source["endCount"] = json!(count);
+                            source["t"] = json!(item.tween.easing().sample(t));
+                        }
+                    }
+                    record["glowSource"] = source;
+                }
+                items.push(record);
             }
             frames.push(json!({"start":frame,"end":until,"items":items}));
         }

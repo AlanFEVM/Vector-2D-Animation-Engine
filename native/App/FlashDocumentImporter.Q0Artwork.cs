@@ -105,7 +105,8 @@ internal static partial class FlashDocumentImporter
             return leaf;
         }
 
-        private XElement Layer(JsonElement data, Dictionary<ushort, int> indices, int index, int duration)
+        private XElement Layer(JsonElement data, Dictionary<ushort, int> indices, int index, int duration,
+            ushort owner, Q0GlowSource glows)
         {
             var meta = data.GetProperty("meta");
             var frames = new XElement("frames");
@@ -118,7 +119,8 @@ internal static partial class FlashDocumentImporter
             if (parent.ValueKind != JsonValueKind.Null)
                 layer.SetAttributeValue("parentLayerIndex", indices.TryGetValue(parent.GetUInt16(), out var p) ? p
                     : throw new InvalidDataException("Invalid q0fla layer parent."));
-            indices.Add(data.GetProperty("id").GetUInt16(), index);
+            var layerId = data.GetProperty("id").GetUInt16();
+            indices.Add(layerId, index);
             var previousEnd = 0;
             foreach (var frame in data.GetProperty("frames").EnumerateArray())
             {
@@ -154,7 +156,9 @@ internal static partial class FlashDocumentImporter
                             placement.AddAnnotation(new Q0Playback(local));
                         }
                     }
-                    Appearance(placement, item.GetProperty("fx"));
+                    Appearance(placement, item.GetProperty("fx"),
+                        symbol && item.TryGetProperty("glowSource", out var origin)
+                            ? glows.Resolve(owner, layerId, start, item.GetProperty("id").GetUInt16(), origin) : null);
                     elements.Add(placement);
                 }
                 frames.Add(new XElement("DOMFrame", new XAttribute("index", start), new XAttribute("duration", end - start), elements));
@@ -162,7 +166,7 @@ internal static partial class FlashDocumentImporter
             return layer;
         }
 
-        private static void Appearance(XElement element, JsonElement fx)
+        private static void Appearance(XElement element, JsonElement fx, Q0SourceFilters? original)
         {
             element.SetAttributeValue("blendMode", fx.GetProperty("blend_mode").GetString()!.ToLowerInvariant());
             var opacity = F(fx,"opacity");
@@ -176,6 +180,11 @@ internal static partial class FlashDocumentImporter
                     color.SetAttributeValue("tintMultiplier", F(tint,"amount"));
                 }
                 element.Add(new XElement("color", color));
+            }
+            if (original is not null)
+            {
+                if (original.Stack is { } stack) element.AddAnnotation(stack);
+                return;
             }
             var filters = new XElement("filters");
             foreach (var (key, type) in new[] { ("blur","BlurFilter"), ("glow","GlowFilter"), ("shadow","DropShadowFilter") })

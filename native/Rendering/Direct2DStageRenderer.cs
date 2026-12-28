@@ -700,6 +700,7 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
         LastBaseFrameCopyMilliseconds = 0;
         DiagnosticCollectMilliseconds = 0;
         DiagnosticObjectDrawMilliseconds = 0;
+        LastPlanarPanReusedObjects = 0;
         LastReference3DWorkspaceFrameCacheBuilds = 0;
         LastReference3DWorkspaceFrameCacheHits = 0;
         LastReference3DWorkspaceFrameCacheEvictions = 0;
@@ -1017,7 +1018,13 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
                 var planarStats = default(RenderStats);
                 if (_drawPlanarColorGroups && _target is ID2D1DeviceContext planarContext)
                 {
-                    DrawPlanarColorGroup(planarContext, default, 1f, null, DrawPlanarArtwork);
+                    var retain = blockTiles is null && PreparePlanarPan(stage, planarContext);
+                    if (!retain) ClearPlanarPan();
+                    try
+                    {
+                        DrawPlanarColorGroup(planarContext, default, 1f, null, DrawPlanarArtwork, retainForPan: retain);
+                    }
+                    finally { _planarPanOverlap = default; }
                 }
                 else DrawPlanarArtwork();
                 editableStats = planarStats;
@@ -2216,6 +2223,27 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
             return;
         }
 
+        if (!_planarPanOverlap.IsEmpty && start == 0 && (deferredFillObjects is null or { Count: 0 }))
+        {
+            objects = PlanarPanEdgeObjects(objects);
+            if (objects.Count == 0) return;
+        }
+        // CanDrawPlanarColorGroups has already ruled out composition masks.
+        // Avoid allocating closures per stroke on a full draw as well as a pan.
+        if (_drawPlanarColorGroups && _recordingPlanarColorGroup && _compositedSymbolReference is null
+            && !stage.SelectionMoveFeedbackActive)
+        {
+            void DrawPlanarObject(int index, SceneRenderPass pass)
+            {
+                using var objectTrace = NavigationTrace.Measure(nameof(DrawObject));
+                DrawObjectUnclipped(stage, index, pass);
+            }
+
+            SceneRenderOrder.DrawObjectPasses(scene, objects, start, deferredFillObjects,
+                index => DrawPlanarObject(index, SceneRenderPass.Fill),
+                index => DrawPlanarObject(index, SceneRenderPass.Stroke));
+            return;
+        }
         SceneRenderOrder.DrawObjectPasses(
             scene,
             objects,
@@ -2455,11 +2483,16 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
     {
         var scene = stage.Scene;
         if (stage.IsObjectHiddenForRendering(scene, i)) return;
+        var shape = scene.ShapeKind.Length > i ? scene.ShapeKind[i] : ShapeKind.Rectangle;
+        if (shape == ShapeKind.Freeform && i < scene.StrokeArgb.Length
+            && scene.TryGetFreehandLocalPoints(i, out var strokePoints))
+        {
+            DrawFreehandStroke(stage, i, strokePoints, BrushFor(scene.StrokeArgb[i]));
+            return;
+        }
         var screen = stage.WorldToScreen(scene.X[i], scene.Y[i]);
         var w = Math.Max(0.75f, stage.WorldLengthToScreen(scene.Width[i]));
         var h = Math.Max(0.75f, stage.WorldLengthToScreen(scene.Height[i]));
-        var shape = scene.ShapeKind.Length > i ? scene.ShapeKind[i] : ShapeKind.Rectangle;
-
         if (shape == ShapeKind.ImportedSvg)
         {
             if (pass == SceneRenderPass.Fill

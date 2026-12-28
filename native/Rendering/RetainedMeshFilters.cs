@@ -86,7 +86,7 @@ internal sealed partial class Direct2DStageRenderer
         private readonly ID3D11VertexShader _vs;
         private readonly ID3D11PixelShader _ps;
         private readonly ID3D11Buffer _constants;
-        private readonly Surface?[] _buffers = new Surface?[3];
+        private readonly Surface?[] _colors = new Surface?[2], _masks = new Surface?[2];
         private int _width, _height;
         private readonly record struct Parameters(Vector4 Kernel, Vector4 Tint, Vector4 Multiply, Vector4 Offset);
 
@@ -108,16 +108,20 @@ internal sealed partial class Direct2DStageRenderer
         {
             internal readonly ID3D11RenderTargetView Target;
             internal readonly ID3D11ShaderResourceView View;
-            internal readonly ID2D1Bitmap1 Image;
+            internal readonly ID2D1Bitmap1? Image;
 
-            internal Surface(StageGpuDevice host, int width, int height)
+            internal Surface(StageGpuDevice host, int width, int height, bool alphaOnly)
             {
                 try
                 {
-                    using var texture = host.Device.CreateTexture2D(new Texture2DDescription(Format.B8G8R8A8_UNorm,
+                    // This path rounds every Flash axis to a byte. Only the color
+                    // targets leave D3D and need a Direct2D-compatible BGRA image.
+                    using var texture = host.Device.CreateTexture2D(new Texture2DDescription(
+                        alphaOnly ? Format.R8_UNorm : Format.B8G8R8A8_UNorm,
                         (uint)width, (uint)height, 1, 1, BindFlags.RenderTarget | BindFlags.ShaderResource));
                     Target = host.Device.CreateRenderTargetView(texture);
                     View = host.Device.CreateShaderResourceView(texture);
+                    if (alphaOnly) return;
                     using var dxgi = texture.QueryInterface<IDXGISurface>();
                     Image = host.Context.CreateBitmapFromDxgiSurface(dxgi, new BitmapProperties1(
                         new Vortice.DCommon.PixelFormat(Format.B8G8R8A8_UNorm, Vortice.DCommon.AlphaMode.Premultiplied),
@@ -138,8 +142,7 @@ internal sealed partial class Direct2DStageRenderer
         {
             if (_width < width || _height < height)
             {
-                foreach (var item in _buffers) item?.Dispose();
-                Array.Clear(_buffers);
+                ReleaseSurfaces();
                 _width = Math.Max(_width, (width + 127) & ~127);
                 _height = Math.Max(_height, (height + 127) & ~127);
             }
@@ -161,23 +164,24 @@ internal sealed partial class Direct2DStageRenderer
             for (var i = 0; i < 6; i++)
             {
                 if (order[i] == SymbolFilterKind.Blur && filters.Blur is { Enabled: true } blur)
-                    current = Blur(current, blur.BlurX, blur.BlurY, blur.Quality, null);
+                    current = Blur(current, blur.BlurX, blur.BlurY, blur.Quality, alphaOnly: false);
                 if (order[i] == SymbolFilterKind.Glow && filters.Glow is { Enabled: true } glow)
                 {
-                    var mask = Blur(current, glow.BlurX, glow.BlurY, glow.Quality, current);
+                    var mask = Blur(current, glow.BlurX, glow.BlurY, glow.Quality, alphaOnly: true);
                     uint argb = (uint)glow.ColorArgb;
                     var tint = new Vector4((argb >> 16 & 255) / 255f, (argb >> 8 & 255) / 255f,
                         (argb & 255) / 255f, (argb >> 24) / 255f * glow.Opacity * glow.Strength);
-                    current = Draw(current, mask, new(2, width, height, mask is null ? 1 : 0), tint);
+                    current = Draw(current, mask, new(2, width, height, mask == current ? 1 : 0), tint);
                 }
             }
             if (current is null && color.Enabled) current = Draw(null, null, new(3, width, height, 0), default);
             using var batch = c.FinishCommandList(false);
             _host.ImmediateContext.ExecuteCommandList(batch, true);
-            return current?.Image ?? input;
+            return current is null ? input : current.Image!;
 
-            Surface? Blur(Surface? from, float x, float y, int? quality, Surface? preserve)
+            Surface? Blur(Surface? from, float x, float y, int? quality, bool alphaOnly)
             {
+                var original = from;
                 for (int pass = 0; pass < SymbolFilterValidation.Passes(quality); pass++)
                 {
                     Axis(x, 0);
@@ -191,16 +195,15 @@ internal sealed partial class Direct2DStageRenderer
                     if (span <= 1) return;
                     var radius = (float)((span - 1) / 2);
                     var whole = MathF.Ceiling(radius) - 1;
-                    from = Draw(from, preserve, new(axis, whole, MathF.Floor((radius - whole) * 255),
-                        2 * radius + 1), new(width, height, 0, 0));
+                    from = Draw(from, null, new(axis, whole, MathF.Floor((radius - whole) * 255),
+                        2 * radius + 1), new(width, height, alphaOnly ? 1 : 0, from == original ? 1 : 0), alphaOnly);
                 }
             }
 
-            Surface Draw(Surface? from, Surface? other, Vector4 kernel, Vector4 tint)
+            Surface Draw(Surface? from, Surface? other, Vector4 kernel, Vector4 tint, bool alphaOnly = false)
             {
-                int i = 0;
-                while (_buffers[i] is { } existing && (existing == from || existing == other)) i++;
-                var dest = _buffers[i] ??= new Surface(_host, _width, _height);
+                var pair = alphaOnly ? _masks : _colors;
+                var dest = pair[from is not null && from == pair[0] ? 1 : 0] ??= new Surface(_host, _width, _height, alphaOnly);
                 // Fuse the color operation into the first read. A separate UNorm
                 // round trip here could change the quantized glow's source alpha.
                 var parameters = new Parameters(kernel, tint, from is null ? multiply : Vector4.One,
@@ -217,9 +220,17 @@ internal sealed partial class Direct2DStageRenderer
             }
         }
 
+        private void ReleaseSurfaces()
+        {
+            foreach (var item in _colors) item?.Dispose();
+            foreach (var item in _masks) item?.Dispose();
+            Array.Clear(_colors);
+            Array.Clear(_masks);
+        }
+
         public void Dispose()
         {
-            foreach (var item in _buffers) item?.Dispose();
+            ReleaseSurfaces();
             _constants?.Dispose();
             _ps?.Dispose();
             _vs?.Dispose();
@@ -247,17 +258,30 @@ internal sealed partial class Direct2DStageRenderer
                 if (any(p < 0) || any(p >= int2(tint.xy))) return 0;
                 return floor(readColor(p) * 255 + 0.5);
             }
+            float alphaByteAt(int2 p) {
+                if (any(p < 0) || any(p >= int2(tint.xy))) return 0;
+                float4 s = source.Load(int3(p, 0));
+                // First axis reads input alpha, with the color transform's
+                // alpha multiplier. Remaining passes read an R8 mask.
+                return floor((tint.w != 0 ? s.a * multiplier.a : s.r) * 255 + 0.5);
+            }
             float4 main(float4 position : SV_Position) : SV_Target {
                 int2 p = int2(position.xy);
                 if (kernel.x == 3) return readColor(p);
                 if (kernel.x == 2) {
                     float4 s = readColor(p);
-                    float a = kernel.w != 0 ? s.a : mask.Load(int3(p, 0)).a;
+                    float a = kernel.w != 0 ? s.a : mask.Load(int3(p, 0)).r;
                     float behind = saturate(a * tint.w) * (1 - s.a);
                     return floor(saturate(s + float4(tint.rgb, 1) * behind) * 255 + 0.5) / 255;
                 }
                 int2 axis = kernel.x == 0 ? int2(1, 0) : int2(0, 1);
                 int r = (int)kernel.y;
+                [branch] if (tint.z != 0) {
+                    float coverage = 0;
+                    [loop] for (int j = -r; j <= r; ++j) coverage += alphaByteAt(p + j * axis);
+                    float edge = alphaByteAt(p - (r+1) * axis) + alphaByteAt(p + (r+1) * axis);
+                    return float4(saturate(floor((coverage * 255 + kernel.z * edge) / (255 * kernel.w)) / 255), 0, 0, 0);
+                }
                 float4 sum = 0;
                 [loop] for (int i = -r; i <= r; ++i) sum += bytesAt(p + i * axis);
                 float4 ends = bytesAt(p - (r+1) * axis) + bytesAt(p + (r+1) * axis);

@@ -11,12 +11,30 @@ internal static partial class FlashDocumentImporter
         || filters.Glow.Enabled || filters.Shadow.Enabled || filters.HasEdgeEffects
         || filters.FlashFilters?.Items.Any(item => item.Enabled && item.Kind != SymbolFlashFilterKind.AdjustColor) == true;
 
+    private static bool HasFlashGlow(SymbolFilters filters) =>
+        filters.Glow.QuantizedBlur || filters.Glow.Enabled || filters.FlashFilters?.HasGlow == true;
+
     private static void BakeFlashSymbolFilters(VectorProject project, decimal fps,
-        List<FlashImportDiagnostic> diagnostics, IProgress<FlashParseProgress>? progress, CancellationToken cancellation)
+        List<FlashImportDiagnostic> diagnostics, IProgress<FlashParseProgress>? progress, CancellationToken cancellation,
+        bool keepGlowLive)
     {
         var sources = project.DrawingObjects.ToArray();
         var owners = sources.Cast<ICompositionDefinition>().Concat(project.Scenes).ToArray();
         var definitions = sources.ToDictionary(item => item.Id, StringComparer.Ordinal);
+        // Baking a parent would also freeze every child glow. Follow the
+        // definition graph once, including effects on direct artwork layers.
+        var liveSources = new Dictionary<string, bool>(StringComparer.Ordinal);
+        bool ContainsGlow(DrawingObjectInstanceDefinition item)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            if (HasFlashGlow(item.Filters) || item.StateKeyframes.Any(key => HasFlashGlow(key.State.Filters))) return true;
+            if (liveSources.TryGetValue(item.DrawingObjectId, out var live)) return live;
+            var source = definitions[item.DrawingObjectId];
+            live = source.Instances.Any(ContainsGlow)
+                || source.Scene.HasSymbolFilters && Enumerable.Range(0, source.Scene.LayerCount)
+                    .Any(layer => HasFlashGlow(source.Scene.GetLayerSymbolFilters(layer)));
+            return liveSources[item.DrawingObjectId] = live;
+        }
         // A bitmap's rectangular boundary is not the vector clip used by a mask.
         // Protect the whole referenced subtree, including shared mask definitions.
         var maskItems = new HashSet<DrawingObjectInstanceDefinition>();
@@ -36,8 +54,8 @@ internal static partial class FlashDocumentImporter
         var filtered = owners.SelectMany(owner => owner.Instances)
             .Where(item => NeedsFilterBitmap(item.Filters)
                 || item.StateKeyframes.Any(key => NeedsFilterBitmap(key.State.Filters))).ToArray();
-        var pending = filtered.Where(item => !maskItems.Contains(item)).ToArray();
-        if (pending.Length != filtered.Length)
+        var pending = filtered.Where(item => !maskItems.Contains(item) && !(keepGlowLive && ContainsGlow(item))).ToArray();
+        if (filtered.Any(maskItems.Contains))
             diagnostics.Add(new("flash-vector-filter-mask", project.Name, AnimationMessage(
                 "Kept filtered mask artwork as vectors to preserve clipping.",
                 "用于遮罩的滤镜图稿保留矢量，以维持裁切轮廓。")));

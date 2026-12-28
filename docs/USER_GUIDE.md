@@ -449,6 +449,10 @@ At startup, the editor prepares common pan, zoom and symbol transform code in th
 
 在二维舞台上，GPU 已缓存的嵌套元件的矩形框会随平移和缩放保持高亮。开启**快速导航预览**后，密集位图或未能缓存的大量元件框可能暂时隐藏高亮，视图停稳后恢复。作品、图层和对象选中状态不变。带滤镜的密集二维矢量场景在滚轮缩放时可以复用已合成的画面。边缘可能暂时变软，停止缩放约 120 毫秒后开始按当前倍率重绘。编辑内容或超出缓存范围时会重新绘制。
 
+开启**快速导航预览**后，部分含颜色变换或混合模式的密集矢量场景（包括导入的 FLA）可在 GPU 上复用已合成的图稿。画布未旋转、倍率和内容不变时，整像素平移只需重绘新露出的区域和边缘。重叠区保留原来的抗锯齿像素，停稳后按新位置完整重绘。编辑、切帧或移动不足一个像素时，舞台会重新绘制。播放和导出不使用这项预览。
+
+With **Fast navigation preview** enabled, the GPU can reuse composited artwork in dense vector scenes with color transforms or blend modes, including imported FLA files. At a fixed zoom on an unrotated canvas, whole-pixel pans redraw the exposed strips and edges. The overlap keeps its original antialiasing until the view settles and the stage redraws at the new position. Edits, frame changes and fractional-pixel pans trigger a redraw. Playback and export are unaffected.
+
 在支持 GPU 加速的二维场景中，移动或旋转元件时，如果只有一个独立的滤镜组，且组内只有一个普通绘制层，舞台可以复用该组的合成结果。修改组内图形或滤镜会更新预览。滤镜组受遮罩影响或需要与下方图层混合时，舞台仍使用完整合成。操作停稳后按当前画面完整重绘。
 
 On the 2D stage, nested symbol boxes cached on the GPU stay highlighted during pan and zoom. With **Fast navigation preview** enabled, highlights for dense bitmaps or large sets of uncached outlines may disappear until the view settles. Artwork, layers and selection stay unchanged. Dense 2D vector scenes with filters can reuse the composed image during wheel zoom. Edges may soften briefly. A redraw at the current scale starts about 120 ms after zooming stops. Editing the artwork or moving beyond the cached area also triggers a redraw.
@@ -2156,8 +2160,8 @@ Exclusion can turn overlapping areas gray when their colors are similar. Use Nor
 
 - **模糊 / Blur**：分别调整水平、垂直模糊范围，任一方向可设为 0。
 - **发光 / Glow**：调整水平/垂直范围、强度、不透明度和发光颜色。
-- 新导入的 FLA 元件实例如果已将发光、模糊或投影写入透明 PNG，就无法在「元件滤镜」里单独修改这些效果。旧工程中仍在使用的实时滤镜可继续编辑。可直接映射的效果保留原来的模糊算法和叠加顺序。关闭再启用会恢复参数。旧 V2D 的兼容效果在实际编辑时才转换。重复发光、含颜色调整或超出面板范围的组合会整体保留为「导入效果」。内发光、挖空和隐藏原对象会保留，面板暂未提供这些选项的独立开关。
-  Glow, blur and drop shadows baked into transparent PNGs during Flash import cannot be edited individually in **Symbol Filters**. Existing projects retain their live filters. Mapped effects keep their blur algorithm and order. Disabling an effect preserves its settings. Compatible legacy V2D effects convert on edit. Chains with repeated glows, Adjust Color or values outside the panel range remain grouped under **Imported effects**. Inner glow, knockout and hide-object flags are preserved without separate controls.
+- 从 Flash 导入的元件可以保留实时发光。选中实例，在「元件滤镜」中编辑可直接映射的效果。它们保留 Flash 的模糊算法和叠加顺序，关闭再启用可恢复参数。重复发光、含颜色调整、隐藏原对象或超出面板范围的组合会整体保留为「导入效果」。内发光、挖空和隐藏原对象暂时没有独立开关。旧 V2D 工程中的兼容滤镜在实际编辑时才转换。
+  To edit a mapped Flash glow, select the instance and open **Symbol Filters**. Mapped effects keep the Flash blur algorithm, order and settings when toggled. Repeated glows, Adjust Color, hide-object effects and values outside the panel range stay grouped under **Imported effects**. Inner glow, knockout and hide-object have no separate controls. Compatible filters in older V2D projects convert on edit.
 - **投影 / Drop Shadow**：调整水平/垂直范围、强度、不透明度、颜色、角度和距离；0° 向右，90° 向下。
 - **质量 / Quality**：模糊、发光、投影、斜角、渐变斜角和渐变发光均可独立设置 1–15 次模糊处理。常用 1（低）、2（中）、3（高），默认 3；更高次数增加平滑和扩散，也增加计算量。旧工程没有此字段时继续使用原有三次处理，不改变打开后的画面。Quality 随保存、重启、复制、元件包和关键帧保留，支持多选、撤销和 Auto Key。CPU/GPU 使用相同次数，滤镜边界与缓存也计入 Quality。原生效果使用 V2D 现有模糊核；导入的 Flash 效果链使用独立兼容路径。两者均不代表已通过 Adobe 逐像素画面对比，直接导入仍检查具体滤镜和属性。
 - 效果独立启用，关闭会保留参数。顺序列表可选择六种内置效果，用“上移／下移”调整合成顺序；关闭的效果仍保留位置。旧工程未设置顺序时沿用模糊 → 发光 → 投影 → 斜角 → 渐变斜角 → 渐变发光。导入的附加模糊跟随模糊槽位并保留其内部顺序，Flash 滤镜链在六种内置效果后按原始顺序执行，不通过该列表重排。每种效果作用于元件整体，嵌套元件先计算自身效果，再进入外层元件的效果组。
@@ -2166,8 +2170,8 @@ Exclusion can turn overlapping areas gray when their colors are similar. Use Nor
 - Bevel / 斜角、Gradient Bevel / 渐变斜角、Gradient Glow / 渐变发光支持模糊半径、强度和不透明度；斜角还支持光照角度和距离。渐变斜角／渐变发光提供 2–16 个色标，可点击渐变条或“添加色标”增加，拖动色标调整位置，或输入位置、不透明度并打开颜色对话框。首尾色标固定在 0%／100%；中间色标可用“移除色标”或 Delete 删除，至少保留两个色标。斜角在元件轮廓内着色，渐变发光位于轮廓后方。新增效果与原有滤镜一起使用 GPU 加速；设备不可用时使用完整精度 CPU 合成。
 
   The filter window lists the six built-in effects in compositing order. Move Up/Down reorders them, including disabled entries. Additional blurs follow the Blur slot while preserving their internal order; imported Flash chains run after the six built-in effects in source order. Gradient Bevel and Gradient Glow support 2–16 stops with editable position, color and opacity. Endpoints stay at 0% and 100%, and interior stops can be added, moved or removed. Existing projects retain their legacy order and two-color appearance until edited.
-- 2D 和参考投影视图均显示滤镜。支持 Direct3D 11 的显卡会自动加速模糊、发光、投影、斜角、渐变斜角和渐变发光，优先使用高性能显卡；中间结果保留浮点透明度，再回到现有全分辨率图层合成，保留透明边缘和遮罩。很小或超出显存工作区上限的滤镜区域，以及设备不可用/计算失败时自动使用 CPU，不降低效果质量。较大模糊范围、嵌套效果和大量滤镜元件仍会增加渲染开销。选择/命中仍使用原元件几何，不把光晕或影子变成可编辑图形。
-  GPU acceleration applies to blur, glow and shadow on Direct3D 11 hardware, with automatic CPU fallback. Layer/mask composition and final readback remain part of the frame cost. For diagnostics, `VECTOR_DISABLE_GPU_FILTERS=1` disables filter acceleration only.
+- 2D 和参考投影视图均显示滤镜。支持 Direct3D 11 的设备可加速模糊、发光、投影、斜角、渐变斜角和渐变发光。发光只需模糊透明度通道。原生发光保留浮点精度，Flash 发光沿用每次单轴模糊后的字节取整。两者都按当前分辨率合成。滤镜区域很小、超出显存工作区上限或设备不可用时，会自动使用 CPU。大范围模糊、嵌套效果和大量滤镜元件仍会增加开销。选择和命中仍按原元件几何判断。
+  On Direct3D 11 hardware, glow blurs only the alpha channel. Native glow retains floating-point precision. Flash glow keeps its byte rounding after each blur axis. Both use full-resolution composition and can fall back to the CPU. Layer composition, masks and any GPU readback still take time. For diagnostics, `VECTOR_DISABLE_GPU_FILTERS=1` disables filter acceleration only.
 - 普通、不透明度为 100% 的图层使用原生预乘透明度快速合成。舞台把模糊、发光的显示结果栅格化，原始矢量、元件和滤镜参数仍可编辑。可独立合成的二维滤镜组会缓存包含光晕的局部位图。重绘或切回之前的帧时，内容、遮罩、滤镜和视图匹配即可复用。首次绘制、内容变化或缓存被淘汰后需要重新生成。依赖背景混合的组继续完整合成。
   The stage rasterizes blur and glow for display and keeps the source vectors, symbols and filter settings editable. Independent 2D groups can reuse a local bitmap, including the halo, across repaints and frame changes when the artwork, masks, effects and view match. Initial draws, edits and evictions can require a new raster. Backdrop-dependent groups still use full composition.
 - 每个舞台渲染器的滤镜位图缓存最多保留 128 项，预算为 32 MiB。每个合成器另有最多 128 项、输入输出合计 32 MiB 的结果缓存。CPU 和 GPU 分别匹配输入像素、区域尺寸、缩放和滤镜参数，边缘采样变化时重新计算。滤镜像素和 CPU 工作缓冲区复用数组池。
@@ -2543,7 +2547,11 @@ Choose an action and inspect all frames, its slowest frame or a specific frame. 
 
 `q0fla` 将小数帧率取整，文字可能转为轮廓，补间和相机运动可能转成逐帧状态。请在 **Flash 导入报告** 核对缺失字体和上游转换警告。脚本不会执行，原声和视频不会迁移。解析失败时可以手动使用视觉转换桥。
 
+对于 ZIP 格式的 `.fla`，导入器会按时间轴、图层、源关键帧和同一元件的实例顺序，核对 `q0fla` 识别到的发光。报告中出现 `flash-glow-source` 表示匹配成功的实例已采用源文件的滤镜顺序和参数，包括重复发光、启用状态、强度、透明度、内发光和挖空。上游简化警告仍会显示。`flash-glow-fallback` 表示部分实例无法匹配或参数超出支持范围，沿用 `q0fla` 的简化结果。旧式 OLE 文件也沿用 `q0fla` 的结果。
+
 **File → Open** (Ctrl+O) reads `.fla` files locally with q0editor’s Rust importer, `q0fla`. V2D creates native scenes, symbols and timelines and handles stage rendering and playback. Save the new tab with **Ctrl+S**. Fractional frame rates are rounded, text may become outlines, and tweens or camera motion may become frame states. Check **Flash import report** for missing fonts and conversion warnings. Scripts do not run. Audio and video are omitted.
+
+For ZIP-based `.fla` files, V2D checks detected glows against the source timeline, layer, keyframe and occurrence of the same symbol. `flash-glow-source` means matched instances use the original filter order, repeated glows, enabled state, strength, alpha, inner glow and knockout settings. Upstream warnings remain visible. `flash-glow-fallback` means some instances could not be matched or had unsupported parameters and kept the simplified `q0fla` result. Legacy OLE files also use the `q0fla` result.
 
 #### 未压缩 XFL 与原有映射规则 / Uncompressed XFL and existing mapping rules
 
@@ -2669,15 +2677,15 @@ Flash guide 层的参考图不参与导出，会从 V2D 图层中省略，并报
 
 Expand a mask in the timeline to see the indented layers it clips. Scene layers that shared a Flash mask each receive an independent copy with matching keys, blank frames and lock state. Editing a copy affects only its linked layer. Open a symbol’s timeline to inspect its internal masks. An animated mask can start on a blank frame and take effect when its artwork appears.
 
-**元件滤镜永久栅格化 / Permanent rasterization of symbol filters**
+**实时发光与位图转换 / Live glow and bitmap conversion**
 
-打开 Flash 文件时，带有已启用的模糊、发光或投影的元件实例会改用带透明底的 PNG 位图元件。导入器按实例在父级中的尺寸和角度绘制，留出光晕和阴影边距，把同一实例上的调色和滤镜一起写入图片。保存后 PNG 随 `.v2d` 打包。放大时可能看到像素。场景背景不会写进图片。
+通过 **文件 → 打开** 导入 `.xfl` 或 `DOMDocument.xml` 时，含发光的实例会保留整条已支持的实时滤镜链。若子元件带有发光，父级实例的滤镜也保持实时，避免把子级效果固定到图片里。兼容的经典补间按帧采样发光的范围、颜色、强度和透明度。质量在终点切换。滤镜顺序或模式无法对应时，请查看导入报告中的 `filter-keyframes-retained`。
 
-动画按画面切换位图，重复姿态复用图片。位置、整体透明度与混合模式仍由实例控制。原始库元件仍可用于其他实例。只有调色的实例、独立文字或图形的图层效果，以及作为矢量遮罩轮廓的内容不触发这项转换。导入报告列出转换数量和遮罩例外。打开旧工程不会自动转换，需重新导入 FLA/XFL 才能应用此行为。
+没有发光的 XFL 实例仍可能因启用了模糊或投影而转为透明 PNG，调色也会写入图片。重复姿态复用图片，位置、整体透明度和混合模式由实例控制。仅调色、独立文字或图形的图层效果、矢量遮罩轮廓不触发这项转换。保存后图片随 `.v2d` 打包。旧工程已写入 PNG 的效果无法单独编辑，需要从源文件重新导入才能恢复支持的实时发光。
 
-The Flash importer turns symbol instances with active blur, glow or drop shadow into bitmap symbols. The importer renders the full effect chain, including color adjustments, at the placement’s size and angle in its parent. It leaves room for the effect edges and excludes the stage background. The transparent PNGs are saved inside the `.v2d` file and may show pixels when enlarged.
+When you open an `.xfl` or `DOMDocument.xml` file with **File → Open**, V2D keeps supported filters live on instances that contain glow directly or in nested artwork. Compatible classic tweens sample glow width, color, strength and opacity per frame. Quality switches at the endpoint. If filter order or modes cannot be matched, check the report for `filter-keyframes-retained`.
 
-Animated poses switch between bitmap frames. Repeated poses reuse the same image. Position, overall opacity and blending remain on the instance. The original library symbol remains available. Color-only adjustments, layer effects on standalone text or shapes, and vector clipping artwork are excluded. The import report lists conversion counts and mask exceptions. Reimport the FLA/XFL to apply this behavior to a new project. Opening a saved project leaves it unchanged.
+XFL instances without glow can still become transparent PNGs when blur or drop shadow is active. The image includes color adjustments. Repeated poses reuse images. Position, overall opacity and blending stay on the instance. Color-only effects, layer effects on standalone artwork and vector mask outlines are excluded. The `.v2d` package includes the images. To recover supported live glows from effects already baked into PNGs in older projects, reimport the original source.
 
 同一图层同一帧中的多个元件实例共用原图层的关键帧，分别处理各自的颜色和滤镜。位于元件下方的普通图形也可以留在同一层。图形需要盖住元件，或需要单独应用图层效果时，导入器会按叠放顺序增加子层，后续关键帧会复用顺序和效果相同的子层。已导入的工程保留现有编辑，重新导入源文件即可获得新的时间轴布局。
 
@@ -2699,7 +2707,7 @@ In animation mode and the internal compatibility visual path, tiled and edge-cla
 
 Lossless bitmap import supports verified chunked-zlib `03 05` ARGB and `03 03` indexed images. Indexed images use an ARGB palette of 1–256 entries and one index per pixel, with rows padded to four bytes. Padding bytes are not visible pixel indices. Stored alpha and premultiplied colours are retained; unknown formats/compression, invalid palettes/indices, truncation and oversized decoded data reject import under the existing image budgets. Adobe bitmap export comparisons cover opaque and partial-alpha samples; whole-document visual parity remains a separate check.
 
-严格模式直接映射元件实例的 normal、layer、multiply、screen、lighten、darken、difference、add、subtract、invert、overlay、hardlight；其中 add 对应 Linear Dodge，layer 对应 Isolated Group。alpha、erase、shader 和未确认的数字模式仍严格拒绝。导入在生成几何和解码位图前预检效果，报错显示元件、图层、帧及具体模式/滤镜名称。支持按源顺序保留最多 32 项 `BlurFilter`、`GlowFilter`、`DropShadowFilter` 和 `AdjustColorFilter`。模糊参数按项保留，适用时保留 Quality（1–15）、Inner、Knockout 和 Hide Object。元件实例上启用的模糊、发光或投影会触发整条效果链的永久栅格化。保留为实时参数的附加链仍随工程保存，滤镜面板尚不能逐项编辑。支持滤镜之前的 brightness、tint、RGB multiplier/offset 和 AlphaMultiplier，非零 alphaOffset 仍拒绝。经典补间可逐帧烘焙兼容的模糊宽度和颜色变换；离散 Quality 在区间内保持起点值，到端点使用终点值，转换报告会说明。严格映射不接受 BevelFilter、GradientGlowFilter 等效果，动画导入会跳过它们。元件内容保持透明，两个菜单入口都保留显式指定的舞台背景色。滤镜及补间尚未通过 Adobe 逐像素画面对比，不能从导入成功推断整份 FLA 外观完全一致。混合语义参考 [Adobe BlendMode](https://help.adobe.com/en_US/FlashPlatform/reference/actionscript/3/flash/display/BlendMode.html)，滤镜参数参考 [Adobe BlurFilter](https://help.adobe.com/en_US/FlashPlatform/reference/actionscript/3/flash/filters/BlurFilter.html)。
+严格模式直接映射元件实例的 normal、layer、multiply、screen、lighten、darken、difference、add、subtract、invert、overlay、hardlight；其中 add 对应 Linear Dodge，layer 对应 Isolated Group。alpha、erase、shader 和未确认的数字模式仍严格拒绝。导入在生成几何和解码位图前预检效果，报错显示元件、图层、帧及具体模式/滤镜名称。支持按源顺序保留最多 32 项 `BlurFilter`、`GlowFilter`、`DropShadowFilter` 和 `AdjustColorFilter`。模糊参数按项保留，适用时保留 Quality（1–15）、Inner、Knockout 和 Hide Object。含发光的实例保留实时效果。保留为实时参数的附加链仍随工程保存，滤镜面板尚不能逐项编辑。支持滤镜之前的 brightness、tint、RGB multiplier/offset 和 AlphaMultiplier，非零 alphaOffset 仍拒绝。经典补间可逐帧采样兼容的模糊宽度、发光参数和颜色变换。离散 Quality 在区间内保持起点值，到端点使用终点值。严格映射不接受 BevelFilter、GradientGlowFilter 等效果，动画导入会跳过它们。元件内容保持透明，严格映射和动画导入都保留显式指定的舞台背景色。滤镜及补间尚未通过 Adobe 逐像素画面对比，不能从导入成功推断整份 FLA 外观完全一致。混合语义参考 [Adobe BlendMode](https://help.adobe.com/en_US/FlashPlatform/reference/actionscript/3/flash/display/BlendMode.html)，滤镜参数参考 [Adobe BlurFilter](https://help.adobe.com/en_US/FlashPlatform/reference/actionscript/3/flash/filters/BlurFilter.html)。
 
 单独调色时，完整项目和仅动画导入都会保留 `AdjustColorFilter` 的亮度、对比度、饱和度、色相和启用状态。调整颜色保留透明度，按它在滤镜链中的位置生效。经典补间两端的滤镜顺序及其他参数兼容时，四项调色参数逐帧插值。若一端只有调色滤镜，另一端没有滤镜，则从中性值过渡或回到中性值。
 

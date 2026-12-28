@@ -36,7 +36,8 @@ internal readonly record struct SymbolFilters
         for (int i = 0; i < chain.Count; i++)
         {
             var item = chain[i];
-            if (item.Kind == SymbolFlashFilterKind.AdjustColor) return this;
+            if (item.Kind == SymbolFlashFilterKind.AdjustColor
+                || item is { Kind: SymbolFlashFilterKind.Glow, HideObject: true }) return this;
             var kind = item.Kind switch
             {
                 SymbolFlashFilterKind.Glow => SymbolFilterKind.Glow,
@@ -313,6 +314,7 @@ internal sealed class SymbolFlashFilterStack : IEquatable<SymbolFlashFilterStack
     internal int Count => _items.Length;
     internal SymbolFlashFilter this[int index] => _items[index];
     internal bool HasEnabled => _items.Any(item => item.Enabled);
+    internal bool HasGlow => Array.Exists(_items, item => item.Kind == SymbolFlashFilterKind.Glow);
     internal bool IsValid => _items.All(item => item.IsValid);
     public bool Equals(SymbolFlashFilterStack? other) => other is not null && _items.AsSpan().SequenceEqual(other._items);
     public override bool Equals(object? other) => other is SymbolFlashFilterStack stack && Equals(stack);

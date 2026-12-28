@@ -582,6 +582,7 @@ internal static partial class Benchmark
         RunSymbolFilterQualityRegression();
         RunFlashBlurStackPixelRegression();
         RunFlashFilterOrderPixelRegression();
+        AssertOuterGlowPixels();
         RunSymbolBlendRenderRegression();
         AssertNormalCompositingFastPath();
         AssertBoundedVectorCompositing();
@@ -590,7 +591,7 @@ internal static partial class Benchmark
         AssertSmallFilterRasters();
         AssertEdgeFilters();
         AssertSymbolFilterGpuParity();
-        AssertFilterThroughput();
+        RunExplicitGpuRegression(AssertFilterThroughput);
         AssertSymbolFilterContentBounds();
         AssertSymbolFilterPresentation();
         using (var bitmap = new Bitmap(64, 64, PixelFormat.Format32bppPArgb))
@@ -1078,6 +1079,48 @@ internal static partial class Benchmark
         Console.WriteLine("symbol_filters_bevel_gradient_pixels=ok");
     }
 
+    private static void AssertOuterGlowPixels()
+    {
+        foreach (bool flash in new[] { false, true })
+        {
+            var glow = SymbolGlowFilter.Default with
+                { QuantizedBlur = flash, Quality = 3, Strength = 2, Opacity = 128 / 255f };
+            using var square = new Bitmap(64, 64, PixelFormat.Format32bppPArgb);
+            using (var g = Graphics.FromImage(square)) g.FillRectangle(Brushes.Red, 24, 24, 16, 16);
+            SymbolFilterRasterizer.Apply(square, new SymbolFilters { Glow = glow });
+            // Pre-optimization CPU samples, starting just outside the right edge.
+            byte[] alpha = flash ? [107, 85, 64, 46, 31, 20, 11, 5, 2, 0] : [112, 84, 58, 37, 22, 11, 5, 2, 0];
+            for (int i = 0; i < alpha.Length; i++)
+                AssertTimeline(square.GetPixel(40 + i, 32).A == alpha[i], $"Outer glow tail changed at {i}, flash={flash}.");
+
+            foreach (var (x, y, passes) in new[] { (0f, 0f, 1), (0f, 6.5f, 2), (7.5f, 0f, 3), (3.25f, 9.5f, 15) })
+            {
+                using var fast = new Bitmap(97, 81, PixelFormat.Format32bppPArgb);
+                using (var g = Graphics.FromImage(fast))
+                using (var brush = new SolidBrush(Color.FromArgb(137, 240, 33, 99)))
+                {
+                    g.FillRectangle(Brushes.Blue, 0, 0, 13, 17);
+                    g.FillEllipse(brush, 21, 17, 58, 42);
+                }
+                fast.SetPixel(96, 80, Color.FromArgb(1, 0, 255, 0));
+                using var full = fast.Clone(new Rectangle(Point.Empty, fast.Size), fast.PixelFormat);
+                var filters = new SymbolFilters { Glow = glow with { BlurX = x, BlurY = y, Quality = passes,
+                    ColorArgb = Color.FromArgb(183, 76, 254, 117).ToArgb(), Strength = 8.5f } };
+                // Large imported strengths stay in the original Flash stack.
+                if (flash && passes == 15)
+                    filters = new SymbolFilters { FlashFilters = new([filters.Glow.QuantizedEffect with { Strength = 14 }]) };
+                // Force the full float chain without changing support or any pixel.
+                var reference = filters with { GradientGlow = SymbolEdgeFilter.Default with
+                    { Strength = 0, BlurX = 0, BlurY = 0, Distance = 0 } };
+                var bounds = SymbolFilterRasterizer.Apply(fast, filters, 1.35f);
+                var expected = SymbolFilterRasterizer.Apply(full, reference, 1.35f);
+                AssertTimeline(bounds == expected && ReadFilterPixels(fast).AsSpan().SequenceEqual(ReadFilterPixels(full)),
+                    $"Outer glow fast path differs from full chain, flash={flash}, blur={x}x{y}, passes={passes}.");
+            }
+        }
+        Console.WriteLine("symbol_filters_outer_glow_pargb=ok");
+    }
+
     private static void AssertSymbolFilterGpuParity()
     {
         var disabled = Environment.GetEnvironmentVariable("VECTOR_DISABLE_GPU_FILTERS");
@@ -1097,6 +1140,12 @@ internal static partial class Benchmark
                     FlashFilters = new SymbolFlashFilterStack([RegressionFlashGlow]) },
                 new SymbolFilters { FlashFilters = new SymbolFlashFilterStack([RegressionFlashGlow]) },
                 new SymbolFilters { FlashFilters = new([RegressionFlashGlow]) }.ToEditableEffects(),
+                new SymbolFilters { FlashFilters = new([RegressionFlashGlow with { BlurX = 0, BlurY = 0, HideObject = true }]) },
+                new SymbolFilters { FlashFilters = new([RegressionFlashGlow with { BlurX = 150, BlurY = 3, Strength = 14 }]) },
+                new SymbolFilters { FlashFilters = new([RegressionFlashGlow,
+                    RegressionFlashGlow with { Kind = SymbolFlashFilterKind.Blur, BlurX = 0, BlurY = 5, Quality = 1 },
+                    RegressionFlashGlow with { BlurX = 0, BlurY = 0, Inner = true }]) },
+                new SymbolFilters { Glow = SymbolGlowFilter.Default with { BlurX = 80, BlurY = 0, Strength = 5 } },
                 new SymbolFilters { FlashFilters = new([RegressionFlashGlow with { Inner = true, Knockout = true },
                     RegressionFlashGlow with { Kind = SymbolFlashFilterKind.Shadow, HideObject = true, Distance = 3.5f }]) }.ToEditableEffects(),
                 new SymbolFilters { FlashFilters = new SymbolFlashFilterStack([RegressionFlashGlow,
@@ -1165,12 +1214,13 @@ internal static partial class Benchmark
                     return;
                 }
                 AssertTimeline(gpu.CompletedApplications == before + 1, $"GPU filter silently fell back: {gpu.LastFailure}");
-                var a = Read(actual); var b = Read(expected);
+                var a = ReadFilterPixels(actual); var b = ReadFilterPixels(expected);
                 for (int i = 0; i < a.Length; i++)
                 {
                     int delta = Math.Abs(a[i] - b[i]);
                     maxError = Math.Max(maxError, delta);
-                    AssertTimeline(delta <= 1, $"GPU filter pixel differs: size={size}, alpha={alpha}, channel={i}, actual={a[i]}, expected={b[i]}, filter={filter}");
+                    if (delta > 1)
+                        throw new InvalidOperationException($"GPU filter pixel differs: size={size}, alpha={alpha}, channel={i}, actual={a[i]}, expected={b[i]}, filter={filter}");
                 }
             }
             using var fallback = new Bitmap(100, 100, PixelFormat.Format32bppPArgb);
@@ -1180,7 +1230,7 @@ internal static partial class Benchmark
             var count = gpu.CompletedApplications;
             SymbolFilterRasterizer.Apply(fallback, RegressionSymbolFilters, 1, gpu);
             SymbolFilterRasterizer.Apply(cpu, RegressionSymbolFilters);
-            AssertTimeline(count == gpu.CompletedApplications && Read(cpu).SequenceEqual(Read(fallback)),
+            AssertTimeline(count == gpu.CompletedApplications && ReadFilterPixels(cpu).SequenceEqual(ReadFilterPixels(fallback)),
                 "Disabled GPU filters did not preserve the CPU fallback.");
             Environment.SetEnvironmentVariable("VECTOR_DISABLE_GPU_FILTERS", null);
             AssertSymbolFilterResultCache(gpu);
@@ -1196,18 +1246,19 @@ internal static partial class Benchmark
             Environment.SetEnvironmentVariable("VECTOR_DISABLE_GPU_FILTERS", disabled);
             Environment.SetEnvironmentVariable("VECTOR_DISABLE_EXPLICIT_GPU", explicitDisabled);
         }
-        static byte[] Read(Bitmap bitmap)
+    }
+
+    private static byte[] ReadFilterPixels(Bitmap bitmap)
+    {
+        var bytes = new byte[bitmap.Width * bitmap.Height * 4];
+        var data = bitmap.LockBits(new Rectangle(0, 0, bitmap.Width, bitmap.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
+        try
         {
-            var bytes = new byte[bitmap.Width * bitmap.Height * 4];
-            var data = bitmap.LockBits(new Rectangle(0, 0, bitmap.Width, bitmap.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
-            try
-            {
-                for (int y = 0; y < bitmap.Height; y++) System.Runtime.InteropServices.Marshal.Copy(
-                    data.Scan0 + data.Stride * y, bytes, y * bitmap.Width * 4, bitmap.Width * 4);
-            }
-            finally { bitmap.UnlockBits(data); }
-            return bytes;
+            for (int y = 0; y < bitmap.Height; y++) System.Runtime.InteropServices.Marshal.Copy(
+                data.Scan0 + data.Stride * y, bytes, y * bitmap.Width * 4, bitmap.Width * 4);
         }
+        finally { bitmap.UnlockBits(data); }
+        return bytes;
     }
 
     private static void AssertSymbolFilterResultCache(SymbolFilterGpuRasterizer gpu)
@@ -1267,7 +1318,6 @@ internal static partial class Benchmark
         Reset(0); SymbolFilterRasterizer.Apply(bitmap, filters, 1, gpu);
         var cpu = Measure(null, false);
         var accelerated = Measure(gpu, false);
-        var dispatches = gpu.CompletedApplications;
         for (int i = 0; i < 3; i++) { Reset(i); SymbolFilterRasterizer.Apply(bitmap, filters, 1, gpu); }
         var hits = gpu.CacheHits;
         var cached = Measure(gpu, true);
@@ -1275,18 +1325,39 @@ internal static partial class Benchmark
             AssertTimeline(gpu.CacheHits >= hits + samples, "Alternating filter symbols thrashed the bounded result cache.");
         Console.WriteLine($"symbol_filters_640x480_cpu_avg_ms={cpu.Average():F3},gpu_avg_ms={accelerated.Average():F3},cached_avg_ms={cached.Average():F3}");
         Console.WriteLine($"symbol_filters_640x480_cpu_p95_ms={cpu.Order().ElementAt(samples-1):F3},gpu_p95_ms={accelerated.Order().ElementAt(samples-1):F3},cached_p95_ms={cached.Order().ElementAt(samples-1):F3},adapter={gpu.AdapterName},failure={gpu.LastFailure}");
-        double[] Measure(SymbolFilterGpuRasterizer? device, bool repeated)
+        foreach (bool flash in new[] { false, true })
+        {
+            filters = new SymbolFilters { Glow = SymbolGlowFilter.Default with
+                { QuantizedBlur = flash, BlurX = 24, BlurY = 24, Strength = 2, Quality = 3 } };
+            var name = flash ? "flash" : "native";
+            var cpuTimes = Measure(null, false, name);
+            var before = gpu.CompletedApplications;
+            var gpuTimes = Measure(gpu, false, name);
+            var dispatches = gpu.CompletedApplications - before;
+            hits = gpu.CacheHits;
+            var reused = Measure(gpu, true, name);
+            if (gpu.AdapterName is not null && gpu.LastFailure is null)
+                AssertTimeline(dispatches == samples && gpu.CacheHits - hits == samples,
+                    $"Glow {name} benchmark did not dispatch or reuse the requested samples.");
+            static string Stats(double[] times) =>
+                $"first_ms={times[0]:F3},avg_ms={times.Average():F3},p95_ms={times.Order().ElementAt((int)Math.Ceiling(times.Length * 0.95) - 1):F3}";
+            Console.WriteLine($"glow_{name}_640x480_cpu_{Stats(cpuTimes)}");
+            Console.WriteLine($"glow_{name}_640x480_device_{Stats(gpuTimes)},dispatches={dispatches},adapter={gpu.AdapterName},failure={gpu.LastFailure}");
+            Console.WriteLine($"glow_{name}_640x480_cached_{Stats(reused)},hits={gpu.CacheHits - hits}");
+        }
+        double[] Measure(SymbolFilterGpuRasterizer? device, bool repeated, string? glow = null)
         {
             var times = new double[samples];
             long allocated = GC.GetAllocatedBytesForCurrentThread();
             for (int i = 0; i < samples; i++)
             {
-                Reset(repeated ? i % 3 : i + 10);
+                Reset(repeated ? i % 3 + (glow is null ? 0 : 10) : i + 10);
                 long start = System.Diagnostics.Stopwatch.GetTimestamp();
                 SymbolFilterRasterizer.Apply(bitmap, filters, 1, device);
                 times[i] = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             }
-            Console.WriteLine($"symbol_filters_allocated_{(device is null ? "cpu" : repeated ? "cached" : "gpu")}={GC.GetAllocatedBytesForCurrentThread()-allocated}");
+            var prefix = glow is null ? "symbol_filters" : $"glow_{glow}";
+            Console.WriteLine($"{prefix}_allocated_{(device is null ? "cpu" : repeated ? "cached" : "gpu")}={GC.GetAllocatedBytesForCurrentThread()-allocated}");
             return times;
         }
     }

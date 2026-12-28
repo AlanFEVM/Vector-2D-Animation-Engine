@@ -124,6 +124,15 @@ internal sealed partial class Direct2DStageRenderer
             {
                 var layer = children[folder][position];
                 if (layer < range.Start || layer >= range.Start + range.Count || !scene.LayerVisible[layer]) continue;
+                // An isolated folder can otherwise allocate and blend a whole
+                // viewport even when every descendant is in the copied area.
+                if (!_planarPanOverlap.IsEmpty && _underlayDrawingRange.HasValue && starts is null
+                    && CanReuseSubtree(layer, out var reused))
+                {
+                    drawn += reused;
+                    LastPlanarPanReusedObjects += reused;
+                    continue;
+                }
                 if (preview && IsPlain(layer))
                 {
                     var first = position;
@@ -162,6 +171,27 @@ internal sealed partial class Direct2DStageRenderer
             }
         }
 
+        bool CanReuseSubtree(int layer, out int count)
+        {
+            count = 0;
+            if (scene.GetLayerKind(layer) == DrawingLayerKind.Folder)
+            {
+                foreach (var child in children[layer])
+                {
+                    if (child < range.Start || child >= range.Start + range.Count || !scene.LayerVisible[child]) continue;
+                    if (!CanReuseSubtree(child, out var childCount)) return false;
+                    count += childCount;
+                }
+                return true;
+            }
+            if (!scene.ShouldRenderLayerContent(layer)) return true;
+            var objects = _renderOrder.GetLayerObjects(layer);
+            for (var i = 0; i < objects.Count; i++)
+                if (!_planarPanInterior.Contains(_renderOrder.CollectedWorldBounds(objects[i]))) return false;
+            count = objects.Count;
+            return true;
+        }
+
         bool IsPlain(int layer) => scene.LayerVisible[layer] && scene.GetLayerKind(layer) == DrawingLayerKind.Drawing
             && scene.LayerOpacity[layer] == 1 && scene.LayerBlendModes[layer] == LayerBlendMode.Normal
             && !scene.GetLayerSymbolFilters(layer).HasEnabled;
@@ -195,7 +225,7 @@ internal sealed partial class Direct2DStageRenderer
 
     private void ReturnPlanarSurface(ID2D1Bitmap1 surface)
     {
-        var count = _planarSurfacePool.Count + _planarFrameSurfaces.Count + 1;
+        var count = _planarSurfacePool.Count + _planarFrameSurfaces.Count + (_planarPanSurface is null ? 1 : 2);
         if (4L * _targetSize.Width * _targetSize.Height * count <= MaxRetainedPlanarSurfaceBytes)
             _planarFrameSurfaces.Push(surface);
         else surface.Dispose();
@@ -209,6 +239,7 @@ internal sealed partial class Direct2DStageRenderer
 
     private void ClearPlanarSurfaces()
     {
+        ClearPlanarPan();
         RecyclePlanarFrameSurfaces();
         while (_planarSurfacePool.TryPop(out var surface)) surface.Dispose();
         ClearPlanarBlendReadback();
@@ -216,7 +247,7 @@ internal sealed partial class Direct2DStageRenderer
 
     private void DrawPlanarColorGroup(ID2D1DeviceContext context, SymbolFlashColorTransform color, float opacity,
         BlendMode? mode, Action draw, LayerBlendMode layerMode = LayerBlendMode.Normal, uint dissolveSeed = 0,
-        ID2D1Geometry? clip = null, SymbolFlashFilterStack? adjustments = null)
+        ID2D1Geometry? clip = null, SymbolFlashFilterStack? adjustments = null, bool retainForPan = false)
     {
         using var navigationTrace = NavigationTrace.Measure();
         var parent = _planarGroupTarget;
@@ -230,6 +261,7 @@ internal sealed partial class Direct2DStageRenderer
             _recordingPlanarColorGroup = true;
             context.Clear(new Color4(0, 0, 0, 0));
             draw();
+            if (retainForPan && !_planarPanOverlap.IsEmpty) CopyPlanarPanOverlap(context);
         }
         catch
         {
@@ -251,8 +283,13 @@ internal sealed partial class Direct2DStageRenderer
             else if (clip is not null)
                 DrawSelectionMoveOpacity(1f, clip, () => CompositePlanarColorGroup(context, surface, color, opacity, mode, adjustments));
             else CompositePlanarColorGroup(context, surface, color, opacity, mode, adjustments);
+            // Nested blends may have replaced the root target during draw().
+            if (retainForPan) RetainPlanarPanSurface(surface);
         }
-        finally { ReturnPlanarSurface(surface); }
+        finally
+        {
+            if (!ReferenceEquals(surface, _planarPanSurface)) ReturnPlanarSurface(surface);
+        }
     }
 
     private void CompositePlanarColorGroup(ID2D1DeviceContext context, ID2D1Bitmap1 surface,

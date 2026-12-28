@@ -51,20 +51,24 @@ internal static class SymbolFilterRasterizer
             top = checked(top + spreadY + (int)Math.Max(0, -Math.Floor(dy)));
             bottom = checked(bottom + spreadY + (int)Math.Max(0, Math.Ceiling(dy)));
         }
-        foreach (var edge in new[] { filters.Bevel, filters.GradientBevel, filters.GradientGlow })
+        AddEdgePadding(filters.Bevel);
+        AddEdgePadding(filters.GradientBevel);
+        AddEdgePadding(filters.GradientGlow);
+        if (filters.Glow.QuantizedBlur) AddPadding(filters.Glow.QuantizedEffect);
+        if (filters.Shadow.QuantizedBlur) AddPadding(filters.Shadow.QuantizedEffect);
+        if (filters.FlashFilters is { } flash)
+            for (int i = 0; i < flash.Count; i++) AddPadding(flash[i]);
+        return new(left, top, right, bottom);
+
+        void AddEdgePadding(SymbolEdgeFilter edge)
         {
-            if (!edge.Enabled) continue;
+            if (!edge.Enabled) return;
             int offset = checked((int)Math.Ceiling((double)edge.Distance * pixelScale));
             int x = checked(Support(edge.BlurX, pixelScale, edge.Quality) + offset);
             int y = checked(Support(edge.BlurY, pixelScale, edge.Quality) + offset);
             left = checked(left + x); right = checked(right + x);
             top = checked(top + y); bottom = checked(bottom + y);
         }
-        if (filters.Glow.QuantizedBlur) AddPadding(filters.Glow.QuantizedEffect);
-        if (filters.Shadow.QuantizedBlur) AddPadding(filters.Shadow.QuantizedEffect);
-        if (filters.FlashFilters is { } flash)
-            for (int i = 0; i < flash.Count; i++) AddPadding(flash[i]);
-        return new(left, top, right, bottom);
 
         void AddPadding(SymbolFlashFilter item)
         {
@@ -113,8 +117,7 @@ internal static class SymbolFilterRasterizer
             (int)Math.Min(surface.Width, (long)content.Right + padding.Right),
             (int)Math.Min(surface.Height, (long)content.Bottom + padding.Bottom));
         int width = bounds.Width, height = bounds.Height;
-        int count = checked(width * height);
-        int components = checked(count * 4);
+        int components = checked(width * height * 4);
         int rowBytes = checked(width * 4);
         var bytes = ArrayPool<byte>.Shared.Rent(components);
         try
@@ -144,10 +147,35 @@ internal static class SymbolFilterRasterizer
             && TryPackIdenticalColumns(bytes, width, height))
         {
             width = 1;
-            count = height;
-            components = height * 4;
         }
 
+        bool standalone = !blur && !shadow && !filters.ColorTransform.Enabled && !filters.HasEdgeEffects;
+        if (standalone && glow && !filters.Glow.Inner && !filters.Glow.Knockout && filters.FlashFilters?.HasEnabled != true)
+            ApplyOuterGlow(bytes, width, height, filters.Glow.QuantizedEffect, pixelScale, filters.Glow.QuantizedBlur);
+        else if (standalone && !glow && filters.FlashFilters is { Count: 1 } chain
+            && chain[0] is { Kind: SymbolFlashFilterKind.Glow, Enabled: true, Inner: false, Knockout: false, HideObject: false } single)
+            ApplyOuterGlow(bytes, width, height, single, pixelScale, flash: true);
+        else
+            ApplyFilterChain(bytes, width, height, filters, pixelScale, blur, glow, shadow);
+
+        // Allocation, parameter and computation failures leave the input intact.
+        if (width != bounds.Width)
+        {
+            var packed = MemoryMarshal.Cast<byte, int>(bytes.AsSpan(0, rowBytes * height));
+            for (int y = height - 1; y >= 0; y--)
+                packed.Slice(y * bounds.Width, bounds.Width).Fill(packed[y]);
+        }
+        accelerator?.CommitRaster(pendingRaster, bytes);
+        CopyPixels(surface, bounds, bytes, rowBytes, write: true);
+        return bounds;
+        }
+        finally { ArrayPool<byte>.Shared.Return(bytes); }
+    }
+
+    private static void ApplyFilterChain(byte[] bytes, int width, int height, SymbolFilters filters,
+        float pixelScale, bool blur, bool glow, bool shadow)
+    {
+        int count = width * height, components = count * 4;
         // Retain floating-point premultiplied channels throughout the pipeline:
         // quantizing an intermediate alpha mask would erase low-alpha tails
         // that a subsequent glow or shadow strength can make visible again.
@@ -176,7 +204,7 @@ internal static class SymbolFilterRasterizer
         void ApplyBlur(SymbolBlurFilter item)
         {
             if (!item.Enabled) return;
-            if (item.FlashCompatible) FlashBlur(ref plane, ref scratch, width, height, item, pixelScale);
+            if (item.FlashCompatible) FlashBlur(plane, scratch, width, height, item, pixelScale);
             else Blur(ref plane, ref scratch, width, height, item.BlurX, item.BlurY, pixelScale, item.Quality);
         }
         var order = filters.Order ?? SymbolFilterOrder.Default;
@@ -257,14 +285,15 @@ internal static class SymbolFilterRasterizer
                 double angle = item.Angle * Math.PI / 180;
                 double dx = item.Kind == SymbolFlashFilterKind.Shadow ? Math.Cos(angle) * item.Distance * pixelScale : 0;
                 double dy = item.Kind == SymbolFlashFilterKind.Shadow ? Math.Sin(angle) * item.Distance * pixelScale : 0;
+                bool shifted = dx != 0 || dy != 0;
                 uint color = (uint)item.ColorArgb;
                 for (int y = 0; y < height; y++)
                 for (int x = 0; x < width; x++)
                 {
-                    int p = (y * width + x) * 4;
+                    int index = y * width + x, p = index * 4;
                     float originalAlpha = pixels[p + 3];
-                    float mask = Sample(plane, width, height, x - dx, y - dy);
-                    float coverage = Math.Clamp((item.Inner ? 1 - mask : mask) * item.Strength * item.Opacity * (color >> 24) / 255f, 0, 1);
+                    float mask = shifted ? Sample(plane, width, height, x - dx, y - dy) : plane[index];
+                    float coverage = FlashCoverage(item.Inner ? 1 - mask : mask, item.Strength, item.Opacity, color);
                     float alpha = coverage * (item.Inner ? originalAlpha : item.HideObject ? 1 : 1 - originalAlpha);
                     float keep = item.Knockout || item.HideObject ? 0 : item.Inner ? 1 - coverage : 1;
                     pixels[p] = ToByte(pixels[p] * keep + (color & 255) / 255f * alpha) / 255f;
@@ -315,16 +344,6 @@ internal static class SymbolFilterRasterizer
             bytes[p + 2] = Math.Min(ToByte(pixels[p + 2]), alpha);
             bytes[p + 3] = alpha;
         }
-        // Allocation, parameter and computation failures leave the input intact.
-        if (width != bounds.Width)
-        {
-            var packed = MemoryMarshal.Cast<byte, int>(bytes.AsSpan(0, rowBytes * height));
-            for (int y = height - 1; y >= 0; y--)
-                packed.Slice(y * bounds.Width, bounds.Width).Fill(packed[y]);
-        }
-        accelerator?.CommitRaster(pendingRaster, bytes);
-        CopyPixels(surface, bounds, bytes, rowBytes, write: true);
-        return bounds;
         }
         finally
         {
@@ -332,8 +351,6 @@ internal static class SymbolFilterRasterizer
             ArrayPool<float>.Shared.Return(plane);
             ArrayPool<float>.Shared.Return(scratch);
         }
-        }
-        finally { ArrayPool<byte>.Shared.Return(bytes); }
     }
 
     private static bool TryPackIdenticalColumns(byte[] bytes, int width, int height)
@@ -406,42 +423,141 @@ internal static class SymbolFilterRasterizer
     internal static double FlashKernelWidth(float blur, float scale)
         => Math.Clamp((double)(blur - 1) * scale + 1, 1, 255);
 
-    private static void FlashBlur(ref float[] plane, ref float[] scratch,
+    // A standalone outer glow only reads the original PArgb pixel and a blurred
+    // alpha plane. Write its final result directly, avoiding a float BGRA image.
+    private static void ApplyOuterGlow(byte[] pixels, int width, int height, SymbolFlashFilter glow, float scale, bool flash)
+    {
+        int count = width * height;
+        if (flash)
+        {
+            var work = ArrayPool<byte>.Shared.Rent(count * 2);
+            try
+            {
+                for (int i = 0; i < count; i++) work[i] = pixels[i * 4 + 3];
+                var mask = FlashBlurBytes(work, width, height, FlashKernelWidth(glow.BlurX, scale),
+                    FlashKernelWidth(glow.BlurY, scale), glow.Quality);
+                Composite(default, mask);
+            }
+            finally { ArrayPool<byte>.Shared.Return(work); }
+            return;
+        }
+
+        var plane = ArrayPool<float>.Shared.Rent(count);
+        var scratch = ArrayPool<float>.Shared.Rent(count);
+        try
+        {
+            for (int i = 0; i < count; i++) plane[i] = pixels[i * 4 + 3] / 255f;
+            Blur(ref plane, ref scratch, width, height, glow.BlurX, glow.BlurY, scale, glow.Quality);
+            Composite(plane, default);
+        }
+        finally
+        {
+            ArrayPool<float>.Shared.Return(plane);
+            ArrayPool<float>.Shared.Return(scratch);
+        }
+
+        void Composite(ReadOnlySpan<float> nativeMask, ReadOnlySpan<byte> flashMask)
+        {
+            uint color = (uint)glow.ColorArgb;
+            float blue = (color & 255) / 255f, green = ((color >> 8) & 255) / 255f, red = ((color >> 16) & 255) / 255f;
+            float opacity = glow.Opacity * ((color >> 24) / 255f);
+            for (int i = 0; i < count; i++)
+            {
+                int p = i * 4;
+                byte source = pixels[p + 3];
+                if (source == 255) continue;
+                float coverage = flashMask.IsEmpty
+                    ? NativeCoverage(nativeMask[i], glow.Strength, opacity)
+                    : FlashCoverage(flashMask[i] / 255f, glow.Strength, glow.Opacity, color);
+                if (source == 0)
+                {
+                    pixels[p] = ToByte(blue * coverage);
+                    pixels[p + 1] = ToByte(green * coverage);
+                    pixels[p + 2] = ToByte(red * coverage);
+                    pixels[p + 3] = ToByte(coverage);
+                    continue;
+                }
+                float alpha = source / 255f;
+                float behind = coverage * (1 - alpha);
+                byte result = ToByte(alpha + behind);
+                // Clamp hidden RGB before adding the glow as in the full pipeline.
+                pixels[p] = Math.Min(result, ToByte(Math.Min(source, pixels[p]) / 255f + blue * behind));
+                pixels[p + 1] = Math.Min(result, ToByte(Math.Min(source, pixels[p + 1]) / 255f + green * behind));
+                pixels[p + 2] = Math.Min(result, ToByte(Math.Min(source, pixels[p + 2]) / 255f + red * behind));
+                pixels[p + 3] = result;
+            }
+        }
+    }
+
+    private static float NativeCoverage(float mask, float strength, float effectOpacity) =>
+        Math.Clamp(mask * strength, 0, 1) * effectOpacity;
+
+    private static float FlashCoverage(float mask, float strength, float opacity, uint color) =>
+        Math.Clamp(mask * strength * opacity * (color >> 24) / 255f, 0, 1);
+
+    private static void FlashBlur(float[] plane, float[] scratch,
         int width, int height, SymbolBlurFilter filter, float scale)
     {
         double x = FlashKernelWidth(filter.BlurX, scale), y = FlashKernelWidth(filter.BlurY, scale);
-        for (int pass = 0; pass < SymbolFilterValidation.Passes(filter.Quality); pass++)
+        // A no-op axis never quantizes the previous effect's floating point result.
+        if (x <= 1 && y <= 1) return;
+        int count = width * height;
+        var work = MemoryMarshal.AsBytes(scratch.AsSpan(0, count));
+        for (int i = 0; i < count; i++) work[i] = ToByte(plane[i]);
+        var mask = FlashBlurBytes(work, width, height, x, y, filter.Quality);
+        for (int i = 0; i < count; i++) plane[i] = mask[i] / 255f;
+    }
+
+    // Every Flash axis already produces a byte. Keep those exact samples in two
+    // compact planes until the next effect needs normalized floats again.
+    private static ReadOnlySpan<byte> FlashBlurBytes(Span<byte> work, int width, int height,
+        double x, double y, int? quality)
+    {
+        int count = width * height, source = 0;
+        for (int pass = 0; pass < SymbolFilterValidation.Passes(quality); pass++)
         {
-            if (x > 1) { FlashAxis(plane, scratch, width, height, x, true); (plane, scratch) = (scratch, plane); }
-            if (y > 1) { FlashAxis(plane, scratch, width, height, y, false); (plane, scratch) = (scratch, plane); }
+            if (x > 1)
+            {
+                FlashAxis(work.Slice(source, count), work.Slice(count - source, count), width, height, x, true);
+                source = count - source;
+            }
+            if (y > 1)
+            {
+                FlashAxis(work.Slice(source, count), work.Slice(count - source, count), width, height, y, false);
+                source = count - source;
+            }
         }
+        return work.Slice(source, count);
     }
 
     // Fixed byte samples keep sums exact and avoid accumulating roundoff across
     // quality passes. The fractional edge weight is an 8-bit fixed-point value;
     // the full (unrounded) width remains the normalization divisor.
-    private static void FlashAxis(float[] input, float[] output, int width, int height, double kernelWidth, bool horizontal)
+    private static void FlashAxis(ReadOnlySpan<byte> input, Span<byte> output,
+        int width, int height, double kernelWidth, bool horizontal)
     {
         double radius = (kernelWidth - 1) / 2;
         int whole = (int)Math.Ceiling(radius) - 1;
         int weight = (int)Math.Floor((radius - whole) * 255);
+        double divisor = 255 * kernelWidth;
         int length = horizontal ? width : height, lines = horizontal ? height : width;
         int step = horizontal ? 1 : width;
         for (int line = 0; line < lines; line++)
         {
             int start = horizontal ? line * width : line;
-            long sum = 0;
-            for (int i = 0; i <= Math.Min(whole, length - 1); i++) sum += ToByte(input[start + i * step]);
+            int sum = 0;
+            for (int i = 0; i <= Math.Min(whole, length - 1); i++) sum += input[start + i * step];
             for (int position = 0; position < length; position++)
             {
-                long before = (long)position - whole - 1, after = (long)position + whole + 1;
-                long weighted = sum * 255;
-                if (before >= 0) weighted += weight * ToByte(input[start + (int)before * step]);
-                if (after < length) weighted += weight * ToByte(input[start + (int)after * step]);
-                output[start + position * step] = (float)Math.Clamp(Math.Floor(weighted / (255 * kernelWidth)), 0, 255) / 255f;
-                long leaving = (long)position - whole;
-                if (leaving >= 0) sum -= ToByte(input[start + (int)leaving * step]);
-                if (after < length) sum += ToByte(input[start + (int)after * step]);
+                int before = position - whole - 1, after = position + whole + 1;
+                int first = before >= 0 ? input[start + before * step] : 0;
+                int last = after < length ? input[start + after * step] : 0;
+                // Width <= 255 bounds the numerator by 255³. The quotient is
+                // nonnegative and <= 255, so truncation is the per-axis floor.
+                int weighted = sum * 255 + weight * (first + last);
+                output[start + position * step] = (byte)(weighted / divisor);
+                if (position >= whole) sum -= input[start + (position - whole) * step];
+                sum += last;
             }
         }
     }
@@ -535,7 +651,7 @@ internal static class SymbolFilterRasterizer
                     : mask[index];
                 // Strength changes the mask coverage; opacity remains a separate
                 // multiplier even when strength has saturated that coverage.
-                float behind = Math.Clamp(alpha * strength, 0, 1) * effectOpacity
+                float behind = NativeCoverage(alpha, strength, effectOpacity)
                     * (1 - pixels[p + 3]);
                 pixels[p] += colorBlue * behind;
                 pixels[p + 1] += colorGreen * behind;
@@ -565,21 +681,23 @@ internal static class SymbolFilterRasterizer
 
     internal static Rectangle FindAlphaBounds(Bitmap surface, Rectangle bounds)
     {
-        var row = new int[bounds.Width];
+        int[]? buffer = null;
         int left = bounds.Width, top = bounds.Height, right = 0, bottom = 0;
         BitmapData data = surface.LockBits(bounds, ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
         try
         {
+            buffer = ArrayPool<int>.Shared.Rent(bounds.Width);
+            var row = buffer.AsSpan(0, bounds.Width);
             for (int y = 0; y < bounds.Height; y++)
             {
-                Marshal.Copy(RowAddress(data, y), row, 0, row.Length);
+                Marshal.Copy(RowAddress(data, y), buffer, 0, row.Length);
                 // Skip transparent black spans in bulk. Still test alpha at
                 // both ends in case an invisible pixel carries residual RGB.
-                int first = row.AsSpan().IndexOfAnyExcept(0);
+                int first = row.IndexOfAnyExcept(0);
                 if (first < 0) continue;
                 while (first < row.Length && (row[first] >>> 24) == 0) first++;
                 if (first == bounds.Width) continue;
-                int last = row.AsSpan().LastIndexOfAnyExcept(0);
+                int last = row.LastIndexOfAnyExcept(0);
                 while (last > first && (row[last] >>> 24) == 0) last--;
                 left = Math.Min(left, first);
                 right = Math.Max(right, last + 1);
@@ -589,6 +707,7 @@ internal static class SymbolFilterRasterizer
         }
         finally
         {
+            if (buffer is not null) ArrayPool<int>.Shared.Return(buffer);
             surface.UnlockBits(data);
         }
         return right > left ? Rectangle.FromLTRB(bounds.X + left, bounds.Y + top,

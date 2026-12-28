@@ -332,11 +332,12 @@ internal static partial class FlashDocumentImporter
         var project = editableGeometry
             ? commands.CompleteOwned(projectName, fps, frameCount)
             : commands.Complete(projectName, fps, frameCount);
-        // Interactive project and animation imports both pass through here,
-        // including legacy conversion. Keep the strict mapping reader lossless.
+        // The menu routes .fla to q0fla. Keep live glow on unpacked XFL too.
+        // Explicit archive/legacy conversions retain their baked output contract.
         var publishedMs = importClock.Elapsed.TotalMilliseconds;
         if (importCanvas || allowFallback)
-            BakeFlashSymbolFilters(project, fps, diagnostics, progress, cancellation);
+            BakeFlashSymbolFilters(project, fps, diagnostics, progress, cancellation,
+                keepGlowLive: !Path.GetExtension(sourcePath).Equals(".fla", StringComparison.OrdinalIgnoreCase));
         AppLog.Info($"Flash import build: total={importClock.Elapsed.TotalMilliseconds:F1} ms, read={readMs:F1}, prepare={preparedMs-readMs:F1}, symbolsMs={symbolsMs-preparedMs:F1}, publish={publishedMs-symbolsMs:F1}, filters={importClock.Elapsed.TotalMilliseconds-publishedMs:F1}, shapeWork={builder.ShapeMilliseconds:F1}, nativeWork={builder.NativeMilliseconds:F1}, symbols={project.DrawingObjects.Count}, placements={project.Scenes.Sum(scene => scene.Instances.Count)}");
         return new(project, project.Name, fps, frameCount, width, height, diagnostics.AsReadOnly(), temporaryFiles.AsReadOnly());
     }
@@ -1038,7 +1039,9 @@ internal static partial class FlashDocumentImporter
             {
                 InterpolateImportedFilters(basis.Filters, endpointState.Filters, 0.5f, location);
                 diagnostics.Add(new("filter-tween-baked", location,
-                    "Blur widths, Adjust Color parameters and RGB transforms are baked per frame. Discrete blur quality stays at the start value until the endpoint. Adobe pixel parity has not been verified."));
+                    AnimationMessage(
+                        "Compatible filter parameters and color transforms are sampled per frame. Quality changes at the endpoint. Adobe pixel parity has not been verified.",
+                        "兼容的滤镜参数和颜色变换按帧采样，质量在终点切换。尚未与 Adobe 逐像素比对。")));
             }
             var layerId = target.Scene.LayerIds[layer];
             var instance = new DrawingObjectInstanceDefinition { DrawingObjectId = childSymbol.Id, SceneLayerId = layerId };
@@ -1194,20 +1197,37 @@ internal static partial class FlashDocumentImporter
     {
         result = from;
         if (Equals(from, to)) return true;
+        if (progress >= 1) { result = to; return true; }
         if (from is not null && to is not null && from.Count != to.Count) return false;
-        // A missing adjustment at either end is neutral. Never align unrelated
-        // filters by index if the stack changes shape or order.
-        var neutral = new SymbolFlashFilter { Kind = SymbolFlashFilterKind.AdjustColor, Enabled = true };
+        bool hasGlow = from?.HasGlow == true || to?.HasGlow == true;
+        // A missing ordinary glow fades from zero strength. Knockout and
+        // hide-object are not neutral at zero, so keep those changes discrete.
+        static SymbolFlashFilter Neutral(SymbolFlashFilter item) =>
+            item is { Kind: SymbolFlashFilterKind.Glow, Knockout: false, HideObject: false }
+                ? item with { Strength = 0 }
+                : new SymbolFlashFilter { Kind = SymbolFlashFilterKind.AdjustColor, Enabled = true };
+        int Channel(int a, int b, int shift) =>
+            (int)(float.Lerp((a >> shift) & 255, (b >> shift) & 255, progress) + 0.5f) << shift;
         var count = (from ?? to!).Count;
         var items = progress > 0 ? new SymbolFlashFilter[count] : null;
         for (var i = 0; i < count; i++)
         {
-            var a = from?[i] ?? neutral;
-            var b = to?[i] ?? neutral;
-            if (a != b && (a.Kind != SymbolFlashFilterKind.AdjustColor || a.Kind != b.Kind || a.Enabled != b.Enabled))
+            var a = from?[i] ?? Neutral(to![i]);
+            var b = to?[i] ?? Neutral(a);
+            if ((!hasGlow && a != b && a.Kind != SymbolFlashFilterKind.AdjustColor)
+                || a.Kind != b.Kind || a.Enabled != b.Enabled || a.Inner != b.Inner
+                || a.Knockout != b.Knockout || a.HideObject != b.HideObject)
                 return false;
             if (items is not null) items[i] = a == b ? a : a with
             {
+                BlurX = float.Lerp(a.BlurX, b.BlurX, progress),
+                BlurY = float.Lerp(a.BlurY, b.BlurY, progress),
+                ColorArgb = Channel(a.ColorArgb, b.ColorArgb, 24) | Channel(a.ColorArgb, b.ColorArgb, 16)
+                    | Channel(a.ColorArgb, b.ColorArgb, 8) | Channel(a.ColorArgb, b.ColorArgb, 0),
+                Strength = float.Lerp(a.Strength, b.Strength, progress),
+                Opacity = float.Lerp(a.Opacity, b.Opacity, progress),
+                Angle = float.Lerp(a.Angle, b.Angle, progress),
+                Distance = float.Lerp(a.Distance, b.Distance, progress),
                 Brightness = float.Lerp(a.Brightness, b.Brightness, progress),
                 Contrast = float.Lerp(a.Contrast, b.Contrast, progress),
                 Saturation = float.Lerp(a.Saturation, b.Saturation, progress),
@@ -1314,6 +1334,8 @@ internal static partial class FlashDocumentImporter
 
     private static SymbolFilters ReadFilters(XElement xml, string location)
     {
+        if (xml.Annotation<SymbolFlashFilterStack>() is { } original)
+            return new SymbolFilters { FlashFilters = original };
         var filters = Children(Child(xml, "filters")).ToArray();
         if (filters.Length == 0) return default;
         if (filters.Length > 32)
@@ -1354,7 +1376,7 @@ internal static partial class FlashDocumentImporter
         {
             "AdjustColorFilter" => new[] { "brightness", "contrast", "saturation", "hue", "isEnabled" },
             "BlurFilter" => new[] { "blurX", "blurY", "quality", "isEnabled" },
-            "GlowFilter" => new[] { "blurX", "blurY", "quality", "isEnabled", "color", "alpha", "strength", "inner", "knockout" },
+            "GlowFilter" => new[] { "blurX", "blurY", "quality", "isEnabled", "color", "alpha", "strength", "inner", "knockout", "hideObject" },
             "DropShadowFilter" => new[] { "blurX", "blurY", "quality", "isEnabled", "color", "alpha", "strength", "inner", "knockout", "hideObject", "angle", "distance" },
             _ => throw Failure(location, $"Filter '{name}' is not mapped (quality={Text(item, "quality", "default")}). Conversion stopped without omitting the effect.")
         };

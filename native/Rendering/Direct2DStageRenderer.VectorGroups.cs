@@ -19,6 +19,7 @@ internal sealed partial class Direct2DStageRenderer
 
     internal void ClearVectorGroups(bool preserveMeshes = false)
     {
+        ClearPlanarPan();
         if (!preserveMeshes) ClearMesh();
         ClearFilteredRange();
         ClearComposedFilters(preserveMeshes);
