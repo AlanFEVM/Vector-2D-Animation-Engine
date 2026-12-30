@@ -112,8 +112,19 @@ internal sealed partial class MainForm
     private static PointF ConstrainStageMove(PointF world, PointF start)
     {
         if ((ModifierKeys & Keys.Shift) == 0) return world;
-        return Math.Abs(world.X - start.X) >= Math.Abs(world.Y - start.Y)
-            ? new PointF(world.X, start.Y) : new PointF(start.X, world.Y);
+        var delta = ConstrainPlanarMove(world.X - start.X, world.Y - start.Y);
+        return new PointF(start.X + delta.X, start.Y + delta.Y);
+    }
+
+    internal static Vector3 ConstrainPlanarMove(float dx, float dy)
+    {
+        // Project onto the nearest of the horizontal, vertical and two diagonal lines.
+        var x = MathF.Abs(dx);
+        var y = MathF.Abs(dy);
+        var diagonal = (x + y) * .5f;
+        if (MathF.Max(x, y) > diagonal * MathF.Sqrt(2))
+            return x > y ? new Vector3(dx, 0, 0) : new Vector3(0, dy, 0);
+        return new Vector3(MathF.CopySign(diagonal, dx), MathF.CopySign(diagonal, dy), 0);
     }
 
     private bool CycleOccludedStageSelection(Point screen)
@@ -150,7 +161,8 @@ internal sealed partial class MainForm
             int index;
             if (_stage.UsesReferenceProjection)
             {
-                if (!_stage.TryHitTestProjectedObjectFiltered(screen, 7, out index, Candidate)) break;
+                if (!_stage.TryHitTestProjectedObjectFiltered(screen, _applicationSettings.SelectionArrows.HitTolerancePixels,
+                        out index, Candidate)) break;
             }
             else
             {

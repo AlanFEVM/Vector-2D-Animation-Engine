@@ -1127,7 +1127,10 @@ internal sealed partial class MainForm : Form, IMessageFilter
             _symbolGroupMenuItem
         });
         _deleteNestedInstanceMenuItem.Click += (_, _) =>
-            DeleteNestedDrawingObjectInstance(_stageContextMenuNestedInstanceId);
+        {
+            if (!_playing && _selectedSceneInstanceIds.Contains(_stageContextMenuNestedInstanceId))
+                DeleteSelectedObject();
+        };
         _breakApartMenuItem.Tag = ShortcutCommandIds.BreakApart;
         _flipHorizontalMenuItem.Tag = ShortcutCommandIds.FlipHorizontal;
         _flipVerticalMenuItem.Tag = ShortcutCommandIds.FlipVertical;
@@ -1160,6 +1163,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
             _stageContextMenuBreakApartObjects = [];
             _stageContextMenuBreakApartInstances = [];
             var hasContextSceneInstance = SelectSceneContextInstance(_stageContextMenuLocation);
+            if (hasContextSceneInstance) _stageContextMenuNestedInstanceId = _selectedSceneInstanceId;
             if (TryGetStageContextNestedInstance(_stageContextMenuLocation, out var nestedInstance))
             {
                 _stageContextMenuNestedInstanceId = nestedInstance.Id;
@@ -1170,7 +1174,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
                 }
             }
 
-            var canDeleteNestedInstance = !string.IsNullOrWhiteSpace(_stageContextMenuNestedInstanceId);
+            var canDeleteNestedInstance = !hasContextSceneInstance && !string.IsNullOrWhiteSpace(_stageContextMenuNestedInstanceId);
             if (!canDeleteNestedInstance
                 && !hasContextSceneInstance
                 && TryGetStageContextDrawingElement(_stageContextMenuLocation, out var contextElement)
@@ -1214,7 +1218,8 @@ internal sealed partial class MainForm : Form, IMessageFilter
             var canSendBackward = selectedInstances.Count > 0
                 ? CanMoveSelectedInstancesInStack(-1)
                 : _scene.CanMoveObjectsInLayerStack(drawingTargets, -1, _frame);
-            _deleteNestedInstanceMenuItem.Visible = canDeleteNestedInstance;
+            _deleteNestedInstanceMenuItem.Visible = canDeleteNestedInstance || hasContextSceneInstance;
+            _deleteNestedInstanceMenuItem.Enabled = !_playing;
             _convertToSymbolMenuItem.Enabled = CanConvertStageSelectionToSymbol();
             _groupSelectionMenuItem.Enabled = CanGroupStageSelection();
             _breakApartMenuItem.Visible = breakApartWorkspace && hasBreakApartTarget;
@@ -1229,7 +1234,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
             _fitBitmapToCanvasMenuItem.Enabled = canFitBitmap;
             _bringForwardMenuItem.Enabled = canBringForward;
             _sendBackwardMenuItem.Enabled = canSendBackward;
-            _mergeAndSimplifyLinesMenuItem.Enabled = !DrawingToolsBlocked()
+            _mergeAndSimplifyLinesMenuItem.Enabled = IsEditableDrawingContext() && !DrawingToolsBlocked()
                 && CollectLineMergeTargets(_stageContextMenuLocation, out _).Count >= 2;
             // Exporting a whole symbol is a document action, so it stays available
             // regardless of which drawing tools are active.

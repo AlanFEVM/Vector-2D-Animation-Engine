@@ -32,7 +32,7 @@ internal sealed partial class MainForm
             _lassoInstanceSelectionBase = _marqueeInstanceSelectionBase;
             _lassoScreenPoints.Clear();
             _lassoScreenPoints.AddRange(corners);
-            CommitLassoPointer(selectWholeObjectsOnContact: IsSelectionArrow(_tool));
+            CommitLassoPointer(selectWholeObjectsOnContact: UsesStageObjectPicking(_tool));
         }
         _marqueeSelecting = false;
         _marqueeStart = null;

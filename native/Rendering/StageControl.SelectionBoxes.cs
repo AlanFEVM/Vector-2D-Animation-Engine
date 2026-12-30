@@ -61,31 +61,27 @@ internal sealed partial class StageControl
         return boxes.ToArray();
     }
 
-    private void AppendOuterBox(List<RectangleF> boxes)
-    {
-        if (boxes.Count < 2) return;
-        var outer = boxes[0];
-        for (var i = 1; i < boxes.Count; i++) outer = RectangleF.Union(outer, boxes[i]);
-        var margin = 4f * DeviceDpi / 96f;
-        outer.Inflate(margin, margin);
-        boxes.Add(outer);
-    }
-
-    internal bool HitTestMultiSelectionBox(Point screen)
+    // Panel drops use the selection extent. Ordinary stage gestures hit-test artwork.
+    internal bool HitTestSelectionExtent(Point screen)
     {
         if (SelectionFeedbackSuppressed || TransformMode || DistortMode || BlockChunkDragActive) return false;
         List<RectangleF> boxes;
         if (UsesProjectedSelectionBox) boxes = ProjectedSelectionBoxes();
         else if (!TryGetVectorSelectionBoxes(out boxes)) return false;
 
-        // AppendOuterBox adds the last rectangle only for two or more visible groups.
-        if (boxes.Count < 3) return false;
-        var outer = boxes[^1];
+        if (boxes.Count < 2) return false;
+        var outer = boxes.Aggregate(RectangleF.Union);
+        var margin = 4f * DeviceDpi / 96f;
+        outer.Inflate(margin, margin);
         return screen.X >= outer.Left && screen.X <= outer.Right
             && screen.Y >= outer.Top && screen.Y <= outer.Bottom;
     }
 
+    internal IEnumerable<RectangleF> InstanceSelectionFrames =>
+        DrawingObjectSelectionBoxes.Length == 0 ? [DrawingObjectSelectionBounds] : DrawingObjectSelectionBoxes;
+
     private bool HasVectorSelection => DrawingObjectSelectionVisible
+        || TransformMode && SelectedObjects.Count > 1
         || SelectedObjects.Any(i => (uint)i < Scene.ObjectCount && Scene.ShapeKind[i] != ShapeKind.Bitmap);
 
     internal IEnumerable<int> SelectedPenHandleObjects() =>
@@ -98,13 +94,21 @@ internal sealed partial class StageControl
     private bool HasPlanarVectorSelection => !SelectionFeedbackSuppressed && !RendersReferenceProjection
         && !BlockChunkDragActive && !UsesOnlyBlockChunkBoxes && HasVectorSelection;
 
-    // Tool handles have their own geometry. Avoid rebuilding selection contours
-    // during a transform or distortion when the optional rectangles are hidden.
+    // Free Transform adds one interactive frame above the passive member boxes.
+    // Count grouped owners, not the number of paths in a placed symbol.
     internal bool TryGetVectorSelectionOverlay(out IReadOnlyList<RectangleF> boxes)
     {
         boxes = [];
-        if (!SelectionArrows.ShowVectorSelectionBoxes)
-            return (TransformMode || DistortMode) && HasPlanarVectorSelection;
+        if (DistortMode) return HasPlanarVectorSelection;
+        if (TransformMode)
+        {
+            if (!HasPlanarVectorSelection) return false;
+            var instanceCount = DrawingObjectSelectionVisible ? Math.Max(1, DrawingObjectSelectionBoxes.Length) : 0;
+            if (SelectedObjects.Count + instanceCount > 1
+                && TryGetVectorSelectionBoxes(out var members) && members.Count > 1) boxes = members;
+            return true;
+        }
+        if (!SelectionArrows.ShowVectorSelectionBoxes) return false;
         if (!TryGetVectorSelectionBoxes(out var visible)) return false;
         boxes = visible;
         return true;
@@ -133,11 +137,7 @@ internal sealed partial class StageControl
             bounds.Offset(SelectionDragPreviewOffset);
             AddObjectBox(boxes, groups, Scene, composition, index, bounds);
         }
-        if (DrawingObjectSelectionVisible)
-        {
-            if (DrawingObjectSelectionBoxes.Length == 0) boxes.Add(DrawingObjectSelectionBounds);
-            else boxes.AddRange(DrawingObjectSelectionBoxes);
-        }
+        if (DrawingObjectSelectionVisible) boxes.AddRange(InstanceSelectionFrames);
         for (var i = 0; i < boxes.Count; i++)
         {
             var screen = WorldToScreenBounds(boxes[i]);
@@ -145,7 +145,6 @@ internal sealed partial class StageControl
             if (screen.Height < 1) screen.Inflate(0, 1);
             boxes[i] = screen;
         }
-        AppendOuterBox(boxes);
         return true;
     }
 }

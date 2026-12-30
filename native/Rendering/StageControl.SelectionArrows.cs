@@ -467,7 +467,11 @@ internal sealed partial class StageControl
                 if (DrawingObjectSelectionContours.Length > 0)
                     DrawComponentSelectionContours(graphics, DrawingObjectSelectionContours, outline);
                 else
-                    graphics.DrawRectangle(outline, screen.X, screen.Y, screen.Width, screen.Height);
+                    foreach (var frame in InstanceSelectionFrames)
+                    {
+                        var box = WorldToScreenBounds(frame);
+                        graphics.DrawRectangle(outline, box.X, box.Y, box.Width, box.Height);
+                    }
             }
             DrawBoxDecorations(graphics, screen, outline);
         }

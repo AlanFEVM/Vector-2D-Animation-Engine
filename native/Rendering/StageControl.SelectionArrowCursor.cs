@@ -20,7 +20,10 @@ internal sealed partial class StageControl
         Crosshair,
         Caret,
         PanHand,
-        PanHandGrab
+        PanHandGrab,
+        TransformRotate,
+        TransformSkew,
+        TransformPivot
     }
 
     /// <summary>
@@ -28,7 +31,9 @@ internal sealed partial class StageControl
     /// </summary>
     private static bool UsesCenteredHotspot(SelectionArrowCursorFeedback feedback) =>
         IsScaleArrowFeedback(feedback)
-            || feedback is SelectionArrowCursorFeedback.Crosshair or SelectionArrowCursorFeedback.Caret
+            || feedback is SelectionArrowCursorFeedback.TransformSkew
+                or SelectionArrowCursorFeedback.TransformPivot
+                or SelectionArrowCursorFeedback.Crosshair or SelectionArrowCursorFeedback.Caret
                 or SelectionArrowCursorFeedback.PanHand or SelectionArrowCursorFeedback.PanHandGrab;
 
     // 平移光标使用同一套手形图标：按住时张开，拖动中握紧。两枚图标共用填充色与描边宽度。
@@ -59,17 +64,21 @@ internal sealed partial class StageControl
         (Cursor Cursor, FillCursorHandle Handle)> _selectionArrowCursors = [];
     private int _selectionArrowCursorDpi;
 
-    private const float ScaleArrowAngleStepDegrees = 15f;
-    private const int ScaleArrowAngleBuckets = 24;
+    private static bool IsDirectionalCursor(SelectionArrowCursorFeedback feedback) =>
+        IsScaleArrowFeedback(feedback)
+        || feedback is SelectionArrowCursorFeedback.TransformRotate or SelectionArrowCursorFeedback.TransformSkew;
+
+    private const float CursorAngleStepDegrees = 15f;
+    private const int CursorAngleBuckets = 24;
 
     /// <summary>
-    /// 双向箭头需要跟随变换框旋转，按固定角度分档缓存，避免任意角度生成过多光标。
+    /// 方向光标需要跟随变换框旋转，按固定角度分档缓存，避免任意角度生成过多光标。
     /// </summary>
-    private static int ScaleArrowAngleBucket(SelectionArrowCursorFeedback feedback, float angleDegrees)
+    private static int CursorAngleBucket(SelectionArrowCursorFeedback feedback, float angleDegrees)
     {
-        if (!IsScaleArrowFeedback(feedback)) return 0;
-        var bucket = (int)MathF.Round(angleDegrees / ScaleArrowAngleStepDegrees) % ScaleArrowAngleBuckets;
-        return bucket < 0 ? bucket + ScaleArrowAngleBuckets : bucket;
+        if (!IsDirectionalCursor(feedback)) return 0;
+        var bucket = (int)MathF.Round(angleDegrees / CursorAngleStepDegrees) % CursorAngleBuckets;
+        return bucket < 0 ? bucket + CursorAngleBuckets : bucket;
     }
 
     internal Cursor SelectionArrowCursorFor(
@@ -80,12 +89,12 @@ internal sealed partial class StageControl
             DisposeSelectionArrowCursors();
             _selectionArrowCursorDpi = DeviceDpi;
         }
-        var bucket = ScaleArrowAngleBucket(feedback, angleDegrees);
+        var bucket = CursorAngleBucket(feedback, angleDegrees);
         var key = (whiteArrow, feedback, bucket);
         if (!_selectionArrowCursors.TryGetValue(key, out var entry))
         {
             entry = CreateSelectionArrowCursor(
-                whiteArrow, feedback, DeviceDpi, bucket * ScaleArrowAngleStepDegrees);
+                whiteArrow, feedback, DeviceDpi, bucket * CursorAngleStepDegrees);
             _selectionArrowCursors.Add(key, entry);
         }
         return entry.Cursor;
@@ -128,6 +137,130 @@ internal sealed partial class StageControl
         }
     }
 
+    private static void DrawTransformCursor(
+        Graphics graphics, bool whiteArrow, SelectionArrowCursorFeedback feedback, float angleDegrees)
+    {
+        graphics.TranslateTransform(16f, 16f);
+        graphics.RotateTransform(angleDegrees);
+        var ink = whiteArrow ? Color.White : Color.Black;
+        var halo = whiteArrow ? Color.Black : Color.White;
+        using var path = new GraphicsPath();
+        if (feedback == SelectionArrowCursorFeedback.TransformPivot)
+        {
+            path.AddEllipse(-6, -6, 12, 12);
+            for (var sign = -1; sign <= 1; sign += 2)
+            {
+                path.StartFigure();
+                path.AddLine(sign * 3, 0, sign * 11, 0);
+                path.StartFigure();
+                path.AddLine(0, sign * 3, 0, sign * 11);
+            }
+            using var border = new Pen(halo, 4f);
+            using var ticks = new Pen(ink, 1.8f);
+            graphics.DrawPath(border, path);
+            graphics.DrawPath(ticks, path);
+            return;
+        }
+
+        // Match the span and stem of the existing resize cursor at every DPI.
+        const float tip = ScaleArrowHalfLength;
+        const float neck = tip - ScaleArrowHeadLength;
+        const float row = 2.7f;
+        const float outer = row + ScaleArrowShaftHalfThickness;
+        const float inner = row - ScaleArrowShaftHalfThickness;
+        for (var sign = -1; sign <= 1; sign += 2)
+        {
+            path.AddPolygon(new PointF[]
+            {
+                new(-tip * sign, -outer * sign), new(neck * sign, -outer * sign),
+                new(neck * sign, -2 * row * sign), new(tip * sign, -row * sign),
+                new(neck * sign, 0), new(neck * sign, -inner * sign), new(-tip * sign, -inner * sign)
+            });
+        }
+        using var outline = new Pen(halo, 1.2f) { LineJoin = LineJoin.Round };
+        graphics.FillPath(whiteArrow ? Brushes.White : Brushes.Black, path);
+        graphics.DrawPath(outline, path);
+    }
+
+    private static void DrawActionPointer(
+        Graphics graphics, bool whiteArrow, SelectionArrowCursorFeedback feedback, float angleDegrees)
+    {
+        // Keep the tip on the ordinary pointer's hotspot. Only the badge turns.
+        PointF[] triangle = [new(4, 2), new(4, 13), new(7, 9.5f), new(11.5f, 9)];
+        using var edge = new Pen(whiteArrow ? Color.Black : Color.White, 1.2f) { LineJoin = LineJoin.Round };
+        graphics.FillPolygon(whiteArrow ? Brushes.White : Brushes.Black, triangle);
+        graphics.DrawPolygon(edge, triangle);
+
+        graphics.TranslateTransform(15f, 21f);
+        using var mark = new GraphicsPath();
+        using var head = new GraphicsPath();
+        switch (feedback)
+        {
+            case SelectionArrowCursorFeedback.Move:
+                for (var i = 0; i < 4; i++)
+                {
+                    var dx = i switch { 0 => 1, 1 => -1, _ => 0 };
+                    var dy = i switch { 2 => 1, 3 => -1, _ => 0 };
+                    mark.StartFigure();
+                    mark.AddLine(0, 0, dx * 6, dy * 6);
+                    head.AddPolygon(new PointF[]
+                    {
+                        new(dx * 8, dy * 8), new(dx * 4 - dy * 2.5f, dy * 4 + dx * 2.5f),
+                        new(dx * 4 + dy * 2.5f, dy * 4 - dx * 2.5f)
+                    });
+                }
+                break;
+            case SelectionArrowCursorFeedback.TransformRotate:
+            case SelectionArrowCursorFeedback.Rotate:
+                if (feedback == SelectionArrowCursorFeedback.TransformRotate)
+                    graphics.RotateTransform(angleDegrees - 135f);
+                mark.AddArc(-6, -6, 12, 12, 150, -285);
+                head.AddPolygon(new PointF[] { new(-7, -1), new(-4.5f, -8), new(0, -3) });
+                break;
+            case SelectionArrowCursorFeedback.Node when whiteArrow:
+                mark.AddLine(-6, 6, 5, -5);
+                head.AddRectangle(new RectangleF(1, -7, 6, 6));
+                break;
+            case SelectionArrowCursorFeedback.Bend:
+            case SelectionArrowCursorFeedback.Node:
+                // The two lower-right marks share endpoints. Only the corner is rounded for bending.
+                const float right = 1.5f, bottom = -0.5f, side = 8f;
+                var radius = feedback == SelectionArrowCursorFeedback.Bend ? 5.5f : 0f;
+                mark.AddLine(right - side, bottom, right - radius, bottom);
+                if (radius > 0)
+                {
+                    var diameter = radius * 2;
+                    mark.AddArc(right - diameter, bottom - diameter, diameter, diameter, 90, -90);
+                }
+                mark.AddLine(right, bottom - radius, right, bottom - side);
+                break;
+            case SelectionArrowCursorFeedback.Insert:
+                mark.AddLine(-5, 0, 5, 0);
+                mark.StartFigure();
+                mark.AddLine(0, -5, 0, 5);
+                break;
+        }
+
+        using var halo = new Pen(Color.White, 3.8f) { LineJoin = LineJoin.Round };
+        using var stroke = new Pen(Color.Black, 1.65f) { LineJoin = LineJoin.Round };
+        if (feedback == SelectionArrowCursorFeedback.Node && !whiteArrow)
+            stroke.LineJoin = LineJoin.Miter;
+        graphics.DrawPath(halo, mark);
+        if (head.PointCount > 0)
+        {
+            using var border = new Pen(Color.White, 2f) { LineJoin = LineJoin.Round };
+            graphics.DrawPath(border, head);
+        }
+        graphics.DrawPath(stroke, mark);
+        if (head.PointCount == 0) return;
+        if (whiteArrow && feedback == SelectionArrowCursorFeedback.Node)
+        {
+            graphics.FillPath(Brushes.White, head);
+            graphics.DrawPath(stroke, head);
+        }
+        else graphics.FillPath(Brushes.Black, head);
+    }
+
     private static Bitmap RenderSelectionArrowCursorBitmap(
         bool whiteArrow, SelectionArrowCursorFeedback feedback, int size, float angleDegrees = 0f)
     {
@@ -138,6 +271,11 @@ internal sealed partial class StageControl
             graphics.Clear(Color.Transparent);
             graphics.ScaleTransform(size / 32f, size / 32f);
             graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            if (feedback is SelectionArrowCursorFeedback.TransformSkew or SelectionArrowCursorFeedback.TransformPivot)
+            {
+                DrawTransformCursor(graphics, whiteArrow, feedback, angleDegrees);
+                return bitmap;
+            }
             if (IsScaleArrowFeedback(feedback))
             {
                 DrawScaleArrowCursor(graphics, whiteArrow, feedback, angleDegrees);
@@ -153,6 +291,11 @@ internal sealed partial class StageControl
                 DrawPanHandCursor(graphics, whiteArrow, feedback);
                 return bitmap;
             }
+            if (feedback != SelectionArrowCursorFeedback.None)
+            {
+                DrawActionPointer(graphics, whiteArrow, feedback, angleDegrees);
+                return bitmap;
+            }
             graphics.TranslateTransform(4f, 2f);
             graphics.ScaleTransform(0.75f, 0.75f);
             graphics.TranslateTransform(-4f, -2f);
@@ -166,58 +309,6 @@ internal sealed partial class StageControl
             using var pointerOutline = new Pen(whiteArrow ? Color.Black : Color.White, 1.4f) { LineJoin = LineJoin.Round };
             graphics.FillPolygon(whiteArrow ? Brushes.White : Brushes.Black, pointer);
             graphics.DrawPolygon(pointerOutline, pointer);
-            var cornerMark = !whiteArrow && feedback == SelectionArrowCursorFeedback.Node;
-            var markWidth = cornerMark || feedback == SelectionArrowCursorFeedback.Bend ? 2.1f : 1.4f;
-            using var halo = new Pen(Color.White, markWidth + 2f) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round };
-            using var outline = new Pen(Color.Black, markWidth) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round };
-            using var mark = new GraphicsPath();
-            switch (feedback)
-            {
-                case SelectionArrowCursorFeedback.Move:
-                    mark.AddLine(24.5f, 20.5f, 24.5f, 30.5f);
-                    mark.StartFigure();
-                    mark.AddLine(19.5f, 25.5f, 29.5f, 25.5f);
-                    mark.StartFigure();
-                    mark.AddLines([new PointF(22.5f, 22.5f), new PointF(24.5f, 20.5f), new PointF(26.5f, 22.5f)]);
-                    mark.StartFigure();
-                    mark.AddLines([new PointF(22.5f, 28.5f), new PointF(24.5f, 30.5f), new PointF(26.5f, 28.5f)]);
-                    mark.StartFigure();
-                    mark.AddLines([new PointF(21.5f, 23.5f), new PointF(19.5f, 25.5f), new PointF(21.5f, 27.5f)]);
-                    mark.StartFigure();
-                    mark.AddLines([new PointF(27.5f, 23.5f), new PointF(29.5f, 25.5f), new PointF(27.5f, 27.5f)]);
-                    break;
-                case SelectionArrowCursorFeedback.Rotate:
-                    mark.AddArc(19.5f, 20.5f, 10f, 10f, 200f, -290f);
-                    mark.AddLines([new PointF(27f, 18.5f), new PointF(24.5f, 20.5f), new PointF(27f, 22.5f)]);
-                    break;
-                case SelectionArrowCursorFeedback.Bend:
-                    mark.AddLine(8f, 32f, 12f, 32f);
-                    mark.AddArc(2f, 12f, 20f, 20f, 90f, -90f);
-                    mark.AddLine(22f, 22f, 22f, 20f);
-                    break;
-                case SelectionArrowCursorFeedback.Node:
-                    if (whiteArrow)
-                        mark.AddLine(21, 29, 28, 22);
-                    else
-                        mark.AddLines([new PointF(22, 20), new PointF(22, 32), new PointF(8, 32)]);
-                    break;
-                case SelectionArrowCursorFeedback.Insert:
-                    mark.AddLine(24.5f, 20.5f, 24.5f, 29.5f);
-                    mark.StartFigure();
-                    mark.AddLine(20, 25, 29, 25);
-                    break;
-            }
-            if (mark.PointCount > 0)
-            {
-                graphics.DrawPath(halo, mark);
-                graphics.DrawPath(outline, mark);
-            }
-            if (whiteArrow && feedback == SelectionArrowCursorFeedback.Node)
-            {
-                graphics.DrawRectangle(halo, 25, 21, 4, 4);
-                graphics.FillRectangle(Brushes.White, 25, 21, 4, 4);
-                graphics.DrawRectangle(outline, 25, 21, 4, 4);
-            }
             return bitmap;
         }
         catch

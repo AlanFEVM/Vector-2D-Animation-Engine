@@ -224,7 +224,13 @@ internal sealed partial class MainForm : Form
 
         if (BeginMotionTrackPointer(e)) return;
 
-        if (TryBeginMotionTrackMarquee(e.Location)) return;
+        if (e.Button == MouseButtons.Left && TryBeginMotionTrackMarquee(e.Location)) return;
+
+        if (e.Button == MouseButtons.Right && IsSceneCompositionContext() && !IsSceneDrawingContext())
+        {
+            ShowStageContextMenu(e.Location);
+            return;
+        }
 
         if (IsBasicDrawingOnlyTool(_tool)) EnsureSceneDrawingSurface();
         if (TryBeginModifiedStageInstanceMarquee(e)) return;
@@ -616,7 +622,8 @@ internal sealed partial class MainForm : Form
                     SetSelection(hit, deferPresentation: true);
                 }
 
-                if (_selectedObject >= 0) CaptureEditStart(_selectedObject);
+                if (_selectedObject >= 0 && (!_additiveSelection || _selectedObjects.Contains(hitObject)))
+                    CaptureEditStart(_selectedObject);
             }
             else
             {

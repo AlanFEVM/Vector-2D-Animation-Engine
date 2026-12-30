@@ -1211,8 +1211,12 @@ internal static partial class Benchmark
         RequireMethod(typeof(MainForm), "FlushDeferredPresentationOverlaysForPointerHitTest").Invoke(form, null);
         AssertTimeline(stage.TransformBoundsVisible,
             "Bitmap skew regression did not publish its transform overlay.");
-        var handle = stage.GetTransformOverlayScreenGeometry().SkewHandles
-            .Single(item => item.Kind == TransformHandleKind.SkewTop);
+        var topStrips = stage.GetTransformOverlayScreenGeometry().SkewHandles
+            .Where(item => item.Kind == TransformHandleKind.SkewTop).ToArray();
+        AssertTimeline(topStrips.Length == 2 && topStrips.All(strip =>
+                stage.HitTestTransformHandle(Point.Round(strip.Point)) == TransformHandleKind.SkewTop),
+            "Both halves of the bitmap top edge should support skew away from the controls.");
+        var handle = topStrips[0];
         var start = Point.Round(handle.Point);
         AssertTimeline(stage.HitTestTransformHandle(start) == TransformHandleKind.SkewTop,
             "Bitmap skew regression did not target the actual skew handle.");

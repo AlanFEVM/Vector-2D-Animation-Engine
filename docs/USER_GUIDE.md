@@ -967,9 +967,9 @@ Pressure Brush has independent session settings in the order shown above. Size s
 
 使用 Brush 或 Pressure Brush 时不显示活动图层内容高亮；切换到这两种工具会清除已有选择，松笔后也不会自动选中新笔迹，包括 Object Drawing 模式。需要选择笔迹时请切换到选择工具。
 
-缩放二维舞台时，矢量选框按当前视图重新定位。多选总框与各对象框之间保留屏幕间距。
+缩放二维舞台时，各对象的选框随视图重新定位。
 
-Zooming the 2D stage repositions the vector selection boxes and keeps the group padding in screen pixels.
+Each selection frame follows its object when you zoom the 2D stage.
 
 Brush and Pressure Brush do not highlight the active layer contents. Activating either tool clears the existing selection. Releasing a stroke does not automatically select it, including in Object Drawing mode. Switch to a selection tool to select strokes.
 
@@ -1097,11 +1097,21 @@ The black and white selection cursors share the toolbar's dart silhouette and ke
 
 选择工具组区分 `Black Arrow`（黑箭头，传统键位 `V`）与 `White Arrow`（白箭头，传统键位 `A`）。黑箭头默认分别选择填色与描边。选择高亮只用于编辑提示，不会写入作品或导出。拖动沿用既有填色/描边分离与撤销流程。打散状态的填色、线条和描边可用黑箭头框选局部，沿框边切分并只选中框内部分；未编辑就取消选区会恢复临时切分。组、元件实例、文字、未打散图片和整体 SVG 保持整体选择，不因局部框选被拆开。黑白箭头共享线身弯曲、端点移动、曲率与节点插入等几何交互；黑箭头默认不显示悬停路径、节点或控制柄轮廓。黑箭头弯曲、插入节点和移动端点期间不显示选框；松手后结束临时几何选中，不自动转为可移动的整条线，再次拖线身仍可继续弯曲。单击不拖动才选中描边并显示雪花膜，之后拖动已选主体才是移动；`Shift` 追加选择不启动弯曲。白箭头保留可见路径、锚点和控制柄的编辑反馈。上述区别跟随设置中的箭头角色，交换角色后也随之交换。选择多个对象不会自动建立组。
 
-二维舞台的「显示矢量选区线框」默认关闭。点选、框选或套索选中可编辑的矢量图形后，黑箭头用雪花膜（点纹）标出选中的填色或描边，白箭头显示路径和编辑手柄。要显示矩形线框，请在「设置 > 编辑 > 选择与编辑」中打开此项并保存。开启后每个对象显示一个矩形框，多选时外围再显示一个总框。原生元件和 FLA 导入元件按实例画框。拖动鼠标时的虚线或实线由「框选边框」单独控制。
+在二维舞台用黑箭头或白箭头选择元件时，每个实例有自己的选框。原生元件和 FLA 导入元件使用相同规则。多选后拖动已选成员，选框跟随各自的实例移动。任意变形多选时，每个成员保留自己的细框，整组选区共用一个带八个方形手柄的主题色外框。单个元件内部的多条路径不会各画一框。
 
-关闭线框时，黑箭头只选中普通填色和描边后，拖动选中的图稿可移动整个选区，从图形之间的空白处可重新框选。混选普通图形和元件时，用任一箭头从多选范围内起拖都能移动整个选区，包括从对象之间的空白处起拖。要重新框选，可从范围外的空白处起拖。点选对象时，时间轴会同步定位。框选只改变选区时，舞台复用已有图稿。框选切分了填色或笔画时，舞台会同步刷新图稿。
+黑箭头和白箭头待机时保持原样。移动、旋转、调整弧度、编辑锚点或按住 Shift 加选时，小三角下方显示对应符号。三角尖端是实际操作位置。黑箭头右下角的圆角「╯」表示弯曲线段，直角「┘」表示调整端点或角点。
 
-On the 2D stage, `Show vector selection boxes` is off by default. The Black Arrow shows stippling on selected paint and the White Arrow shows editable paths. To display rectangles after a click, marquee or lasso selection, enable the option under `Settings > Editing > Selection and editing` and save. Each object gets one box and multiple objects share an outer box. Native and FLA symbols are boxed by instance. With boxes off and only raw artwork selected, use the Black Arrow to drag selected paint or start a new marquee between shapes. With a mixed selection of symbols and shapes, either arrow can move the selection from a gap inside its outer bounds. The `Marquee border` setting controls the border during the drag. Clicking artwork synchronizes the timeline.
+任意变形时，拖动四角和四边中点的方形手柄可缩放。从框外靠近手柄，出现环形箭头时可旋转。沿边线外侧移到角点与边中点之间的中段，出现两支错开的箭头时可倾斜。手柄间距过小时，放大画布即可留出倾斜操作空间。拖动圆形准星可移动变形中心，在框内其他位置拖动可移动整个选区，包括从成员之间的空隙起拖。
+
+进入元件编辑原始图形时，黑箭头用点纹标出填色或描边，白箭头显示路径和编辑手柄。要给矢量图形显示矩形框，请在「设置 > 编辑 > 选择与编辑」中开启「显示矢量选区线框」并保存。此项默认关闭。「框选边框」单独控制拖框时的虚线或实线。
+
+On the 2D stage, both arrows show a separate frame for each native or imported FLA symbol instance. Drag a selected member to move the selection together. With Free Transform, each selected member keeps its thin outline inside one theme-colored outer frame with eight square handles. Paths within a single symbol share one outline.
+
+The Black and White Arrows keep their usual idle shapes. When moving, rotating, bending, editing anchors or Shift-selecting, a small triangle points to the target and the symbol below it indicates the action. On the Black Arrow, a rounded corner (╯) indicates bending a segment and a square corner (┘) indicates editing an endpoint or corner.
+
+In Free Transform, drag a corner or edge midpoint handle to resize. Approach a handle from outside the frame to rotate when the circular arrow appears. To skew, move just outside the edge halfway between a corner and the edge midpoint until two offset arrows appear. Zoom in if the handles are too close together. Drag the circular crosshair to move the pivot. Drag elsewhere inside the frame, including gaps between members, to move the whole selection.
+
+When editing raw artwork, the Black Arrow stipples selected paint and the White Arrow shows editable paths. To add rectangles to raw artwork, enable `Show vector selection boxes` under `Settings > Editing > Selection and editing`. It is off by default. `Marquee border` controls the border during a drag.
 
 黑箭头普通点选填色或描边仅更新选区，不会因为边缘命中检查就把矩形、椭圆等转换为路径；实际拖动弯曲时才进入几何编辑。白箭头路径编辑仍沿原有流程准备几何。Black-arrow selection hit testing is read-only; primitive-to-path conversion is deferred until reshaping.
 
@@ -1165,8 +1175,8 @@ In development mode, toolbar group structure changes use the existing state-pres
   Canvas dimensions do not restrict selection: visible images and drawing objects outside the canvas remain selectable by click and marquee after panning or zooming out.
 - 黑白箭头在空白处拖框均可截取打散形状的局部填色和描边；选择框穿过 Line 或 Pencil 时，会沿框边把描边拆成框内与框外的开放曲线，并只选中框内部分。未打散图片、文字、整体 SVG 与元件仍按整体选择；已打散图片按纹理填色局部切分。Mixing Brush 只选择与框选范围实际着色相交的连通岛，外接矩形中的透明区域不会误选；按 `Shift` 追加选择。
 - 在二维画布上，黑箭头（传统键位 `V`）和白箭头（`A`）的框选碰到未打散图片、文字、整体 SVG、分组或元件实例的一部分，就会选中整个对象。旋转画布后也按屏幕上的框选范围判断。
-- 在「场景与动画」的二维正视图，即使场景里只有元件和组，也可以用黑箭头或白箭头从空白处拖框。按住 `Shift` 拖框可追加选择。开启「显示矢量选区线框」并选中多个元件时，每个元件有独立的矩形框，外围另有一个总框。
-- In the 2D front view of Scene and Animation, drag from empty space with either arrow to select symbols and groups, even in a scene with no direct drawings. Hold `Shift` to add to the selection. Enable `Show vector selection boxes` to see individual rectangles and a shared outer box around multiple symbols.
+- 在二维正视图，用黑箭头或白箭头可以从空白处拖框，包括已选元件之间的空隙。使用任意变形时，在外框内拖动可移动整个选区，包括从透明处或成员之间的空隙起拖。手柄和变形中心仍可单独拖动。从框外空白处起拖可重新框选。框碰到元件的可选内容就会选中当前编辑层级的整个实例。`Shift` 单击可追加或取消单个元件，`Shift` 拖框可追加选择。如果变形手柄或变形中心盖住了对象，按住 `Shift` 单击仍能切换下方对象的选中状态。拖动手柄或中心仍执行变形或移动中心。右键单击已选元件保留多选，右键单击其他元件会先选中它，再打开菜单。
+- In the 2D front view, either arrow can start a marquee in empty space, including gaps between symbols. With Free Transform, drag anywhere inside the frame to move the entire selection, including from transparent areas and gaps. Handles and the pivot retain their own drag actions. Start a new marquee in blank space outside the frame. The marquee selects each instance it touches at the current editing level. Shift-click a symbol to add or remove it. Shift-drag a marquee to add more. Shift-click through a handle or the pivot to toggle the artwork underneath. Drag the handle to transform the selection or drag the pivot to reposition it. Right-clicking a selected symbol keeps the selection. Right-clicking another symbol selects it before opening the menu.
   On the 2D canvas, a marquee with the Black Arrow (traditional shortcut `V`) or White Arrow (`A`) selects a whole bitmap, text object, intact SVG, group, or symbol instance when it touches part of the object. The marquee follows the screen rectangle when the canvas is rotated.
 - 框选期间清除先前悬停曲线的控制柄；框选切分重排对象或切换画布后，旧悬停目标失效，需重新悬停才显示对应曲线的控制柄，避免残留控制柄误指向其他线段。
   Marquee selection clears previous hover handles. Geometry changes or canvas switches invalidate old hover targets; hover again to show the current curve's controls instead of retaining handles for a reused object index.
@@ -2990,7 +3000,7 @@ Invoke-RestMethod -Uri 'http://127.0.0.1:43521/mcp/' -Method Post `
 | `Ctrl+Shift+V` | 将内部剪贴板的图形或实例粘贴到原坐标。Paste internal clipboard geometry or instances at their original coordinates. |
 | `Ctrl+Alt+单击` | 依次选择指针下被遮挡的本地图形或场景根实例，场景命中遵循遮罩及锁定状态。Cycle through overlapping local shapes or scene root instances, respecting scene masks and locks. |
 | `Alt+框选` / `Shift+Alt+框选` | 从原选择减去框内对象 / 保留框内交集，支持本地图形及 2D 场景实例；在已选对象本体上使用 Alt 拖动时执行复制。Subtract / intersect a marquee with the original local geometry or 2D scene-instance selection; Alt dragging a selected body duplicates it. |
-| `Shift+拖拽` | 移动时按主要位移方向约束为水平或垂直；不改变旋转、缩放及端点编辑手势。Constrain translation to its dominant horizontal or vertical axis. |
+| `Shift+拖拽` | 二维移动可沿水平、垂直或 45° 斜线拖动。任意变形旋转时以 45° 为步长。Constrain 2D moves and Free Transform rotations to 45° increments. |
 | `Backspace` | 与 `Delete` 相同，删除舞台选择。Delete the Stage selection. |
 | `Home` / `Ctrl+0` | 2D 适应画布或工作区 / 实际大小。Fit the 2D canvas or workspace / actual size. |
 | `Ctrl+=` / `Ctrl+-` / `Shift+2` | 2D 放大 / 缩小 / 缩放到选择。Zoom in / out / fit the 2D selection. |

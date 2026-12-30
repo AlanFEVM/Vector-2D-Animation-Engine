@@ -23,7 +23,7 @@ internal sealed partial class Direct2DStageRenderer
             foreach (var box in boxes)
                 _target!.DrawRectangle(Rect(box.X, box.Y, box.Width, box.Height), outline, width);
             if (stage.UsesObjectSelectionOverlay && boxes.Count > 0)
-                DrawBoxDecorations(stage, boxes[^1], outline, width);
+                DrawBoxDecorations(stage, boxes.Aggregate(RectangleF.Union), outline, width);
             if (stage.TransformMode || stage.DistortMode)
             {
                 DrawTransformOverlay(stage);
@@ -705,8 +705,8 @@ internal sealed partial class Direct2DStageRenderer
         var topRight = ToVector(geometry.TopRight);
         var bottomRight = ToVector(geometry.BottomRight);
         var bottomLeft = ToVector(geometry.BottomLeft);
-        var accent = BrushFor(GdiColor.FromArgb(255, 62, 157, 224).ToArgb());
-        var surface = BrushFor(GdiColor.FromArgb(255, 250, 253, 255).ToArgb());
+        var accent = BrushFor(Theme.Accent.ToArgb());
+        var surface = BrushFor(Theme.AccentText.ToArgb());
         const float keylineWidth = StageControl.TransformKeylineWidth;
         const float outlineWidth = StageControl.TransformOutlineWidth;
         _target!.DrawLine(topLeft, topRight, surface, keylineWidth);
@@ -723,8 +723,8 @@ internal sealed partial class Direct2DStageRenderer
         foreach (var (_, point, _) in geometry.ResizeHandles)
         {
             var rect = Rect(point.X - halfHandle, point.Y - halfHandle, handleSize, handleSize);
-            _target.FillRectangle(in rect, surface);
-            _target.DrawRectangle(in rect, accent, outlineWidth);
+            _target.FillRectangle(in rect, accent);
+            _target.DrawRectangle(in rect, surface, outlineWidth);
         }
 
         if (stage.IsTransformFocusVisible(geometry))
@@ -865,29 +865,15 @@ internal sealed partial class Direct2DStageRenderer
                 stage.SelectionArrows.OutlineWidth * stage.DeviceDpi / 96f);
             return;
         }
-        var bounds = stage.DrawingObjectSelectionBounds;
         if (stage.TransformMode || stage.DistortMode) return;
-        var corners = new[] { WorldToVector(stage, new GdiPointF(bounds.Left, bounds.Top)),
-            WorldToVector(stage, new GdiPointF(bounds.Right, bounds.Top)),
-            WorldToVector(stage, new GdiPointF(bounds.Right, bounds.Bottom)),
-            WorldToVector(stage, new GdiPointF(bounds.Left, bounds.Bottom)) };
-        var left = corners.Min(p => p.X);
-        var top = corners.Min(p => p.Y);
-        var right = corners.Max(p => p.X);
-        var bottom = corners.Max(p => p.Y);
-        if (right - left <= 0 || bottom - top <= 0) return;
-
-        var rect = Rect(left, top, right - left, bottom - top);
-        if (!_simpleSelectionHighlightEnabled) _target!.DrawRectangle(in rect, BrushFor(GdiColor.FromArgb(95, 20, 150, 180).ToArgb()), 3.5f);
-        if (!_simpleSelectionHighlightEnabled) _target.DrawRectangle(in rect, BrushFor(GdiColor.FromArgb(195, 32, 190, 224).ToArgb()), 3f);
-        _target.DrawRectangle(in rect, BrushFor(GdiColor.FromArgb(255, 104, 244, 214).ToArgb()), 1.5f);
+        foreach (var frame in stage.InstanceSelectionFrames) DrawSelectionBoundsRect(stage, frame);
         if (stage.DrawingObjectAnchorVisible)
         {
             var anchor = WorldToVector(stage, stage.DrawingObjectAnchor);
             var fill = BrushFor(GdiColor.FromArgb(255, 255, 240, 168).ToArgb());
             var border = BrushFor(GdiColor.FromArgb(255, 16, 18, 22).ToArgb());
             var cross = BrushFor(GdiColor.FromArgb(255, 104, 244, 214).ToArgb());
-            _target.FillEllipse(new Ellipse(anchor, 4, 4), fill);
+            _target!.FillEllipse(new Ellipse(anchor, 4, 4), fill);
             _target.DrawEllipse(new Ellipse(anchor, 4, 4), border, 1);
             _target.DrawLine(new Vector2(anchor.X - 9, anchor.Y), new Vector2(anchor.X + 9, anchor.Y), cross, 2.2f);
             _target.DrawLine(new Vector2(anchor.X, anchor.Y - 9), new Vector2(anchor.X, anchor.Y + 9), cross, 2.2f);

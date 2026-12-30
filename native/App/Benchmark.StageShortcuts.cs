@@ -55,6 +55,10 @@ internal static partial class Benchmark
             if (MainForm.ConstrainProjectedSceneMoveAxis(new System.Numerics.Vector3(0, 4, -9))
                 != new System.Numerics.Vector3(0, 0, -9))
                 throw new InvalidOperationException("Projected scene axis lock did not preserve the dominant view axis.");
+            if (MainForm.ConstrainPlanarMove(12, -10) != new System.Numerics.Vector3(11, -11, 0)
+                || MainForm.ConstrainPlanarMove(-12, 2) != new System.Numerics.Vector3(-12, 0, 0)
+                || MainForm.ConstrainPlanarMove(1, -8) != new System.Numerics.Vector3(0, -8, 0))
+                throw new InvalidOperationException("Constrained 2D movement must include the diagonals.");
             var stage = (StageControl)RequireField(type, "_stage").GetValue(form)!;
             var projectedBounds = stage.GetProjectedSelectionObjectBounds();
             if (projectedBounds.Count == 0) throw new InvalidOperationException("Scene selection fixture did not project visible geometry.");
@@ -81,8 +85,9 @@ internal static partial class Benchmark
                 throw new InvalidOperationException("Projected intersect marquee lost contained instances.");
             // Exercise the actual empty-space pointer route. The three copies
             // overlap, and only part of each is inside the dragged rectangle.
-            foreach (var arrow in new[] { ToolMode.ObjectSelect, ToolMode.Select })
+            foreach (var arrow in new[] { ToolMode.ObjectSelect, ToolMode.Select, ToolMode.Transform })
             {
+                RequireMethod(type, "ClearStageAndTimelineSelectionFromEmptyClick").Invoke(form, null);
                 RequireMethod(type, "ActivateTool").Invoke(form, [arrow]);
                 var start = new Point((int)firstBounds.Left - 20, (int)firstBounds.Top - 20);
                 void Mouse(string method, Point point) => RequireMethod(type, method).Invoke(form,
@@ -93,18 +98,43 @@ internal static partial class Benchmark
                 Mouse("StageMouseUp", pointer);
                 if (stage.MarqueeVisible || stage.Reference3DSelectedObjects.Count != 3)
                     throw new InvalidOperationException($"{arrow} did not select partially enclosed symbols.");
+                if (arrow == ToolMode.Transform)
+                {
+                    var members = stage.ProjectedSelectionBoxes();
+                    if (!stage.TransformBoundsVisible || !stage.DrawProjectedSelectionBoxes
+                        || members.Count != 3 || members.Any(box => !box.Contains(pointer)))
+                        throw new InvalidOperationException("Free Transform needs one control frame and three member boxes.");
+                    continue;
+                }
                 stage.ConfigureSelectionArrows(new SelectionArrowSettings(), arrow == ToolMode.ObjectSelect);
                 var boxes = stage.ProjectedSelectionBoxes();
-                if (stage.DrawProjectedSelectionBoxes)
-                    throw new InvalidOperationException("Projected vector boxes must default to off.");
+                if (!stage.DrawProjectedSelectionBoxes)
+                    throw new InvalidOperationException("Placed symbols must keep their frames when raw vector boxes are off.");
                 stage.ConfigureSelectionArrows(new SelectionArrowSettings { ShowVectorSelectionBoxes = true },
                     arrow == ToolMode.ObjectSelect);
                 if (!stage.DrawProjectedSelectionBoxes || !boxes.SequenceEqual(stage.ProjectedSelectionBoxes()))
                     throw new InvalidOperationException("Enabling projected boxes changed selection geometry.");
-                if (!stage.UsesProjectedSelectionBox || boxes.Count != 4 || !boxes[^1].Contains(pointer)
-                    || boxes.Take(3).Any(item => !boxes[^1].Contains(item)))
-                    throw new InvalidOperationException("Projected selection needs three instance boxes and a shared box.");
+                if (!stage.UsesProjectedSelectionBox || boxes.Count != 3 || boxes.Any(item => !item.Contains(pointer)))
+                    throw new InvalidOperationException("Projected selection needs exactly one box per instance.");
             }
+            var pick = RequireMethod(type, "PickStageInstance");
+            var selected = RequireField(type, "_selectedSceneInstanceIds");
+            int CountSelected() => ((IEnumerable<string>)selected.GetValue(form)!).Count();
+            pick.Invoke(form, [scene.Instances[0], true]);
+            RequireMethod(type, "StageMouseUp").Invoke(form,
+                [stage, new MouseEventArgs(MouseButtons.Left, 1, pointer.X, pointer.Y, 0)]);
+            if (CountSelected() != 2) throw new InvalidOperationException("Shift-click retained a selected symbol.");
+            pick.Invoke(form, [scene.Instances[0], true]);
+            if (CountSelected() != 3) throw new InvalidOperationException("Shift-click replaced the previous selection.");
+            var menu = (ContextMenuStrip)RequireField(type, "_stageContextMenu").GetValue(form)!;
+            try
+            {
+                RequireMethod(type, "StageMouseDown").Invoke(form,
+                    [stage, new MouseEventArgs(MouseButtons.Right, 1, pointer.X, pointer.Y, 0)]);
+                if (!menu.Visible || CountSelected() != 3)
+                    throw new InvalidOperationException("Right-click on a selected member must open the menu for the selection.");
+            }
+            finally { menu.Close(); }
             Console.WriteLine("stage_instance_shortcut_regression=ok");
         }
         finally { RequireField(type, "_projectDirty").SetValue(form, false); }

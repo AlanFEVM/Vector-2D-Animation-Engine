@@ -544,14 +544,12 @@ internal sealed partial class MainForm : Form
 
         if (_tool is not (ToolMode.ObjectSelect or ToolMode.Select or ToolMode.Transform3D)) return true;
         DrawingObjectInstanceDefinition? hitInstance = null;
-        if (_stage.UsesProjectedSelectionBox && CanMoveMultiSelectionAt(e.Location))
-        {
-            hitInstance = SelectedSceneInstance();
-        }
-        else if (TryResolveProjectedSceneInstance(e.Location, out var instance))
+        if (TryResolveProjectedSceneInstance(e.Location, out var instance))
         {
             hitInstance = instance;
-            if (!(IsAltPressed() && !IsShiftPressed() && _selectedSceneInstanceIds.Contains(instance.Id)))
+            if (IsScene2DFrontView() && IsSelectionArrow(_tool))
+                PickStageInstance(instance, IsShiftPressed());
+            else if (!(IsAltPressed() && !IsShiftPressed() && _selectedSceneInstanceIds.Contains(instance.Id)))
                 SetSceneInstanceSelection(instance, additive: IsShiftPressed());
             if (IsScene3DView() && IsSelectionArrow(_tool))
             {
@@ -623,6 +621,7 @@ internal sealed partial class MainForm : Form
     {
         if (_projectedSceneMoveStartRayOrigin is not { } startOrigin) return false;
         if (e.Button != MouseButtons.Left || !PointerDragExceeded(e.Location)) return true;
+        _pendingInstanceToggle = null;
         if (_duplicateProjectedDragArmed && !DuplicateProjectedSceneDrag()) return true;
         if (!_stage.TryGetReferenceRay(e.Location, out var ray)) return true;
 
@@ -634,7 +633,8 @@ internal sealed partial class MainForm : Form
             correction => ConstrainProjectedSceneMoveDelta(
                 _stage.Reference2DViewDirection,
                 correction));
-        if (IsShiftPressed()) delta = ConstrainProjectedSceneMoveAxis(delta);
+        if (IsShiftPressed()) delta = IsScene2DFrontView()
+            ? ConstrainPlanarMove(delta.X, delta.Y) : ConstrainProjectedSceneMoveAxis(delta);
 
         if (_projectedMoveCached)
         {
@@ -697,6 +697,7 @@ internal sealed partial class MainForm : Form
 
     private void CompleteProjectedSceneMovePointer()
     {
+        _pendingInstanceToggle = null;
         if (_projectedMoveCached)
         {
             _projectedMoveCached = false;
@@ -719,6 +720,7 @@ internal sealed partial class MainForm : Form
 
     private void CancelProjectedSceneMovePointer()
     {
+        _pendingInstanceToggle = null;
         _projectedMoveCached = false;
         _stage.EndInstanceMovePreview();
         _duplicateProjectedDragArmed = false;
@@ -738,7 +740,8 @@ internal sealed partial class MainForm : Form
         instance = null!;
         var editable = ActiveEditableInstances().ToDictionary(candidate => candidate.Id, StringComparer.Ordinal);
         if (editable.Count == 0) return false;
-        if (!_stage.TryHitTestProjectedObjectFiltered(screen, 7f, out var objectIndex,
+        var tolerance = IsScene2DFrontView() ? _applicationSettings.SelectionArrows.HitTolerancePixels : 7f;
+        if (!_stage.TryHitTestProjectedObjectFiltered(screen, tolerance, out var objectIndex,
                 index => _sceneCompositionResult.TryGetOwner(index, out var candidateOwner)
                     && editable.ContainsKey(string.IsNullOrWhiteSpace(candidateOwner.RootInstanceId)
                         ? candidateOwner.InstanceId : candidateOwner.RootInstanceId))

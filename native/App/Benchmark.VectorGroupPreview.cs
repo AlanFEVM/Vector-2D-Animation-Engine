@@ -141,21 +141,21 @@ internal static partial class Benchmark
         var plain = CaptureStageGpuPixels(stage);
         stage.SetSelectionState([a, b], b, []);
         AssertTimeline(stage.TryGetVectorSelectionBoxes(out var single) && single.Count == 1
-            && !stage.HitTestMultiSelectionBox(Point.Round(stage.WorldToScreen(-2000, 0))),
+            && !stage.HitTestSelectionExtent(Point.Round(stage.WorldToScreen(-2000, 0))),
             "Multiple paths of one imported component must share a box.");
         stage.SetSelectionState([a, b, c], c, []);
-        AssertTimeline(stage.TryGetVectorSelectionBoxes(out var boxes) && boxes.Count == 3
-            && boxes[2].Left < boxes[0].Left && boxes[2].Right > boxes[1].Right
-            && boxes[2].Contains(boxes[0]) && boxes[2].Contains(boxes[1]),
-            "Two selected objects need two independent boxes and one padded outer box.");
+        AssertTimeline(stage.TryGetVectorSelectionBoxes(out var boxes) && boxes.Count == 2,
+            "Two objects need two independent frames without a shared box.");
         var gap = Point.Round(stage.WorldToScreen(500, 0));
-        var outer = boxes[^1];
+        var outer = RectangleF.Union(boxes[0], boxes[1]);
+        var margin = 4f * stage.DeviceDpi / 96f;
+        outer.Inflate(margin, margin);
         AssertTimeline(!boxes[0].Contains(gap) && !boxes[1].Contains(gap)
-            && stage.HitTestMultiSelectionBox(gap)
-            && stage.HitTestMultiSelectionBox(Point.Round(stage.WorldToScreen(1800, 0)))
-            && stage.HitTestMultiSelectionBox(new Point((int)Math.Ceiling(outer.Left), (int)Math.Ceiling(outer.Top)))
-            && !stage.HitTestMultiSelectionBox(new Point((int)Math.Floor(outer.Right) + 1, gap.Y)),
-            "The whole outer box, including its padding and gaps, must be draggable.");
+            && stage.HitTestSelectionExtent(gap)
+            && stage.HitTestSelectionExtent(Point.Round(stage.WorldToScreen(1800, 0)))
+            && stage.HitTestSelectionExtent(new Point((int)Math.Ceiling(outer.Left), (int)Math.Ceiling(outer.Top)))
+            && !stage.HitTestSelectionExtent(new Point((int)Math.Floor(outer.Right) + 1, gap.Y)),
+            "A panel drop must still be able to use the padded selection extent.");
         using var overlay = new Bitmap(stage.Width, stage.Height);
         byte[] CaptureSelection()
         {
@@ -178,13 +178,17 @@ internal static partial class Benchmark
                         && overlay.GetPixel(x, y).A == 0, "Hidden selection boxes left a member or outer edge.");
                 }
             }
-            AssertTimeline(stage.HitTestMultiSelectionBox(gap), "Hiding selection boxes disabled dragging from a gap.");
+            AssertTimeline(stage.HitTestSelectionExtent(gap), "A hidden box changed the panel drag extent.");
         }
         CheckHiddenBoxes();
         stage.ConfigureSelectionArrows(new SelectionArrowSettings(), false);
         CheckHiddenBoxes();
         stage.ConfigureSelectionArrows(new SelectionArrowSettings { ShowVectorSelectionBoxes = true }, true);
         var selected = CaptureSelection();
+        var edge = Point.Round(new PointF(gap.X, outer.Top));
+        AssertTimeline(plain.AsSpan((edge.Y * stage.Width + edge.X) * 4, 4)
+            .SequenceEqual(selected.AsSpan((edge.Y * stage.Width + edge.X) * 4, 4))
+            && overlay.GetPixel(edge.X, edge.Y).A == 0, "A shared selection frame was still drawn.");
         foreach (var box in boxes)
         {
             int x = (int)Math.Round(box.Left), y = (int)Math.Round(box.Top + box.Height / 2);
@@ -200,6 +204,22 @@ internal static partial class Benchmark
             && overlay.GetPixel(center.X, center.Y).A == 0, "Selection painted the ellipse interior.");
         stage.ConfigureSelectionArrows(new SelectionArrowSettings(), true);
         CheckHiddenBoxes();
+        stage.ConfigureSelectionArrows(new SelectionArrowSettings(), false);
+        stage.SetTransformOverlay(true, RectangleF.Union(art.GetObjectWorldBounds(a), art.GetObjectWorldBounds(c)));
+        AssertTimeline(stage.TryGetVectorSelectionOverlay(out var members) && members.SequenceEqual(boxes),
+            "Free Transform must keep one member frame per imported component or drawing.");
+        var inner = Point.Round(new PointF(boxes[1].Left, boxes[1].Top + boxes[1].Height / 2));
+        var transformed = CaptureSelection();
+        AssertTimeline(Enumerable.Range(inner.X - 1, 3).Any(x =>
+        {
+            var pos = (inner.Y * stage.Width + x) * 4;
+            return !plain.AsSpan(pos, 4).SequenceEqual(transformed.AsSpan(pos, 4));
+        }) && Enumerable.Range(inner.X - 1, 3).Any(x => overlay.GetPixel(x, inner.Y).A > 0),
+            "Free Transform lost the interior member edge in Direct2D or GDI.");
+        stage.SetSelectionState([a, b], b, []);
+        AssertTimeline(stage.TryGetVectorSelectionOverlay(out members) && members.Count == 0,
+            "One component must not receive a second frame for each of its paths.");
+        stage.ConfigureSelectionArrows(new SelectionArrowSettings(), true);
         stage.SetSelectionState([c], c, []);
         var toolBounds = art.GetObjectWorldBounds(c);
         var corner = Point.Round(boxes[1].Location);
@@ -287,10 +307,10 @@ internal static partial class Benchmark
         }
 
         stage.SetSelectionState([fill, stroke], stroke, []);
-        AssertTimeline(!stage.TryGetVectorSelectionBoxes(out _) && !stage.HitTestMultiSelectionBox(
+        AssertTimeline(!stage.TryGetVectorSelectionBoxes(out _) && !stage.HitTestSelectionExtent(
                 Point.Round(stage.WorldToScreen(0, 0))) && stage.GetObjectArrowStippleMask().Contours.Length > 0,
             "Raw artwork should stipple without a draggable box in the gap.");
-        Console.WriteLine("rectangular_selection=ok default=off toggle=ok members=2 outer=1 interior=clear gpu=ok gdi=ok");
+        Console.WriteLine("rectangular_selection=ok default=off toggle=ok members=2 outer=0 interior=clear gpu=ok gdi=ok");
     }
 
     private static void RunDenseOutlineRegression()
@@ -420,25 +440,120 @@ internal static partial class Benchmark
         var selectDrawing = RequireMethod(type, "SetSelection", [typeof(int), typeof(bool)]);
         var selectInstance = RequireMethod(type, "SetSceneInstanceSelection",
             [typeof(DrawingObjectInstanceDefinition), typeof(bool)]);
-        foreach (var fromMember in new[] { false, true })
+        RequireMethod(type, "ActivateTool").Invoke(form, [ToolMode.Transform]);
+        var localCenter = new PointF(-2400, -1800);
+        void ShiftClick(Point covered, TransformHandleKind expected)
         {
+            AssertTimeline(stage.HitTestTransformHandle(covered) == expected, "Missing handle over test artwork.");
+            var dx = covered.X - center.X;
+            var dy = covered.Y - center.Y;
+            var saved = new byte[256];
+            AssertTimeline(SelectionPickingGetKeyboardState(saved), "Unable to capture keyboard state.");
+            try
+            {
+                var shift = saved.ToArray();
+                shift[0x10] = shift[0xA0] = 0x80;
+                foreach (var key in new[] { 0x11, 0x12, 0xA2, 0xA3, 0xA4, 0xA5 }) shift[key] = 0;
+                AssertTimeline(SelectionPickingSetKeyboardState(shift), "Unable to press Shift.");
+                MarqueeMouse("StageMouseDown", dx, dy);
+                MarqueeMouse("StageMouseMove", dx + 1, dy);
+                MarqueeMouse("StageMouseUp", dx + 1, dy);
+            }
+            finally
+            {
+                AssertTimeline(SelectionPickingSetKeyboardState(saved), "Unable to restore keyboard state.");
+            }
+        }
+        RequireField(type, "_transformFocus").SetValue(form, localCenter);
+        RequireMethod(type, "UpdateTransformOverlay").Invoke(form, null);
+        ShiftClick(Point.Round(stage.WorldToScreen(-2400, -1800)), TransformHandleKind.Focus);
+        AssertTimeline(stage.DrawingObjectSelectionVisible && stage.SelectedObjects.Contains(0)
+            && stage.TransformBounds.Contains(localCenter) && stage.TransformBounds.Contains(PointF.Empty)
+            && stage.TryGetVectorSelectionOverlay(out var mixed) && mixed.Count == 2,
+            "Shift-click through the pivot must add local art and wrap both members.");
+        ShiftClick(Point.Round(stage.WorldToScreen(-2500, -1875)), TransformHandleKind.TopLeft);
+        AssertTimeline(stage.DrawingObjectSelectionVisible && stage.SelectedObjects.Count == 0,
+            "The second Shift-click must remove only the covered drawing.");
+        selectDrawing.Invoke(form, [0, false]);
+        RequireField(type, "_transformFocus").SetValue(form, PointF.Empty);
+        RequireMethod(type, "UpdateTransformOverlay").Invoke(form, null);
+        ShiftClick(center, TransformHandleKind.Focus);
+        AssertTimeline(stage.DrawingObjectSelectionVisible && stage.SelectedObjects.Contains(0)
+            && stage.TryGetVectorSelectionOverlay(out mixed) && mixed.Count == 2,
+            "An instance under a drawing pivot must be added without losing the drawing.");
+        foreach (var arrow in new[] { ToolMode.ObjectSelect, ToolMode.Select })
+        {
+            RequireMethod(type, "ActivateTool").Invoke(form, [arrow]);
             selectDrawing.Invoke(form, [0, false]);
             selectInstance.Invoke(form, [scene.Instances.Single(), true]);
-            var point = fromMember ? center : Point.Round(stage.WorldToScreen(-1200, -900));
+            var gap = Point.Round(stage.WorldToScreen(-1500, -400));
+            var gx = gap.X - center.X;
+            var gy = gap.Y - center.Y;
+            MarqueeMouse("StageMouseDown", gx, gy);
+            MarqueeMouse("StageMouseMove", gx + 20, gy + 20);
+            AssertTimeline(stage.MarqueeVisible, "A gap in a mixed selection must start a marquee.");
+            MarqueeMouse("StageMouseUp", gx + 35, gy + 20);
+            AssertTimeline(scene.DrawingScene.X[0] == -2400 && scene.Instances.Single().EvaluatePosition(0) == PointF.Empty,
+                "Marquee from a gap moved the selection.");
+        }
+        foreach (var (tool, point) in new[]
+        {
+            (ToolMode.Select, center),
+            (ToolMode.Select, Point.Round(stage.WorldToScreen(-2325, -1750))),
+            (ToolMode.Transform, center),
+            (ToolMode.Transform, Point.Round(stage.WorldToScreen(-2325, -1750))),
+            (ToolMode.Transform, Point.Round(stage.WorldToScreen(-1500, -400)))
+        })
+        {
+            RequireMethod(type, "ActivateTool").Invoke(form, [tool]);
+            selectDrawing.Invoke(form, [0, false]);
+            selectInstance.Invoke(form, [scene.Instances.Single(), true]);
             var x = point.X - center.X;
             var y = point.Y - center.Y;
             MarqueeMouse("StageMouseDown", x, y);
             MarqueeMouse("StageMouseMove", x + 20, y);
+            AssertTimeline(!stage.MarqueeVisible, "A selection move unexpectedly started a marquee.");
             MarqueeMouse("StageMouseUp", x + 35, y);
             var delta = scene.Instances.Single().EvaluatePosition(0);
             AssertTimeline(delta.X > 0 && Math.Abs(scene.DrawingScene.X[0] + 2400 - delta.X) < .01f
-                && stage.TryGetVectorSelectionBoxes(out var moved) && moved.Count == 3,
-                "A drag from a gap or instance must translate and retain the whole mixed selection.");
+                && stage.TryGetVectorSelectionBoxes(out var moved) && moved.Count == 2,
+                "Dragging a member or the Free Transform frame must move the entire mixed selection.");
             AssertTimeline(RequireMethod(type, "UndoLastEdit", Type.EmptyTypes).Invoke(form, null) is true
                 && scene.DrawingScene.X[0] == -2400 && scene.Instances.Single().EvaluatePosition(0) == PointF.Empty,
                 "One undo must restore both local art and the instance.");
         }
-        Console.WriteLine("instance_click=ok clear=ok undo=ok marquee=ok mixed_drag=ok");
+
+        // Six separate placements leave a transparent gap away from the pivot and handles.
+        for (var i = 1; i < 6; i++)
+            AssertTimeline(project.TryAddSceneInstance(scene.Id, art.Id, new PointF(i % 3 * 1800, i / 3 * 2400), 0, out _),
+                "Missing Free Transform placement.");
+        RequireMethod(type, "BindSceneEditStage", [typeof(bool)]).Invoke(form, [false]);
+        RequireMethod(type, "ActivateTool").Invoke(form, [ToolMode.Transform]);
+        stage.RestoreViewState(stage.CaptureViewState() with { Zoom = 1, CameraX = 0, CameraY = 0 });
+        RequireMethod(type, "SetSceneInstanceSelection",
+            [typeof(IEnumerable<DrawingObjectInstanceDefinition>), typeof(DrawingObjectInstanceDefinition)])
+            .Invoke(form, [scene.Instances.ToArray(), scene.Instances[0]]);
+        var starts = scene.Instances.ToDictionary(item => item.Id, item => item.EvaluatePosition(0));
+        var inside = Point.Round(stage.WorldToScreen(900, 950));
+        AssertTimeline(stage.TryGetVectorSelectionOverlay(out var frames) && frames.Count == 6
+            && frames.All(box => !box.Contains(inside))
+            && RequireMethod(type, "SelectionTransformHandle").Invoke(form, [inside]) is TransformHandleKind.Move,
+            "Hovering in the empty part of the six-instance frame must indicate a move.");
+        var startX = inside.X - center.X;
+        var startY = inside.Y - center.Y;
+        MarqueeMouse("StageMouseDown", startX, startY);
+        MarqueeMouse("StageMouseMove", startX + 30, startY);
+        AssertTimeline(!stage.MarqueeVisible, "A transform frame drag must not start a marquee.");
+        MarqueeMouse("StageMouseUp", startX + 30, startY);
+        var shiftX = scene.Instances[0].EvaluatePosition(0).X - starts[scene.Instances[0].Id].X;
+        AssertTimeline(shiftX > 0 && scene.Instances.All(item =>
+            Math.Abs(item.EvaluatePosition(0).X - starts[item.Id].X - shiftX) < .01f)
+            && stage.TryGetVectorSelectionOverlay(out frames) && frames.Count == 6,
+            "Dragging a gap must move all six instances and preserve the selection.");
+        AssertTimeline(RequireMethod(type, "UndoLastEdit", Type.EmptyTypes).Invoke(form, null) is true
+            && scene.Instances.All(item => item.EvaluatePosition(0) == starts[item.Id]),
+            "One undo must restore the six placements.");
+        Console.WriteLine("instance_click=ok clear=ok undo=ok marquee=ok mixed_drag=ok frame_drag=ok");
     }
 
     private static void RunDrawingUnderlayFrameRegression()

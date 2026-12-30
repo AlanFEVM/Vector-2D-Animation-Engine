@@ -37,6 +37,7 @@ internal sealed partial class MainForm : Form
         }
 
         if (e.Button != MouseButtons.Left
+            || _tool == ToolMode.Transform && (_additiveSelection || IsShiftPressed())
             || _forceMarqueeOnPointerDown
             || IsScene3DView())
         {
@@ -56,22 +57,19 @@ internal sealed partial class MainForm : Form
         if (extensionHandled) return;
 
         var world = _stage.ScreenToWorld(e.Location);
-        var hit = _scene.HitTestElement(world, _frame, SelectionToleranceWorld());
         if (IsSceneCompositionContext() && !IsSceneDrawingContext())
         {
-            if (IsSelectionArrow(_tool) && !_applicationSettings.SelectionArrows.DoubleClickEntersSymbols) return;
-            var objectIndex = hit.IsValid ? hit.Key.ObjectIndex : -1;
-            if (_stage.RendersReferenceProjection)
-                _stage.TryHitTestProjectedObject(e.Location, 5, out objectIndex);
-            if (_sceneCompositionResult.TryGetOwner(objectIndex, out var owner))
+            if (UsesStageObjectPicking(_tool) && !_applicationSettings.SelectionArrows.DoubleClickEntersSymbols) return;
+            if (TryResolveSceneTransformInstance(e.Location, world, out var instance))
             {
-                if (!BeginSceneSymbolEditing(owner)) OpenDrawingObjectEditor(owner.DrawingObjectId);
+                var owner = new SceneCompositionObjectOwner(instance.Id, instance.DrawingObjectId, instance.Id);
+                if (!BeginSceneSymbolEditing(owner)) OpenDrawingObjectEditor(instance.DrawingObjectId);
             }
 
             return;
         }
 
-        if ((!IsSelectionArrow(_tool) || _applicationSettings.SelectionArrows.DoubleClickEntersSymbols)
+        if ((!UsesStageObjectPicking(_tool) || _applicationSettings.SelectionArrows.DoubleClickEntersSymbols)
             && TryResolveSceneInstanceAt(world, out var nestedInstance))
         {
             var owner = new SceneCompositionObjectOwner(nestedInstance.Id,
@@ -85,6 +83,7 @@ internal sealed partial class MainForm : Form
             }
         }
 
+        var hit = _scene.HitTestElement(world, _frame, SelectionToleranceWorld());
         if (SupportsMarqueeSelection(_tool)
             && (IsDrawingWorkspaceContext || IsSceneMaskEditing() || IsSceneDrawingContext())
             && TryBeginExistingTextEdit(hit))
@@ -247,6 +246,12 @@ internal sealed partial class MainForm : Form
             return;
         }
 
+        if (e.Button == MouseButtons.Left && TransformSelectionClickPending)
+        {
+            if (!PointerDragExceeded(e.Location)) return;
+            // A drag stays a drag even if it returns to the press point.
+            _additiveSelection = false;
+        }
         var dx = e.X - _lastMouse.Value.X;
         var dy = e.Y - _lastMouse.Value.Y;
         _lastMouse = e.Location;
@@ -431,7 +436,8 @@ internal sealed partial class MainForm : Form
                 BeginBlankMarqueeSelection(e.Location);
             }
         }
-        else if (IsSelectionArrow(_tool) && _selectedObject >= 0 && _startWorld is not null && _selectedStart is not null && e.Button == MouseButtons.Left)
+        else if ((IsSelectionArrow(_tool) || _mixedSelectionMove is not null)
+            && _selectedObject >= 0 && _startWorld is not null && _selectedStart is not null && e.Button == MouseButtons.Left)
         {
             if (!ShouldUpdateSelectionPointer(
                     _activeHandle,
@@ -587,18 +593,20 @@ internal sealed partial class MainForm : Form
         }
 
         var world = _stage.ScreenToWorld(e.Location);
-        if ((_tool is ToolMode.Transform or ToolMode.Distort)
-            && SelectedSceneInstance() is not null
-            && (_tool == ToolMode.Transform
-                ? _stage.HitTestTransformHandle(e.Location) != TransformHandleKind.None
-                : _stage.HitTestDistortHandle(e.Location) != TransformHandleKind.None))
+        if (_tool == ToolMode.Transform && SelectionTransformHandle(e.Location) != TransformHandleKind.None
+            || _tool == ToolMode.Distort && SelectedSceneInstance() is not null
+                && _stage.HitTestDistortHandle(e.Location) != TransformHandleKind.None)
         {
+            // A local drawing handle may cover a nested instance. Keep the gesture
+            // with its owner so the release can still pick through the handle.
+            if (SelectedSceneInstance() is null) return false;
             BeginSceneCompositionPointer(e);
             return true;
         }
 
         if (!TryResolveSceneInstanceAt(world, out var hit))
         {
+            if (_tool != ToolMode.Distort) return false;
             hit = null!;
             var localHit = _scene.HitTestElement(world, _frame, SelectionToleranceWorld());
             if (localHit.IsValid && _scene.IsObjectSelectable(localHit.Key.ObjectIndex, _frame)) return false;
@@ -613,19 +621,18 @@ internal sealed partial class MainForm : Form
     {
         if (!_movingMultiSelection && (instance is not null || TryResolveSceneInstanceAt(world, out instance)))
         {
-            if (!(IsAltPressed() && !IsShiftPressed() && _selectedSceneInstanceIds.Contains(instance.Id)))
-                SetSceneInstanceSelection(instance, additive: IsShiftPressed());
+            PickStageInstance(instance, IsShiftPressed());
             _sceneInstanceMoveActive = true;
             _transformLastPointer = world;
         }
-        else if (_movingMultiSelection || IsPointerInsideSelectedSceneInstance(world))
+        else if (_movingMultiSelection)
         {
             _sceneInstanceMoveActive = true;
             _transformLastPointer = world;
         }
         else
         {
-            if (!IsShiftPressed()) ClearStageAndTimelineSelectionFromEmptyClick();
+            BeginBlankMarqueeSelection(_startScreen!.Value);
         }
 
         if (_sceneInstanceMoveActive)
@@ -646,9 +653,58 @@ internal sealed partial class MainForm : Form
 
     private bool _pendingInstanceMovePreview;
 
+    private bool TransformSelectionClickPending => _tool == ToolMode.Transform
+        && _additiveSelection && !_forceMarqueeOnPointerDown
+        && _activeTransformHandle != TransformHandleKind.None
+        && !IsBlockSceneLayerEditing() && !(_motionTrackEnabled && _stage.MotionTrackVisible);
+
+    // A handle can cover another symbol, or even the entire body of a small symbol.
+    // Only its drag owns the transform. A Shift-click picks the artwork underneath.
+    private void ToggleTransformTargetAt(Point screen)
+    {
+        var world = _stage.ScreenToWorld(screen);
+        if ((IsSceneCompositionContext() || ActiveDrawingObject()?.Instances.Count > 0)
+            && TryResolveSceneTransformInstance(screen, world, out var instance))
+        {
+            if (_selectedSceneInstanceIds.Contains(instance.Id))
+            {
+                ToggleOffStageInstance(instance.Id);
+                return;
+            }
+            SetSceneInstanceSelection(instance, additive: true);
+        }
+        else if (IsEditableDrawingContext())
+        {
+            var hit = HitTestSelectionArrow(_scene, world, _frame, SelectionToleranceWorld());
+            if (!hit.IsValid || !_scene.IsObjectSelectable(hit.Key.ObjectIndex, _frame)) return;
+            AddToSelection(hit);
+        }
+        else return;
+        UpdateInspector();
+        _stage.InvalidateOverlay();
+    }
+
+    private TransformHandleKind SelectionTransformHandle(Point screen)
+    {
+        var handle = _stage.HitTestTransformHandle(screen);
+        if (handle != TransformHandleKind.Move || IsBlockSceneLayerEditing()
+            || _motionTrackEnabled && _stage.MotionTrackVisible) return handle;
+        // The entire oriented frame is a move target, including transparent gaps.
+        // Shift picks through it. Ctrl/Alt still distinguish artwork from blank space.
+        if (IsShiftPressed()) return TransformHandleKind.None;
+        if (!IsControlPressed() && !IsAltPressed()) return handle;
+        var world = _stage.ScreenToWorld(screen);
+        if ((IsSceneCompositionContext() || ActiveDrawingObject()?.Instances.Count > 0)
+            && TryResolveSceneTransformInstance(screen, world, out var instance))
+            return _selectedSceneInstanceIds.Contains(instance.Id) ? handle : TransformHandleKind.None;
+        if (!IsEditableDrawingContext()) return TransformHandleKind.None;
+        var hit = HitTestSelectionArrow(_scene, world, _frame, SelectionToleranceWorld());
+        return hit.IsValid && _selectedObjects.Contains(hit.Key.ObjectIndex) ? handle : TransformHandleKind.None;
+    }
+
     private void BeginSceneInstanceTransformPointer(MouseEventArgs e)
     {
-        var handle = _stage.HitTestTransformHandle(e.Location);
+        var handle = SelectionTransformHandle(e.Location);
         if (handle == TransformHandleKind.None)
         {
             var world = _stage.TransformOverlayScreenToWorld(e.Location);
@@ -656,22 +712,14 @@ internal sealed partial class MainForm : Form
                 e.Location,
                 world,
                 out var instance);
-            if (IsProjectedScene2DTransformView())
-            {
-                if (hasSelectableTarget) SetSceneInstanceSelection(instance);
-                else if (!IsShiftPressed()) ClearStageAndTimelineSelectionFromEmptyClick();
-            }
-            else if (ShouldBeginTransformMarquee(handle, hasSelectableTarget))
+            if (!hasSelectableTarget)
             {
                 BeginBlankMarqueeSelection(e.Location);
+                return;
             }
-            else
-            {
-                SetSceneInstanceSelection(instance);
-            }
-
+            PickStageInstance(instance, _additiveSelection);
             UpdateInspector();
-            return;
+            handle = TransformHandleKind.Move;
         }
 
         if (SelectedSceneInstance() is null) return;
@@ -682,7 +730,10 @@ internal sealed partial class MainForm : Form
         _transformLastPointer = _stage.TransformOverlayScreenToWorld(e.Location);
         if (handle == TransformHandleKind.Focus) return;
         if (handle == TransformHandleKind.Move) _sceneSnapMoveStartPointer = _transformLastPointer;
-        BeginSceneInstanceTransformPreview();
+        if (handle == TransformHandleKind.Move && !IsMovingBlockSceneLayer())
+            _pendingInstanceMovePreview = true;
+        else
+            BeginSceneInstanceTransformPreview();
         _duplicateProjectedDragArmed = handle == TransformHandleKind.Move
             && IsAltPressed() && !IsShiftPressed();
         _transformPivot = TransformPivotFor(handle, _stage.TransformFrame);
@@ -785,6 +836,7 @@ internal sealed partial class MainForm : Form
 
     private void MoveSelectedSceneInstance(PointF world)
     {
+        _pendingInstanceToggle = null;
         if (_pendingInstanceMovePreview)
         {
             _pendingInstanceMovePreview = false;
@@ -809,7 +861,7 @@ internal sealed partial class MainForm : Form
             var rawDelta = new Vector3(world.X - snapStart.X, world.Y - snapStart.Y, 0);
             var delta = ResolveSceneSnapDelta(rawDelta, correction => new Vector3(correction.X, correction.Y, 0));
             if (!IsScene3DView() && (ModifierKeys & Keys.Shift) != 0)
-                delta = Math.Abs(rawDelta.X) >= Math.Abs(rawDelta.Y) ? new Vector3(delta.X, 0, 0) : new Vector3(0, delta.Y, 0);
+                delta = ConstrainPlanarMove(delta.X, delta.Y);
             if (IsMovingBlockSceneLayer() && (_drawingTransformSession is not null || delta.X != 0 || delta.Y != 0))
             {
                 if (_drawingTransformSession is null)
@@ -918,7 +970,7 @@ internal sealed partial class MainForm : Form
             // derived from the box, so using it here would let the pivot chase its own rotation.
             var pivot = _transformFrameFrozenForRotation ? _transformFrozenPivot : _transformPivot;
             var angle = TransformPointerAngle(world, pivot);
-            var delta = NormalizeAngle(angle - _transformLastAngle);
+            var delta = RotationPointerDelta(angle);
             if (Math.Abs(delta) <= 0.0001f) return;
             var cos = MathF.Cos(delta);
             var sin = MathF.Sin(delta);
@@ -938,7 +990,6 @@ internal sealed partial class MainForm : Form
                     RotationZ = NormalizeDegrees(state.RotationZ + delta * 57.29578f)
                 });
             }
-            _transformLastAngle = angle;
             _drawingTransformAccumulatedAngle += delta;
             previewTransform = point => new PointF(
                 pivot.X + (point.X - pivot.X) * cos - (point.Y - pivot.Y) * sin,
@@ -1279,20 +1330,23 @@ internal sealed partial class MainForm : Form
     private void BeginTransformPointer(MouseEventArgs e)
     {
         if (e.Button != MouseButtons.Left) return;
-        var handle = _stage.HitTestTransformHandle(e.Location);
+        var handle = SelectionTransformHandle(e.Location);
         if (handle == TransformHandleKind.None)
         {
-            var hit = _scene.HitTestElement(_stage.ScreenToWorld(e.Location), _frame, SelectionToleranceWorld());
+            var hit = HitTestSelectionArrow(_scene, _stage.ScreenToWorld(e.Location), _frame, SelectionToleranceWorld());
             var hasSelectableTarget = hit.IsValid && _scene.IsObjectSelectable(hit.Key.ObjectIndex, _frame);
             if (ShouldBeginTransformMarquee(handle, hasSelectableTarget)) BeginBlankMarqueeSelection(e.Location);
             else if (hasSelectableTarget)
             {
-                if (_additiveSelection && _selectedObjects.Count > 0)
+                if (_additiveSelection && (_selectedObjects.Count > 0 || _selectedSceneInstanceIds.Count > 0))
                     AddToSelection(hit, deferPresentation: true);
                 else
                     SetSelection(hit, deferPresentation: true);
+                if (!_selectedObjects.Contains(hit.Key.ObjectIndex) || _selectedSceneInstanceIds.Count > 0) return;
+                UpdateTransformOverlay();
+                handle = TransformHandleKind.Move;
             }
-            return;
+            if (handle == TransformHandleKind.None) return;
         }
 
         _activeTransformHandle = handle;
@@ -1807,7 +1861,7 @@ internal sealed partial class MainForm : Form
         else if (IsRotationHandle(_activeTransformHandle))
         {
             var angle = TransformPointerAngle(world, _transformPivot);
-            var pointerDelta = NormalizeAngle(angle - _transformLastAngle);
+            var pointerDelta = RotationPointerDelta(angle);
             if (Math.Abs(pointerDelta) <= 0.0001f) return;
             _drawingTransformAccumulatedAngle += pointerDelta;
             if (!TryEnsureDrawingTransformSession(out var session)) return;
@@ -1821,7 +1875,6 @@ internal sealed partial class MainForm : Form
                     pivot.Y + (point.X - pivot.X) * sin + (point.Y - pivot.Y) * cos),
                 convertPrimitivesToPaths: false,
                 rebuildGeometryIndex: false);
-            _transformLastAngle = angle;
         }
         else if (IsSkewHandle(_activeTransformHandle))
         {
@@ -2308,6 +2361,18 @@ internal sealed partial class MainForm : Form
 
     private static float TransformPointerAngle(PointF point, PointF pivot) => MathF.Atan2(point.Y - pivot.Y, point.X - pivot.X);
 
+    private float _rotationPointerAngle;
+
+    private float RotationPointerDelta(float angle)
+    {
+        // Keep the unsnapped pointer arc so pressing or releasing Shift never loses motion.
+        _rotationPointerAngle += NormalizeAngle(angle - _transformLastAngle);
+        _transformLastAngle = angle;
+        const float step = MathF.PI / 4;
+        var target = IsShiftPressed() ? MathF.Round(_rotationPointerAngle / step) * step : _rotationPointerAngle;
+        return target - _drawingTransformAccumulatedAngle;
+    }
+
     private static float NormalizeAngle(float angle)
     {
         while (angle > MathF.PI) angle -= MathF.Tau;
@@ -2336,6 +2401,8 @@ internal sealed partial class MainForm : Form
     // the frame from the live geometry.
     private bool TryBeginRotationTransformFrame()
     {
+        _rotationPointerAngle = 0;
+        _drawingTransformAccumulatedAngle = 0;
         var frame = _stage.TransformFrame;
         if (!frame.IsValid) return false;
         _transformFrozenFrame = frame;
@@ -2608,7 +2675,14 @@ internal sealed partial class MainForm : Form
             && _tool is ToolMode.ObjectSelect or ToolMode.Select or ToolMode.Transform or ToolMode.Transform3D
                 or ToolMode.Distort or ToolMode.FreehandLasso or ToolMode.PolygonLasso or ToolMode.Text;
         var instanceClick = _pendingInstanceMovePreview;
+        var click = selectionGesture && !PointerDragExceeded(e.Location);
+        var toggle = click ? _pendingInstanceToggle : null;
+        // A body hit has already picked on press. Only a handle needs a second hit test.
+        var coveredTarget = click && TransformSelectionClickPending
+            && _activeTransformHandle != TransformHandleKind.Move ? _startScreen : null;
         StageMouseUpCore(sender, e);
+        if (coveredTarget is { } press) ToggleTransformTargetAt(press);
+        else if (toggle is not null) ToggleOffStageInstance(toggle);
         if (!selectionGesture || _inspectorCategory == InspectorCategory.None) return;
         RequestObjectInspectorForSelection();
         if (instanceClick && (_pendingPresentationRefresh & DeferredPresentationRefresh.Inspector) != 0)
@@ -2778,7 +2852,7 @@ internal sealed partial class MainForm : Form
         }
 
         if (e.Button == MouseButtons.Left
-            && IsSelectionArrow(_tool)
+            && (IsSelectionArrow(_tool) || _mixedSelectionMove is not null)
             && _selectedObject >= 0
             && _selectedStart is not null
             && !_forceMarqueeOnPointerDown
@@ -2795,8 +2869,11 @@ internal sealed partial class MainForm : Form
         }
 
         if (e.Button == MouseButtons.Left && PointerDragExceeded(e.Location)
-            && (IsMovingBlockSceneLayer() && _spatialTransformEditSession is not null
-                || _movingMultiSelection && _sceneInstanceMoveActive))
+            && (_sceneInstanceMoveActive
+                || IsMovingBlockSceneLayer() && _spatialTransformEditSession is not null
+                || _tool == ToolMode.Transform && _activeTransformHandle == TransformHandleKind.Move
+                    && SelectedSceneInstance() is not null
+                    && (!_stage.MotionTrackVisible || _stage.TransformBoundsVisible)))
         {
             MoveSelectedSceneInstance(_stage.TransformOverlayScreenToWorld(e.Location));
         }
@@ -2804,6 +2881,7 @@ internal sealed partial class MainForm : Form
         if (e.Button == MouseButtons.Left
             && (_tool is ToolMode.Transform or ToolMode.Distort)
             && SelectedSceneInstance() is null
+            && (!TransformSelectionClickPending || PointerDragExceeded(e.Location))
             && (_activeTransformHandle != TransformHandleKind.None
                 || _tool == ToolMode.Distort && _distortVisualHandleActive)
             && (PointerMovedFromStart(e.Location) || _geometryDirty || _distortPreviewChanged || _stage.BlockChunkDragActive))
@@ -3294,6 +3372,7 @@ internal sealed partial class MainForm : Form
 
     private void FinishPointerInteraction()
     {
+        _pendingInstanceToggle = null;
         var selectionOnly = IsSelectionArrow(_tool) && IsSceneDrawingContext()
             && !_geometryDirty && !_sceneInstanceTimelineDirty && !_sceneInstancePreviewDirty
             && !_undoCapturedForPointerEdit && _spatialTransformEditSession is null

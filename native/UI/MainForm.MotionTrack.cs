@@ -469,6 +469,7 @@ internal sealed partial class MainForm
     private bool MotionTrackPointerMove(MouseEventArgs e)
     {
         if (!_motionTrackEnabled || !_stage.MotionTrackVisible) return false;
+        if (_tool == ToolMode.Transform && _activeTransformHandle != TransformHandleKind.None) return false;
         if (_motionTrackDragSession is not null)
         {
             if (e.Button == MouseButtons.Left) UpdateMotionTrackDrag(e.Location);
@@ -521,6 +522,8 @@ internal sealed partial class MainForm
         if (!_motionTrackEnabled || !_stage.MotionTrackVisible) return false;
         // The two tools that edit anchors get the box; drawing tools keep their own marquee rules.
         if (_tool is not (ToolMode.ObjectSelect or ToolMode.Select or ToolMode.Transform)) return false;
+        // BeginMotionTrackPointer already yielded this press to Free Transform.
+        if (_tool == ToolMode.Transform && SelectionTransformHandle(location) != TransformHandleKind.None) return false;
         _motionTrackMarqueeActive = true;
         _motionTrackMarqueeStart = location;
         _stage.Capture = true;

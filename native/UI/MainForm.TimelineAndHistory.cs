@@ -98,9 +98,19 @@ internal sealed partial class MainForm : Form
             || IsTimelineEditShortcut(keyData);
     }
 
+    private void RefreshTransformModifierCursor(Keys key)
+    {
+        if (_tool != ToolMode.Transform || _lastMouse is not null || !_stage.IsHandleCreated) return;
+        if (key is Keys.ShiftKey or Keys.LShiftKey or Keys.RShiftKey
+            or Keys.ControlKey or Keys.LControlKey or Keys.RControlKey
+            or Keys.Menu or Keys.LMenu or Keys.RMenu)
+            RefreshInteractionCursorAtPointer();
+    }
+
     protected override void OnKeyDown(KeyEventArgs e)
     {
         base.OnKeyDown(e);
+        RefreshTransformModifierCursor(e.KeyCode);
         if (e.KeyCode == Keys.Space)
         {
             if (!TryHoldTemporaryCanvasPan()) return;
@@ -140,6 +150,7 @@ internal sealed partial class MainForm : Form
     protected override void OnKeyUp(KeyEventArgs e)
     {
         base.OnKeyUp(e);
+        RefreshTransformModifierCursor(e.KeyCode);
         var profile = ShortcutProfiles.ResolveProfile(
             _applicationSettings.ActiveShortcutProfileId,
             _applicationSettings.CustomShortcutProfiles);

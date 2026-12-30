@@ -77,6 +77,21 @@ internal readonly record struct TransformOverlayHandleGeometry(
     PointF Point,
     PointF Anchor);
 
+// One exterior strip between two adjacent resize handles, in screen pixels.
+internal readonly record struct TransformSkewRegion(
+    TransformHandleKind Kind, PointF Point, PointF Axis, float HalfWidth)
+{
+    internal const float HalfDepth = 10f;
+
+    public bool Contains(PointF screen)
+    {
+        var dx = screen.X - Point.X;
+        var dy = screen.Y - Point.Y;
+        return HalfWidth > 0 && MathF.Abs(dx * Axis.X + dy * Axis.Y) <= HalfWidth
+            && MathF.Abs(dx * Axis.Y - dy * Axis.X) <= HalfDepth;
+    }
+}
+
 internal readonly record struct TransformOverlayScreenGeometry(
     PointF TopLeft,
     PointF TopRight,
@@ -84,7 +99,7 @@ internal readonly record struct TransformOverlayScreenGeometry(
     PointF BottomLeft,
     TransformOverlayHandleGeometry[] ResizeHandles,
     TransformOverlayHandleGeometry[] RotationHandles,
-    TransformOverlayHandleGeometry[] SkewHandles)
+    TransformSkewRegion[] SkewHandles)
 {
     public bool Contains(PointF point)
     {
@@ -1013,22 +1028,36 @@ internal sealed partial class StageControl : Control
     public bool TransformBoundsVisible { get; private set; }
     public bool DistortBoundsVisible { get; private set; }
     public TransformOverlayFrame TransformFrame => _transformFrame;
-    /// <summary>
-    /// 变换框在屏幕上的旋转角度（度），手柄双向箭头光标据此跟随旋转后的框。
-    /// </summary>
-    internal float TransformOverlayAxisDegrees
+
+    // Derive directions from the same projected axes used to place the handles.
+    // Corner badges follow the corner direction. Midpoints use the default circular arrow.
+    internal float TransformCursorDegrees(TransformHandleKind handle)
     {
-        get
+        if (!TransformBoundsVisible || handle is TransformHandleKind.None or TransformHandleKind.Move
+            or TransformHandleKind.Focus) return 0f;
+
+        var origin = TransformOverlayPointToScreen(_transformFrame.TopLeft);
+        var x = UnitVector(origin, TransformOverlayPointToScreen(_transformFrame.TopRight));
+        var y = UnitVector(origin, TransformOverlayPointToScreen(_transformFrame.BottomLeft));
+        static float Angle(float dx, float dy) => MathF.Atan2(dy, dx) * 180f / MathF.PI;
+
+        return handle switch
         {
-            if (!TransformBoundsVisible) return 0f;
-            var geometry = GetTransformOverlayScreenGeometry();
-            var dx = geometry.TopRight.X - geometry.TopLeft.X;
-            var dy = geometry.TopRight.Y - geometry.TopLeft.Y;
-            return MathF.Abs(dx) < 0.0001f && MathF.Abs(dy) < 0.0001f
-                ? 0f
-                : MathF.Atan2(dy, dx) * 180f / MathF.PI;
-        }
+            TransformHandleKind.Rotate => 135f,
+            TransformHandleKind.RotateTopLeft => Angle(-x.X - y.X, -x.Y - y.Y) + 90f,
+            TransformHandleKind.RotateTopRight => Angle(x.X - y.X, x.Y - y.Y) + 90f,
+            TransformHandleKind.RotateBottomRight => Angle(x.X + y.X, x.Y + y.Y) + 90f,
+            TransformHandleKind.RotateBottomLeft => Angle(y.X - x.X, y.Y - x.Y) + 90f,
+            TransformHandleKind.TopLeft or TransformHandleKind.BottomRight =>
+                Angle(x.X + y.X, x.Y + y.Y) - 45f,
+            TransformHandleKind.TopRight or TransformHandleKind.BottomLeft =>
+                Angle(x.X - y.X, x.Y - y.Y) + 45f,
+            TransformHandleKind.Top or TransformHandleKind.Bottom => Angle(y.X, y.Y) - 90f,
+            TransformHandleKind.SkewLeft or TransformHandleKind.SkewRight => Angle(y.X, y.Y),
+            _ => Angle(x.X, x.Y)
+        };
     }
+
     internal DistortEnvelope DistortFrame => _distortFrame;
     public RectangleF TransformBounds => _transformBounds;
     public PointF TransformFocus => _transformFocus;
@@ -2865,16 +2894,25 @@ internal sealed partial class StageControl : Control
             return TransformHandleKind.Focus;
         }
 
+        // The strips start on the outline and extend outwards, never into the artwork.
+        foreach (var strip in geometry.SkewHandles)
+        {
+            if (strip.Contains(screen)) return strip.Kind;
+        }
         if (geometry.Contains(screen)) return TransformHandleKind.Move;
 
-        foreach (var (kind, point, _) in geometry.RotationHandles)
+        // Wrap around each actual handle, including approaches parallel to an edge.
+        // The polygon check above reserves the entire interior for moving.
+        const float rotationRadius = 43f;
+        foreach (var (kind, _, anchor) in geometry.RotationHandles)
         {
-            ConsiderHandle(kind, point, 16f);
+            ConsiderHandle(kind, anchor, rotationRadius);
         }
-
-        foreach (var (kind, point, _) in geometry.SkewHandles)
+        foreach (var (kind, point, _) in geometry.ResizeHandles)
         {
-            ConsiderHandle(kind, point, 14f);
+            if (kind is TransformHandleKind.Top or TransformHandleKind.Bottom
+                or TransformHandleKind.Left or TransformHandleKind.Right)
+                ConsiderHandle(TransformHandleKind.Rotate, point, rotationRadius);
         }
 
         return nearestHandle;
@@ -2892,9 +2930,7 @@ internal sealed partial class StageControl : Control
     {
         var focus = TransformOverlayPointToScreen(_transformFocus);
         const float minimumHandleSeparation = 20f;
-        return geometry.ResizeHandles.All(handle => Distance(focus, handle.Point) > minimumHandleSeparation)
-            && geometry.RotationHandles.All(handle => Distance(focus, handle.Point) > minimumHandleSeparation)
-            && geometry.SkewHandles.All(handle => Distance(focus, handle.Point) > minimumHandleSeparation);
+        return geometry.ResizeHandles.All(handle => Distance(focus, handle.Point) > minimumHandleSeparation);
     }
 
     public TransformHandleKind HitTestDistortHandle(Point screen)
@@ -3049,6 +3085,15 @@ internal sealed partial class StageControl : Control
         var axisY = UnitVector(topLeft, bottomLeft);
         const float offset = 19;
 
+        TransformSkewRegion SkewStrip(TransformHandleKind kind, PointF start, PointF end)
+        {
+            var halfSpan = Distance(start, end) * 0.5f;
+            // Keep at least 16 px clear next to each control. Tiny gaps have no skew target.
+            var halfWidth = MathF.Max(0, halfSpan - MathF.Max(16f, halfSpan * 0.35f));
+            var point = OffsetFromEdge(start, end, Midpoint(start, end), center, TransformSkewRegion.HalfDepth);
+            return new(kind, point, UnitVector(start, end), halfWidth);
+        }
+
         return new TransformOverlayScreenGeometry(
             topLeft,
             topRight,
@@ -3071,10 +3116,14 @@ internal sealed partial class StageControl : Control
                 new(TransformHandleKind.RotateBottomLeft, Offset(bottomLeft, axisX, -offset, axisY, offset), bottomLeft)
             ],
             [
-                new(TransformHandleKind.SkewTop, OffsetFromEdge(topLeft, topRight, top, center, offset), top),
-                new(TransformHandleKind.SkewRight, OffsetFromEdge(topRight, bottomRight, right, center, offset), right),
-                new(TransformHandleKind.SkewBottom, OffsetFromEdge(bottomLeft, bottomRight, bottom, center, offset), bottom),
-                new(TransformHandleKind.SkewLeft, OffsetFromEdge(topLeft, bottomLeft, left, center, offset), left)
+                SkewStrip(TransformHandleKind.SkewTop, topLeft, top),
+                SkewStrip(TransformHandleKind.SkewTop, top, topRight),
+                SkewStrip(TransformHandleKind.SkewRight, topRight, right),
+                SkewStrip(TransformHandleKind.SkewRight, right, bottomRight),
+                SkewStrip(TransformHandleKind.SkewBottom, bottomRight, bottom),
+                SkewStrip(TransformHandleKind.SkewBottom, bottom, bottomLeft),
+                SkewStrip(TransformHandleKind.SkewLeft, bottomLeft, left),
+                SkewStrip(TransformHandleKind.SkewLeft, left, topLeft)
             ]);
     }
 

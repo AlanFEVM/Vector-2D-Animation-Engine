@@ -123,7 +123,11 @@ internal sealed partial class Direct2DStageRenderer
             if (stage.DrawingObjectSelectionContours.Length > 0)
                 DrawComponentSelectionContours(stage, stage.DrawingObjectSelectionContours, outline, width);
             else
-                _target!.DrawRectangle(Rect(screen.X, screen.Y, screen.Width, screen.Height), outline, width);
+                foreach (var frame in stage.InstanceSelectionFrames)
+                {
+                    var box = stage.WorldToScreenBounds(frame);
+                    _target!.DrawRectangle(Rect(box.X, box.Y, box.Width, box.Height), outline, width);
+                }
         }
         DrawBoxDecorations(stage, screen, outline, width);
     }

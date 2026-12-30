@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using CursorFeedback = VectorAnimationEngine.StageControl.SelectionArrowCursorFeedback;
 
 namespace VectorAnimationEngine;
 
@@ -738,6 +739,10 @@ internal static partial class Benchmark
                 throw new InvalidOperationException(
                     $"Projected 2D Free Transform could not hit its visible resize handle: {projectedScaleHit}.");
             }
+            RequireMethod(typeof(MainForm), "UpdateInteractionCursor", [typeof(Point)]).Invoke(form, [projectedScaleHandle]);
+            AssertTimeline(stage.Cursor == stage.SelectionArrowCursorFor(false, CursorFeedback.ScaleDiagonalDown,
+                stage.TransformCursorDegrees(projectedScaleHit)),
+                "Projected 2D Front did not show the resize cursor at the visible bottom-right handle.");
             stageMouseDown.Invoke(
                 form,
                 [stage, new MouseEventArgs(MouseButtons.Left, 1, projectedScaleHandle.X, projectedScaleHandle.Y, 0)]);
@@ -10281,6 +10286,49 @@ internal static partial class Benchmark
             throw new InvalidOperationException("Frozen rotation regression did not expose the transform box.");
         }
 
+        // Keep the pivot and edge targets separated regardless of the initial document zoom.
+        var origin = stage.ScreenToWorld(new Point(120, 120));
+        var end = stage.ScreenToWorld(new Point(360, 280));
+        stage.SetTransformOverlay(true, RectangleF.FromLTRB(origin.X, origin.Y, end.X, end.Y));
+        var cursorFrame = stage.GetTransformOverlayScreenGeometry();
+        void CheckCursor(PointF point, CursorFeedback feedback, float degrees = 0f)
+        {
+            updateCursor.Invoke(form, [Point.Round(point)]);
+            AssertTimeline(stage.Cursor == stage.SelectionArrowCursorFor(false, feedback, degrees),
+                $"Expected {feedback} at {point} with angle {degrees}.");
+        }
+        foreach (var resize in cursorFrame.ResizeHandles)
+        {
+            CheckCursor(resize.Point, resize.Kind switch
+            {
+                TransformHandleKind.TopLeft or TransformHandleKind.BottomRight => CursorFeedback.ScaleDiagonalDown,
+                TransformHandleKind.TopRight or TransformHandleKind.BottomLeft => CursorFeedback.ScaleDiagonalUp,
+                TransformHandleKind.Top or TransformHandleKind.Bottom => CursorFeedback.ScaleVertical,
+                _ => CursorFeedback.ScaleHorizontal
+            });
+        }
+        foreach (var skew in cursorFrame.SkewHandles)
+        {
+            var vertical = skew.Kind is TransformHandleKind.SkewLeft or TransformHandleKind.SkewRight;
+            CheckCursor(skew.Point, CursorFeedback.TransformSkew, vertical ? 90f : 0f);
+        }
+        AssertTimeline(cursorFrame.SkewHandles.Length == 8,
+            "Each edge needs a skew strip on both sides of its midpoint.");
+        foreach (var x in new[] { 180, 300 })
+        {
+            CheckCursor(new PointF(x, 115), CursorFeedback.TransformSkew);
+            CheckCursor(new PointF(x, 120), CursorFeedback.TransformSkew);
+            CheckCursor(new PointF(x, 121), CursorFeedback.Move);
+        }
+        CheckCursor(new PointF(108, 132), CursorFeedback.TransformRotate, -45f);
+        CheckCursor(new PointF(132, 108), CursorFeedback.TransformRotate, -45f);
+        CheckCursor(new PointF(132, 132), CursorFeedback.Move);
+        CheckCursor(new PointF(240, 102), CursorFeedback.TransformRotate, 135f);
+        CheckCursor(new PointF(240, 136), CursorFeedback.Move);
+        CheckCursor(new PointF(240, 200), CursorFeedback.TransformPivot);
+        CheckCursor(new PointF(160, 160), CursorFeedback.Move);
+        updateOverlay.Invoke(form, null);
+
         var startFrame = stage.TransformFrame;
         var geometry = stage.GetTransformOverlayScreenGeometry();
         if (geometry.RotationHandles.Length == 0)
@@ -10296,9 +10344,21 @@ internal static partial class Benchmark
                 $"The visible rotation handle was not hit-testable: {stage.HitTestTransformHandle(handleScreen)}.");
         }
 
+        foreach (var corner in geometry.RotationHandles)
+        {
+            var degrees = corner.Kind switch
+            {
+                TransformHandleKind.RotateTopLeft => -45f,
+                TransformHandleKind.RotateTopRight => 45f,
+                TransformHandleKind.RotateBottomRight => 135f,
+                TransformHandleKind.RotateBottomLeft => -135f,
+                _ => throw new InvalidOperationException("Unexpected rotation handle.")
+            };
+            updateCursor.Invoke(form, [Point.Round(corner.Point)]);
+            AssertTimeline(stage.Cursor == stage.SelectionArrowCursorFor(false, CursorFeedback.TransformRotate, degrees),
+                $"The rotation cursor did not face {corner.Kind}.");
+        }
         updateCursor.Invoke(form, [handleScreen]);
-        AssertTimeline(stage.Cursor == stage.SelectionArrowCursorFor(false, StageControl.SelectionArrowCursorFeedback.Rotate),
-            "Hovering a Free Transform rotation handle did not use the black rotate cursor.");
 
         mouseDown.Invoke(form, [stage, new MouseEventArgs(MouseButtons.Left, 1, handleScreen.X, handleScreen.Y, 0)]);
         if (frozenField.GetValue(form) is not true)
@@ -10336,6 +10396,8 @@ internal static partial class Benchmark
         }
 
         var movedFrame = stage.TransformFrame;
+        AssertTimeline(stage.Cursor == stage.SelectionArrowCursorFor(false, CursorFeedback.TransformRotate,
+            stage.TransformCursorDegrees(rotateHandle.Kind)), "The rotation cursor did not follow the captured frame.");
         if (!movedFrame.IsValid)
         {
             throw new InvalidOperationException("The transform box became invalid during rotation.");

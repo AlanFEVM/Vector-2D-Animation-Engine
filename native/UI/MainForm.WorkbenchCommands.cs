@@ -1070,7 +1070,8 @@ internal sealed partial class MainForm : Form
             _stage.Cursor = EngineCursor(ArrowCursorFeedback.Crosshair);
             return;
         }
-        if (IsSceneReferenceView())
+        if (IsSceneReferenceView()
+            && !(_tool is ToolMode.Transform or ToolMode.Distort && IsProjectedScene2DTransformView()))
         {
             _stage.ClearBrushTipCursor();
             _stage.ClearFillToolCursor();
@@ -1224,7 +1225,7 @@ internal sealed partial class MainForm : Form
             if (!localObjectHasPriority)
             {
                 var moving = _sceneInstanceMoveActive
-                    || TryResolveSceneInstanceAt(world, out _) || IsPointerInsideSelectedSceneInstance(world);
+                    || TryResolveSceneInstanceAt(world, out _);
                 ApplySelectionArrowCursor(moving ? ArrowCursorFeedback.Move : ArrowCursorFeedback.None);
                 return;
             }
@@ -1248,10 +1249,16 @@ internal sealed partial class MainForm : Form
 
         if (_tool == ToolMode.Transform)
         {
-            var handle = _activeTransformHandle != TransformHandleKind.None
-                ? _activeTransformHandle
-                : _stage.HitTestTransformHandle(screen);
-            _stage.Cursor = CursorForTransformHandle(handle);
+            var handle = _movingMultiSelection ? TransformHandleKind.Move
+                : _activeTransformHandle != TransformHandleKind.None ? _activeTransformHandle
+                : _marqueeSelecting ? TransformHandleKind.None
+                : SelectionTransformHandle(screen);
+            var adding = handle == TransformHandleKind.None && IsShiftPressed()
+                && !IsControlPressed() && !IsAltPressed() && !IsBlockSceneLayerEditing()
+                && !(_motionTrackEnabled && _stage.MotionTrackVisible);
+            _stage.Cursor = adding
+                ? _stage.SelectionArrowCursorFor(false, ArrowCursorFeedback.Insert)
+                : CursorForTransformHandle(handle);
             return;
         }
 
@@ -1406,41 +1413,21 @@ internal sealed partial class MainForm : Form
         return false;
     }
 
-    private static bool IsTransformScaleHandle(TransformHandleKind handle) => handle is
-        TransformHandleKind.TopLeft or TransformHandleKind.TopRight
-            or TransformHandleKind.BottomLeft or TransformHandleKind.BottomRight
-            or TransformHandleKind.Top or TransformHandleKind.Bottom
-            or TransformHandleKind.Left or TransformHandleKind.Right
-            or TransformHandleKind.SkewTop or TransformHandleKind.SkewBottom
-            or TransformHandleKind.SkewLeft or TransformHandleKind.SkewRight;
-
     private Cursor CursorForTransformHandle(TransformHandleKind handle)
     {
-        // 双向箭头要跟随变换框当前的旋转角度，否则旋转后箭头方向会与实际拉伸方向相反。
-        var frameDegrees = IsTransformScaleHandle(handle) ? _stage.TransformOverlayAxisDegrees : 0f;
-        return handle switch
+        var feedback = handle switch
         {
-            TransformHandleKind.TopLeft or TransformHandleKind.BottomRight =>
-                _stage.SelectionArrowCursorFor(false, ArrowCursorFeedback.ScaleDiagonalDown, frameDegrees),
-            TransformHandleKind.TopRight or TransformHandleKind.BottomLeft =>
-                _stage.SelectionArrowCursorFor(false, ArrowCursorFeedback.ScaleDiagonalUp, frameDegrees),
-            TransformHandleKind.Top or TransformHandleKind.Bottom =>
-                _stage.SelectionArrowCursorFor(false, ArrowCursorFeedback.ScaleVertical, frameDegrees),
-            TransformHandleKind.Left or TransformHandleKind.Right =>
-                _stage.SelectionArrowCursorFor(false, ArrowCursorFeedback.ScaleHorizontal, frameDegrees),
-            TransformHandleKind.Move => _stage.SelectionArrowCursorFor(false, ArrowCursorFeedback.Move),
-            TransformHandleKind.Rotate
-                or TransformHandleKind.RotateTopLeft
-                or TransformHandleKind.RotateTopRight
-                or TransformHandleKind.RotateBottomRight
-                or TransformHandleKind.RotateBottomLeft => _stage.SelectionArrowCursorFor(false, ArrowCursorFeedback.Rotate),
-            TransformHandleKind.SkewTop or TransformHandleKind.SkewBottom =>
-                _stage.SelectionArrowCursorFor(false, ArrowCursorFeedback.ScaleHorizontal, frameDegrees),
-            TransformHandleKind.SkewLeft or TransformHandleKind.SkewRight =>
-                _stage.SelectionArrowCursorFor(false, ArrowCursorFeedback.ScaleVertical, frameDegrees),
-            TransformHandleKind.Focus => EngineCursor(ArrowCursorFeedback.Crosshair),
-            _ => _stage.SelectionArrowCursorFor(false, ArrowCursorFeedback.None)
+            TransformHandleKind.TopLeft or TransformHandleKind.BottomRight => ArrowCursorFeedback.ScaleDiagonalDown,
+            TransformHandleKind.TopRight or TransformHandleKind.BottomLeft => ArrowCursorFeedback.ScaleDiagonalUp,
+            TransformHandleKind.Top or TransformHandleKind.Bottom => ArrowCursorFeedback.ScaleVertical,
+            TransformHandleKind.Left or TransformHandleKind.Right => ArrowCursorFeedback.ScaleHorizontal,
+            TransformHandleKind.Move => ArrowCursorFeedback.Move,
+            TransformHandleKind.Focus => ArrowCursorFeedback.TransformPivot,
+            _ when IsRotationHandle(handle) => ArrowCursorFeedback.TransformRotate,
+            _ when IsSkewHandle(handle) => ArrowCursorFeedback.TransformSkew,
+            _ => ArrowCursorFeedback.None
         };
+        return _stage.SelectionArrowCursorFor(false, feedback, _stage.TransformCursorDegrees(handle));
     }
 
     private Cursor CursorForEditHandle(EditHandleKind handle)

@@ -319,7 +319,7 @@ internal sealed partial class MainForm : Form
         else FinalizePendingMarqueeSelectionCancellation(deferPresentation: true);
         var projectedInstances = sceneCompositionContext && _stage.UsesReferenceProjection;
         if (_stage.CanvasRotation != 0 && Math.Abs(dx) + Math.Abs(dy) > 6
-            && (!sceneCompositionContext || !projectedInstances && !_subtractMarquee && IsSelectionArrow(_tool)))
+            && (!sceneCompositionContext || !projectedInstances && !_subtractMarquee && UsesStageObjectPicking(_tool)))
         {
             CompleteRotatedStageMarquee(startScreen, endScreen);
             return;
@@ -400,7 +400,7 @@ internal sealed partial class MainForm : Form
                     .ToArray()
                 : [];
             var materialized = _scene.MaterializeMarqueeSelectionParts(
-                bounds, _frame, selectWholeObjectsOnContact: IsSelectionArrow(_tool));
+                bounds, _frame, selectWholeObjectsOnContact: UsesStageObjectPicking(_tool));
             var objects = _scene.QuerySelectableDrawingObjects(bounds, _frame);
             var selectedObjects = objects
                 .Where(index => !IsSceneBlockFace(index) && _scene.IsObjectGeometryInsideBounds(index, bounds))
@@ -1842,8 +1842,8 @@ internal sealed partial class MainForm : Form
             _selectedObject = -1;
             _selectedElement = DrawingElementHit.None;
         }
-        SyncSelectionToStage();
         RefreshSelectedSceneInstanceObjectIndices();
+        SyncSelectionToStage();
         UpdateSceneInstanceSelectionOverlay();
         // Selecting a different instance changes whether (and which) motion track is available, so
         // the timeline toggle and the Stage overlay must be refreshed here rather than only on the
@@ -1896,8 +1896,8 @@ internal sealed partial class MainForm : Form
             _selectedObject = -1;
             _selectedElement = DrawingElementHit.None;
         }
-        SyncSelectionToStage(syncTimelineLayer: syncTimelineLayer);
         RefreshSelectedSceneInstanceObjectIndices();
+        SyncSelectionToStage(syncTimelineLayer: syncTimelineLayer);
         UpdateSceneInstanceSelectionOverlay();
         RebuildMotionTrackPreview();
     }
@@ -2033,7 +2033,10 @@ internal sealed partial class MainForm : Form
         if (IsWholeObjectOnlyObject(hit.Key.ObjectIndex))
         {
             var importedObjects = _selectedObjects.ToList();
-            if (!importedObjects.Remove(hit.Key.ObjectIndex)) importedObjects.Add(hit.Key.ObjectIndex);
+            var component = _stage.SelectionComponent(hit.Key.ObjectIndex);
+            if (component > 0 && importedObjects.Contains(hit.Key.ObjectIndex))
+                importedObjects.RemoveAll(index => _stage.SelectionComponent(index) == component);
+            else if (!importedObjects.Remove(hit.Key.ObjectIndex)) importedObjects.Add(hit.Key.ObjectIndex);
             SetMixedSelection(importedObjects, retainedInstances, retainedPrimaryInstance);
             return;
         }
@@ -2346,6 +2349,8 @@ internal sealed partial class MainForm : Form
             _transformCurrentBounds = frozenFrame.Bounds;
             _stage.SetDistortOverlay(false, default);
             _stage.SetTransformOverlay(true, frozenFrame, frozenFocus, referenceTransform);
+            if (IsRotationHandle(_activeTransformHandle))
+                _stage.Cursor = CursorForTransformHandle(_activeTransformHandle);
             return;
         }
 
@@ -2362,9 +2367,10 @@ internal sealed partial class MainForm : Form
         TransformOverlayFrame? orientedFrame = null;
         if (_tool is ToolMode.Transform or ToolMode.Distort)
         {
+            var includeDrawing = IsBlockSceneLayerEditing() || _tool == ToolMode.Transform && IsEditableDrawingContext();
             if (SelectedSceneInstance() is not null)
             {
-                if ((!IsBlockSceneLayerEditing() || _selectedObjects.Count == 0)
+                if ((!includeDrawing || _selectedObjects.Count == 0)
                     && TryGetSelectedSceneInstanceFrame(out var frame))
                 {
                     orientedFrame = frame;
@@ -2375,7 +2381,7 @@ internal sealed partial class MainForm : Form
                     TryGetSelectedSceneInstanceBounds(out bounds);
                 }
             }
-            if (SelectedSceneInstance() is null || IsBlockSceneLayerEditing())
+            if (SelectedSceneInstance() is null || includeDrawing)
             {
                 foreach (var objectIndex in _selectedObjects)
                 {
@@ -2782,24 +2788,6 @@ internal sealed partial class MainForm : Form
             MessageBoxIcon.Warning);
     }
 
-    private bool DeleteNestedDrawingObjectInstance(string instanceId)
-    {
-        if (IsSceneCompositionContext() || string.IsNullOrWhiteSpace(instanceId)) return false;
-        var container = ActiveDrawingObject();
-        if (container is null
-            || !_project.TryRemoveDrawingObjectInstance(container.Id, instanceId, out var removed)
-            || removed is null)
-        {
-            return false;
-        }
-
-        ClearSelection();
-        _timeline.RefreshTimeline();
-        RefreshDrawingObjectAssetPresentation();
-        AppLog.Info($"Deleted nested symbol instance: {removed.Name}");
-        return true;
-    }
-
     private bool DeleteSelectedNestedDrawingObjectInstances()
     {
         if (!IsEditableDrawingContext()) return false;
@@ -2845,7 +2833,7 @@ internal sealed partial class MainForm : Form
     private bool TryGetStageContextDrawingElement(Point screen, out DrawingElementHit hit)
     {
         hit = DrawingElementHit.None;
-        if (IsShotDirectorContext() || DrawingToolsBlocked()) return false;
+        if (IsShotDirectorContext() || !IsEditableDrawingContext() || DrawingToolsBlocked()) return false;
         var candidate = _scene.HitTestElement(
             _stage.ScreenToWorld(screen),
             _frame,
@@ -2858,7 +2846,7 @@ internal sealed partial class MainForm : Form
     private bool TryGetStageContextLineObject(Point screen, out int objectIndex)
     {
         objectIndex = -1;
-        if (IsShotDirectorContext() || DrawingToolsBlocked()) return false;
+        if (IsShotDirectorContext() || !IsEditableDrawingContext() || DrawingToolsBlocked()) return false;
 
         var world = _stage.ScreenToWorld(screen);
         var hit = _scene.HitTestElement(world, _frame, SelectionToleranceWorld());
@@ -2939,7 +2927,7 @@ internal sealed partial class MainForm : Form
         var compositionResult = ActiveInstanceCompositionResult();
         var instances = ActiveEditableInstances();
         var maskClips = UsesFlatSceneMaskSelectionClipping(compositionScene) ? _stage.SceneCompositionMaskClips : null;
-        var selected = IsSelectionArrow(_tool)
+        var selected = UsesStageObjectPicking(_tool)
             ? FindCompositionInstancesTouchingMarquee(compositionScene, compositionResult, instances,
                 [new(bounds.Left, bounds.Top), new(bounds.Right, bounds.Top), new(bounds.Right, bounds.Bottom),
                     new(bounds.Left, bounds.Bottom)], maskClips)

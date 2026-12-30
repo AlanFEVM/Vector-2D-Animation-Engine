@@ -6,16 +6,17 @@ internal sealed partial class StageControl
     // Keep the selection in screen coordinates, including during a retained drag.
     internal bool UsesProjectedSelectionBox => UsesSpatialFrontProjection;
 
-    // Keep the projected bounds available for drag hit testing even when the artwork
-    // is highlighted along its contours. Bitmap-only selections keep their own boxes.
+    // A placed symbol has a frame even when its source artwork is made of raw paths.
+    // The vector outline preference applies to editing those paths inside the symbol.
     internal bool DrawProjectedSelectionBoxes => UsesProjectedSelectionBox
         && (SelectionArrows.ShowVectorSelectionBoxes || TransformMode || DistortMode
-            || !_reference3DSelectedObjects.Any(i => (uint)i < Scene.ObjectCount && Scene.ShapeKind[i] != ShapeKind.Bitmap));
+            || _reference3DSelectedObjects.All(i => (uint)i < Scene.ObjectCount
+                && (Scene.ShapeKind[i] == ShapeKind.Bitmap || SelectionInstanceId(SceneCompositionResult, i).Length > 0)));
 
     internal List<RectangleF> ProjectedSelectionBoxes()
     {
         var boxes = new List<RectangleF>();
-        if (TransformMode || DistortMode) return boxes;
+        if (DistortMode || TransformMode && _reference3DSelectedObjects.Length < 2) return boxes;
         var groups = new Dictionary<(string, int), int>();
         foreach (var index in _reference3DSelectedObjects)
         {
@@ -26,7 +27,7 @@ internal sealed partial class StageControl
             item.Offset(InstanceMovePreviewOffset);
             AddObjectBox(boxes, groups, Scene, SceneCompositionResult, index, item);
         }
-        AppendOuterBox(boxes);
+        if (TransformMode && boxes.Count == 1) boxes.Clear();
         return boxes;
     }
 

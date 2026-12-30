@@ -16,9 +16,11 @@ internal sealed partial class MainForm
     {
         if ((!IsSceneCompositionContext() && ActiveDrawingObject()?.Instances.Count is not > 0)
             || IsScene3DView() || IsShotDirectorContext() || e.Button != MouseButtons.Left
-            || (_tool != ToolMode.Select && !(_tool == ToolMode.ObjectSelect && IsProjectedScene2DTransformView()))
+            || !UsesStageObjectPicking(_tool)
             || !(IsAltPressed() || IsControlPressed())) return false;
         if (!IsSceneCompositionContext() && IsControlPressed() && IsShiftPressed() && !IsAltPressed()) return false;
+        if (_tool == ToolMode.Transform && SelectionTransformHandle(e.Location) != TransformHandleKind.None)
+            return false;
         // Alt on an already selected body keeps the duplicate gesture. Elsewhere it subtracts.
         if (IsAltPressed() && !IsShiftPressed())
         {
@@ -26,7 +28,7 @@ internal sealed partial class MainForm
                 ? TryResolveProjectedSceneInstance(e.Location, out var projected) ? projected : null
                 : TryResolveSceneInstanceAt(_stage.ScreenToWorld(e.Location), out var flat) ? flat : null;
             if (hit is not null && _selectedSceneInstanceIds.Contains(hit.Id)) return false;
-            if (!IsSceneCompositionContext())
+            if (IsEditableDrawingContext())
             {
                 var local = _scene.HitTestElement(_stage.ScreenToWorld(e.Location), _frame, SelectionToleranceWorld());
                 if (local.IsValid && _selectedObjects.Contains(local.Key.ObjectIndex)) return false;
@@ -56,7 +58,7 @@ internal sealed partial class MainForm
         { RestoreMarqueeBaseSelection(); return; }
         var bounds = RectangleF.FromLTRB(Math.Min(start.X, end.X), Math.Min(start.Y, end.Y),
             Math.Max(start.X, end.X), Math.Max(start.Y, end.Y));
-        var hits = IsScene2DFrontView() && IsSelectionArrow(_tool)
+        var hits = IsScene2DFrontView() && UsesStageObjectPicking(_tool)
             ? ProjectedInstancesTouchingMarquee(bounds)
             : ProjectedInstancesInsideMarquee(bounds);
         var original = _marqueeInstanceSelectionBase.ToHashSet(StringComparer.Ordinal);

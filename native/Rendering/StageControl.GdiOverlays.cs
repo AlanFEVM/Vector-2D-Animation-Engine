@@ -17,7 +17,7 @@ internal sealed partial class StageControl : Control
             using var outline = new Pen(Theme.Accent, SelectionArrows.OutlineWidth * DeviceDpi / 96f);
             foreach (var box in boxes)
                 g.DrawRectangle(outline, box.X, box.Y, box.Width, box.Height);
-            if (UsesObjectSelectionOverlay && boxes.Count > 0) DrawBoxDecorations(g, boxes[^1], outline);
+            if (UsesObjectSelectionOverlay && boxes.Count > 0) DrawBoxDecorations(g, boxes.Aggregate(RectangleF.Union), outline);
             if (TransformMode || DistortMode)
             {
                 DrawTransformOverlay(g);
@@ -1574,23 +1574,23 @@ internal sealed partial class StageControl : Control
         if (!TransformBoundsVisible) return;
         var geometry = GetTransformOverlayScreenGeometry();
         var corners = new[] { geometry.TopLeft, geometry.TopRight, geometry.BottomRight, geometry.BottomLeft };
-        using var boundsPen = new Pen(Color.FromArgb(255, 62, 157, 224), TransformOutlineWidth);
-        using var keylinePen = new Pen(Color.FromArgb(255, 250, 253, 255), TransformKeylineWidth);
-        using var surface = new SolidBrush(Color.FromArgb(255, 250, 253, 255));
+        using var boundsPen = new Pen(Theme.Accent, TransformOutlineWidth);
+        using var keylinePen = new Pen(Theme.AccentText, TransformKeylineWidth);
+        using var handleBorder = new Pen(Theme.AccentText, TransformOutlineWidth);
         g.DrawPolygon(keylinePen, corners);
         g.DrawPolygon(boundsPen, corners);
 
         const float halfHandle = TransformResizeHandleSize * 0.5f;
         foreach (var (_, point, _) in geometry.ResizeHandles)
         {
-            g.FillRectangle(surface, point.X - halfHandle, point.Y - halfHandle, TransformResizeHandleSize, TransformResizeHandleSize);
-            g.DrawRectangle(boundsPen, point.X - halfHandle, point.Y - halfHandle, TransformResizeHandleSize, TransformResizeHandleSize);
+            g.FillRectangle(BrushFor(Theme.Accent.ToArgb()), point.X - halfHandle, point.Y - halfHandle, TransformResizeHandleSize, TransformResizeHandleSize);
+            g.DrawRectangle(handleBorder, point.X - halfHandle, point.Y - halfHandle, TransformResizeHandleSize, TransformResizeHandleSize);
         }
 
         if (IsTransformFocusVisible(geometry))
         {
             var focus = TransformOverlayPointToScreen(_transformFocus);
-            g.FillEllipse(surface, focus.X - 4, focus.Y - 4, 8, 8);
+            g.FillEllipse(BrushFor(Theme.AccentText.ToArgb()), focus.X - 4, focus.Y - 4, 8, 8);
             g.DrawEllipse(boundsPen, focus.X - 4, focus.Y - 4, 8, 8);
             g.DrawLine(boundsPen, focus.X - 6, focus.Y, focus.X + 6, focus.Y);
             g.DrawLine(boundsPen, focus.X, focus.Y - 6, focus.X, focus.Y + 6);
@@ -1663,12 +1663,15 @@ internal sealed partial class StageControl : Control
             DrawComponentSelectionContours(g, DrawingObjectSelectionContours, outline);
             return;
         }
-        var rect = WorldToScreenBounds(_drawingObjectSelectionBounds);
-        if (rect.Width <= 0 || rect.Height <= 0) return;
         if (TransformMode || DistortMode) return;
-        if (!SimpleSelectionHighlightEnabled) g.DrawRectangle(_drawingObjectSelectionOuterGlowPen, rect.X, rect.Y, rect.Width, rect.Height);
-        if (!SimpleSelectionHighlightEnabled) g.DrawRectangle(_drawingObjectSelectionGlowPen, rect.X, rect.Y, rect.Width, rect.Height);
-        g.DrawRectangle(_drawingObjectSelectionPen, rect.X, rect.Y, rect.Width, rect.Height);
+        foreach (var bounds in InstanceSelectionFrames)
+        {
+            var rect = WorldToScreenBounds(bounds);
+            if (rect.Width <= 0 || rect.Height <= 0) continue;
+            if (!SimpleSelectionHighlightEnabled) g.DrawRectangle(_drawingObjectSelectionOuterGlowPen, rect.X, rect.Y, rect.Width, rect.Height);
+            if (!SimpleSelectionHighlightEnabled) g.DrawRectangle(_drawingObjectSelectionGlowPen, rect.X, rect.Y, rect.Width, rect.Height);
+            g.DrawRectangle(_drawingObjectSelectionPen, rect.X, rect.Y, rect.Width, rect.Height);
+        }
         if (DrawingObjectAnchorVisible)
         {
             var anchor = WorldToScreen(_drawingObjectAnchor);

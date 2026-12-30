@@ -3,6 +3,7 @@ namespace VectorAnimationEngine;
 internal sealed partial class MainForm
 {
     internal static bool IsSelectionArrow(ToolMode tool) => tool is ToolMode.Select or ToolMode.ObjectSelect;
+    private static bool UsesStageObjectPicking(ToolMode tool) => IsSelectionArrow(tool) || tool == ToolMode.Transform;
     private bool UsesObjectSelection => IsSelectionArrow(_tool)
         && _applicationSettings.SelectionArrows.BehaviorFor(_tool) == SelectionArrowBehavior.Object;
     private bool UsesSelectionGeometryEditing => IsSelectionArrow(_tool);
@@ -75,18 +76,70 @@ internal sealed partial class MainForm
     }
 
     private bool _movingMultiSelection;
+    private string? _pendingInstanceToggle;
 
-    private bool CanMoveMultiSelectionAt(Point screen) =>
+    private bool CanDragMultiSelection =>
         IsSelectionArrow(_tool) && !_playing
         && !IsShiftPressed() && !IsControlPressed() && !IsAltPressed()
-        && _selectedObjects.Count + _selectedSceneInstanceIds.Count >= 2
-        && _stage.HitTestMultiSelectionBox(screen);
+        && _selectedObjects.Count + _selectedSceneInstanceIds.Count >= 2;
+
+    private bool CanMoveMultiSelectionAt(Point screen)
+    {
+        // Projected scenes resolve the frontmost editable owner directly in TryBeginProjectedScenePointer.
+        if (!CanDragMultiSelection || IsSceneReferenceView() || _stage.UsesOnlyBlockChunkBoxes) return false;
+        var world = _stage.ScreenToWorld(screen);
+        if ((IsSceneCompositionContext() || ActiveDrawingObject()?.Instances.Count > 0)
+            && TryResolveSceneInstanceAt(world, out var instance))
+            return _selectedSceneInstanceIds.Contains(instance.Id);
+        if (!IsEditableDrawingContext() || _selectedObjects.Count == 0) return false;
+        var hit = HitTestSelectionArrow(_scene, world, _frame, SelectionToleranceWorld());
+        return hit.IsValid && _scene.IsObjectSelectable(hit.Key.ObjectIndex, _frame)
+            && (_selectedElements.Count == 0 || IsWholeObjectOnlyObject(hit.Key.ObjectIndex) ? _selectedObjects.Contains(hit.Key.ObjectIndex)
+                : _selectedElements.Any(selected => selected.Key == hit.Key));
+    }
+
+    private void PickStageInstance(DrawingObjectInstanceDefinition instance, bool shift)
+    {
+        // Keep the entire selection on a member press. A Shift drag can still constrain movement.
+        if (_selectedSceneInstanceIds.Contains(instance.Id))
+        {
+            if (shift) _pendingInstanceToggle = instance.Id;
+            return;
+        }
+        SetSceneInstanceSelection(instance, additive: shift);
+    }
+
+    private void ToggleOffStageInstance(string id)
+    {
+        if (!_selectedSceneInstanceIds.Contains(id)) return;
+        var remaining = SelectedSceneInstances().Where(item => item.Id != id).ToArray();
+        if (remaining.Length > 0)
+            SetSceneInstanceSelectionCore(remaining, SelectedSceneInstance(), preserveDrawingSelection: true);
+        else
+        {
+            ClearSceneInstanceSelection();
+            SyncSelectionToStage();
+            RebuildMotionTrackPreview();
+        }
+        UpdateInspector();
+        _stage.InvalidateOverlay();
+    }
 
     private bool TryBeginMultiSelectionMove(MouseEventArgs e)
     {
-        if (e.Button != MouseButtons.Left || !CanMoveMultiSelectionAt(e.Location)) return false;
+        if (e.Button != MouseButtons.Left) return false;
+        // A mixed Free Transform body drag needs the same undo and movement as the arrows.
+        if (_tool == ToolMode.Transform)
+        {
+            if (_playing || _selectedObjects.Count == 0 || _selectedSceneInstanceIds.Count == 0
+                || !IsEditableDrawingContext() || IsBlockSceneLayerEditing() || IsSceneReferenceView()
+                || IsShiftPressed() || IsControlPressed() || IsAltPressed()
+                || _motionTrackEnabled && _stage.MotionTrackVisible
+                || SelectionTransformHandle(e.Location) != TransformHandleKind.Move) return false;
+        }
+        else if (!CanMoveMultiSelectionAt(e.Location)) return false;
 
-        // Resolve the visible selection before picking a member or starting a marquee.
+        // The picked owner participates in the selection. Move both local art and placements.
         if (_selectedObjects.Count > 0 && IsEditableDrawingContext())
         {
             if ((uint)_selectedObject >= _scene.ObjectCount) return false;
@@ -108,7 +161,7 @@ internal sealed partial class MainForm
 
     private bool TryBeginObjectArrowSelectionMove(MouseEventArgs eventArgs)
     {
-        if (eventArgs.Button != MouseButtons.Left
+        if (eventArgs.Button != MouseButtons.Left || IsShiftPressed()
             || !TryGetObjectArrowMoveTarget(eventArgs.Location, out var objectIndex)) return false;
         BeginObjectArrowSelectionMove(eventArgs, objectIndex);
         return true;
@@ -194,7 +247,7 @@ internal sealed partial class MainForm
         }
         if (_additiveSelection)
         {
-            if (_selectedObjects.Count == 0) SetSelection(hit, deferPresentation: true);
+            if (_selectedObjects.Count == 0 && _selectedSceneInstanceIds.Count == 0) SetSelection(hit, deferPresentation: true);
             else AddToSelection(hit, deferPresentation: true);
         }
         else if (!alreadySelected)
