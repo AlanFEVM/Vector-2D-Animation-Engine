@@ -1401,12 +1401,24 @@ internal static partial class Benchmark
         AssertTimeline(buttons.Length > 0, "Timeline resize tool-palette regression has no tool buttons.");
         var invalidations = 0;
         foreach (var button in buttons) button.Invalidated += (_, _) => invalidations++;
-        strip.BeginHeightResize(strip.PointToScreen(Point.Empty).Y);
+        var gripY = strip.PointToScreen(Point.Empty).Y;
+        strip.BeginHeightResize(gripY);
         AssertTimeline(strip.HeightResizeActive, "Timeline resize did not expose its active layout gesture.");
         layout.Invoke(form, null);
         AssertTimeline(!flyout.Visible, "Timeline height dragging retained a stale tool flyout.");
         AssertTimeline(invalidations == 0,
             "A height-only timeline gesture restyled or invalidated unchanged tool buttons.");
+        // Check before the message loop can service an idle WM_PAINT and hide a stale frame.
+        var applyHeight = RequireMethod(typeof(TimelineStrip), "ApplyPendingHeight");
+        var initialStageHeight = stage.Height;
+        foreach (var offset in new[] { -120, 0 })
+        {
+            var frames = stage.RenderedFrameCount;
+            strip.UpdateHeightResize(gripY + offset);
+            applyHeight.Invoke(strip, null);
+            AssertTimeline(stage.Height == initialStageHeight + offset && stage.RenderedFrameCount > frames,
+                "The workbench resized the Stage without presenting the new viewport during the timeline drag.");
+        }
         strip.EndHeightResize(canceled: false);
         AssertTimeline(!strip.HeightResizeActive, "Timeline resize retained its layout gesture after release.");
         showFlyout.Invoke(form, [group]);
@@ -7647,7 +7659,7 @@ internal static partial class Benchmark
             AssertTimeline(stage.TryGetShotCameraWireframeGeometry(display.Settings, out var wire, handlesVisible: false)
                 && wire.Handles.Length == 0 && wire.Segments.All(s => s.Kind < ShotCameraWireframeSegmentKind.RotationRingX),
                 "Display-only camera frames retained manipulation handles or rings.");
-            if (display.Selected && stage.TryGetShotDisplayFrame(display.Settings, out var geometry))
+            if (display.Selected && stage.TryGetShotDisplayFrame(display, out var geometry))
                 AssertTimeline(stage.HitTestShotFramingGizmo(Point.Round(geometry.TopLeft)).IsValid,
                     "Selected camera frame handles were not interactive.");
         }
@@ -9816,6 +9828,16 @@ internal static partial class Benchmark
         AssertTimeline(stage.TryGetShotFramingGizmoGeometry(out var alignedFrame)
             && Math.Abs(alignedFrame.Center.X - referenceFrame.Center.X) > 1,
             "Selecting a far layer did not change the editable framing footprint.");
+        definition.SetShotFramingAlignmentLayer(selectedCamera.Id, farLayer.Id);
+        var guide = new StageControl.ShotFrameDisplay(selectedCamera.Id, moved, false);
+        stage.SetShotFrameDisplays([guide]);
+        stage.SetShotFramingAlignmentLayer("");
+        AssertTimeline(stage.TryGetShotDisplayFrame(guide, out var passiveFrame)
+            && passiveFrame.Corners.SequenceEqual(alignedFrame.Corners),
+            "Switching to an artwork layer lost the camera's parallax alignment.");
+        stage.SetShotFrameDisplays([guide with { Selected = true }]);
+        stage.SetShotFramingAlignmentLayer(farLayer.Id);
+        definition.SetShotFramingAlignmentLayer(selectedCamera.Id, "");
         var dragStart = Point.Round(alignedFrame.TopMidpoint);
         var dragEnd = new Point(dragStart.X + 24, dragStart.Y);
         var alignedDrag = stage.ResolveShotFramingDragFromScreen(moved, ShotFramingHandleKind.Body,

@@ -191,8 +191,8 @@ internal sealed partial class StageControl
         if (selectionChanged) _shotFramingHoveredHandle = _shotFramingActiveHandle = ShotFramingHandleHit.None;
         InvalidateOverlay();
     }
-    internal bool TryGetShotDisplayFrame(SceneShotSettings settings, out ShotFramingGizmoGeometry geometry)
-        => TryResolveShotFramingGeometry(settings, out geometry);
+    internal bool TryGetShotDisplayFrame(ShotFrameDisplay frame, out ShotFramingGizmoGeometry geometry)
+        => TryResolveAlignedShotFramingGeometry(frame.Settings, out geometry, display: frame);
 
     internal bool ShotFramingGizmoVisible => _shotFramingVisible;
 
@@ -312,10 +312,15 @@ internal sealed partial class StageControl
     }
 
     private bool TryResolveAlignedShotFramingGeometry(SceneShotSettings settings,
-        out ShotFramingGizmoGeometry geometry, int editFrame = -1)
+        out ShotFramingGizmoGeometry geometry, int editFrame = -1, ShotFrameDisplay? display = null)
     {
-        if (ResolveShotFramingAlignmentLayer(settings) is not { } layer || _referenceSceneDefinition is not { } scene
-            || _shotFrameDisplays.FirstOrDefault(frame => frame.Selected).Id is not { Length: > 0 } shotId)
+        var shotId = display?.Id ?? _shotFrameDisplays.FirstOrDefault(frame => frame.Selected).Id;
+        // Passive guides belong to their own camera even when no timeline camera is selected.
+        var layerId = display is { Selected: false }
+            ? _referenceSceneDefinition?.FindShot(shotId)?.FramingAlignmentLayerId ?? ""
+            : _shotFramingAlignmentLayerId;
+        if (string.IsNullOrEmpty(shotId) || _referenceSceneDefinition is not { } scene
+            || ResolveShotFramingAlignmentLayer(settings, layerId) is not { } layer)
             return TryResolveShotFramingGeometry(settings, out geometry);
 
         var anchor = scene.ResolveShotParallaxAnchor(shotId, Frame, out var anchorFrame);
@@ -328,10 +333,10 @@ internal sealed partial class StageControl
         return BuildShotFramingGeometry(settings, out geometry, inverse);
     }
 
-    private SceneLayerDefinition? ResolveShotFramingAlignmentLayer(SceneShotSettings settings) =>
+    private SceneLayerDefinition? ResolveShotFramingAlignmentLayer(SceneShotSettings settings, string layerId) =>
         ShotPreviewMode == ShotWorkspacePreviewMode.ObserveCamera && UsesPlanarShotCapture(settings)
-            && settings.Parallax is { Enabled: true, Strength: > 0 } && _shotFramingAlignmentLayerId.Length > 0
-            && _referenceSceneDefinition?.FindLayer(_shotFramingAlignmentLayerId) is
+            && settings.Parallax is { Enabled: true, Strength: > 0 } && layerId.Length > 0
+            && _referenceSceneDefinition?.FindLayer(layerId) is
                 { Kind: SceneLayerKind.Content, ParallaxEnabled: true } layer ? layer : null;
 
     /// <summary>Builds the Blender-like camera object shown on the Stage.</summary>
@@ -1785,7 +1790,7 @@ internal sealed partial class StageControl
         var scene = Scene;
         if (scene is null) return null;
 
-        var alignLayer = ResolveShotFramingAlignmentLayer(start) is not null;
+        var alignLayer = ResolveShotFramingAlignmentLayer(start, _shotFramingAlignmentLayerId) is not null;
         var candidate = WithPreviewFraming(start, start.X, start.Y, zoom, start.RotationDegrees);
         for (var iteration = 0; iteration < 8; iteration++)
         {

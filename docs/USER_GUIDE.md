@@ -112,7 +112,7 @@ Merged outlines for large selections retain world coordinates and reuse drawing 
 
 界面刷新会复用当前元件标签和添加按钮；灯光参数变化采用列表增量更新，保持当前选择与滚动位置。主动选择其他灯光时，列表仍会定位到所选项。此优化不改变元件切换、拖放或灯光编辑命令。
 
-所有外观预设和自定义配色共用一套规则。面板底色决定边框和悬停层次，高亮色用于选中、按下和输入焦点。时间轴标尺和图层行随主题切换。使用「深色」或「炭灰」预设时，图层栏以中性深灰为底，当前图层的名称行以蓝色整行高亮，帧网格保留灰底。自定义强调色后，当前图层高亮随之调整。曝光条颜色由时间轴的曝光配色设置单独控制。图层之间的细分界线从图层名称栏延伸到帧网格，展开父子关系栏时也保持对齐。
+所有外观预设和自定义配色共用一套规则。面板底色决定边框和悬停层次，高亮色用于选中、按下和输入焦点。时间轴标尺和图层行随主题切换。使用「深色」或「炭灰」预设时，图层栏以中性深灰为底，帧网格保留灰底。选中图层时，名称行的高亮跟随主题强调色。多选时，当前图层的高亮更明显。曝光条颜色由时间轴的曝光配色设置单独控制。图层之间的细分界线从图层名称栏延伸到帧网格，展开父子关系栏时也保持对齐。
 
 输入框和下拉框获得焦点时显示主题色细边。面板和时间轴的滚动条在悬停时提亮，拖动时显示主题色。检查器右侧用主题色底板标出当前分类，相机参数的 X、Y、Z 分别用红、绿、蓝色区分。
 
@@ -1095,13 +1095,13 @@ In 2D drawing, hovering over a reshapeable unselected line body or fill edge sho
 
 The black and white selection cursors share the toolbar's dart silhouette and keep their hotspot at the arrow tip. The arrow and operation marks use compact cursor proportions rather than toolbar display sizes. The dart rotates around its unchanged tip to a near-vertical left edge with a slight counterclockwise tilt, rather than copying the toolbar's angle; operation marks retain their orientation. Operation marks indicate movement, reshaping (a smooth upright open curve), endpoint / node movement, or node insertion. The reshaping mark uses a thicker, compact quarter-circle smoothly joining short horizontal and vertical ends; its body sits below the dart along the arrow's diagonal continuation, with its right end curving upward and a gap from the dart outline. Feedback follows the active drag; dedicated resize, text-width, spatial-gizmo and temporary-pan cursors remain unchanged. Cursors render at four times the target dimensions before high-quality downsampling to the display-DPI size, improving diagonal and curve antialiasing without changing their dimensions, placement or hotspot. Black darts have a single white outline, white darts a single black outline, and operation marks use black strokes with white edging, without extra gray or duplicate borders. Cursors are editor feedback only.
 
-选择工具组区分 `Black Arrow`（黑箭头，传统键位 `V`）与 `White Arrow`（白箭头，传统键位 `A`）。黑箭头默认分别选择填色与描边。选框只用于提示，不改变命中范围，也不会写入作品或导出。拖动沿用既有填色/描边分离与撤销流程。打散状态的填色、线条和描边可用黑箭头框选局部，沿框边切分并只选中框内部分；未编辑就取消选区会恢复临时切分。组、元件实例、文字、未打散图片和整体 SVG 保持整体选择，不因局部框选被拆开。黑白箭头共享线身弯曲、端点移动、曲率与节点插入等几何交互；黑箭头默认不显示悬停路径、节点或控制柄轮廓。黑箭头弯曲、插入节点和移动端点期间不显示选框；松手后结束临时几何选中，不自动转为可移动的整条线，再次拖线身仍可继续弯曲。单击不拖动才选中描边，之后拖动已选主体才是移动；`Shift` 追加选择不启动弯曲。白箭头保留可见路径、锚点和控制柄的编辑反馈。上述区别跟随设置中的箭头角色，交换角色后也随之交换。选择多个对象不会自动建立组。
+选择工具组区分 `Black Arrow`（黑箭头，传统键位 `V`）与 `White Arrow`（白箭头，传统键位 `A`）。黑箭头默认分别选择填色与描边。选择高亮只用于编辑提示，不会写入作品或导出。拖动沿用既有填色/描边分离与撤销流程。打散状态的填色、线条和描边可用黑箭头框选局部，沿框边切分并只选中框内部分；未编辑就取消选区会恢复临时切分。组、元件实例、文字、未打散图片和整体 SVG 保持整体选择，不因局部框选被拆开。黑白箭头共享线身弯曲、端点移动、曲率与节点插入等几何交互；黑箭头默认不显示悬停路径、节点或控制柄轮廓。黑箭头弯曲、插入节点和移动端点期间不显示选框；松手后结束临时几何选中，不自动转为可移动的整条线，再次拖线身仍可继续弯曲。单击不拖动才选中描边并显示雪花膜，之后拖动已选主体才是移动；`Shift` 追加选择不启动弯曲。白箭头保留可见路径、锚点和控制柄的编辑反馈。上述区别跟随设置中的箭头角色，交换角色后也随之交换。选择多个对象不会自动建立组。
 
-二维舞台的「显示矢量选区线框」默认关闭。点选、框选或套索选中可编辑的矢量图形后，黑箭头用点阵标出选中的填色或描边，白箭头显示路径和编辑手柄。要显示矩形线框，请在「设置 > 编辑 > 选择与编辑」中打开此项并保存。开启后每个对象显示一个矩形框，多选时外围再显示一个总框。原生元件和 FLA 导入元件按实例画框。拖动鼠标时的虚线或实线由「框选边框」单独控制。
+二维舞台的「显示矢量选区线框」默认关闭。点选、框选或套索选中可编辑的矢量图形后，黑箭头用雪花膜（点纹）标出选中的填色或描边，白箭头显示路径和编辑手柄。要显示矩形线框，请在「设置 > 编辑 > 选择与编辑」中打开此项并保存。开启后每个对象显示一个矩形框，多选时外围再显示一个总框。原生元件和 FLA 导入元件按实例画框。拖动鼠标时的虚线或实线由「框选边框」单独控制。
 
-无论是否显示线框，用黑箭头或白箭头从多选范围内起拖都能移动整个选区，包括从对象之间的空白处起拖。要重新框选，可从范围外的空白处起拖。点选对象时，时间轴会同步定位。框选只改变选区时，舞台复用已有图稿。框选切分了填色或笔画时，舞台会同步刷新图稿。
+关闭线框时，黑箭头只选中普通填色和描边后，拖动选中的图稿可移动整个选区，从图形之间的空白处可重新框选。混选普通图形和元件时，用任一箭头从多选范围内起拖都能移动整个选区，包括从对象之间的空白处起拖。要重新框选，可从范围外的空白处起拖。点选对象时，时间轴会同步定位。框选只改变选区时，舞台复用已有图稿。框选切分了填色或笔画时，舞台会同步刷新图稿。
 
-On the 2D stage, `Show vector selection boxes` is off by default. The Black Arrow shows stippling on selected paint and the White Arrow shows editable paths. To display rectangles after a click, marquee or lasso selection, enable the option under `Settings > Editing > Selection and editing` and save. Each object gets one box and multiple objects share an outer box. Native and FLA symbols are boxed by instance. With either setting, drag from a gap inside a multiple selection to move it, or start outside it to draw a new marquee. The `Marquee border` setting controls the border during the drag. Clicking artwork synchronizes the timeline.
+On the 2D stage, `Show vector selection boxes` is off by default. The Black Arrow shows stippling on selected paint and the White Arrow shows editable paths. To display rectangles after a click, marquee or lasso selection, enable the option under `Settings > Editing > Selection and editing` and save. Each object gets one box and multiple objects share an outer box. Native and FLA symbols are boxed by instance. With boxes off and only raw artwork selected, use the Black Arrow to drag selected paint or start a new marquee between shapes. With a mixed selection of symbols and shapes, either arrow can move the selection from a gap inside its outer bounds. The `Marquee border` setting controls the border during the drag. Clicking artwork synchronizes the timeline.
 
 黑箭头普通点选填色或描边仅更新选区，不会因为边缘命中检查就把矩形、椭圆等转换为路径；实际拖动弯曲时才进入几何编辑。白箭头路径编辑仍沿原有流程准备几何。Black-arrow selection hit testing is read-only; primitive-to-path conversion is deferred until reshaping.
 
@@ -1819,6 +1819,10 @@ The `2D Camera` Stage overlay shows only the active frame, four corner handles, 
 
 On ordinary layers, camera frames remain visible as guides. Simple style shows the last selected camera or the first available camera. Select a camera track to edit its handles. Switching between ordinary layers and camera tracks preserves the zoom percentage and view center in 2D Front.
 
+在「观察相机」模式下，切回普通图层后，每台相机的常驻取景框仍按该相机的视差取景对齐图层显示。
+
+In Observe Camera mode, each guide keeps its own parallax alignment layer when you switch back to an artwork layer.
+
 在时间轴「全部」中，框选相机和普通图层的帧，在选区内右键可一起插入帧、关键帧或空白关键帧。相机行的眼睛控制舞台取景框显示，锁定后无法拖动取景框，批量插帧会跳过锁定的相机。两个开关均可撤销，状态随工程保存。
 
 In All, drag across camera and layer cells, then right-click inside the selection to insert frames, keyframes or blank keyframes together. The eye toggles the camera guide. Locking a camera prevents framing drags and skips that camera during batch insertion. Both switches support undo and are saved with the project.
@@ -2272,7 +2276,7 @@ Converting content to a symbol preserves asset references, as does duplicating a
 需要编辑内部内容时，右键选择 `Break Apart`：
 
 - 基础路径、形状和文字优先转换为普通矢量。
-- 拆散后的 SVG 矢量与同类型原生矢量使用相同的选择 UI：整对象 Path 使用原生选择框，填色区域使用原生填色高亮，线条和边界段使用原生描边高亮、端点与曲线控制柄。框选多个对象沿用原生多选规则，SVG 的线宽、端帽和转角不会改变选择 UI；高亮只用于编辑提示，不修改实际描边宽度。
+- 拆散后的 SVG 矢量与同类型原生矢量使用相同的选择 UI：黑箭头选中普通路径、填色、线条和边界段时显示雪花膜，白箭头保留路径、端点与曲线控制柄。框选多个对象沿用原生多选规则，SVG 的线宽、端帽和转角不会改变选择 UI；高亮只用于编辑提示，不修改实际描边宽度。
 - Adobe Animate 等软件使用 `<defs>` 与 `<use>` 引用的基础图形也可拆散为可编辑路径与纯色填充，保留重复放置、嵌套引用、位置变换和绘制顺序；未引用的定义不会生成对象。基础曲线保留 Bézier 控制点，纯色填色与描边分别转换；不支持的渐变与复杂效果会明确报错并保留原 SVG，不进行位图描摹回退。
 - 普通实色 SVG 描边保留中心路径、曲线控制点、原始宽度、`butt/round/square` 端帽、`miter/round/bevel` 转角和 miter limit；小于 `1` 的细描边不会被放大。这些属性随保存、撤销、复制和场景组合保留。为保持逐元素的 `fill -> stroke` 顺序，必要时拆分绘制层；非等比缩放或特殊描边仍转换为等价填色轮廓。SVG 本身写成填色的黑色轮廓仍属于填色，不能从文件中恢复不存在的中心线参数。
 - 工程保存重开保留 SVG 描边样式、开放 Bézier 路径、隐藏边界段和边界脱离状态；导出的 SVG 画布计入方形端帽与尖角。GDI 软件渲染和扭曲后的矢量描边也保留这些端帽与转角属性，细线按实际宽度交给渲染器栅格化。

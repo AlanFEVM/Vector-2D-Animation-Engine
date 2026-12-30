@@ -23,14 +23,18 @@ internal sealed partial class StageControl
     }
 
     // The composition flattens nested symbols. Selection belongs to the editable root.
+    private static string SelectionInstanceId(SceneCompositionResult? composition, int index)
+    {
+        if (composition is null || !composition.TryGetOwner(index, out var owner)) return "";
+        return string.IsNullOrEmpty(owner.RootInstanceId) ? owner.InstanceId : owner.RootInstanceId;
+    }
+
     private int AddObjectBox(List<RectangleF> boxes, Dictionary<(string, int), int> groups,
         VectorScene scene, SceneCompositionResult? composition, int index, RectangleF bounds)
     {
         if (!float.IsFinite(bounds.Left) || !float.IsFinite(bounds.Top)
             || !float.IsFinite(bounds.Right) || !float.IsFinite(bounds.Bottom)) return -1;
-        var id = "";
-        if (composition is not null && composition.TryGetOwner(index, out var owner))
-            id = string.IsNullOrEmpty(owner.RootInstanceId) ? owner.InstanceId : owner.RootInstanceId;
+        var id = SelectionInstanceId(composition, index);
         var component = string.IsNullOrEmpty(id) ? SelectionComponent(scene, index) : 0;
         if (!string.IsNullOrEmpty(id) || component > 0)
         {
@@ -111,8 +115,16 @@ internal sealed partial class StageControl
         boxes = [];
         if (!HasPlanarVectorSelection) return false;
 
-        var groups = new Dictionary<(string, int), int>();
         var composition = ReferenceEquals(SceneCompositionResultScene, Scene) ? SceneCompositionResult : null;
+        // A marquee can select whole shapes without element hits. Let the object arrow
+        // stipple raw artwork in either case, without creating an invisible drag box.
+        if (!SelectionArrows.ShowVectorSelectionBoxes && UsesObjectSelectionOverlay
+            && !TransformMode && !DistortMode && !DrawingObjectSelectionVisible
+            && !SelectedObjects.Any(index => (uint)index < Scene.ObjectCount
+                && (ObjectArrowUsesBounds(index) || !string.IsNullOrEmpty(SelectionInstanceId(composition, index)))))
+            return false;
+
+        var groups = new Dictionary<(string, int), int>();
         foreach (var index in SelectedObjects)
         {
             if ((uint)index >= Scene.ObjectCount || !Scene.IsObjectActive(index, Frame)

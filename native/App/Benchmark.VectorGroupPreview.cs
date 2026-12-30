@@ -217,6 +217,26 @@ internal static partial class Benchmark
         stage.SetDistortOverlay(false, default);
         stage.SetSelectionState([], -1, []);
         AssertTimeline(plain.AsSpan().SequenceEqual(CaptureStageGpuPixels(stage)), "Stale object box after clearing.");
+        stage.SetSelectionState([c], c, []);
+        AssertTimeline(!stage.TryGetVectorSelectionBoxes(out _), "A whole raw ellipse received an instance box.");
+        var stippled = CaptureStageGpuPixels(stage);
+        using (var graphics = Graphics.FromImage(overlay))
+        {
+            graphics.Clear(Color.Transparent);
+            RequireMethod(typeof(StageControl), "DrawSelection").Invoke(stage, [graphics]);
+        }
+        var gpuDots = 0;
+        var gdiDots = 0;
+        for (var y = center.Y - 2; y < center.Y + 2; y++)
+        for (var x = center.X - 2; x < center.X + 2; x++)
+        {
+            var pos = (y * stage.Width + x) * 4;
+            if (!plain.AsSpan(pos, 4).SequenceEqual(stippled.AsSpan(pos, 4))) gpuDots++;
+            if (overlay.GetPixel(x, y).A > 0) gdiDots++;
+        }
+        AssertTimeline(gpuDots is > 0 and < 16 && gdiDots is > 0 and < 16,
+            "A whole raw ellipse needs stipple on both GPU and GDI.");
+        stage.SetSelectionState([], -1, []);
         stage.SetLayerContentHighlightLayer(0, Color.Magenta);
         AssertTimeline(stage.IsLayerBoxRepresentative(a) != stage.IsLayerBoxRepresentative(b)
             && stage.IsLayerBoxRepresentative(c) && stage.LayerOuterBox() is not null,
@@ -239,8 +259,10 @@ internal static partial class Benchmark
             AssertTimeline(hit.IsValid && hit.Key.ObjectIndex == (x < 0 ? fill : stroke), "Missing symbol part.");
             stage.SetSelectionState([hit.Key.ObjectIndex], hit.Key.ObjectIndex, [hit], hit);
             stage.ConfigureSelectionArrows(new SelectionArrowSettings(), false);
-            AssertTimeline(!stage.ShowSymbolPartStipple, "White arrow enabled symbol stipple.");
+            AssertTimeline(!stage.ShowSymbolPartStipple && stage.TryGetVectorSelectionBoxes(out var pathBoxes)
+                && pathBoxes.Count == 1, "White arrow lost its path selection box.");
             stage.ConfigureSelectionArrows(new SelectionArrowSettings(), true);
+            AssertTimeline(!stage.TryGetVectorSelectionBoxes(out _), "An editable symbol part received a box.");
             var pixels = CaptureStageGpuPixels(stage);
             using (var graphics = Graphics.FromImage(overlay))
             {
@@ -263,6 +285,10 @@ internal static partial class Benchmark
             }
         }
 
+        stage.SetSelectionState([fill, stroke], stroke, []);
+        AssertTimeline(!stage.TryGetVectorSelectionBoxes(out _) && !stage.HitTestMultiSelectionBox(
+                Point.Round(stage.WorldToScreen(0, 0))) && stage.GetObjectArrowStippleMask().Contours.Length > 0,
+            "Raw artwork should stipple without a draggable box in the gap.");
         Console.WriteLine("rectangular_selection=ok default=off toggle=ok members=2 outer=1 interior=clear gpu=ok gdi=ok");
     }
 

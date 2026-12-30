@@ -21,7 +21,7 @@ internal sealed partial class Direct2DStageRenderer
                 var width = (frame.Selected ? 2.4f : 1.2f) * stage.SpatialGizmoDpiScale;
                 if (!stage.SimpleShotFraming && stage.TryGetShotCameraWireframeGeometry(frame.Settings, out var wire, handlesVisible: false))
                     foreach (var segment in wire.Segments) _target!.DrawLine(ToVector(segment.Start), ToVector(segment.End), brush, width);
-                if (stage.TryGetShotDisplayFrame(frame.Settings, out var outline))
+                if (stage.TryGetShotDisplayFrame(frame, out var outline))
                 {
                     var points = outline.Corners;
                     for (int i = 0; i < points.Length; i++)

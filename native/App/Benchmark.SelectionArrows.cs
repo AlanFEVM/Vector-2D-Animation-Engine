@@ -72,6 +72,7 @@ internal static partial class Benchmark
         RequireMethod(typeof(MainForm), "StageMouseUp").Invoke(form, [stage, mouse]);
         AssertTimeline(stage.ObjectSelectionMode && stage.SelectedObjects.Contains(objectIndex)
             && stage.SelectedElements.Count == 1 && stage.SelectedElement.Key.Kind == DrawingElementKind.Fill
+            && !stage.TryGetVectorSelectionBoxes(out _)
             && stage.ObjectArrowSelectedFills().Any() && !stage.ObjectArrowSelectedStrokes().Any()
             && scene.GeometryRevision == geometryRevision
             && scene.ShapeKind[objectIndex] == ShapeKind.Rectangle
@@ -85,6 +86,7 @@ internal static partial class Benchmark
         RequireMethod(typeof(MainForm), "StageMouseDown").Invoke(form, [stage, edgeMouse]);
         RequireMethod(typeof(MainForm), "StageMouseUp").Invoke(form, [stage, edgeMouse]);
         AssertTimeline(stage.SelectedElement.Key.Kind == DrawingElementKind.BoundaryStroke
+            && !stage.TryGetVectorSelectionBoxes(out _)
             && !stage.ObjectArrowSelectedFills().Any() && stage.ObjectArrowSelectedStrokes().Any()
             && scene.GeometryRevision == geometryRevision,
             "Black arrow selected the fill together with its boundary stroke.");
@@ -106,6 +108,7 @@ internal static partial class Benchmark
         RequireMethod(typeof(MainForm), "CompleteMarqueeSelection").Invoke(form, [end]);
         AssertTimeline(scene.ObjectCount > beforeCount && stage.SelectedObjects.Count > 0
             && stage.ObjectSelectionMode && !stage.FillEdgeBezierOverlayVisible
+            && !stage.TryGetVectorSelectionBoxes(out _) && stage.GetObjectArrowStippleMask().Contours.Length > 0
             && stage.SelectedObjects.All(index => scene.IsObjectGeometryInsideBounds(index, selectionBounds)),
             $"Black-arrow marquee failed to select only the cut portion of a raw shape: objects={beforeCount}/{scene.ObjectCount}, selected={string.Join(',', stage.SelectedObjects)}, bounds={selectionBounds}, objectMode={stage.ObjectSelectionMode}, overlay={stage.FillEdgeBezierOverlayVisible}.");
         RequireMethod(typeof(MainForm), "CancelStageSelection").Invoke(form, []);

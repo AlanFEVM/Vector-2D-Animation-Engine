@@ -730,11 +730,7 @@ internal sealed partial class TimelineStrip : Control
     private static Color TrackDividerColor => SystemInformation.HighContrast ? SystemColors.WindowText
         : UseNeutralTracks ? Color.FromArgb(35, 35, 35) : Theme.Border;
 
-    private static Color ActiveLayerColor => Theme.AccentHueDegrees == ApplicationSettings.DefaultAccentHueDegrees
-        && Theme.AccentSaturationPercent == ApplicationSettings.DefaultAccentSaturationPercent
-        && Theme.AccentBrightnessPercent == ApplicationSettings.DefaultAccentBrightnessPercent
-        ? Color.FromArgb(54, 96, 142)
-        : Theme.Mix(TrackGutterColor, Theme.Accent, 0.55f);
+    private static Color ActiveLayerColor => Theme.Mix(TrackGutterColor, Theme.Accent, 0.55f);
 
     private void DrawTrackRows(Graphics graphics, TimelineLayout layout, Rectangle clipBounds)
     {

@@ -90,7 +90,7 @@ internal sealed partial class TimelineStrip
         BeginInvoke(() =>
         {
             _dockLayoutQueued = false;
-            if (ApplyPendingHeight()) HeightResizeApplied?.Invoke();
+            ApplyPendingHeight();
         });
     }
 
@@ -102,6 +102,7 @@ internal sealed partial class TimelineStrip
         var previewFailed = _resizePreview is not null && !PresentResizePreview(height);
         SetContentHeight(height);
         if (previewFailed) ReleaseResizePreview();
+        HeightResizeApplied?.Invoke();
         if (_resizePreview is null) Update();
         return true;
     }
