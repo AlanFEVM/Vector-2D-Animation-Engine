@@ -75,7 +75,7 @@ public sealed class GpuTriangleStream : IDisposable
     private ID3D11ShaderResourceView? _stops;
     private int _indexCount;
     private Output? _mainOutput;
-    private Output? _filterOutput;
+    private Output?[]? _filterOutputs;
     private bool _disposed;
 
     [StructLayout(LayoutKind.Sequential)]
@@ -240,9 +240,15 @@ public sealed class GpuTriangleStream : IDisposable
         }
 
         // Order any pending D2D reads before overwriting the resolved texture.
-        if (_mainOutput != null || _filterOutput != null) _target.Flush(out _, out _);
+        if (_mainOutput != null || _filterOutputs != null) _target.Flush(out _, out _);
         if (filtered && !groups.IsEmpty) throw new InvalidOperationException("Nested filter isolation.");
-        ref var output = ref (filtered ? ref _filterOutput : ref _mainOutput);
+        // D3D11 resolves the entire multisample resource. Keep two bounded
+        // small tiers (at most 11.25 MiB combined with their resolved views)
+        // so zooming back out doesn't resolve a viewport for every small light.
+        int extent = Math.Max(width, height);
+        int tier = extent <= 256 ? 0 : extent <= 512 ? 1 : 2;
+        if (filtered) _filterOutputs ??= new Output?[3];
+        ref var output = ref (filtered ? ref _filterOutputs![tier] : ref _mainOutput);
         if (output == null || width > output.Width || height > output.Height)
         {
             int w = filtered ? Math.Max(output?.Width ?? 0, (width + 127) & ~127) : width;
@@ -451,7 +457,11 @@ public sealed class GpuTriangleStream : IDisposable
     {
         ClearIsolation();
         _mainOutput?.Dispose(); _mainOutput = null;
-        _filterOutput?.Dispose(); _filterOutput = null;
+        if (_filterOutputs is not null)
+        {
+            foreach (var output in _filterOutputs) output?.Dispose();
+            _filterOutputs = null;
+        }
     }
 
     public void Dispose()

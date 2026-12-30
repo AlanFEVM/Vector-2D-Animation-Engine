@@ -2078,6 +2078,8 @@ internal sealed partial class StageControl : Control
         DrawGradientRings(g, path, center, radius, stops);
     }
 
+    internal const int GradientRingCount = 64;
+
     internal static void DrawGradientRings(Graphics g, GraphicsPath path, PointF center, float radius,
         IReadOnlyList<GradientStop> stops)
     {
@@ -2087,7 +2089,7 @@ internal sealed partial class StageControl : Control
         try
         {
             g.SetClip(path, CombineMode.Intersect);
-            const int rings = 64;
+            const int rings = GradientRingCount;
             for (var ring = rings - 1; ring >= 0; ring--)
             {
                 var position = ring / (float)(rings - 1);
@@ -2168,7 +2170,7 @@ internal sealed partial class StageControl : Control
         }
     }
 
-    private static Color GradientColorAt(IReadOnlyList<GradientStop> stops, float position)
+    internal static Color GradientColorAt(IReadOnlyList<GradientStop> stops, float position)
     {
         position = Math.Clamp(position, 0f, 1f);
         var previous = stops[0];

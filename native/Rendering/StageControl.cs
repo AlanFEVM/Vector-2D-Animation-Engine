@@ -1133,6 +1133,7 @@ internal sealed partial class StageControl : Control
     private float _paintedCameraX;
     private float _paintedCameraY;
     private float _paintedCameraZoom;
+    internal bool VectorZoomFrame => VectorPreviewActive && _paintedCameraZoom != Zoom;
 
     /// <summary>
     /// True while the camera differs from the camera of the last presented frame, i.e.
@@ -1558,7 +1559,7 @@ internal sealed partial class StageControl : Control
     public new void Update()
     {
         if (_basePresentationInvalidationPending && LastFrameUsedDirect2D
-            && LastDirect2DSceneDrawPath == "gpu-glow" && _direct2DRenderer.ExplicitGpuDeviceActive
+            && LastDirect2DSceneDrawPath is "gpu-glow" or "isolated-mesh" && _direct2DRenderer.ExplicitGpuDeviceActive
             && !_paintInProgress && !_offscreenCaptureInProgress && !_disposingResources
             && !PlaybackActive && !_gdiBaseFrameBorrowed && !DeferResizePaint && !DeferStagePaintForShotPreview
             && IsHandleCreated && !InvokeRequired && Visible && Width > 0 && Height > 0

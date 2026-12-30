@@ -70,6 +70,7 @@ internal static partial class Benchmark
         RunFilteredVectorTransformRegression();
         RunMaskedVectorGroupRegression();
         RunNestedFlashEffectRegression();
+        RunIsolatedFlashZoomRegression();
         RunRetainedMeshRegression();
         RunDarkenMeshReleaseRegression();
         RunVectorLoopCacheRegression();
@@ -877,6 +878,81 @@ internal static partial class Benchmark
         stage.Invalidate();
         PaintStage(stage);
         AssertTimeline(!stage.LastFrameUsedDirect2D, "An additive root lost the host backdrop.");
+    }
+
+    private static void RunIsolatedFlashZoomRegression()
+    {
+        var host = new VectorScene();
+        host.CreateEmpty();
+        var art = new VectorScene();
+        art.CreateEmpty(layers: 5);
+        art.LayerKinds[0] = art.LayerKinds[1] = DrawingLayerKind.Folder;
+        art.LayerKinds[3] = DrawingLayerKind.Mask;
+        art.LayerParentIds[1] = art.LayerParentIds[3] = art.LayerParentIds[4] = art.LayerIds[0];
+        art.LayerParentIds[2] = art.LayerIds[1];
+        art.SetLayerBlendMode(0, LayerBlendMode.Isolate);
+        art.SetLayerBlendMode(1, LayerBlendMode.LinearDodge);
+        var filters = new SymbolFilters
+        {
+            Blur = SymbolBlurFilter.Default with { BlurX = 4, BlurY = 4, FlashCompatible = true, Quality = 3 },
+            Glow = SymbolGlowFilter.Default with { BlurX = 4, BlurY = 4, QuantizedBlur = true, ColorArgb = Color.Red.ToArgb() },
+            ColorTransform = new SymbolFlashColorTransform
+                { Enabled = true, RedMultiplier = 1, GreenMultiplier = 1, BlueMultiplier = 1, AlphaMultiplier = .3984375f }
+        };
+        art.SetLayerSymbolFilters(1, filters);
+        PointF[] box = [new(-2000, -2000), new(2000, -2000), new(2000, 2000), new(-2000, 2000)];
+        var lamp = art.AddPathObject(2, box, 0, Color.White, Color.Transparent, 3);
+        art.SetGradientPaint(lamp, GradientKind.Radial,
+            [new GradientStop(0, Color.White), new GradientStop(1, Color.Transparent)],
+            PointF.Empty, new PointF(2000, 0));
+        var mask = art.AddPathObject(3, box, 0, Color.Black, Color.Transparent, 3);
+        art.SetLayerLocked(3, true);
+        art.AddPathObject(4, box, 0, Color.Blue, Color.Transparent, 3);
+        var composition = new SceneCompositionResult
+        {
+            HostLayerRanges = new Dictionary<int, (int Start, int Count)> { [0] = (0, 5) },
+            LayerMasks = new(new() { [4] = new[] { 3 } }, new() { [3] = new[] { 3 } }, new())
+        };
+        using var form = new Form { ClientSize = new Size(560, 360), ShowInTaskbar = false,
+            StartPosition = FormStartPosition.Manual, Location = new Point(-3000, -3000) };
+        using var stage = new StageControl(host) { Dock = DockStyle.Fill, WorldGridOpacity = 0 };
+        stage.SetSceneCompositionResult(composition, art);
+        stage.BindUnderlayComposition(art, composition);
+        form.Controls.Add(stage);
+        form.Show();
+        Application.DoEvents();
+        stage.RestoreViewState(stage.CaptureViewState() with { Zoom = 1, CameraX = 0, CameraY = 0 });
+        PaintStage(stage);
+        var renderer = (Direct2DStageRenderer)RequireField(typeof(StageControl), "_direct2DRenderer").GetValue(stage)!;
+        var initial = CaptureStageGpuPixels(stage);
+        var p = stage.WorldToScreen(1300, 0);
+        int pixel = ((int)p.Y * stage.Width + (int)p.X) * 4;
+        AssertTimeline(renderer.IsolatedMeshDraws > 0 && initial[pixel] > 240 && initial[pixel + 1] > 75,
+            $"Expected a bright translucent lamp over blue. BGRA={Convert.ToHexString(initial.AsSpan(pixel, 4))} {renderer.MeshFailure}");
+        var uploads = renderer.MeshUploads;
+        var tiles = renderer.FilteredRangeUploads;
+        foreach (var factor in new[] { 9f, 2f, 1f / 18f })
+        {
+            var draws = renderer.IsolatedMeshDraws;
+            stage.ZoomAt(new Point(280, 180), factor, interactivePreview: true);
+            var zoomed = CaptureStageGpuPixels(stage);
+            AssertTimeline(renderer.IsolatedMeshDraws > draws && renderer.MeshUploads == uploads
+                && renderer.FilteredRangeUploads == tiles && zoomed[(180 * stage.Width + 280) * 4 + 1] > 75,
+                "Wheel zoom lost the light or rebuilt the isolated Flash mesh at a precision boundary.");
+        }
+        art.SetLayerSymbolFilters(1, filters with { Glow = filters.Glow with { ColorArgb = Color.Lime.ToArgb() } });
+        stage.Invalidate();
+        var green = CaptureStageGpuPixels(stage);
+        AssertTimeline(green[pixel + 1] > initial[pixel + 1] && green[pixel + 2] < initial[pixel + 2],
+            "The isolated mesh reused a stale glow color.");
+        art.TranslateObjectsForPreview([mask], -3000, 0);
+        stage.Invalidate();
+        var moved = CaptureStageGpuPixels(stage);
+        AssertTimeline(moved[pixel] < green[pixel] - 50, "A moved mask retained the old isolated backdrop.");
+        renderer.ClearVectorGroups();
+        stage.Invalidate();
+        AssertTimeline(moved.AsSpan().SequenceEqual(CaptureStageGpuPixels(stage)),
+            "Rebuilding the isolated mesh changed its final pixels.");
     }
 
     private static void RunFilteredVectorTransformRegression()

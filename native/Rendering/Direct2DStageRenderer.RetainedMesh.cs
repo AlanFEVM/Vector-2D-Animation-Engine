@@ -13,6 +13,8 @@ internal sealed partial class Direct2DStageRenderer
     private sealed record MeshRun(int First, int Count, MeshGroup[] Groups, SymbolFilters Filter, Vector4 Bounds,
         int OutlineLayer = -1, int LiveRoot = -1)
     {
+        public int Isolation { get; init; } = -1;
+        public bool Dodge { get; init; }
         public long PoseRevision;
     }
     private readonly TriangleCache _triangleCache = new();
@@ -21,6 +23,7 @@ internal sealed partial class Direct2DStageRenderer
     private MeshKey? _meshKey;
     private MeshKey? _rejectedMesh;
     private bool _meshFrame;
+    private bool _isolatedMeshFrame;
     private int _meshPadding;
     private bool[] _poseChanged = [];
     internal long LocalGeometryBuilds => _triangleCache.Builds;
@@ -66,13 +69,16 @@ internal sealed partial class Direct2DStageRenderer
 
     private bool PrepareMesh(StageControl stage, VectorScene scene, IReadOnlyList<int>[] tree,
         IReadOnlyDictionary<int, (int Start, int Count)> ranges, SceneCompositionMaskPlan? plan,
-        SymbolFilterPadding padding)
+        SymbolFilterPadding padding, bool isolatedEffects)
     {
         using var navigationTrace = NavigationTrace.Measure();
         if (DisableRenderCoreForRegression || !stage.NavigationPreviewEnabled || _gpuDevice is null
             || _target != _gpuDevice.Context || stage.RequiresObjectRendererForDragPreview(scene)
             || scene.ObjectCount > 65000) return false;
-        float zoom = MathF.Max(8, MathF.Pow(2, MathF.Ceiling(MathF.Log2(stage.Zoom))));
+        // A single wheel gesture can cross several precision buckets. Compile
+        // isolated Flash scenes once at the finest supported curve tolerance.
+        float zoom = isolatedEffects ? StageControl.MaximumZoom
+            : MathF.Max(8, MathF.Pow(2, MathF.Ceiling(MathF.Log2(stage.Zoom))));
         if (_meshKey is { } current && current.Scene == scene && current.Frame == stage.Frame)
             zoom = MathF.Max(zoom, current.PrecisionZoom);
         var key = new MeshKey(scene, stage.Frame, scene.GeometryRevision, scene.ActiveContentRevision,
@@ -167,6 +173,7 @@ internal sealed partial class Direct2DStageRenderer
             finally { stage.Scene = host; }
         }
         _meshFrame = true;
+        _isolatedMeshFrame = isolatedEffects;
         PrepareHostMesh(stage, zoom);
         _vectorTree = tree;
         _vectorMargin = 0;
@@ -267,6 +274,8 @@ internal sealed partial class Direct2DStageRenderer
         if (!Matrix3x2.Invert(WorldToScreenTransform(stage), out var fromScreen))
             throw new InvalidDataException("Invalid mesh camera.");
         bool live = !host && HasLiveBlendGroup(scene);
+        bool isolatedEffects = !host && !live && _isolatedEffectRoots.Count != 0;
+        bool ringSource = false;
         for (int k = roots.Count - 1; k >= 0; k--)
         {
             int root = roots[k];
@@ -277,6 +286,29 @@ internal sealed partial class Direct2DStageRenderer
             {
                 Flush(default);
                 output.Add(new(0, 0, [], default, default, LiveRoot: root));
+                continue;
+            }
+            if (!host && _isolatedEffectRoots.Contains(root))
+            {
+                Flush(default);
+                // Keep the backdrop private to this folder. Adjacent ordinary
+                // children form one span, split only at an actual effect.
+                var children = tree[root];
+                groupObjects = [];
+                for (int j = children.Count - 1; j >= 0; --j)
+                {
+                    int child = children[j];
+                    if (!scene.LayerVisible[child]) continue;
+                    var effect = scene.GetLayerSymbolFilters(child);
+                    if (effect.HasEnabled) FlushIsolated(root, default, false);
+                    ringSource = true;
+                    Append(child, null);
+                    ringSource = false;
+                    if (effect.HasEnabled)
+                        FlushIsolated(root, effect, scene.LayerBlendModes[child] == LayerBlendMode.LinearDodge);
+                }
+                FlushIsolated(root, default, false);
+                groupObjects = null;
                 continue;
             }
             var filters = scene.GetLayerSymbolFilters(root);
@@ -296,6 +328,7 @@ internal sealed partial class Direct2DStageRenderer
             }
             var first = builder.Count;
             groupObjects = !host && (spatial || filters.ColorTransform is { Enabled: true }) ? [] : null;
+            ringSource = isolatedEffects && spatial;
             Append(root, null);
             if (spatial)
             {
@@ -323,6 +356,18 @@ internal sealed partial class Direct2DStageRenderer
         }
         Flush(default);
         return output;
+
+        void FlushIsolated(int root, SymbolFilters filter, bool dodge)
+        {
+            if (start == builder.Count) return;
+            var members = groupObjects!.ToArray();
+            _mesh.ClipGroups.Add(members);
+            _mesh.FilterAnchors.Add(start, members[0]);
+            output.Add(new(start, builder.Count - start, [], filter, builder.Bounds(start))
+                { Isolation = root, Dodge = dodge });
+            groupObjects.Clear();
+            start = builder.Count;
+        }
 
         void Flush(SymbolFilters filter)
         {
@@ -379,8 +424,14 @@ internal sealed partial class Direct2DStageRenderer
                 var b = ToVector(scene.GetGradientEnd(i));
                 if (!host) _mesh.GradientEndpoints[i] = new Vector4(a, b.X, b.Y);
                 if (Vector2.DistanceSquared(a, b) < .0001f) ink = (uint)scene.GradientEndArgb[i];
-                else paint = builder.AddGradient(a, b, scene.GetGradientKind(i) == GradientKind.Radial,
-                    scene.GetGradientStops(i).Select(s => new MeshStop(s.Position, (uint)s.Argb)).ToArray());
+                else
+                {
+                    var radial = scene.GetGradientKind(i) == GradientKind.Radial;
+                    var stops = scene.GetGradientStops(i);
+                    paint = builder.AddGradient(a, b, radial, ringSource && radial
+                        ? IsolatedGradientStops(stops)
+                        : stops.Select(s => new MeshStop(s.Position, (uint)s.Argb)).ToArray());
+                }
             }
             if (paint == -1 && ink >> 24 == 0) return;
             var free = scene.ShapeKind[i] == ShapeKind.Freeform;
@@ -469,20 +520,18 @@ internal sealed partial class Direct2DStageRenderer
         for (int i = start; i < end; ++i)
         {
             var run = runs[i];
+            if (run.Isolation >= 0)
+            {
+                int first = i;
+                while (i + 1 < end && runs[i + 1].Isolation == run.Isolation) ++i;
+                DrawIsolatedMesh(stage, camera, runs, first, i + 1, viewport, stream);
+                continue;
+            }
             var area = viewport;
             if (run.Filter.HasEnabled)
             {
-                var b = run.Bounds;
-                if (ReferenceEquals(stream, _mesh.Stream) && _mesh.FilterAnchors.TryGetValue(run.First, out var anchor))
-                    b = TransformMeshBounds(b, _mesh.Poses[anchor]);
-                var center = Vector2.Transform(new Vector2(b.X + b.Z, b.Y + b.W) * .5f, camera);
-                var extent = Vector2.Abs(new Vector2(camera.M11, camera.M12)) * ((b.Z - b.X) * .5f)
-                    + Vector2.Abs(new Vector2(camera.M21, camera.M22)) * ((b.W - b.Y) * .5f);
-                var p = SymbolFilterRasterizer.GetPadding(run.Filter, stage.Zoom);
-                extent += new Vector2(Math.Max(p.Left, p.Right) + 4, Math.Max(p.Top, p.Bottom) + 4);
                 area.Inflate(pad, pad);
-                area.Intersect(Rectangle.FromLTRB((int)MathF.Floor(center.X - extent.X), (int)MathF.Floor(center.Y - extent.Y),
-                    (int)MathF.Ceiling(center.X + extent.X), (int)MathF.Ceiling(center.Y + extent.Y)));
+                area.Intersect(MeshRunBounds(run, camera, stage.Zoom));
                 if (area.Width <= 0 || area.Height <= 0) continue;
             }
             var local = camera;

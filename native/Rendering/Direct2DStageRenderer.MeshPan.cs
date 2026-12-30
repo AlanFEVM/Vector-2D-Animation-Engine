@@ -38,6 +38,7 @@ internal sealed partial class Direct2DStageRenderer
         using var navigationTrace = NavigationTrace.Measure();
         var context = _gpuDevice!.Context;
         if (stage.PlaybackActive || stage.SmoothZoomActive || stage.PlanarCanvasRotation != 0
+            || (_isolatedMeshFrame && stage.VectorZoomFrame)
             || (key >= 0 && stage.VectorTransformPreviewActive && stage.Capture)
             || context.Transform != Matrix3x2.Identity || stage.SymbolEditingReference is not null) return false;
         var view = (stage.Zoom, stage.ClientSize);

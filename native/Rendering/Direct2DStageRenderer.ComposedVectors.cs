@@ -149,7 +149,7 @@ internal sealed partial class Direct2DStageRenderer
             {
                 if (!SupportsTile(root)) return false;
                 _isolatedEffectRoots.Add(root);
-                meshEligible = liveBlend;
+                meshEligible &= liveBlend || CanDrawIsolatedMesh(scene, tree, plan, root);
             }
         }
         if (plan.ContainersByLayer.Count != 0 && _isolatedEffectRoots.Count == 0) return false;
@@ -174,7 +174,9 @@ internal sealed partial class Direct2DStageRenderer
             // finished halo, so use the isolated tile for this composition.
             if (!CanDrawMeshFilter(filters) || plan.ClipsByLayer.ContainsKey(i)) meshEligible = false;
         }
-        var padding = LayerFilterBounds.GetPadding(scene, stage.Zoom);
+        bool isolatedEffects = meshEligible && !liveBlend && _isolatedEffectRoots.Count != 0;
+        var padding = isolatedEffects ? IsolatedMeshPadding(scene, stage.Zoom)
+            : LayerFilterBounds.GetPadding(scene, stage.Zoom);
         _vectorMargin = stage.ComputeGdiBaseFrameOverscan();
         var expanded = new SymbolFilterPadding(padding.Left + _vectorMargin, padding.Top + _vectorMargin,
             padding.Right + _vectorMargin, padding.Bottom + _vectorMargin);
@@ -188,7 +190,7 @@ internal sealed partial class Direct2DStageRenderer
         }
         StopVectorWarmup();
         if (liveBlend && stage.PlanarCanvasRotation != 0) return false;
-        if (meshEligible && PrepareMesh(stage, scene, tree, ranges, plan, padding)) return true;
+        if (meshEligible && PrepareMesh(stage, scene, tree, ranges, plan, padding, isolatedEffects)) return true;
         if (meshOnly || liveBlend || hasBitmap) return false;
         if (stage.PlanarCanvasRotation != 0) return false;
         // Reuse the same expanded collection throughout an in-bounds camera gesture.
