@@ -54,10 +54,13 @@ internal sealed class SymbolFilterGpuRasterizer : IDisposable
     // Exact, bounded LRU: alternating symbols must not evict each other every frame.
     private const int CacheByteBudget = 32 * 1024 * 1024;
     private readonly List<ResultEntry> _results = [];
-    internal sealed class ResultEntry(int length)
+    internal sealed class ResultEntry(int capacity)
     {
-        internal readonly byte[] Input = new byte[length], Output = new byte[length];
+        internal readonly byte[] Input = GC.AllocateUninitializedArray<byte>(capacity),
+            Output = GC.AllocateUninitializedArray<byte>(capacity);
         internal int Width, Height;
+        internal int Length => Width * Height * 4;
+        internal string? GlowLayerId;
         internal SymbolFilters Filters;
         internal float Scale;
         internal bool Cpu;
@@ -78,8 +81,8 @@ internal sealed class SymbolFilterGpuRasterizer : IDisposable
         {
             var cached = _results[i];
             if (cached.Cpu != cpu || cached.Width != width || cached.Height != height || cached.Scale != scale
-                || cached.Filters != filters || !bytes.AsSpan(0, cached.Input.Length).SequenceEqual(cached.Input)) continue;
-            cached.Output.CopyTo(bytes, 0);
+                || cached.Filters != filters || !bytes.AsSpan(0, cached.Length).SequenceEqual(cached.Input.AsSpan(0, cached.Length))) continue;
+            cached.Output.AsSpan(0, cached.Length).CopyTo(bytes);
             _results.RemoveAt(i);
             _results.Add(cached);
             CacheHits++;
@@ -88,22 +91,48 @@ internal sealed class SymbolFilterGpuRasterizer : IDisposable
         return false;
     }
 
-    internal ResultEntry? BeginRaster(byte[] bytes, int width, int height, SymbolFilters filters, float scale, bool cpu)
+    internal ResultEntry? BeginRaster(byte[] bytes, int width, int height, SymbolFilters filters, float scale, bool cpu,
+        string? glowLayerId = null)
     {
         int length = checked(width * height * 4);
         if (_disposed || !CacheResults || length * 2L > CacheByteBudget) return null;
+        // A spread drag changes the ROI by a few pixels each step. Give large
+        // lights reusable buffer sizes, accounting for the full allocation in
+        // the same LRU budget. Only the exact active rectangle is compared.
+        int capacity = length;
+        if (glowLayerId is not null && length >= 4096)
+        {
+            int step = 1 << (BitOperations.Log2((uint)length) - 2);
+            capacity = (length + step - 1) & -step;
+        }
         ResultEntry? entry = null;
+        // While scrubbing a single light, recycle its previous radius instead
+        // of retaining every intermediate value. The layer ID is an eviction
+        // hint only. Raster hits still require the complete byte comparison.
+        if (glowLayerId is not null)
+        {
+            for (int i = _results.Count - 1; i >= 0; i--)
+            {
+                var previous = _results[i];
+                if (previous.Cpu != cpu || previous.Scale != scale || previous.GlowLayerId != glowLayerId
+                    || previous.Input.Length != capacity || previous.Filters.Glow == filters.Glow) continue;
+                _results.RemoveAt(i);
+                entry = previous;
+                break;
+            }
+        }
         long used = _results.Sum(item => (long)item.Input.Length * 2);
-        while (_results.Count > 0 && (_results.Count >= 128 || used + length * 2L > CacheByteBudget))
+        while (_results.Count > 0 && (_results.Count >= 128 || used + capacity * 2L > CacheByteBudget))
         {
             var oldest = _results[0];
             _results.RemoveAt(0);
             used -= oldest.Input.Length * 2L;
-            if (oldest.Input.Length == length) entry = oldest;
+            if (oldest.Input.Length == capacity) entry = oldest;
         }
-        entry ??= new ResultEntry(length);
+        entry ??= new ResultEntry(capacity);
         entry.Width = width;
         entry.Height = height;
+        entry.GlowLayerId = glowLayerId;
         entry.Filters = filters;
         entry.Scale = scale;
         entry.Cpu = cpu;
@@ -114,11 +143,12 @@ internal sealed class SymbolFilterGpuRasterizer : IDisposable
     internal void CommitRaster(ResultEntry? entry, byte[] bytes)
     {
         if (entry is null) return;
-        bytes.AsSpan(0, entry.Output.Length).CopyTo(entry.Output);
+        bytes.AsSpan(0, entry.Length).CopyTo(entry.Output);
         _results.Add(entry);
     }
 
-    internal bool TryApply(byte[] bytes, int width, int height, SymbolFilters filters, float scale)
+    internal bool TryApply(byte[] bytes, int width, int height, SymbolFilters filters, float scale,
+        string? glowLayerId = null)
     {
         // Tiny groups are cheaper on CPU; never call a software D3D driver an accelerator.
         if (_disposed || _failed || DeferDeviceCreation && _device is null || (long)width * height < 4096
@@ -130,7 +160,7 @@ internal sealed class SymbolFilterGpuRasterizer : IDisposable
             if (TryRestoreRaster(bytes, width, height, filters, scale, cpu: false)) return true;
             EnsureDevice();
             EnsureSurfaces(width, height);
-            var entry = BeginRaster(bytes, width, height, filters, scale, cpu: false);
+            var entry = BeginRaster(bytes, width, height, filters, scale, cpu: false, glowLayerId);
             var pin = GCHandle.Alloc(bytes, GCHandleType.Pinned);
             try
             {
@@ -153,6 +183,9 @@ internal sealed class SymbolFilterGpuRasterizer : IDisposable
             bool directGlow = filters.Glow.Enabled && !filters.Blur.Enabled && !filters.Shadow.Enabled
                 && !filters.HasEdgeEffects && filters.AdditionalBlurs?.HasEnabled != true
                 && filters.FlashFilters?.HasEnabled != true;
+            // Preserve very faint alpha through the blur passes feeding the
+            // glow. An exponent below one also amplifies sliding-sum drift.
+            bool protectGlowTails = filters.Glow is { Enabled: true, QuantizedBlur: false, EffectiveGamma: > 1 };
             for (var orderIndex = 0; orderIndex < 6; orderIndex++)
             {
             var kind = order[orderIndex];
@@ -164,9 +197,15 @@ internal sealed class SymbolFilterGpuRasterizer : IDisposable
                     if (item.Enabled) current = Blur(current, item.BlurX, item.BlurY, item.Quality, item.FlashCompatible);
                 }
             if (kind == SymbolFilterKind.Glow && filters.Glow is { Enabled: true, QuantizedBlur: true })
-                ApplyQuantized(filters.Glow.QuantizedEffect, directGlow);
+                ApplyQuantized(filters.Glow.QuantizedEffect, directGlow, 1f / filters.Glow.EffectiveGamma);
             else if (kind == SymbolFilterKind.Glow && Visible(filters.Glow.Enabled, filters.Glow.Strength, filters.Glow.Opacity, filters.Glow.ColorArgb))
-                Behind(filters.Glow.BlurX, filters.Glow.BlurY, filters.Glow.ColorArgb, filters.Glow.Strength, filters.Glow.Opacity, 0, 0, filters.Glow.Quality, directGlow);
+            {
+                var spread = filters.Glow.EffectiveSpread;
+                Behind(spread.X, spread.Y, filters.Glow.ColorArgb, filters.Glow.Strength,
+                    filters.Glow.Opacity, 0, 0, filters.Glow.Quality, directGlow, 1f / filters.Glow.EffectiveGamma,
+                    filters.UsesAdditiveGlow);
+            }
+            if (kind == SymbolFilterKind.Glow) protectGlowTails = false;
             if (kind == SymbolFilterKind.Shadow && filters.Shadow is { Enabled: true, QuantizedBlur: true })
                 ApplyQuantized(filters.Shadow.QuantizedEffect);
             else if (kind == SymbolFilterKind.Shadow && Visible(filters.Shadow.Enabled, filters.Shadow.Strength, filters.Shadow.Opacity, filters.Shadow.ColorArgb))
@@ -201,7 +240,7 @@ internal sealed class SymbolFilterGpuRasterizer : IDisposable
                     ApplyQuantized(item, i == flash.Count - 1);
                 }
 
-                void ApplyQuantized(SymbolFlashFilter item, bool final = false)
+                void ApplyQuantized(SymbolFlashFilter item, bool final = false, float inverseGamma = 1)
                 {
                     var mask = Blur(current, item.BlurX, item.BlurY, item.Quality, flash: true, alphaOnly: true);
                     // Flash already rounds after each composite, including the last.
@@ -210,7 +249,7 @@ internal sealed class SymbolFilterGpuRasterizer : IDisposable
                     double distance = item.Kind == SymbolFlashFilterKind.Shadow ? item.Distance * (double)scale : 0;
                     int options = (item.Inner ? 1 : 0) | (item.Knockout ? 2 : 0) | (item.HideObject ? 4 : 0);
                     var tint = ColorVector(item.ColorArgb); tint.W *= item.Opacity;
-                    Dispatch(current, mask, target, new(new(width, height, 7, options), default, tint,
+                    Dispatch(current, mask, target, new(new(width, height, 7, options), new(inverseGamma, 0, 0, 0), tint,
                         new((float)(Math.Cos(angle) * distance), (float)(Math.Sin(angle) * distance), item.Strength, mask == current ? 1 : 0)));
                     current = target;
                 }
@@ -232,14 +271,21 @@ internal sealed class SymbolFilterGpuRasterizer : IDisposable
             CommitRaster(entry, bytes);
             return true;
 
-            Texture Blur(Texture source, float x, float y, int? quality, bool flash = false, bool alphaOnly = false)
+            Texture Blur(Texture source, float x, float y, int? quality, bool flash = false, bool alphaOnly = false,
+                bool light = false)
             {
                 double widthX = flash ? SymbolFilterRasterizer.FlashKernelWidth(x, scale) : 0;
                 double widthY = flash ? SymbolFilterRasterizer.FlashKernelWidth(y, scale) : 0;
+                var radiusX = flash ? (widthX - 1) / 2 : (double)x * scale / 3;
+                var radiusY = flash ? (widthY - 1) / 2 : (double)y * scale / 3;
+                var (x1, x2) = light ? SymbolFilterRasterizer.LightRadii(radiusX) : (radiusX, 0d);
+                var (y1, y2) = light ? SymbolFilterRasterizer.LightRadii(radiusY) : (radiusY, 0d);
                 for (int pass = 0; pass < SymbolFilterValidation.Passes(quality); pass++)
                 {
-                    if (flash ? widthX > 1 : x > 0) Axis(flash ? (float)((widthX - 1) / 2) : (float)((double)x * scale / 3), false);
-                    if (flash ? widthY > 1 : y > 0) Axis(flash ? (float)((widthY - 1) / 2) : (float)((double)y * scale / 3), true);
+                    if (x1 > 0) Axis((float)x1, false);
+                    if (x2 > 0) Axis((float)x2, false);
+                    if (y1 > 0) Axis((float)y1, true);
+                    if (y2 > 0) Axis((float)y2, true);
                 }
                 return source;
                 void Axis(float radius, bool vertical)
@@ -252,7 +298,8 @@ internal sealed class SymbolFilterGpuRasterizer : IDisposable
                     var dispatchPass = flash && radius >= 8 ? ComputePass.FlashTiles
                         : radius > 32 ? ComputePass.Lines : ComputePass.Pixels;
                     Dispatch(source, null, target, new(new(width, height, flash ? 6 : 0, vertical ? 1 : 0),
-                        new(radius, whole, fraction, 2 * radius + 1), new(0, 0, 0, source.SingleChannel ? 1 : 0), default), dispatchPass);
+                        new(radius, whole, fraction, 2 * radius + 1),
+                        new(0, 0, protectGlowTails ? 1 : 0, source.SingleChannel ? 1 : 0), default), dispatchPass);
                     source = target;
                 }
             }
@@ -270,14 +317,17 @@ internal sealed class SymbolFilterGpuRasterizer : IDisposable
                     ColorVector(filter.EndColorArgb), GradientConstants.Create(stops)));
                 current = target;
             }
-            void Behind(float x, float y, int argb, float strength, float opacity, float dx, float dy, int? quality, bool final = false)
+            void Behind(float x, float y, int argb, float strength, float opacity, float dx, float dy, int? quality,
+                bool final = false, float inverseGamma = 1, bool light = false)
             {
-                var mask = Blur(current, x, y, quality, alphaOnly: true);
+                var mask = Blur(current, x, y, quality, alphaOnly: true, light: light);
                 var target = final ? _output! : Available(current);
                 uint color = (uint)argb;
                 // Texture channels deliberately hold BGRA, matching the PArgb bytes.
                 var tint = new Vector4((color & 255) / 255f, ((color >> 8) & 255) / 255f, ((color >> 16) & 255) / 255f, opacity * (color >> 24) / 255f);
-                Dispatch(current, mask, target, new(new(width, height, 1, final ? 1 : 0), default, tint, new(dx, dy, strength, mask == current ? 1 : 0)));
+                Dispatch(current, mask, target, new(new(width, height, 1, final ? 1 : 0),
+                    new(inverseGamma, light && SymbolFilterRasterizer.EncodeLightCoverage(filters) ? 1 : 0, 0, 0),
+                    tint, new(dx, dy, strength, mask == current ? 1 : 0)));
                 current = target;
             }
         }

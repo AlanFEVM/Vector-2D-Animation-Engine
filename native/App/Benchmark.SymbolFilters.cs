@@ -391,7 +391,7 @@ internal static partial class Benchmark
                 new SymbolBlurFilter { Enabled = false, FlashCompatible = true, BlurX = 255, BlurY = 255, Quality = 15 }]),
             FlashFilters = new SymbolFlashFilterStack([RegressionFlashGlow, RegressionFlashGlow with
                 { Kind = SymbolFlashFilterKind.Shadow, Inner = true, Knockout = true, Angle = -137, Distance = 3.5f }]),
-            Glow = RegressionSymbolFilters.Glow with { Quality = 2 },
+            Glow = RegressionSymbolFilters.Glow with { Quality = 2, Additive = true, Gamma = 2.2f, StrengthSpread = true },
             Shadow = RegressionSymbolFilters.Shadow with { Quality = 15 },
             Bevel = SymbolEdgeFilter.Default with { Quality = 4 },
             GradientBevel = SymbolEdgeFilter.Default with { Quality = 5, GradientStops = RegressionFilterStops },
@@ -419,6 +419,11 @@ internal static partial class Benchmark
             "Filter keyframes or held exposures shared mutable state with their source.");
         AssertTimeline(default(SymbolFilters).IsValid && !default(SymbolFilters).HasEnabled,
             "Legacy documents did not default to disabled filters.");
+        var legacyGlow = System.Text.Json.JsonSerializer.Deserialize<SymbolGlowFilter>("""{"Enabled":true,"Strength":1}""");
+        AssertTimeline(!legacyGlow.Additive && legacyGlow.EffectiveGamma == 1 && !legacyGlow.StrengthSpread && legacyGlow.IsValid,
+            "Legacy glow acquired a new light mode or gamma.");
+        foreach (var invalid in new[] { float.NaN, float.PositiveInfinity, 0f, 0.09f, 4.1f })
+            AssertTimeline(!(filters.Glow with { Gamma = invalid }).IsValid, "Invalid glow gamma was accepted.");
         foreach (var invalidQuality in new[] { 0, -1, 16 })
         {
             var invalid = new[]
@@ -583,6 +588,8 @@ internal static partial class Benchmark
         RunFlashBlurStackPixelRegression();
         RunFlashFilterOrderPixelRegression();
         AssertOuterGlowPixels();
+        AssertAdditiveGlow();
+        AssertGlowSpread();
         RunSymbolBlendRenderRegression();
         AssertNormalCompositingFastPath();
         AssertBoundedVectorCompositing();
@@ -1121,6 +1128,214 @@ internal static partial class Benchmark
         Console.WriteLine("symbol_filters_outer_glow_pargb=ok");
     }
 
+    private static void AssertAdditiveGlow()
+    {
+        var scene = new VectorScene();
+        scene.CreateEmpty(layers: 7);
+        var colors = new[] { Color.Red, Color.Lime, Color.Blue };
+        Rectangle[] emitters = [new(20, 32, 42, 64), new(66, 32, 42, 64), new(36, 8, 56, 53)];
+        var glow = SymbolGlowFilter.NewLight with { BlurX = 24, BlurY = 24, Strength = 6 };
+        for (var layer = 0; layer < 6; layer += 2)
+        {
+            scene.LayerKinds[layer] = DrawingLayerKind.Folder;
+            scene.LayerParentIds[layer + 1] = scene.LayerIds[layer];
+            scene.SetLayerBlendMode(layer, LayerBlendMode.Isolate);
+        }
+        using var result = new Bitmap(128, 128, PixelFormat.Format32bppPArgb);
+        using var compositor = new LayerBlendCompositor(result.Size);
+        Color Sample(int lights, bool batched = false, bool reverse = false, float opacity = 1)
+        {
+            int Index(int layer) => reverse ? 2 - layer / 2 : layer / 2;
+            for (var i = 0; i < 6; i += 2)
+            {
+                var index = Index(i);
+                scene.SetLayerSymbolFilters(i, new() { Glow = glow with { ColorArgb = colors[index].ToArgb() } });
+                scene.LayerOpacity[i] = opacity;
+            }
+            void Draw(Graphics g, int layer)
+            {
+                if (layer == 6) g.FillRectangle(Brushes.Black, 0, 0, 128, 128);
+                else if ((lights & (1 << Index(layer))) != 0) g.FillRectangle(Brushes.Coral, emitters[Index(layer)]);
+            }
+            using var target = Graphics.FromImage(result);
+            target.Clear(Color.Transparent);
+            if (batched) compositor.CompositeBatchesTo(target, scene, _ => true,
+                (g, batch) => { foreach (var layer in batch) Draw(g, layer); });
+            else compositor.CompositeTo(target, scene, Draw);
+            return result.GetPixel(64, 64);
+        }
+        AssertTimeline(Sample(3).ToArgb() == Color.Yellow.ToArgb() && Sample(5).ToArgb() == Color.Magenta.ToArgb()
+            && Sample(6).ToArgb() == Color.Cyan.ToArgb() && Sample(7).ToArgb() == Color.White.ToArgb()
+            && Sample(7, batched: true, reverse: true).ToArgb() == Color.White.ToArgb(),
+            "Overlapping RGB halos failed additive primary/secondary mixing across isolated groups.");
+        AssertTimeline(result.GetPixel(64, 49).ToArgb() == Color.Coral.ToArgb(),
+            "Additive light recolored the opaque foreground emitter.");
+        var half = Sample(7, opacity: 0.5f);
+        AssertTimeline(half.R is >= 187 and <= 189 && half.R == half.G && half.G == half.B,
+            $"Expected half-energy linear white, got {half}.");
+
+        var project = VectorProject.CreateEmpty();
+        var symbol = project.DrawingObjects[0];
+        symbol.Scene.AddObject(0, PointF.Empty, new SizeF(750, 750), 0, 0,
+            Color.Coral, Color.Transparent, 0, ShapeKind.Rectangle);
+        PointF[] positions = [new(-450, 0), new(450, 0), new(0, -450)];
+        for (int i = 0; i < colors.Length; i++)
+        {
+            AssertTimeline(project.TryAddSceneInstance(project.Scenes[0].Id, symbol.Id, positions[i], 0, out var item),
+                "Could not create RGB symbol instances.");
+            item!.Filters = new() { Glow = glow with { ColorArgb = colors[i].ToArgb() } };
+        }
+        var composed = new VectorScene();
+        var composition = SceneCompositionBuilder.Build(composed, project.Scenes[0], project.DrawingObjects, 0);
+        using (var export = new StageControl(composed))
+        {
+            export.SetSceneCompositionResult(composition, composed);
+            using var png = export.CaptureTransparentArtwork(PointF.Empty, result.Size, 1);
+            AssertTimeline(png.GetPixel(64, 64).ToArgb() == Color.White.ToArgb() && png.GetPixel(0, 0).A == 0,
+                $"Transparent symbol export lost the three overlapping lights: {png.GetPixel(64, 64)}.");
+        }
+        var host = new VectorScene();
+        host.CreateEmpty();
+        using (var editor = new StageControl(host) { Size = result.Size, WorldGridOpacity = 0, BackColor = Color.Black })
+        using (var graphics = Graphics.FromImage(result))
+        {
+            editor.BindUnderlayScene(composed, new Dictionary<int, (int, int)> { [0] = (0, composed.LayerCount) });
+            editor.RestoreViewState(editor.CaptureViewState() with { Zoom = 1, CameraX = 0, CameraY = 0 });
+            RequireMethod(typeof(StageControl), "DrawGdiBase2D").Invoke(editor, [graphics, false]);
+            AssertTimeline(result.GetPixel(64, 64).ToArgb() == Color.White.ToArgb(),
+                $"Host composition lost RGB light: {result.GetPixel(64, 64)}.");
+        }
+
+        var ring = new VectorScene();
+        ring.CreateEmpty();
+        using var path = new System.Drawing.Drawing2D.GraphicsPath();
+        path.AddEllipse(18, 18, 92, 92);
+        path.AddEllipse(40, 40, 48, 48);
+        int Halo(float gamma)
+        {
+            ring.SetLayerSymbolFilters(0, new() { Glow = SymbolGlowFilter.NewLight with
+                { Gamma = gamma, ColorArgb = Color.Red.ToArgb(), BlurX = 14, BlurY = 14 } });
+            using var target = Graphics.FromImage(result);
+            target.Clear(Color.Black);
+            compositor.CompositeTo(target, ring, (g, _) => g.FillPath(Brushes.White, path),
+                _ => new Region(new Rectangle(48, 0, 80, 128)));
+            // The diagonal corner at (108,19) is inside the finite support
+            // of both axes. At high gamma it can pick up a faint tail.
+            AssertTimeline(result.GetPixel(64, 64).R == 0 && result.GetPixel(48, 19).R > result.GetPixel(108, 19).R
+                && result.GetPixel(114, 11).R == 0 && result.GetPixel(47, 19).R == 0
+                && result.GetPixel(85, 64).R > 0, "Glow filled a hole, followed the bounding box or escaped its clip.");
+            return result.GetPixel(83, 64).R;
+        }
+        int low = Halo(0.65f), normal = Halo(1), high = Halo(2.2f);
+        AssertTimeline(low < normal && normal < high, "Glow gamma did not shape the falloff or reused stale pixels.");
+        ring.SetLayerSymbolFilters(0, new() { Glow = glow with { ColorArgb = Color.Red.ToArgb() } });
+        using (var target = Graphics.FromImage(result))
+        {
+            target.Clear(Color.Black);
+            compositor.CompositeTo(target, ring, (g, _) => g.FillEllipse(Brushes.Red, 24, 24, 80, 80));
+            // GDI+ may rasterize a red edge as A=238, R=237. Compare with
+            // the actual premultiplied edge over saturated red, byte for byte.
+            using var edge = new Bitmap(128, 128, PixelFormat.Format32bppPArgb);
+            using (var g = Graphics.FromImage(edge))
+            {
+                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+                g.CompositingQuality = System.Drawing.Drawing2D.CompositingQuality.HighQuality;
+                g.FillEllipse(Brushes.Red, 24, 24, 80, 80);
+            }
+            var raw = ReadFilterPixels(edge);
+            AssertTimeline(Enumerable.Range(39, 51).All(x =>
+            {
+                var p = (32 * 128 + x) * 4;
+                return result.GetPixel(x, 32).R == raw[p + 2] + 255 - raw[p + 3];
+            }),
+                "A saturated glow darkened an antialiased edge of its own emitter.");
+        }
+        var artwork = new VectorScene();
+        artwork.CreateEmpty();
+        artwork.AddObject(0, PointF.Empty, new SizeF(750, 750), 0, 0, Color.Black, Color.Transparent, 4, ShapeKind.Rectangle);
+        artwork.SetLayerSymbolFilters(0, new() { Glow = glow with { ColorArgb = Color.Red.ToArgb() } });
+        using var stage = new StageControl(artwork) { Size = result.Size, WorldGridOpacity = 0 };
+        stage.RestoreViewState(stage.CaptureViewState() with { Zoom = 1, CameraX = 0, CameraY = 0 });
+        using (var graphics = Graphics.FromImage(result))
+        {
+            var render = RequireMethod(typeof(StageControl), "DrawGdiBase2D");
+            stage.BackColor = Color.Black;
+            render.Invoke(stage, [graphics, false]);
+            AssertTimeline(result.GetPixel(83, 64).R > 200 && result.GetPixel(64, 64).R == 0,
+                "The stage misplaced or lost its additive halo.");
+            stage.BackColor = Color.White;
+            render.Invoke(stage, [graphics, false]);
+            AssertTimeline(result.GetPixel(83, 64).ToArgb() == Color.White.ToArgb() && result.GetPixel(64, 64).R == 0,
+                "Adding red light darkened a white stage or changed the emitter.");
+        }
+        Console.WriteLine($"symbol_additive_glow=ok,rgb=white,secondaries=ok,half={half.R},hole=ok,clip=ok,gamma={low}/{normal}/{high}");
+    }
+
+    private static void AssertGlowSpread()
+    {
+        var glow = SymbolGlowFilter.NewLight.WithSpread(24);
+        var bright = glow.WithStrength(10);
+        var legacy = bright with { StrengthSpread = false };
+        var flash = legacy with { QuantizedBlur = true, BlurY = 12 };
+        AssertTimeline(glow.EffectiveSpread == (24f, 24f) && legacy.EffectiveSpread == glow.EffectiveSpread
+            && bright.Spread == 24 && bright.EffectiveSpread is { X: > 42 and < 43 } expanded && expanded.X == expanded.Y
+            && glow.WithStrength(0.25f).EffectiveSpread.X < 24 && bright.WithSpread(0).EffectiveSpread == (0f, 0f)
+            && flash.WithStrength(4).EffectiveSpread == (24f, 12f)
+            && flash.WithSpread(24).EffectiveSpread.X > 24, "Glow intensity changed the authored or imported radii.");
+        var scene = new VectorScene();
+        scene.CreateEmpty();
+        using var bitmap = new Bitmap(256, 200, PixelFormat.Format32bppPArgb);
+        using var compositor = new LayerBlendCompositor(bitmap.Size, new(13, 8, 9, 17));
+        using var g = Graphics.FromImage(bitmap);
+        var rect = new Rectangle(80, 55, 96, 90);
+        void Draw(Graphics graphics, int _) => graphics.FillRectangle(Brushes.Teal, rect);
+        Color[] Render(SymbolGlowFilter value, bool bounded, bool mask, bool chain = false)
+        {
+            scene.SetLayerSymbolFilters(0, new() { Glow = value, Blur = chain ? SymbolBlurFilter.Default : default });
+            g.Clear(Color.Black);
+            compositor.CompositePlanar(g, scene, Draw, mask ? _ => new Region(new Rectangle(48, 0, 208, 200)) : null,
+                bounded ? _ => rect : null);
+            g.Flush();
+            return Enumerable.Range(0, bitmap.Width).Select(x => bitmap.GetPixel(x, 100)).ToArray();
+        }
+        bright = bright with { ColorArgb = Color.Red.ToArgb() };
+        var old = Render(legacy with { ColorArgb = Color.Red.ToArgb() }, false, false);
+        var red = Render(bright, true, false);
+        AssertTimeline(old[54].R == 0 && red[54].R > 0 && red.SequenceEqual(Render(bright, false, false)),
+            "The stronger halo did not reach beyond its former bounds, or a bounded draw cropped it.");
+        var accelerator = (SymbolFilterGpuRasterizer)RequireField(typeof(LayerBlendCompositor), "_filterAccelerator").GetValue(compositor)!;
+        var hits = accelerator.CacheHits;
+        var blue = Render(bright with { ColorArgb = Color.Blue.ToArgb() }, true, true);
+        AssertTimeline(accelerator.CacheHits == hits + 1
+            && blue[47].B == 0 && red[47].R > 0 && blue[54].B == red[54].R && blue[54].R == 0
+            && red.SequenceEqual(Render(bright, true, false)), "A light mask kept the old tint or clip.");
+        AssertTimeline(Render(bright, true, true, true).SequenceEqual(Render(bright, false, true, true)),
+            "A filtered emitter changed with bounded composition.");
+        using var cache = new SymbolFilterGpuRasterizer();
+        var filters = new SymbolFilters { Glow = bright };
+        // Same buffer capacity, different active rectangles. After an edit a
+        // smaller shape must neither compare nor copy the former padding.
+        var bytes = new byte[150 * 120 * 4];
+        var entry = cache.BeginRaster(bytes, 150, 120, filters, 1, cpu: true, "glow")!;
+        cache.CommitRaster(entry, bytes);
+        var other = cache.BeginRaster(bytes, 150, 120, filters, 1, cpu: true, "other");
+        cache.CommitRaster(other, bytes);
+        var changed = filters with { Glow = bright.WithStrength(5) };
+        var smaller = new byte[140 * 120 * 4];
+        var reused = cache.BeginRaster(smaller, 140, 120, changed, 1, cpu: true, "glow");
+        smaller[^1] = 77;
+        cache.CommitRaster(reused, smaller);
+        smaller[^1] = 0;
+        AssertTimeline(ReferenceEquals(entry, reused)
+            && cache.TryRestoreRaster(bytes, 150, 120, filters, 1, cpu: true)
+            && !cache.TryRestoreRaster(smaller, 120, 140, changed, 1, cpu: true)
+            && !cache.TryRestoreRaster(smaller, 140, 120, filters, 1, cpu: true)
+            && cache.TryRestoreRaster(smaller, 140, 120, changed, 1, cpu: true) && smaller[^1] == 77,
+            "A resized light did not reuse storage with exact input dimensions.");
+        Console.WriteLine("symbol_glow_spread=ok,legacy=ok,reach=ok,bounds=ok,tint=ok,clip=ok,chain=ok");
+    }
+
     private static void AssertSymbolFilterGpuParity()
     {
         var disabled = Environment.GetEnvironmentVariable("VECTOR_DISABLE_GPU_FILTERS");
@@ -1170,6 +1385,13 @@ internal static partial class Benchmark
                     AdditionalBlurs = new SymbolBlurStack([new SymbolBlurFilter
                         { Enabled = true, FlashCompatible = true, BlurX = 2, BlurY = 7.75f, Quality = 3 }]) },
                 new SymbolFilters { Glow = SymbolGlowFilter.Default with { Quality = 2 } },
+                new SymbolFilters { Glow = SymbolGlowFilter.NewLight with { Gamma = 2.2f } },
+                new SymbolFilters { Glow = SymbolGlowFilter.NewLight.WithStrength(10) },
+                new SymbolFilters { Glow = SymbolGlowFilter.NewLight with { QuantizedBlur = true, Strength = 3.5f } },
+                new SymbolFilters { Glow = SymbolGlowFilter.NewLight with { Gamma = 0.65f }, Blur = SymbolBlurFilter.Default },
+                new SymbolFilters { Glow = SymbolGlowFilter.Default with { QuantizedBlur = true, Gamma = 2.2f } },
+                new SymbolFilters { Glow = SymbolGlowFilter.Default with
+                    { QuantizedBlur = true, Gamma = 0.65f, Inner = true, Knockout = true } },
                 new SymbolFilters { Shadow = SymbolShadowFilter.Default with { Quality = 5 } },
                 new SymbolFilters { Bevel = SymbolEdgeFilter.Default with { Quality = 1 } },
                 new SymbolFilters { GradientBevel = SymbolEdgeFilter.Default with { Quality = 2 } },
@@ -1226,6 +1448,30 @@ internal static partial class Benchmark
                     if (delta > 1)
                         throw new InvalidOperationException($"GPU filter pixel differs: size={size}, alpha={alpha}, channel={i}, actual={a[i]}, expected={b[i]}, filter={filter}");
                 }
+            }
+            foreach (var light in new[] { false, true })
+            using (var gap = new Bitmap(800, 80, PixelFormat.Format32bppPArgb))
+            {
+                using (var g = Graphics.FromImage(gap))
+                using (var brush = new SolidBrush(Color.FromArgb(137, Color.Coral)))
+                {
+                    g.FillRectangle(brush, 120, 12, 140, 56);
+                    g.FillRectangle(brush, 680, 12, 40, 56);
+                }
+                using var reference = gap.Clone(new Rectangle(Point.Empty, gap.Size), gap.PixelFormat);
+                // This gap is measured for a fixed 128 px kernel, independent of gain.
+                var filter = new SymbolFilters { Glow = SymbolGlowFilter.Default with
+                    { Additive = light, BlurX = 128, BlurY = 0, Quality = 3, Strength = 3, Gamma = 4 } };
+                var before = gpu.CompletedApplications;
+                SymbolFilterRasterizer.Apply(reference, filter, 1.35f);
+                SymbolFilterRasterizer.Apply(gap, filter, 1.35f, gpu);
+                var a = ReadFilterPixels(reference);
+                var b = ReadFilterPixels(gap);
+                var error = a.Zip(b, (x, y) => Math.Abs(x - y)).Max();
+                AssertTimeline(gpu.CompletedApplications == before + 1 && error <= 1
+                    && Enumerable.Range(440, 61).All(x => gap.GetPixel(x, 40).A == 0),
+                    $"High-gamma glow left light in the transparent gap or diverged from CPU, error={error}.");
+                maxError = Math.Max(maxError, error);
             }
             using var fallback = new Bitmap(100, 100, PixelFormat.Format32bppPArgb);
             using (var g = Graphics.FromImage(fallback)) g.Clear(Color.Coral);
@@ -1285,6 +1531,8 @@ internal static partial class Benchmark
         Miss(input, 96, 128, changed, 0.75f);
         input[3]--; Miss(input, 96, 128, changed, 0.75f);
         Miss(input, 96, 128, changed with { Blur = changed.Blur with { Quality = 1 } }, 0.75f);
+        Miss(input, 96, 128, changed with { Glow = changed.Glow with { Gamma = 2.2f } }, 0.75f);
+        Miss(input, 96, 128, changed with { Glow = changed.Glow with { Additive = true } }, 0.75f);
         Environment.SetEnvironmentVariable("VECTOR_DISABLE_GPU_FILTERS", "1");
         try { AssertTimeline(!gpu.TryApply((byte[])input.Clone(), 96, 128, changed, 0.75f), "Disable switch used cached GPU output."); }
         finally { Environment.SetEnvironmentVariable("VECTOR_DISABLE_GPU_FILTERS", null); }

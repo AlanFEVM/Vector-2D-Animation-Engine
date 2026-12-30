@@ -16,6 +16,8 @@ internal sealed partial class SymbolFiltersPanel : Panel
     private readonly List<NumericField> _fields = [];
     private readonly ModernToggleSwitch _blur = FilterToggle("Blur");
     private readonly ModernToggleSwitch _glow = FilterToggle("Glow");
+    private readonly Label _glowAdditiveLabel = TextLabel("Additive light");
+    private readonly ModernToggleSwitch _glowAdditive = new() { AccessibleName = "Additive light", AutoSize = false };
     private readonly ModernToggleSwitch _shadow = FilterToggle("Drop Shadow");
     private readonly ColorTargetButton _glowColor = new("Glow color");
     private readonly ColorTargetButton _shadowColor = new("Shadow color");
@@ -42,7 +44,7 @@ internal sealed partial class SymbolFiltersPanel : Panel
         AccessibleName = "Symbol Filters";
         _title.Dock = DockStyle.None;
         Theme.StyleToolTip(_toolTip);
-        Controls.AddRange([_title, _order, _selectionHint, _blur, _glow, _shadow, _glowColor, _shadowColor]);
+        Controls.AddRange([_title, _order, _selectionHint, _blur, _glow, _shadow, _shadowColor]);
 
         AddField(FilterKind.Blur, 114, 0, "Blur X", "Blur horizontal radius", 128, "px",
             f => f.Blur.BlurX, (f, v) => f with { Blur = f.Blur with { BlurX = v } });
@@ -50,16 +52,21 @@ internal sealed partial class SymbolFiltersPanel : Panel
             f => f.Blur.BlurY, (f, v) => f with { Blur = f.Blur with { BlurY = v } });
         AddQualityField(FilterKind.Blur, 162, "Blur quality",
             f => f.Blur.Quality, (f, v) => f with { Blur = f.Blur with { Quality = v } });
-        AddField(FilterKind.Glow, 196, 0, "Blur X", "Glow horizontal radius", 128, "px",
-            f => f.Glow.BlurX, (f, v) => f with { Glow = f.Glow with { BlurX = v } });
-        AddField(FilterKind.Glow, 196, 1, "Blur Y", "Glow vertical radius", 128, "px",
-            f => f.Glow.BlurY, (f, v) => f with { Glow = f.Glow with { BlurY = v } });
+        AddField(FilterKind.Glow, 196, 0, "Spread", "Glow spread", 128, "px",
+            f => f.Glow.Spread, (f, v) => f.Glow.Enabled ? f with { Glow = f.Glow.WithSpread(v) } : f,
+            toolTip: "Shows the larger of the two radii. Editing sets both to the same value.");
         AddField(FilterKind.Glow, 244, 0, "Intensity", "Glow intensity", 10, "×",
-            f => f.Glow.Strength, (f, v) => f with { Glow = f.Glow with { Strength = v } }, increment: 0.1m);
+            f => f.Glow.Strength, (f, v) => f.Glow.Enabled ? f with { Glow = f.Glow.WithStrength(v) } : f,
+            increment: 0.1m, toolTip: "Higher intensity makes the glow brighter and wider. For Flash glows, edit Spread first to link the two.");
         AddField(FilterKind.Glow, 244, 1, "Opacity", "Glow opacity", 100, "%",
             f => f.Glow.Opacity * 100, (f, v) => f with { Glow = f.Glow with { Opacity = v / 100 } });
+        AddField(FilterKind.Glow, 268, 0, "Gamma", "Glow gamma", 4, "",
+            f => f.Glow.EffectiveGamma, (f, v) => f.Glow.Enabled ? f with { Glow = f.Glow with { Gamma = v } } : f,
+            minimum: 0.1m, increment: 0.1m,
+            toolTip: "Above 1, the glow fades more slowly. Below 1, light stays closer to the edge.");
         AddQualityField(FilterKind.Glow, 292, "Glow quality",
             f => f.Glow.Quality, (f, v) => f with { Glow = f.Glow with { Quality = v } });
+        Controls.AddRange([_glowAdditiveLabel, _glowAdditive, _glowColor]);
         AddField(FilterKind.Shadow, 368, 0, "Blur X", "Shadow horizontal radius", 128, "px",
             f => f.Shadow.BlurX, (f, v) => f with { Shadow = f.Shadow with { BlurX = v } });
         AddField(FilterKind.Shadow, 368, 1, "Blur Y", "Shadow vertical radius", 128, "px",
@@ -79,6 +86,12 @@ internal sealed partial class SymbolFiltersPanel : Panel
         BuildOrderAndGradientEditors();
         _blur.CheckedChanged += (_, _) => ToggleFilter(FilterKind.Blur, _blur.Checked);
         _glow.CheckedChanged += (_, _) => ToggleFilter(FilterKind.Glow, _glow.Checked);
+        _glowAdditive.CheckedChanged += (_, _) =>
+        {
+            if (_updating || _disposing) return;
+            var additive = _glowAdditive.Checked;
+            ApplyPatch(f => CanMixLight(f.Glow) ? f with { Glow = f.Glow with { Additive = additive } } : f);
+        };
         _shadow.CheckedChanged += (_, _) => ToggleFilter(FilterKind.Shadow, _shadow.Checked);
         _glowColor.Click += (_, _) => ChooseColor(FilterKind.Glow);
         _shadowColor.Click += (_, _) => ChooseColor(FilterKind.Shadow);
@@ -98,9 +111,14 @@ internal sealed partial class SymbolFiltersPanel : Panel
         get
         {
             var kind = (FilterKind)Math.Max(0, _selector.SelectedIndex);
-            var colors = kind == FilterKind.Blur ? 0 : (int)kind >= 3 ? 2 : 1;
-            return ScaleLogical(468 + _fields.Count(field => field.Kind == kind) * 40
-                + (kind is FilterKind.GradientBevel or FilterKind.GradientGlow ? 264 : colors * 40));
+            var extraHeight = kind switch
+            {
+                FilterKind.Blur => 0,
+                FilterKind.Shadow => 40,
+                FilterKind.Glow or FilterKind.Bevel => 80,
+                _ => 264
+            };
+            return ScaleLogical(468 + _fields.Count(field => field.Kind == kind) * 40 + extraHeight);
         }
     }
 
@@ -157,7 +175,7 @@ internal sealed partial class SymbolFiltersPanel : Panel
             FilterKind.Blur => f with { Blur = enabled && f.Blur == default
                 ? SymbolBlurFilter.Default : f.Blur with { Enabled = enabled } },
             FilterKind.Glow => f with { Glow = enabled && f.Glow == default
-                ? SymbolGlowFilter.Default : f.Glow with { Enabled = enabled } },
+                ? SymbolGlowFilter.NewLight : f.Glow with { Enabled = enabled } },
             FilterKind.Shadow => f with { Shadow = enabled && f.Shadow == default
                 ? SymbolShadowFilter.Default : f.Shadow with { Enabled = enabled } },
             _ => PatchEdge(f, kind, e => enabled && e == default ? SymbolEdgeFilter.Default : e with { Enabled = enabled })
@@ -246,6 +264,8 @@ internal sealed partial class SymbolFiltersPanel : Panel
             : f with { Shadow = f.Shadow with { ColorArgb = argb } });
     }
 
+    private static bool CanMixLight(SymbolGlowFilter glow) => glow.Enabled && !glow.Inner && !glow.Knockout;
+
     private void RefreshFields()
     {
         if (_disposing) return;
@@ -255,6 +275,18 @@ internal sealed partial class SymbolFiltersPanel : Panel
         {
             _blur.Checked = _filters.Blur.Enabled;
             _glow.Checked = _filters.Glow.Enabled;
+            _glowAdditive.Checked = _filters.Glow.Additive;
+            var canMix = CanMixLight(_filters.Glow);
+            _glowAdditive.Enabled = canMix;
+            _glowAdditiveLabel.ForeColor = canMix ? Theme.Muted : Theme.Mix(Theme.Muted, Theme.Panel, 0.55f);
+            var lightHint = _filters.Glow.Inner || _filters.Glow.Knockout
+                ? "Additive light is unavailable for inner or knockout glows."
+                : "Mix overlapping glows as light. Red, green and blue can combine to make white.";
+            if (_toolTip.GetToolTip(_glowAdditive) != lightHint)
+            {
+                _toolTip.SetToolTip(_glowAdditiveLabel, lightHint);
+                _toolTip.SetToolTip(_glowAdditive, lightHint);
+            }
             _shadow.Checked = _filters.Shadow.Enabled;
             foreach (var field in _fields)
             {
@@ -383,18 +415,26 @@ internal sealed partial class SymbolFiltersPanel : Panel
         }
         var selected = _fields.Where(f => f.Kind == kind).OrderBy(field => field.Row).ThenBy(field => field.Column).ToArray();
         var split = left + (int)Math.Floor(width * 0.48f);
+        void LayoutField(Label label, Control input, int y)
+        {
+            label.SetBounds(left, ScaleLogical(y), Math.Max(1, split - left - ScaleLogical(8)), ScaleLogical(32));
+            input.SetBounds(split, ScaleLogical(y), Math.Max(1, left + width - split), ScaleLogical(32));
+        }
         foreach (var field in _fields)
         {
             bool visible = field.Kind == kind;
             field.Label.Visible = field.Input.Visible = visible;
             if (!visible) continue;
-            int y = 452 + Array.IndexOf(selected, field) * 40;
-            field.Label.SetBounds(left, ScaleLogical(y), Math.Max(1, split - left - ScaleLogical(8)), ScaleLogical(32));
-            field.Input.SetBounds(split, ScaleLogical(y), Math.Max(1, left + width - split), ScaleLogical(32));
+            LayoutField(field.Label, field.Input, 452 + Array.IndexOf(selected, field) * 40);
         }
-        _glowColor.Visible = kind == FilterKind.Glow;
+        _glowAdditiveLabel.Visible = _glowAdditive.Visible = _glowColor.Visible = kind == FilterKind.Glow;
         _shadowColor.Visible = kind == FilterKind.Shadow;
         int colorsY = 452 + selected.Length * 40;
+        if (kind == FilterKind.Glow)
+        {
+            LayoutField(_glowAdditiveLabel, _glowAdditive, colorsY);
+            colorsY += 40;
+        }
         _glowColor.SetBounds(left, ScaleLogical(colorsY), width, ScaleLogical(32));
         _shadowColor.SetBounds(left, ScaleLogical(colorsY), width, ScaleLogical(32));
         bool edge = (int)kind >= 3;

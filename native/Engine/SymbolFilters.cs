@@ -17,6 +17,8 @@ internal readonly record struct SymbolFilters
     public SymbolEdgeFilter Bevel { get; init; }
     public SymbolEdgeFilter GradientBevel { get; init; }
     public SymbolEdgeFilter GradientGlow { get; init; }
+    internal bool UsesAdditiveGlow => Glow is { Enabled: true, Additive: true, Inner: false, Knockout: false,
+        Strength: > 0, Opacity: > 0 } && (Glow.ColorArgb >>> 24) != 0;
     public bool HasEdgeEffects => Bevel.Enabled || GradientBevel.Enabled || GradientGlow.Enabled;
     public bool HasEnabled => ColorTransform.Enabled || Blur.Enabled || AdditionalBlurs?.HasEnabled == true || FlashFilters?.HasEnabled == true || Glow.Enabled || Shadow.Enabled || HasEdgeEffects;
     public bool IsValid => ColorTransform.IsValid && Blur.IsValid && Glow.IsValid && Shadow.IsValid
@@ -159,8 +161,8 @@ internal sealed class SymbolGradientStops : IEquatable<SymbolGradientStops>
         var color = (uint)argb;
         return new((color & 255) / 255f, ((color >> 8) & 255) / 255f, ((color >> 16) & 255) / 255f, (color >> 24) / 255f);
     }
-    private static float Decode(float value) => value <= 0.04045f ? value / 12.92f : MathF.Pow((value + 0.055f) / 1.055f, 2.4f);
-    private static float Encode(float value) => value <= 0.0031308f ? value * 12.92f : 1.055f * MathF.Pow(value, 1f / 2.4f) - 0.055f;
+    internal static float Decode(float value) => value <= 0.04045f ? value / 12.92f : MathF.Pow((value + 0.055f) / 1.055f, 2.4f);
+    internal static float Encode(float value) => value <= 0.0031308f ? value * 12.92f : 1.055f * MathF.Pow(value, 1f / 2.4f) - 0.055f;
     public bool Equals(SymbolGradientStops? other) => other is not null && _items.AsSpan().SequenceEqual(other._items);
     public override bool Equals(object? other) => other is SymbolGradientStops stops && Equals(stops);
     public override int GetHashCode() { var hash = new HashCode(); foreach (var item in _items) hash.Add(item); return hash.ToHashCode(); }
@@ -395,15 +397,48 @@ internal readonly record struct SymbolBlurFilter
 
 internal readonly record struct SymbolGlowFilter
 {
+    // Missing fields in older projects and Flash imports keep source-over and the original falloff.
+    public bool Additive { get; init; }
+    public float? Gamma { get; init; }
+    internal float EffectiveGamma => Gamma ?? 1f;
+    // Missing in legacy projects. Keep both authored axes until Spread itself is edited.
+    public bool StrengthSpread { get; init; }
+    internal float Spread => Math.Max(BlurX, BlurY);
+    internal SymbolGlowFilter WithSpread(float value) =>
+        this with { BlurX = value, BlurY = value, StrengthSpread = true };
+    internal SymbolGlowFilter WithStrength(float value) =>
+        this with { Strength = value, StrengthSpread = StrengthSpread || !QuantizedBlur };
+
+    // Gain already brightens the tails. A fourth-root radius response keeps
+    // the default at 1x and avoids a 100x increase in kernel area at 10x.
+    internal (float X, float Y) EffectiveSpread
+    {
+        get
+        {
+            if (!StrengthSpread || Strength == 1) return (BlurX, BlurY);
+            var scale = MathF.Sqrt(MathF.Sqrt(Strength));
+            // Flash stores full kernel widths including the central sample.
+            if (QuantizedBlur) return (Width(BlurX), Width(BlurY));
+            return (BlurX * scale, BlurY * scale);
+            float Width(float width) => width <= 1 ? width : 1 + (width - 1) * scale;
+        }
+    }
     public bool QuantizedBlur { get; init; }
     public bool Inner { get; init; }
     public bool Knockout { get; init; }
-    internal SymbolFlashFilter QuantizedEffect => new()
+    internal SymbolFlashFilter QuantizedEffect
     {
-        Kind = SymbolFlashFilterKind.Glow, Enabled = Enabled, Quality = SymbolFilterValidation.Passes(Quality),
-        BlurX = BlurX, BlurY = BlurY, ColorArgb = ColorArgb, Strength = Strength,
-        Opacity = Opacity, Inner = Inner, Knockout = Knockout
-    };
+        get
+        {
+            var (x, y) = EffectiveSpread;
+            return new()
+            {
+                Kind = SymbolFlashFilterKind.Glow, Enabled = Enabled, Quality = SymbolFilterValidation.Passes(Quality),
+                BlurX = x, BlurY = y, ColorArgb = ColorArgb, Strength = Strength,
+                Opacity = Opacity, Inner = Inner, Knockout = Knockout
+            };
+        }
+    }
     public bool Enabled { get; init; }
     public int? Quality { get; init; }
     public float BlurX { get; init; }
@@ -413,7 +448,9 @@ internal readonly record struct SymbolGlowFilter
     public int ColorArgb { get; init; }
     public static SymbolGlowFilter Default => new()
     { Enabled = true, BlurX = 8, BlurY = 8, Strength = 1, Opacity = 1, ColorArgb = unchecked((int)0xffffcc33) };
+    public static SymbolGlowFilter NewLight => Default with { Additive = true, StrengthSpread = true };
     public bool IsValid => (QuantizedBlur || !Inner && !Knockout)
+        && EffectiveGamma is >= 0.1f and <= 4f && (!Additive || !Inner && !Knockout)
         && SymbolFilterValidation.Quality(Quality) && SymbolFilterValidation.Radius(BlurX) && SymbolFilterValidation.Radius(BlurY)
         && SymbolFilterValidation.Strength(Strength) && SymbolFilterValidation.Opacity(Opacity);
 }

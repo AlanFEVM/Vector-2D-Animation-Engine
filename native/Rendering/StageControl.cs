@@ -4059,21 +4059,25 @@ internal sealed partial class StageControl : Control
         }
 
         ResetLastGdiFrameTelemetry();
-        g.Clear(BackColor);
-        g.SmoothingMode = SmoothingMode.None;
-        DrawGrid(g);
-        DrawCanvasBackgroundGdi(g);
-        g.SmoothingMode = SmoothingMode.AntiAlias;
-        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-        BeginScenePassOrder();
-
-        var editableStats = DrawGdiBase2D(g, backgroundAlreadyDrawn: true);
+        var editableStats = DrawGdiBase2D(g);
         DrawGdiDynamic2D(g, editableStats);
     }
+
+    // A standalone underlay or onion frame can switch the active compositor
+    // and its padding. Keep those passes isolated, as for other layer effects.
+    private bool NeedsGlowBackdrop => OnionSkinScene is null
+        && (UnderlayScene is null || !RendersReferenceProjection && IsUnderlayHostScene(Scene))
+        && (Scene.HasAdditiveGlow || UnderlayScene?.HasAdditiveGlow == true);
 
     private RenderStats DrawGdiReferenceBase(Graphics g)
     {
         ResetLastGdiFrameTelemetry();
+        if (NeedsGlowBackdrop) return LayerCompositor().DrawWithBackdrop(g, DrawReferenceBase);
+        return DrawReferenceBase(g);
+    }
+
+    private RenderStats DrawReferenceBase(Graphics g)
+    {
         g.Clear(BackColor);
         g.SmoothingMode = SmoothingMode.None;
         DrawGrid(g);
@@ -4128,6 +4132,13 @@ internal sealed partial class StageControl : Control
     }
 
     private RenderStats DrawGdiBase2D(Graphics g, bool backgroundAlreadyDrawn = false)
+    {
+        if (!backgroundAlreadyDrawn && NeedsGlowBackdrop)
+            return LayerCompositor().DrawWithBackdrop(g, surface => DrawPlanarBase(surface, false));
+        return DrawPlanarBase(g, backgroundAlreadyDrawn);
+    }
+
+    private RenderStats DrawPlanarBase(Graphics g, bool backgroundAlreadyDrawn)
     {
         if (!backgroundAlreadyDrawn)
         {

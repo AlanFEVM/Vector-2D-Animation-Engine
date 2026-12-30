@@ -200,7 +200,13 @@ internal sealed partial class StageControl : Control
                 settled: IsUnderlayHostScene(scene) && !PlaybackActive && !RenderingCanvasOutput
                     && !RenderingPlanarShot && !RendersReferenceProjection && !ZoomLodPreviewActive
                     && !_gdiRasterZoomPreviewActive && !VectorPreviewActive);
-            compositor.CompositeTo(graphics, scene, DrawLayer, LayerClip);
+            // A standalone scene has the same collected world bounds as the
+            // host range. Avoid clearing and scanning the viewport per light.
+            var bounded = scene.HasSymbolFilters && !IsUnderlayHostScene(scene)
+                && PlanarCanvasRotation == 0 && CanvasRotation == 0 && !RenderingPlanarShot
+                && !RendersReferenceProjection && !SelectionMoveFeedbackActive
+                && !SelectionFillDragFrontActive && InstanceMovePreviewObjects is null;
+            compositor.CompositePlanar(graphics, scene, DrawLayer, LayerClip, bounded ? VectorBounds : null);
         }
         return new RenderStats(_renderOrder.VisibleCount, drawn, _renderOrder.VisibleAtoms, 0, _renderOrder.ScannedCount, false);
 
@@ -227,17 +233,19 @@ internal sealed partial class StageControl : Control
         }
 
         Rectangle? VectorBounds(int layer) => FilterSourceBounds(scene, _renderOrder,
-            _renderOrder.GetLayerObjects(layer), starts[layer], compositor);
+            _renderOrder.GetLayerObjects(layer), starts[layer], compositor, includePrimitives: scene.HasAdditiveGlow);
     }
 
     internal Rectangle? FilterSourceBounds(VectorScene scene, SceneRenderOrderBuffer order,
-        IReadOnlyList<int> objects, int start, LayerBlendCompositor compositor)
+        IReadOnlyList<int> objects, int start, LayerBlendCompositor compositor, bool includePrimitives = false)
     {
         var area = RectangleF.Empty;
         for (var i = start; i < objects.Count; i++)
         {
             var index = objects[i];
-            if (scene.ShapeKind[index] is not (ShapeKind.Path or ShapeKind.Freeform)
+            var shape = scene.ShapeKind[index];
+            if (shape is not (ShapeKind.Path or ShapeKind.Freeform)
+                && !(includePrimitives && shape is ShapeKind.Rectangle or ShapeKind.Ellipse)
                 || TryGetObjectDistortionsForRendering(scene, index, out _)) return null;
             var box = order.CollectedWorldBounds(index);
             var first = WorldToScreen(box.Left, box.Top);

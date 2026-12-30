@@ -91,22 +91,28 @@ internal sealed partial class LayerBlendCompositor : IDisposable
     }
 
     public void CompositeTo(Graphics destination, VectorScene scene, Action<Graphics, int> drawLayer,
-        Func<int, Region?>? createLayerClip = null)
+        Func<int, Region?>? createLayerClip = null) =>
+        CompositePlanar(destination, scene, drawLayer, createLayerClip, null);
+
+    internal void CompositePlanar(Graphics destination, VectorScene scene, Action<Graphics, int> drawLayer,
+        Func<int, Region?>? createLayerClip, Func<int, Rectangle?>? glowBounds)
     {
         ArgumentNullException.ThrowIfNull(destination);
         ArgumentNullException.ThrowIfNull(scene);
         ArgumentNullException.ThrowIfNull(drawLayer);
 
-        var root = RentSurface();
+        var backdrop = CurrentBackdrop(destination);
+        var root = backdrop ?? RentSurface();
         try
         {
             var children = BuildLayerTree(scene);
-            CompositeChildren(scene, children, scene.LayerCount, root, drawLayer, createLayerClip: createLayerClip);
-            destination.DrawImageUnscaled(root, -Padding.Left, -Padding.Top);
+            CompositeChildren(scene, children, scene.LayerCount, root, drawLayer, createLayerClip: createLayerClip,
+                vectorBounds: glowBounds, onlyBoundGlow: true);
+            if (backdrop is null) destination.DrawImageUnscaled(root, -Padding.Left, -Padding.Top);
         }
         finally
         {
-            ReturnSurface(root);
+            if (backdrop is null) ReturnSurface(root);
         }
     }
 
@@ -122,7 +128,8 @@ internal sealed partial class LayerBlendCompositor : IDisposable
         ArgumentNullException.ThrowIfNull(shouldDrawLayer);
         ArgumentNullException.ThrowIfNull(drawLayers);
 
-        var root = RentSurface();
+        var backdrop = CurrentBackdrop(destination);
+        var root = backdrop ?? RentSurface();
         try
         {
             var children = BuildLayerTree(scene);
@@ -136,11 +143,11 @@ internal sealed partial class LayerBlendCompositor : IDisposable
                 shouldDrawLayer,
                 drawLayers, createLayerClip);
             FlushLayerBatch(root, pendingLayers, drawLayers, $"root:{scene.LayerCount}");
-            destination.DrawImageUnscaled(root, -Padding.Left, -Padding.Top);
+            if (backdrop is null) destination.DrawImageUnscaled(root, -Padding.Left, -Padding.Top);
         }
         finally
         {
-            ReturnSurface(root);
+            if (backdrop is null) ReturnSurface(root);
         }
     }
 
@@ -176,7 +183,8 @@ internal sealed partial class LayerBlendCompositor : IDisposable
         Func<int, Region?>? createLayerClip = null,
         Func<int, bool>? hasContent = null,
         Rectangle? output = null,
-        Func<int, Rectangle?>? vectorBounds = null, Func<int, List<int>, bool>? describeVector = null)
+        Func<int, Rectangle?>? vectorBounds = null, Func<int, List<int>, bool>? describeVector = null,
+        bool onlyBoundGlow = false)
     {
         var siblings = children[parent];
         for (var siblingIndex = siblings.Count - 1; siblingIndex >= 0; siblingIndex--)
@@ -219,7 +227,8 @@ internal sealed partial class LayerBlendCompositor : IDisposable
             // Plan in viewport coordinates, including contributors outside the output.
             IsolatedPass? pass = null;
             var folder = scene.GetLayerKind(layer) == DrawingLayerKind.Folder;
-            if (vectorBounds is not null && BoundsForPass(layer) is { } bounds)
+            if (vectorBounds is not null && (!onlyBoundGlow || filters.Glow.Enabled && FiltersEnabled)
+                && BoundsForPass(layer) is { } bounds)
             {
                 var support = filters.HasEnabled && FiltersEnabled
                     ? SymbolFilterRasterizer.GetPadding(filters, FilterPixelScale) : default;
@@ -230,7 +239,9 @@ internal sealed partial class LayerBlendCompositor : IDisposable
             }
             var mode = BlendModeFor(scene, layer);
             var opacity = OpacityFor(scene, layer);
-            var retain = pass.HasValue && describeVector is not null
+            // A flattened source-over tile cannot carry the separate light contribution.
+            var mixLight = FiltersEnabled && filters.UsesAdditiveGlow;
+            var retain = !mixLight && pass.HasValue && describeVector is not null
                 && (opacity == 1f && mode is (LayerBlendMode.Normal or LayerBlendMode.Isolate)
                     || mode == LayerBlendMode.LinearDodge && IsLocalEffect(filters))
                 && _vectors.Describe(layer, pass.Value.Output, filters, DescribePass);
@@ -245,7 +256,7 @@ internal sealed partial class LayerBlendCompositor : IDisposable
                 }
                 // A single ordinary drawing has no internal blend dependency.
                 // Keep its mask before the effect and both group clips after it.
-                if (FiltersEnabled && IsLocalEffect(filters) && folder && children[layer].Count == 1
+                if (!mixLight && FiltersEnabled && IsLocalEffect(filters) && folder && children[layer].Count == 1
                     && scene.GetLayerKind(children[layer][0]) == DrawingLayerKind.Drawing
                     && local.Scratch.Size != SurfaceSize)
                 {
@@ -271,7 +282,7 @@ internal sealed partial class LayerBlendCompositor : IDisposable
                     CompositeChildren(scene, children, layer, source, drawLayer,
                         createLayerClip: createLayerClip, hasContent: hasContent, output: input,
                         vectorBounds: pass.HasValue ? null : vectorBounds,
-                        describeVector: pass.HasValue ? null : describeVector);
+                        describeVector: pass.HasValue ? null : describeVector, onlyBoundGlow: onlyBoundGlow);
                 }
                 else
                 {
@@ -287,6 +298,11 @@ internal sealed partial class LayerBlendCompositor : IDisposable
                     var area = plan.Source;
                     area.Offset(Padding.Left, Padding.Top);
                     scan = area;
+                }
+                if (mixLight)
+                {
+                    CompositeGlow(destination, source, scene, layer, filters, scan, pass?.Output ?? output, boundaryClip, clip);
+                    continue;
                 }
                 ApplyFilters(source, filters, scan);
                 // Clips belong to the composited layer/group boundary. Applying
@@ -444,7 +460,13 @@ internal sealed partial class LayerBlendCompositor : IDisposable
                     {
                         FlushLayerBatch(folderSurface, isolatedPendingLayers, drawLayers, $"folder:{layer}");
                     }
-                    ApplyFilters(folderSurface, scene.GetLayerSymbolFilters(layer));
+                    var filters = scene.GetLayerSymbolFilters(layer);
+                    if (FiltersEnabled && filters.UsesAdditiveGlow)
+                    {
+                        CompositeGlow(destination, folderSurface, scene, layer, filters, null, null, layerClip, null);
+                        continue;
+                    }
+                    ApplyFilters(folderSurface, filters);
                     if (layerClip is not null) ClipSurface(folderSurface, layerClip);
                     CompositeSurface(
                         destination,
@@ -472,12 +494,18 @@ internal sealed partial class LayerBlendCompositor : IDisposable
             var layerSurface = RentSurface();
             try
             {
-                using var graphics = Graphics.FromImage(layerSurface);
-                ConfigureLayerGraphics(graphics);
-                drawLayers(graphics, [layer]);
-
-                graphics.Flush();
-                ApplyFilters(layerSurface, scene.GetLayerSymbolFilters(layer));
+                using (var graphics = Graphics.FromImage(layerSurface))
+                {
+                    ConfigureLayerGraphics(graphics);
+                    drawLayers(graphics, [layer]);
+                }
+                var filters = scene.GetLayerSymbolFilters(layer);
+                if (FiltersEnabled && filters.UsesAdditiveGlow)
+                {
+                    CompositeGlow(destination, layerSurface, scene, layer, filters, null, null, layerClip, null);
+                    continue;
+                }
+                ApplyFilters(layerSurface, filters);
                 if (layerClip is not null) ClipSurface(layerSurface, layerClip);
                 CompositeSurface(
                     destination,

@@ -62,10 +62,16 @@ internal sealed partial class StageControl
             graphics.SmoothingMode = SmoothingMode.AntiAlias;
             graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
             BeginScenePassOrder();
-            DrawCanvasBackgroundGdi(graphics, canvasBounds);
-            DrawGdiBase2D(graphics, backgroundAlreadyDrawn: true);
+            if (NeedsGlowBackdrop) LayerCompositor().DrawWithBackdrop(graphics, DrawArtwork);
+            else DrawArtwork(graphics);
             DrawSurfaceGdi(graphics, canvasBounds);
             return bitmap;
+
+            RenderStats DrawArtwork(Graphics target)
+            {
+                DrawCanvasBackgroundGdi(target, canvasBounds);
+                return DrawGdiBase2D(target, backgroundAlreadyDrawn: true);
+            }
         }
         catch
         {

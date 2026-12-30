@@ -61,7 +61,8 @@ internal sealed partial class Direct2DStageRenderer
             || !stage.IsUnderlayHostScene(host) || host.HasDisplayLayerEffects || host.HasSymbolFilters
             || host.LayerOpacity.Any(o => o != 1f) || stage.CompositionMasksFor(host) is not null
             || stage.HasSceneCompositionMaskClips(host) || stage.UnderlayHostLayerRanges is not { } ranges
-            || stage.UnderlayScene is not { } scene
+            // Independent source-over tiles cannot read the light already on the host.
+            || stage.UnderlayScene is not { } scene || scene.HasAdditiveGlow
             || !meshOnly && !scene.HasSymbolFilters && !HasLiveBlendGroup(scene)
             || stage.HasSceneCompositionMaskClips(scene) || stage.SceneHasDistortionsForRendering(scene)
                 && (scene.HasNonBitmapDistortions || !HasLiveBlendGroup(scene) || stage.PlaybackActive

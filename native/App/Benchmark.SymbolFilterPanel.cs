@@ -104,7 +104,12 @@ internal static partial class Benchmark
         using var panel = new SymbolFiltersPanel();
         var blur = (ModernToggleSwitch)RequireField(typeof(SymbolFiltersPanel), "_blur").GetValue(panel)!;
         var glow = (ModernToggleSwitch)RequireField(typeof(SymbolFiltersPanel), "_glow").GetValue(panel)!;
+        var additive = (ModernToggleSwitch)RequireField(typeof(SymbolFiltersPanel), "_glowAdditive").GetValue(panel)!;
+        var gamma = panel.Controls.OfType<ModernNumericUpDown>().Single(control =>
+            control.AccessibleName == UiLocalization.T("Glow gamma"));
         var shadow = (ModernToggleSwitch)RequireField(typeof(SymbolFiltersPanel), "_shadow").GetValue(panel)!;
+        var spread = panel.Controls.OfType<ModernNumericUpDown>().Single(control =>
+            control.AccessibleName == UiLocalization.T("Glow spread"));
         var glowStrength = panel.Controls.OfType<ModernNumericUpDown>().Single(control =>
             control.AccessibleName == UiLocalization.T("Glow intensity"));
         var shadowDistance = panel.Controls.OfType<ModernNumericUpDown>().Single(control =>
@@ -139,16 +144,26 @@ internal static partial class Benchmark
         var legacy = new SymbolFilters { FlashFilters = new([RegressionFlashGlow]) };
         selected = [legacy];
         panel.SetFilters(legacy);
-        AssertTimeline(events.Count == 0 && selected[0] == legacy && glow.Checked && glowStrength.Value == 1.5m,
+        AssertTimeline(events.Count == 0 && selected[0] == legacy && glow.Checked && glowStrength.Value == 1.5m
+            && spread.Value == 5.5m && spread.Minimum == 0 && spread.Maximum == 128 && spread.DecimalPlaces == 1
+            && spread.ShowSuffix && spread.Suffix == "px"
+            && !additive.Checked && additive.Enabled && gamma.Value == 1m,
             "Binding a legacy glow rewrote the project or failed to expose its values.");
         glowStrength.Value = 2;
         glow.Checked = false;
         AssertTimeline(selected[0].FlashFilters is null && !selected[0].HasEnabled
-            && selected[0].Glow is { Strength: 2, BlurX: 5.5f, QuantizedBlur: true },
+            && selected[0].Glow is { Strength: 2, BlurX: 5.5f, BlurY: 3, QuantizedBlur: true, StrengthSpread: false },
             "Editing or disabling a legacy glow left a duplicate or lost parameters.");
         glow.Checked = true;
         AssertTimeline(selected[0].Glow.Enabled && selected[0].Glow.Strength == 2
             && events.Count(item => item == "complete") == 3, "Re-enabling glow changed its values or undo boundaries.");
+        var imported = selected[0];
+        events.Clear();
+        spread.Value = 9.5m;
+        AssertTimeline(selected[0] == imported with
+            { Glow = imported.Glow with { BlurX = 9.5f, BlurY = 9.5f, StrengthSpread = true } }
+            && events.SequenceEqual(["start", "change", "complete"]),
+            "Editing imported glow spread did not link both axes or changed Flash properties.");
         selected = [default];
         events.Clear();
         panel.SetFilters(default);
@@ -162,11 +177,24 @@ internal static partial class Benchmark
         AssertTimeline(selected[0] == new SymbolFilters
         {
             Blur = SymbolBlurFilter.Default,
-            Glow = SymbolGlowFilter.Default,
+            Glow = SymbolGlowFilter.NewLight,
             Shadow = SymbolShadowFilter.Default
         } && events.SequenceEqual(["start", "change", "complete",
             "start", "change", "complete", "start", "change", "complete"]),
             "The symbol filter toggles did not coexist or initialize their independent defaults.");
+
+        AssertTimeline(additive.Checked && gamma.Value == 1m && spread.Value == 8 && selected[0].Glow.StrengthSpread,
+            "A new outer glow did not start with additive light and intensity-linked spread.");
+        var originalGlow = selected[0];
+        events.Clear();
+        gamma.Value = 2.2m;
+        additive.Checked = false;
+        AssertTimeline(selected[0] == originalGlow with { Glow = originalGlow.Glow with { Gamma = 2.2f, Additive = false } }
+            && events.SequenceEqual(["start", "change", "complete", "start", "change", "complete"]),
+            "Gamma and additive light did not commit as independent edits.");
+        panel.SetFilters(legacy with { FlashFilters = new([RegressionFlashGlow with { Inner = true }]) });
+        AssertTimeline(!additive.Enabled && gamma.Enabled, "An imported inner glow allowed outer-light mixing.");
+        panel.SetFilters(selected[0]);
 
         shadowDistance.Value = 43.5m;
         var enabledState = selected[0];
@@ -192,7 +220,18 @@ internal static partial class Benchmark
         selected = [first, second];
         events.Clear();
         panel.SetFilters(first, mixed: true);
-        AssertTimeline(events.Count == 0, "Refreshing a mixed filter selection caused a model edit.");
+        AssertTimeline(events.Count == 0 && spread.Value == 17, "Refreshing a mixed glow lost its vertical spread or caused an edit.");
+        begin.Invoke(spread, null);
+        step.Invoke(spread, [1, null]);
+        step.Invoke(spread, [1, null]);
+        AssertTimeline(selected[0] == first with { Glow = first.Glow with { BlurX = 19, BlurY = 19 } }
+            && selected[1] == second with { Glow = second.Glow with { BlurX = 19, BlurY = 19 } },
+            "Mixed glow spread failed to update both axes independently of color, intensity and other filters.");
+        end.Invoke(spread, [true]);
+        AssertTimeline(selected[0] == first && selected[1] == second && spread.Value == 17
+            && events.Count(item => item == "start") == 1 && events.Count(item => item == "cancel") == 1
+            && !events.Contains("complete"), "Canceling spread did not restore unequal radii for each selected instance.");
+        events.Clear();
         glowStrength.Value = 3.2m;
         AssertTimeline(selected[0] == first with { Glow = first.Glow with { Strength = 3.2f } }
             && selected[1] == second with { Glow = second.Glow with { Strength = 3.2f } }
@@ -264,6 +303,10 @@ internal static partial class Benchmark
             panel.Size = new Size(width, panel.PreferredPanelHeight);
             panel.PerformLayout();
             var children = panel.Controls.Cast<Control>().Where(control => control.Visible).ToArray();
+            if (kind == (int)SymbolFilterKind.Glow)
+                AssertTimeline(spread.Visible && spread.Bottom < glowStrength.Top
+                    && children.OfType<ModernNumericUpDown>().Count() == 5,
+                    "The glow panel should expose a single Spread field above Intensity.");
             AssertTimeline(children.All(control => control.Width > 0 && control.Height > 0
                 && panel.ClientRectangle.Contains(control.Bounds)),
                 $"The symbol filter inspector overflowed its {width}px layout.");
@@ -567,12 +610,12 @@ internal static partial class Benchmark
                 select.Invoke(form, [Instance(), false]);
                 updateInspector.Invoke(form, [true]);
             }
-            void EditTwice(bool canceled)
+            void EditTwice(ModernNumericUpDown editor, bool canceled)
             {
-                begin.Invoke(strength, null);
-                step.Invoke(strength, [1, null]);
-                step.Invoke(strength, [1, null]);
-                end.Invoke(strength, [canceled]);
+                begin.Invoke(editor, null);
+                step.Invoke(editor, [1, null]);
+                step.Invoke(editor, [1, null]);
+                end.Invoke(editor, [canceled]);
             }
 
             timeline.AutoKeyframeEnabled = false;
@@ -580,12 +623,12 @@ internal static partial class Benchmark
             AssertTimeline(ReferenceEquals(timeline.Context, scene) && strength.Enabled,
                 "Filter inspector undo regression did not bind the selected scene symbol.");
             var initialUndoCount = UndoCount();
-            EditTwice(canceled: false);
+            EditTwice(strength, canceled: false);
             var expected = originalState with
             {
                 Filters = originalState.Filters with { Glow = quality
                     ? originalState.Filters.Glow with { Quality = 5 }
-                    : originalState.Filters.Glow with { Strength = 1.2f } }
+                    : originalState.Filters.Glow with { Strength = 1.2f, StrengthSpread = true } }
             };
             AssertTimeline(Instance().EvaluateState(0) == expected && Instance().EvaluateState(4) == expected
                 && !scene.Timeline.EvaluateExposure(trackId, 4).IsKeyframe && UndoCount() == initialUndoCount + 1,
@@ -595,14 +638,28 @@ internal static partial class Benchmark
                 "One Undo failed to restore the filter inspector gesture across the held exposure.");
 
             SelectAtHeldFrame();
-            EditTwice(canceled: true);
+            EditTwice(strength, canceled: true);
             AssertTimeline(UndoCount() == initialUndoCount && Instance().EvaluateState(0) == originalState
                 && Instance().EvaluateState(4) == originalState,
                 "Canceling the held-exposure filter edit changed the model or added an undo entry.");
 
+            if (!quality)
+            {
+                SelectAtHeldFrame();
+                var spread = inspector.FiltersPanel.Controls.OfType<ModernNumericUpDown>().Single(control =>
+                    control.AccessibleName == UiLocalization.T("Glow spread"));
+                EditTwice(spread, canceled: false);
+                AssertTimeline(Instance().EvaluateState(4).Filters.Glow is { BlurX: 10, BlurY: 10, StrengthSpread: true }
+                    && UndoCount() == initialUndoCount + 1, "Spread changes did not share one undo entry.");
+                AssertTimeline(undo.Invoke(form, null) is true && UndoCount() == initialUndoCount
+                    && Instance().EvaluateState(0) == originalState && Instance().EvaluateState(4) == originalState,
+                    "Undo did not restore the original glow and its legacy intensity behavior.");
+                Console.WriteLine("symbol_glow_spread_multi_cancel_held_undo=ok");
+            }
+
             timeline.AutoKeyframeEnabled = true;
             SelectAtHeldFrame();
-            EditTwice(canceled: false);
+            EditTwice(strength, canceled: false);
             AssertTimeline(Instance().EvaluateState(0) == originalState && Instance().EvaluateState(4) == expected
                 && scene.Timeline.EvaluateExposure(trackId, 4).IsKeyframe && UndoCount() == initialUndoCount + 1,
                 "Auto Key filter editing did not isolate its new keyframe from the previous held exposure.");
@@ -611,7 +668,7 @@ internal static partial class Benchmark
                 "Undo did not remove the filter Auto Key and restore the original exposure.");
 
             SelectAtHeldFrame();
-            EditTwice(canceled: true);
+            EditTwice(strength, canceled: true);
             AssertTimeline(UndoCount() == initialUndoCount && Instance().EvaluateState(4) == originalState
                 && !scene.Timeline.EvaluateExposure(trackId, 4).IsKeyframe,
                 "Canceling an Auto Key filter gesture retained its provisional keyframe or an undo entry.");

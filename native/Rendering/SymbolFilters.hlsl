@@ -33,6 +33,12 @@ float PlacedAlpha(int2 p) {
     else alpha = SampleAlpha((float2)p - effect.xy);
     return alpha;
 }
+// In normal/quantized composites kernel.x is the inverse glow gamma.
+// Shadows and untouched Flash filters use the original coverage.
+float GlowMask(float alpha) {
+    [branch] if (kernel.x != 1) alpha = pow(saturate(alpha), kernel.x);
+    return alpha;
+}
 float4 PackColor(float4 value) {
     // Match CPU half-up rounding, including premultiplied channel bounds.
     value = floor(saturate(value) * 255 + 0.5) / 255;
@@ -76,8 +82,10 @@ void Pixels(uint3 id : SV_DispatchThreadID) {
     #ifndef ALPHA_ONLY
     float4 value = Read(p);
     if (bounds.z == 1) {
-        float alpha = PlacedAlpha(p);
-        float behind = saturate(alpha * effect.z) * tint.w * (1 - value.w);
+        float alpha = GlowMask(PlacedAlpha(p));
+        float coverage = saturate(alpha * effect.z) * tint.w;
+        [branch] if (kernel.y != 0) coverage = EncodeLinear(coverage.xxx).x;
+        float behind = coverage * (1 - value.w);
         value += float4(tint.xyz, 1) * behind;
         if (bounds.w != 0) value = PackColor(value);
     } else if (bounds.z == 7) {
@@ -86,7 +94,7 @@ void Pixels(uint3 id : SV_DispatchThreadID) {
         bool knockout = (options & 2) != 0;
         bool hide = (options & 4) != 0;
         float alpha = PlacedAlpha(p);
-        float coverage = saturate((inner ? 1 - alpha : alpha) * effect.z * tint.w);
+        float coverage = saturate(GlowMask(inner ? 1 - alpha : alpha) * effect.z * tint.w);
         float added = coverage * (inner ? value.w : hide ? 1 : 1 - value.w);
         float keep = knockout || hide ? 0 : inner ? 1 - coverage : 1;
         value = PackColor(value * keep + float4(tint.xyz, 1) * added);
@@ -162,9 +170,17 @@ void FlashTiles(uint3 group : SV_GroupID, uint threadIndex : SV_GroupIndex) {
         target[start + axis * pos] = saturate(value);
     }
 }
-// Large unquantized kernels retain a sequential sliding sum per line.
-[numthreads(64,1,1)]
-void Lines(uint3 id : SV_DispatchThreadID) {
+// A raised gamma would make small cancellation errors visible in transparent
+// gaps. Neumaier summation retains the low bits lost when a sample leaves.
+void AddTap(inout TEXEL sum, inout TEXEL residual, TEXEL tap, bool compensate) {
+    precise TEXEL next = sum + tap;
+    if (compensate) {
+        precise TEXEL error = abs(sum) >= abs(tap) ? (sum - next) + tap : (tap - next) + sum;
+        residual += error;
+    }
+    sum = next;
+}
+void BlurLine(uint3 id, bool compensate) {
     bool vertical = bounds.w != 0;
     int length = vertical ? bounds.y : bounds.x;
     int count = vertical ? bounds.x : bounds.y;
@@ -173,15 +189,22 @@ void Lines(uint3 id : SV_DispatchThreadID) {
     int2 start = vertical ? int2(id.x,0) : int2(0,id.x);
     int radius = (int)floor(kernel.x);
     float fraction = kernel.x - radius;
-    TEXEL sum = 0;
+    TEXEL sum = 0, residual = 0;
     for (int i=0; i<=min(radius,length-1); i++)
-        sum += Read(start+axis*i);
+        AddTap(sum, residual, Read(start+axis*i), compensate);
     for (int pos=0; pos<length; pos++) {
         TEXEL edge = Read(start+axis*(pos-radius-1));
         TEXEL other = Read(start+axis*(pos+radius+1));
-        TEXEL value = (sum + fraction * (edge + other)) / (2*kernel.x+1);
+        precise TEXEL total = sum + residual;
+        TEXEL value = (total + fraction * (edge + other)) / (2*kernel.x+1);
         target[start+axis*pos] = saturate(value);
-        sum -= Read(start+axis*(pos-radius));
-        sum += other;
+        AddTap(sum, residual, -Read(start+axis*(pos-radius)), compensate);
+        AddTap(sum, residual, other, compensate);
     }
+}
+// Select once per line, outside the sliding-window loops.
+[numthreads(64,1,1)]
+void Lines(uint3 id : SV_DispatchThreadID) {
+    [branch] if (tint.z != 0) BlurLine(id, true);
+    else BlurLine(id, false);
 }

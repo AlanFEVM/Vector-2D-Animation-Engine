@@ -2167,7 +2167,16 @@ Exclusion can turn overlapping areas gray when their colors are similar. Use Nor
 在 Basic Drawing 中选择嵌套元件，或在 Scene & Animation 中选择元件实例后，点击右侧元件属性下方的 **元件滤镜 / Symbol Filters** 按钮可打开独立现代浮动窗口。窗口可移动、缩放；关闭后可再次打开。通过下拉框选择效果，按 **+** 添加、按 **−** 移除所选效果；移除保留参数，再次添加可恢复。每种内置效果最多一项，可叠加不同效果。顶部概览显示已启用效果、颜色变换和导入效果。普通矢量图形不显示这组属性；需先将图形组合为元件。
 
 - **模糊 / Blur**：分别调整水平、垂直模糊范围，任一方向可设为 0。
-- **发光 / Glow**：调整水平/垂直范围、强度、不透明度和发光颜色。
+- **发光 / Glow** 根据元件在该滤镜步骤的实际透明度生成光晕，描边、透明孔洞和分离的图形都会影响轮廓。
+  Glow follows the symbol’s alpha at its position in the filter stack, including strokes, holes and separate shapes.
+- **扩散 / Spread** 用一个数值同时控制两个方向的基础范围，可调 0–128 px。新建发光默认 8 px。强度为 1 倍时使用基础范围，调高强度会让光晕更亮、更宽，调低则更暗、更窄。只想减弱亮度并保持扩散半径时，调低不透明度。
+  Spread sets the base radius on both axes from 0 to 128 px. New glows start at 8 px. At 1× intensity, the base radius applies. Raising intensity brightens and widens the halo. Lowering it dims and narrows the halo. Use opacity to dim the light while keeping the same radius.
+  旧工程和 FLA 导入会保留原来的横纵范围。两者不同时，面板显示较大值，修改扩散后两个方向才会统一。旧版原生发光在修改强度或扩散后启用联动。可编辑的 Flash 发光在修改扩散后启用联动。
+  Existing projects and FLA imports retain their two original radii. The panel shows the larger value until you edit Spread, which sets both axes equally. For older native glows, editing Intensity or Spread links them. For editable Flash glows, edit Spread to enable the link.
+- **伽马值 / Gamma** 默认为 1，可调范围为 0.1–4。大于 1 时较弱的光晕变亮，小于 1 时光线更集中在轮廓附近。它只调整光晕衰减，保留元件本身的颜色。
+  Gamma ranges from 0.1 to 4 and defaults to 1. Raise it to brighten faint outer light or lower it to concentrate light closer to the outline. It leaves the original artwork’s color unchanged.
+- **混合光 / Additive light** 在新添加的外发光上默认开启。光晕在同一合成组内按线性光相加，元件本体仍按图层顺序遮挡。要看三色混光，可在黑底上分别设置红色 `#FF0000`、绿色 `#00FF00`、蓝色 `#0000FF` 外发光，让光晕在元件外部交叠。两两相加可得到黄、青、品红，三色等强且足够亮时得到白色。关闭开关可恢复普通发光。旧工程和 Flash 导入默认保留原效果，可编辑的外发光可以手动开启混合光。内发光和挖空不提供此开关。
+  New outer glows use additive light by default. Overlapping halos add in linear light within their compositing group. Opaque artwork still covers layers behind it. Try red, green and blue glows on black, with the halos overlapping outside the shapes. Pairs produce yellow, cyan or magenta. Equal, sufficiently bright RGB light produces white. Existing projects and Flash imports keep their previous appearance. You can enable additive light for editable outer glows. Inner and knockout glows keep their original compositing modes.
 - 从 Flash 导入的元件可以保留实时发光。选中实例，在「元件滤镜」中编辑可直接映射的效果。它们保留 Flash 的模糊算法和叠加顺序，关闭再启用可恢复参数。重复发光、含颜色调整、隐藏原对象或超出面板范围的组合会整体保留为「导入效果」。内发光、挖空和隐藏原对象暂时没有独立开关。旧 V2D 工程中的兼容滤镜在实际编辑时才转换。
   To edit a mapped Flash glow, select the instance and open **Symbol Filters**. Mapped effects keep the Flash blur algorithm, order and settings when toggled. Repeated glows, Adjust Color, hide-object effects and values outside the panel range stay grouped under **Imported effects**. Inner glow, knockout and hide-object have no separate controls. Compatible filters in older V2D projects convert on edit.
 - **投影 / Drop Shadow**：调整水平/垂直范围、强度、不透明度、颜色、角度和距离；0° 向右，90° 向下。

@@ -19,7 +19,7 @@ internal sealed partial class Direct2DStageRenderer
 
     private bool CanDrawMeshFilter(SymbolFilters filters) =>
         _gpuDevice is not null && filters.IsValid && filters.HasEnabled
-        && !filters.Shadow.Enabled && !filters.HasEdgeEffects
+        && !filters.Shadow.Enabled && !filters.HasEdgeEffects && !filters.UsesAdditiveGlow
         && filters.FlashFilters?.HasEnabled != true && filters.AdditionalBlurs?.HasEnabled != true
         && (!filters.Blur.Enabled || filters.Blur.FlashCompatible)
         && (!filters.Glow.Enabled || filters.Glow is { QuantizedBlur: true, Inner: false, Knockout: false })
@@ -167,11 +167,12 @@ internal sealed partial class Direct2DStageRenderer
                     current = Blur(current, blur.BlurX, blur.BlurY, blur.Quality, alphaOnly: false);
                 if (order[i] == SymbolFilterKind.Glow && filters.Glow is { Enabled: true } glow)
                 {
-                    var mask = Blur(current, glow.BlurX, glow.BlurY, glow.Quality, alphaOnly: true);
+                    var spread = glow.EffectiveSpread;
+                    var mask = Blur(current, spread.X, spread.Y, glow.Quality, alphaOnly: true);
                     uint argb = (uint)glow.ColorArgb;
                     var tint = new Vector4((argb >> 16 & 255) / 255f, (argb >> 8 & 255) / 255f,
                         (argb & 255) / 255f, (argb >> 24) / 255f * glow.Opacity * glow.Strength);
-                    current = Draw(current, mask, new(2, width, height, mask == current ? 1 : 0), tint);
+                    current = Draw(current, mask, new(2, 1f / glow.EffectiveGamma, 0, mask == current ? 1 : 0), tint);
                 }
             }
             if (current is null && color.Enabled) current = Draw(null, null, new(3, width, height, 0), default);
@@ -271,6 +272,7 @@ internal sealed partial class Direct2DStageRenderer
                 if (kernel.x == 2) {
                     float4 s = readColor(p);
                     float a = kernel.w != 0 ? s.a : mask.Load(int3(p, 0)).r;
+                    [branch] if (kernel.y != 1) a = pow(saturate(a), kernel.y);
                     float behind = saturate(a * tint.w) * (1 - s.a);
                     return floor(saturate(s + float4(tint.rgb, 1) * behind) * 255 + 0.5) / 255;
                 }

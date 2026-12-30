@@ -91,8 +91,7 @@ internal sealed partial class Direct2DStageRenderer
                     || scene.LayerOpacity[layer] != 1 || scene.GetLayerKind(layer) == DrawingLayerKind.Mask
                     || scene.TryGetMaskLayerIndex(layer, out _)) return false;
                 var filters = scene.GetLayerSymbolFilters(layer);
-                var color = filters.ColorTransform;
-                if (!filters.IsValid) return false;
+                if (!filters.IsValid || filters.UsesAdditiveGlow) return false;
             }
             for (var index = 0; index < scene.ObjectCount; index++)
                 if (scene.ShapeKind[index] is not (ShapeKind.Freeform or ShapeKind.Path or ShapeKind.ImportedSvg or ShapeKind.Text) || scene.HasGradient(index)) return false;

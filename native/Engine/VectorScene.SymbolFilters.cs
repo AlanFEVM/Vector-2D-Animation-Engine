@@ -4,8 +4,11 @@ internal sealed partial class VectorScene
 {
     // Derived instance groups use stable layer ids, so layer reordering cannot move an effect.
     private readonly Dictionary<string, SymbolFilters> _layerSymbolFilters = new(StringComparer.Ordinal);
+    private bool? _hasAdditiveGlow;
 
     public bool HasSymbolFilters => _layerSymbolFilters.Count != 0;
+    internal bool HasAdditiveGlow => HasSymbolFilters
+        && (_hasAdditiveGlow ??= _layerSymbolFilters.Values.Any(static filters => filters.UsesAdditiveGlow));
     public bool RequiresIsolatedLayerCompositing => HasNonNormalLayerBlendModes || HasSymbolFilters;
 
     internal SymbolFilters GetLayerSymbolFilters(int layer) =>
@@ -17,6 +20,7 @@ internal sealed partial class VectorScene
         if ((uint)layer >= LayerCount) throw new ArgumentOutOfRangeException(nameof(layer));
         if (!filters.IsValid) throw new ArgumentOutOfRangeException(nameof(filters));
         if (GetLayerSymbolFilters(layer) == filters) return;
+        _hasAdditiveGlow = null;
         if (filters.HasEnabled) _layerSymbolFilters[LayerIds[layer]] = filters;
         else _layerSymbolFilters.Remove(LayerIds[layer]);
         GeometryRevision++;
@@ -35,6 +39,7 @@ internal sealed partial class VectorScene
 
     private void RestoreLayerSymbolFilters(VectorSceneSnapshot snapshot)
     {
+        _hasAdditiveGlow = null;
         _layerSymbolFilters.Clear();
         foreach (var (id, filters) in snapshot.LayerSymbolFilters ?? [])
         {

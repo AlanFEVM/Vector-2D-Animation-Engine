@@ -33,8 +33,9 @@ internal static class SymbolFilterRasterizer
             }
         if (!filters.Glow.QuantizedBlur && Visible(filters.Glow.Enabled, filters.Glow.Strength, filters.Glow.Opacity, filters.Glow.ColorArgb))
         {
-            horizontal = checked(horizontal + Support(filters.Glow.BlurX, pixelScale, filters.Glow.Quality));
-            vertical = checked(vertical + Support(filters.Glow.BlurY, pixelScale, filters.Glow.Quality));
+            var spread = filters.Glow.EffectiveSpread;
+            horizontal = checked(horizontal + Support(spread.X, pixelScale, filters.Glow.Quality));
+            vertical = checked(vertical + Support(spread.Y, pixelScale, filters.Glow.Quality));
         }
 
         int left = horizontal, right = horizontal, top = vertical, bottom = vertical;
@@ -89,7 +90,8 @@ internal static class SymbolFilterRasterizer
     // Null means no filter ran; an empty rectangle is a fully transparent group.
     // Otherwise the returned region contains every nontransparent output pixel.
     internal static Rectangle? Apply(Bitmap surface, SymbolFilters filters, float pixelScale = 1f,
-        SymbolFilterGpuRasterizer? accelerator = null, Rectangle? sourceRegion = null)
+        SymbolFilterGpuRasterizer? accelerator = null, Rectangle? sourceRegion = null,
+        Action<Rectangle, byte[]>? consumeRaster = null, string? glowLayerId = null)
     {
         ArgumentNullException.ThrowIfNull(surface);
         var padding = GetPadding(filters, pixelScale); // Also validates scaled support/offset overflow.
@@ -124,9 +126,9 @@ internal static class SymbolFilterRasterizer
         try
         {
         CopyPixels(surface, bounds, bytes, rowBytes, write: false);
-        if (accelerator?.TryApply(bytes, width, height, filters, pixelScale) == true)
+        if (accelerator?.TryApply(bytes, width, height, filters, pixelScale, glowLayerId) == true)
         {
-            CopyPixels(surface, bounds, bytes, rowBytes, write: true);
+            Finish();
             return bounds;
         }
         // A failed readback may have copied some rows into bytes. CPU fallback
@@ -135,10 +137,10 @@ internal static class SymbolFilterRasterizer
 
         if (accelerator?.TryRestoreRaster(bytes, width, height, filters, pixelScale, cpu: true) == true)
         {
-            CopyPixels(surface, bounds, bytes, rowBytes, write: true);
+            Finish();
             return bounds;
         }
-        var pendingRaster = accelerator?.BeginRaster(bytes, width, height, filters, pixelScale, cpu: true);
+        var pendingRaster = accelerator?.BeginRaster(bytes, width, height, filters, pixelScale, cpu: true, glowLayerId);
 
         // A vertical-only filter never reads a neighbouring column. Wide
         // horizontal strokes often have byte-identical columns all the way
@@ -152,7 +154,8 @@ internal static class SymbolFilterRasterizer
 
         bool standalone = !blur && !shadow && !filters.ColorTransform.Enabled && !filters.HasEdgeEffects;
         if (standalone && glow && !filters.Glow.Inner && !filters.Glow.Knockout && filters.FlashFilters?.HasEnabled != true)
-            ApplyOuterGlow(bytes, width, height, filters.Glow.QuantizedEffect, pixelScale, filters.Glow.QuantizedBlur);
+            ApplyOuterGlow(bytes, width, height, filters.Glow.QuantizedEffect, pixelScale, filters.Glow.QuantizedBlur,
+                1f / filters.Glow.EffectiveGamma, filters.UsesAdditiveGlow && !filters.Glow.QuantizedBlur);
         else if (standalone && !glow && filters.FlashFilters is { Count: 1 } chain
             && chain[0] is { Kind: SymbolFlashFilterKind.Glow, Enabled: true, Inner: false, Knockout: false, HideObject: false } single)
             ApplyOuterGlow(bytes, width, height, single, pixelScale, flash: true);
@@ -167,10 +170,18 @@ internal static class SymbolFilterRasterizer
                 packed.Slice(y * bounds.Width, bounds.Width).Fill(packed[y]);
         }
         accelerator?.CommitRaster(pendingRaster, bytes);
-        CopyPixels(surface, bounds, bytes, rowBytes, write: true);
+        Finish();
         return bounds;
         }
         finally { ArrayPool<byte>.Shared.Return(bytes); }
+
+        // A light reads the filtered alpha alongside the unchanged artwork.
+        // Hand off the pooled pixels synchronously, including on a cache hit.
+        void Finish()
+        {
+            if (consumeRaster is not null) consumeRaster(bounds, bytes);
+            else CopyPixels(surface, bounds, bytes, rowBytes, write: true);
+        }
     }
 
     private static void ApplyFilterChain(byte[] bytes, int width, int height, SymbolFilters filters,
@@ -225,12 +236,14 @@ internal static class SymbolFilterRasterizer
         }
         if (kind == SymbolFilterKind.Glow && glow)
         {
-            if (filters.Glow.QuantizedBlur) { ApplyQuantized(filters.Glow.QuantizedEffect); continue; }
+            float inverseGamma = 1f / filters.Glow.EffectiveGamma;
+            if (filters.Glow.QuantizedBlur) { ApplyQuantized(filters.Glow.QuantizedEffect, inverseGamma); continue; }
             ExtractAlpha(pixels, plane, count);
+            var spread = filters.Glow.EffectiveSpread;
             Blur(ref plane, ref scratch, width, height,
-                filters.Glow.BlurX, filters.Glow.BlurY, pixelScale, filters.Glow.Quality);
+                spread.X, spread.Y, pixelScale, filters.Glow.Quality, filters.UsesAdditiveGlow);
             CompositeBehind(pixels, plane, width, height, filters.Glow.ColorArgb,
-                filters.Glow.Strength, filters.Glow.Opacity, 0, 0);
+                filters.Glow.Strength, filters.Glow.Opacity, 0, 0, inverseGamma, EncodeLightCoverage(filters));
         }
 
         if (kind == SymbolFilterKind.Shadow && shadow)
@@ -279,7 +292,7 @@ internal static class SymbolFilterRasterizer
                 ApplyQuantized(item);
             }
 
-            void ApplyQuantized(SymbolFlashFilter item)
+            void ApplyQuantized(SymbolFlashFilter item, float inverseGamma = 1)
             {
                 ExtractAlpha(pixels, plane, count);
                 ApplyBlur(item.Blur);
@@ -294,7 +307,8 @@ internal static class SymbolFilterRasterizer
                     int index = y * width + x, p = index * 4;
                     float originalAlpha = pixels[p + 3];
                     float mask = shifted ? Sample(plane, width, height, x - dx, y - dy) : plane[index];
-                    float coverage = FlashCoverage(item.Inner ? 1 - mask : mask, item.Strength, item.Opacity, color);
+                    mask = GlowMask(item.Inner ? 1 - mask : mask, inverseGamma);
+                    float coverage = FlashCoverage(mask, item.Strength, item.Opacity, color);
                     float alpha = coverage * (item.Inner ? originalAlpha : item.HideObject ? 1 : 1 - originalAlpha);
                     float keep = item.Knockout || item.HideObject ? 0 : item.Inner ? 1 - coverage : 1;
                     pixels[p] = ToByte(pixels[p] * keep + (color & 255) / 255f * alpha) / 255f;
@@ -424,9 +438,32 @@ internal static class SymbolFilterRasterizer
     internal static double FlashKernelWidth(float blur, float scale)
         => Math.Clamp((double)(blur - 1) * scale + 1, 1, 255);
 
+    // At the final 8-bit boundary a linear 1/255 step is visible as a 13-level
+    // jump over black. Encode the light mask for transport only when no later
+    // filter needs the original alpha. Flash keeps its original byte rounding.
+    internal static bool EncodeLightCoverage(SymbolFilters filters)
+    {
+        if (!filters.UsesAdditiveGlow || filters.Glow.QuantizedBlur || filters.FlashFilters?.HasEnabled == true) return false;
+        var order = filters.Order ?? SymbolFilterOrder.Default;
+        for (int i = 5; i >= 0; --i)
+        {
+            switch (order[i])
+            {
+                case SymbolFilterKind.Glow: return true;
+                case SymbolFilterKind.Blur when filters.Blur.Enabled || filters.AdditionalBlurs?.HasEnabled == true:
+                case SymbolFilterKind.Shadow when filters.Shadow.Enabled:
+                case SymbolFilterKind.Bevel when filters.Bevel.Enabled:
+                case SymbolFilterKind.GradientBevel when filters.GradientBevel.Enabled:
+                case SymbolFilterKind.GradientGlow when filters.GradientGlow.Enabled: return false;
+            }
+        }
+        return false;
+    }
+
     // A standalone outer glow only reads the original PArgb pixel and a blurred
     // alpha plane. Write its final result directly, avoiding a float BGRA image.
-    private static void ApplyOuterGlow(byte[] pixels, int width, int height, SymbolFlashFilter glow, float scale, bool flash)
+    private static void ApplyOuterGlow(byte[] pixels, int width, int height, SymbolFlashFilter glow, float scale,
+        bool flash, float inverseGamma = 1, bool light = false)
     {
         int count = width * height;
         if (flash)
@@ -448,7 +485,7 @@ internal static class SymbolFilterRasterizer
         try
         {
             for (int i = 0; i < count; i++) plane[i] = pixels[i * 4 + 3] / 255f;
-            Blur(ref plane, ref scratch, width, height, glow.BlurX, glow.BlurY, scale, glow.Quality);
+            Blur(ref plane, ref scratch, width, height, glow.BlurX, glow.BlurY, scale, glow.Quality, light);
             Composite(plane, default);
         }
         finally
@@ -467,9 +504,11 @@ internal static class SymbolFilterRasterizer
                 int p = i * 4;
                 byte source = pixels[p + 3];
                 if (source == 255) continue;
+                float mask = GlowMask(flashMask.IsEmpty ? nativeMask[i] : flashMask[i] / 255f, inverseGamma);
                 float coverage = flashMask.IsEmpty
-                    ? NativeCoverage(nativeMask[i], glow.Strength, opacity)
-                    : FlashCoverage(flashMask[i] / 255f, glow.Strength, glow.Opacity, color);
+                    ? NativeCoverage(mask, glow.Strength, opacity)
+                    : FlashCoverage(mask, glow.Strength, glow.Opacity, color);
+                if (light) coverage = SymbolGradientStops.Encode(coverage);
                 if (source == 0)
                 {
                     pixels[p] = ToByte(blue * coverage);
@@ -489,6 +528,11 @@ internal static class SymbolFilterRasterizer
             }
         }
     }
+
+    // Shape the blurred alpha before gain and occlusion. Identity must leave
+    // legacy Flash rounding and the original source colors untouched.
+    private static float GlowMask(float mask, float inverseGamma) =>
+        inverseGamma == 1 || mask is 0 or 1 ? mask : MathF.Pow(Math.Clamp(mask, 0, 1), inverseGamma);
 
     private static float NativeCoverage(float mask, float strength, float effectOpacity) =>
         Math.Clamp(mask * strength, 0, 1) * effectOpacity;
@@ -584,23 +628,35 @@ internal static class SymbolFilterRasterizer
         for (int i = 0; i < count; i++) plane[i] = pixels[i * 4 + 3];
     }
 
+    // A pair of narrower boxes gives a tent-like response instead of a flat
+    // square around a point source. Splitting on an integer keeps exactly the
+    // same finite support, including fractional radii and zero-width axes.
+    internal static (double First, double Second) LightRadii(double radius)
+    {
+        var half = Math.Floor(Math.Ceiling(radius) / 2);
+        return (radius - half, half);
+    }
+
     private static void Blur(ref float[] plane, ref float[] scratch,
-        int width, int height, float blurX, float blurY, float scale, int? quality)
+        int width, int height, float blurX, float blurY, float scale, int? quality, bool light = false)
     {
         double radiusX = (double)blurX * scale / BoxPasses;
         double radiusY = (double)blurY * scale / BoxPasses;
+        var (x, x2) = light ? LightRadii(radiusX) : (radiusX, 0d);
+        var (y, y2) = light ? LightRadii(radiusY) : (radiusY, 0d);
         for (int pass = 0; pass < SymbolFilterValidation.Passes(quality); pass++)
         {
-            if (radiusX > 0)
-            {
-                BoxBlur(plane, scratch, width, height, radiusX, horizontal: true);
-                (plane, scratch) = (scratch, plane);
-            }
-            if (radiusY > 0)
-            {
-                BoxBlur(plane, scratch, width, height, radiusY, horizontal: false);
-                (plane, scratch) = (scratch, plane);
-            }
+            Axis(ref plane, ref scratch, width, height, x, true);
+            Axis(ref plane, ref scratch, width, height, x2, true);
+            Axis(ref plane, ref scratch, width, height, y, false);
+            Axis(ref plane, ref scratch, width, height, y2, false);
+        }
+
+        static void Axis(ref float[] input, ref float[] output, int width, int height, double radius, bool horizontal)
+        {
+            if (radius <= 0) return;
+            BoxBlur(input, output, width, height, radius, horizontal);
+            (input, output) = (output, input);
         }
     }
 
@@ -649,7 +705,8 @@ internal static class SymbolFilterRasterizer
     }
 
     private static void CompositeBehind(float[] pixels, float[] mask, int width, int height,
-        int colorArgb, float strength, float opacity, double offsetX, double offsetY)
+        int colorArgb, float strength, float opacity, double offsetX, double offsetY, float inverseGamma = 1,
+        bool encodeLight = false)
     {
         uint argb = (uint)colorArgb;
         float colorBlue = (argb & 255) / 255f;
@@ -668,8 +725,8 @@ internal static class SymbolFilterRasterizer
                     : mask[index];
                 // Strength changes the mask coverage; opacity remains a separate
                 // multiplier even when strength has saturated that coverage.
-                float behind = NativeCoverage(alpha, strength, effectOpacity)
-                    * (1 - pixels[p + 3]);
+                float coverage = NativeCoverage(GlowMask(alpha, inverseGamma), strength, effectOpacity);
+                float behind = (encodeLight ? SymbolGradientStops.Encode(coverage) : coverage) * (1 - pixels[p + 3]);
                 pixels[p] += colorBlue * behind;
                 pixels[p + 1] += colorGreen * behind;
                 pixels[p + 2] += colorRed * behind;
