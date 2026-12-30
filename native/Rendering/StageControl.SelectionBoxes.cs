@@ -91,12 +91,25 @@ internal sealed partial class StageControl
                 && Scene.IsObjectActive(hit.Key.ObjectIndex, Frame))
             .Select(hit => hit.Key.ObjectIndex).Distinct();
 
+    private bool HasPlanarVectorSelection => !SelectionFeedbackSuppressed && !RendersReferenceProjection
+        && !BlockChunkDragActive && !UsesOnlyBlockChunkBoxes && HasVectorSelection;
+
+    // Tool handles have their own geometry. Avoid rebuilding selection contours
+    // during a transform or distortion when the optional rectangles are hidden.
+    internal bool TryGetVectorSelectionOverlay(out IReadOnlyList<RectangleF> boxes)
+    {
+        boxes = [];
+        if (!SelectionArrows.ShowVectorSelectionBoxes)
+            return (TransformMode || DistortMode) && HasPlanarVectorSelection;
+        if (!TryGetVectorSelectionBoxes(out var visible)) return false;
+        boxes = visible;
+        return true;
+    }
+
     internal bool TryGetVectorSelectionBoxes(out List<RectangleF> boxes)
     {
         boxes = [];
-        if (SelectionFeedbackSuppressed || RendersReferenceProjection || BlockChunkDragActive
-            || UsesOnlyBlockChunkBoxes || !HasVectorSelection)
-            return false;
+        if (!HasPlanarVectorSelection) return false;
 
         var groups = new Dictionary<(string, int), int>();
         var composition = ReferenceEquals(SceneCompositionResultScene, Scene) ? SceneCompositionResult : null;

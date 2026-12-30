@@ -73,6 +73,17 @@ internal sealed partial class MainForm
                 "QuerySelectionFillOccluders", "IsOpaqueSelectionFill", "HitBoundaryStrokeElement",
                 "StrokeSplits", "SegmentIntersectionParameters", "BuildBoundaryStrokeParts",
                 "BuildPathBezierBoundaryStrokeParts", "BuildCurveParts", "PrepareTopologyLineCurves");
+            // These branches are first reached from a workspace click. Compile
+            // their code on the existing worker without constructing controls,
+            // binding a scene or allocating a preview surface in the background.
+            StageInputPreparation.Compile(typeof(MainForm),
+                nameof(BindSceneEditStageCore), nameof(RebuildSceneCompositionCore),
+                nameof(BuildShotDirectorState), nameof(SetPostWorkspace), nameof(CreatePostWorkspace),
+                nameof(CreateMediaBin), nameof(CreatePostInspector), nameof(RefreshPostWorkspace),
+                nameof(RefreshMediaCards), nameof(ShowPostFrame));
+            StageInputPreparation.Compile(typeof(SceneCompositionBuilder), nameof(SceneCompositionBuilder.Build));
+            StageInputPreparation.Compile(typeof(TimelineStrip), nameof(TimelineStrip.SetPostMode),
+                "CreatePostPanel", "BindPostTracks", "UpdatePostCommands");
         });
     }
 

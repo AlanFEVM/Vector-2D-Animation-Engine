@@ -97,6 +97,19 @@ internal sealed partial class VectorScene
 
     internal bool SetObjectDistortionsBatch(
         IReadOnlyList<(int ObjectIndex, IReadOnlyList<DistortWarp> Distortions)> updates)
+        => ApplyDistortionBatch(updates, commitGeometry: false, null);
+
+    // Only the drawing tool commits geometry. Import, composition, instance keyframes
+    // and snapshot restore must continue to understand parameterized envelopes.
+    internal bool CommitObjectDistortions(
+        IReadOnlyList<(int ObjectIndex, IReadOnlyList<DistortWarp> Distortions)> updates,
+        Func<VectorScene, int, IReadOnlyList<DistortWarp>, DistortedVectorGeometry?>? preview = null)
+        => ApplyDistortionBatch(updates, commitGeometry: true, preview);
+
+    private bool ApplyDistortionBatch(
+        IReadOnlyList<(int ObjectIndex, IReadOnlyList<DistortWarp> Distortions)> updates,
+        bool commitGeometry,
+        Func<VectorScene, int, IReadOnlyList<DistortWarp>, DistortedVectorGeometry?>? preview)
     {
         ArgumentNullException.ThrowIfNull(updates);
         if (updates.Count == 0) return false;
@@ -114,6 +127,7 @@ internal sealed partial class VectorScene
         }
 
         var changed = false;
+        var geometryWritten = false;
         var trackBitmapExtents = _deferredAppendKeyframes is null;
         var changedLargestExtent = false;
         var largestNewExtent = 128f;
@@ -126,7 +140,13 @@ internal sealed partial class VectorScene
             trackBitmapExtents &= ShapeKind[objectIndex] == VectorAnimationEngine.ShapeKind.Bitmap;
             if (trackBitmapExtents && !changedLargestExtent && MaxHalfExtent > 128f)
                 changedLargestExtent = ObjectHalfExtent(objectIndex) >= MaxHalfExtent;
-            if (normalized.Length == 0) _objectDistortions.Remove(objectIndex);
+            if (commitGeometry && normalized.Length > 0
+                && TryCommitDistortedGeometry(objectIndex, normalized, preview))
+            {
+                _objectDistortions.Remove(objectIndex);
+                geometryWritten = true;
+            }
+            else if (normalized.Length == 0) _objectDistortions.Remove(objectIndex);
             else _objectDistortions[objectIndex] = normalized;
             if (trackBitmapExtents) largestNewExtent = Math.Max(largestNewExtent, ObjectHalfExtent(objectIndex));
             changed = true;
@@ -143,7 +163,58 @@ internal sealed partial class VectorScene
             GeometryRevision++;
         }
         else RebuildGeometryIndex();
+        if (geometryWritten) RebuildSummaries(_summaryUseFill);
         InvalidateDeferredTopologyQueries();
+        return true;
+    }
+
+    private bool TryCommitDistortedGeometry(int index, DistortWarp[] warps,
+        Func<VectorScene, int, IReadOnlyList<DistortWarp>, DistortedVectorGeometry?>? preview)
+    {
+        var shape = ShapeKind[index];
+        if (!IsFillShape(shape) && shape is not (VectorAnimationEngine.ShapeKind.Line or VectorAnimationEngine.ShapeKind.Freeform))
+            return false;
+        // Moving the whole box preserves primitive identity, even with a gradient.
+        if (warps.Length == 1 && !_objectDistortions.ContainsKey(index)
+            && warps[0].TryGetAffineTransform(out var transform)
+            && transform.M11 == 1 && transform.M22 == 1 && transform.M12 == 0 && transform.M21 == 0)
+        {
+            TranslateObjectForPreview(index, transform.M31, transform.M32);
+            return true;
+        }
+
+        // A warped color field or a partially hidden stroke cannot be represented
+        // by just replacing the centerline or contour. Keep its original mapping.
+        if (HasGradient(index) || IsPathOpen(index) || GetHiddenBoundaryStrokeParts(index) is not null)
+            return false;
+        var cached = preview?.Invoke(this, index, warps);
+        DistortedVectorGeometry geometry;
+        if (cached.HasValue) geometry = cached.Value;
+        else if (!TryBuildDistortedVectorGeometry(index, warps, out geometry, editingStroke: true)) return false;
+
+        if (geometry.HasClosedContours)
+            return SetPathBezierContoursCore(index, geometry.ClosedContours);
+
+        var segments = geometry.OpenStrokeSegments;
+        if (segments.Length == 0) return false;
+        if (shape == VectorAnimationEngine.ShapeKind.Line)
+        {
+            var curve = segments[0];
+            if (segments.Length == 1 && Distance(curve.Start, curve.End) >= DrawingTopologyRules.MinStrokeSegmentUnits)
+            {
+                SetLineCurve(index, curve.Start, curve.Control1, curve.Control2, curve.End);
+                return true;
+            }
+            // A Freeform can hold many cubics in one editable object, but only
+            // supports round endpoints. Never split the selected object into parts.
+            if (GetLineEndpointStyle(index, true) != LineEndpointStyle.Round
+                || GetLineEndpointStyle(index, false) != LineEndpointStyle.Round) return false;
+        }
+        var nodes = CreateOpenStrokeNodes(segments);
+        if (!TryPrepareFreehandBezierNodes(nodes, out var exact, out var sampled, out var bounds)) return false;
+        ShapeKind[index] = VectorAnimationEngine.ShapeKind.Freeform;
+        var center = VectorUnits.Quantize(new PointF(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2));
+        StorePreparedFreehandBezierNodes(index, exact, sampled, bounds, center);
         return true;
     }
 
@@ -273,7 +344,8 @@ internal sealed partial class VectorScene
     internal bool TryBuildDistortedVectorGeometry(
         int objectIndex,
         IReadOnlyList<DistortWarp> distortions,
-        out DistortedVectorGeometry geometry)
+        out DistortedVectorGeometry geometry,
+        bool editingStroke = false)
     {
         geometry = default;
         if ((uint)objectIndex >= ObjectCount || distortions.Count == 0) return false;
@@ -282,9 +354,20 @@ internal sealed partial class VectorScene
             if (!distortions[index].IsValid) return false;
         }
 
-        if (ShapeKind[objectIndex] == VectorAnimationEngine.ShapeKind.Line)
+        if (ShapeKind[objectIndex] == VectorAnimationEngine.ShapeKind.Line
+            || editingStroke && ShapeKind[objectIndex] == VectorAnimationEngine.ShapeKind.Freeform
+                && !_objectDistortions.ContainsKey(objectIndex))
         {
-            var provenance = BuildDistortedBezierSegmentsWithProvenance([LineCurve(objectIndex)], distortions);
+            CubicBoundarySegment[] source;
+            if (ShapeKind[objectIndex] == VectorAnimationEngine.ShapeKind.Line) source = [LineCurve(objectIndex)];
+            else
+            {
+                if (!TryGetFreehandBezierWorldNodes(objectIndex, out var nodes) || nodes.Length < 2) return false;
+                source = new CubicBoundarySegment[nodes.Length - 1];
+                for (var i = 0; i < source.Length; i++)
+                    source[i] = new(nodes[i].Anchor, nodes[i].OutgoingControl, nodes[i + 1].IncomingControl, nodes[i + 1].Anchor);
+            }
+            var provenance = BuildDistortedBezierSegmentsWithProvenance(source, distortions);
             if (provenance.Length == 0) return false;
             geometry = new DistortedVectorGeometry(
                 [],
@@ -336,15 +419,34 @@ internal sealed partial class VectorScene
         const float fitErrorUnits = 0.2f;
         const int maximumSegments = 4096;
         if (sourceSegments.Count > maximumSegments) return [];
+        // Affine transforms preserve cubic control points and the source parameter.
+        // In particular a move must not repeatedly flatten and re-fit an ellipse.
+        if (distortions.Count == 1 && distortions[0].TryGetAffineTransform(out _))
+        {
+            var warp = distortions[0];
+            var mapped = new DistortedBezierSegment[sourceSegments.Count];
+            for (var i = 0; i < mapped.Length; i++)
+            {
+                var s = sourceSegments[i];
+                mapped[i] = new(new(warp.Map(s.Start), warp.Map(s.Control1), warp.Map(s.Control2), warp.Map(s.End)), i, 0, 1);
+            }
+            return mapped;
+        }
         var result = new List<DistortedBezierSegment>(sourceSegments.Count * 2);
+        var fitted = new List<CubicBoundarySegment>();
+        var ranges = new List<(int First, int Last)>();
+        var samples = new List<MappedDistortSample>(16);
         for (var sourceIndex = 0; sourceIndex < sourceSegments.Count; sourceIndex++)
         {
             var source = sourceSegments[sourceIndex];
-            var samples = SampleMappedCubic(source, distortions);
-            var fitted = new List<CubicBoundarySegment>();
-            var ranges = new List<(int First, int Last)>();
+            fitted.Clear();
+            ranges.Clear();
+            samples.Clear();
+            SampleMappedCubic(source, distortions, samples);
+            var points = new PointF[samples.Count];
+            for (var i = 0; i < points.Length; i++) points[i] = samples[i].Point;
             FitOpenPolylineBezierSegments(
-                samples.Select(sample => sample.Point).ToArray(),
+                points,
                 fitErrorUnits,
                 fitted,
                 ranges);
@@ -380,14 +482,15 @@ internal sealed partial class VectorScene
         return result.ToArray();
     }
 
-    private static MappedDistortSample[] SampleMappedCubic(
+    private static void SampleMappedCubic(
         CubicBoundarySegment source,
-        IReadOnlyList<DistortWarp> distortions)
+        IReadOnlyList<DistortWarp> distortions,
+        List<MappedDistortSample> result)
     {
         var mappedStart = MapPoint(source.Start, distortions);
         var mappedEnd = MapPoint(source.End, distortions);
-        if (!Finite(mappedStart) || !Finite(mappedEnd)) return [];
-        var result = new List<MappedDistortSample>(16) { new(mappedStart, 0) };
+        if (!Finite(mappedStart) || !Finite(mappedEnd)) return;
+        result.Add(new(mappedStart, 0));
         AppendMappedCubicSamples(
             source,
             distortions,
@@ -397,7 +500,6 @@ internal sealed partial class VectorScene
             mappedEnd,
             result,
             0);
-        return result.ToArray();
     }
 
     private static void AppendMappedCubicSamples(
@@ -408,7 +510,8 @@ internal sealed partial class VectorScene
         PointF mappedStart,
         PointF mappedEnd,
         List<MappedDistortSample> destination,
-        int depth)
+        int depth,
+        PointF? knownMiddle = null)
     {
         const int maximumDepth = 10;
         const float mappingFlatnessUnits = 0.12f;
@@ -417,7 +520,7 @@ internal sealed partial class VectorScene
         var middleT = startT + range * 0.5f;
         var thirdT = startT + range * 0.75f;
         var mappedFirst = MapPoint(CubicPoint(source, firstT), distortions);
-        var mappedMiddle = MapPoint(CubicPoint(source, middleT), distortions);
+        var mappedMiddle = knownMiddle ?? MapPoint(CubicPoint(source, middleT), distortions);
         var mappedThird = MapPoint(CubicPoint(source, thirdT), distortions);
         var flatness = Math.Max(
             DistanceToSegment(mappedFirst, mappedStart, mappedEnd),
@@ -441,7 +544,8 @@ internal sealed partial class VectorScene
             mappedStart,
             mappedMiddle,
             destination,
-            depth + 1);
+            depth + 1,
+            mappedFirst);
         AppendMappedCubicSamples(
             source,
             distortions,
@@ -450,7 +554,8 @@ internal sealed partial class VectorScene
             mappedMiddle,
             mappedEnd,
             destination,
-            depth + 1);
+            depth + 1,
+            mappedThird);
     }
 
     private static PointF MapPoint(PointF point, IReadOnlyList<DistortWarp> distortions)

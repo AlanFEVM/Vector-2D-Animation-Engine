@@ -23,6 +23,10 @@ public sealed class GpuOutlineStream : IDisposable
     private readonly ID3D11Buffer _parameters;
     private readonly ID3D11VertexShader _vs;
     private readonly ID3D11PixelShader _ps;
+    private readonly ID3D11VertexShader _resolveVs;
+    private readonly ID3D11PixelShader _resolvePs;
+    private ID3D11ShaderResourceView? _samples;
+    private ID3D11RenderTargetView? _resolved;
     private readonly ID3D11DepthStencilState _depth;
     private readonly ID3D11RasterizerState _raster;
     private readonly ID3D11BlendState _over;
@@ -30,12 +34,14 @@ public sealed class GpuOutlineStream : IDisposable
     private GpuTriangleStream.Output? _output;
     private ID3D11DepthStencilView? _coverage;
     private int _count;
+    private (Camera2D Camera, int Width, int Height, int Color)? _rendered;
 
-    public static (byte[] Vertex, byte[] Pixel) Compile(Func<string, string, byte[]> compile) =>
-        (compile(Shared + Vertex, "vs_5_0"), compile(Shared + Pixel, "ps_5_0"));
+    public static (byte[] Vertex, byte[] Pixel, byte[] ResolveVertex, byte[] ResolvePixel) Compile(Func<string, string, byte[]> compile) =>
+        (compile(Shared + Vertex, "vs_5_0"), compile(Shared + Pixel, "ps_5_0"),
+            compile(ResolveVertex, "vs_5_0"), compile(ResolvePixel, "ps_5_0"));
 
     public GpuOutlineStream(ID3D11Device device, ID3D11DeviceContext immediate, ID2D1DeviceContext target,
-        (byte[] Vertex, byte[] Pixel) shaders)
+        (byte[] Vertex, byte[] Pixel, byte[] ResolveVertex, byte[] ResolvePixel) shaders)
     {
         _device = device;
         _immediate = immediate;
@@ -43,11 +49,13 @@ public sealed class GpuOutlineStream : IDisposable
         try
         {
             if (device.CheckMultisampleQualityLevels(Format.D32_Float, 8) == 0 ||
-                device.CheckMultisampleQualityLevels(Format.B8G8R8A8_UNorm, 8) == 0)
+                device.CheckMultisampleQualityLevels(Format.R16_Float, 8) == 0)
                 throw new NotSupportedException("8x outline coverage unavailable.");
             _commands = device.CreateDeferredContext();
             _vs = device.CreateVertexShader(shaders.Vertex);
             _ps = device.CreatePixelShader(shaders.Pixel);
+            _resolveVs = device.CreateVertexShader(shaders.ResolveVertex);
+            _resolvePs = device.CreatePixelShader(shaders.ResolvePixel);
             _parameters = device.CreateBuffer(new Parameters[1], BindFlags.ConstantBuffer, ResourceUsage.Default,
                 CpuAccessFlags.None, ResourceOptionFlags.None, 0, 0);
             _depth = device.CreateDepthStencilState(new DepthStencilDescription(true, DepthWriteMask.All, ComparisonFunction.Greater));
@@ -64,6 +72,7 @@ public sealed class GpuOutlineStream : IDisposable
 
     public void ClearSegments()
     {
+        _rendered = null;
         _segments?.Dispose();
         _segments = null;
         _count = 0;
@@ -99,12 +108,16 @@ public sealed class GpuOutlineStream : IDisposable
         _segments?.Dispose();
         _segments = view;
         _count = n;
+        _rendered = null;
         return true;
     }
 
     public ID2D1Bitmap Draw(Camera2D camera, int width, int height, int argb)
     {
         if (_segments is null) throw new InvalidOperationException("No outline data.");
+        var view = (camera, width, height, argb);
+        if (_rendered == view && _output is not null) return _output.Bitmap;
+        _rendered = null;
         if (_output != null) _target.Flush(out _, out _);
         if (_output == null || width != _output.Width || height != _output.Height)
         {
@@ -113,8 +126,12 @@ public sealed class GpuOutlineStream : IDisposable
             using var texture = _device.CreateTexture2D(desc);
             _coverage?.Dispose();
             _coverage = _device.CreateDepthStencilView(texture);
+            _samples?.Dispose();
+            _resolved?.Dispose();
             _output?.Dispose();
-            _output = new(_device, _target, width, height);
+            _output = new(_device, _target, width, height, outlineCoverage: true);
+            _samples = _device.CreateShaderResourceView(_output.Multisample);
+            _resolved = _device.CreateRenderTargetView(_output.Resolved);
         }
         var m = camera.Transform(default, 0);
         var c = _commands;
@@ -133,15 +150,24 @@ public sealed class GpuOutlineStream : IDisposable
         // Both passes use the same RGB, so their source-over operations commute.
         Stroke(2.5f, 48);
         Stroke(.7f, 220);
+        // All strokes share one color. Keep only coverage in the MSAA surface
+        // and quantize once after resolving, avoiding repeated UNORM blends.
+        c.OMSetRenderTargets(_resolved!);
+        c.OMSetBlendState(null!);
+        c.VSSetShader(_resolveVs);
+        c.PSSetShader(_resolvePs);
+        c.PSSetShaderResource(0, _samples!);
+        c.Draw(3, 0);
+        c.PSSetShaderResource(0, null!);
         c.OMSetRenderTargets((ID3D11RenderTargetView)null!);
-        c.ResolveSubresource(_output.Resolved, 0, _output.Multisample, 0, Format.B8G8R8A8_UNorm);
         using var batch = c.FinishCommandList(false);
         _immediate.ExecuteCommandList(batch, true);
+        _rendered = view;
         return _output.Bitmap;
 
         void Stroke(float radius, float alpha)
         {
-            var color = new Vector4(argb >> 16 & 255, argb >> 8 & 255, argb & 255, 255) * (alpha / (255 * 255));
+            var color = new Vector4(argb >> 16 & 255, argb >> 8 & 255, argb & 255, alpha) / 255;
             var p = new Parameters(new(m.M11, m.M12, m.M21, m.M22), new(m.M31, m.M32, 2f / width, -2f / height),
                 color, new(radius, 0, 0, 0));
             c.ClearDepthStencilView(_coverage!, DepthStencilClearFlags.Depth, 0, 0);
@@ -152,10 +178,28 @@ public sealed class GpuOutlineStream : IDisposable
 
     public void Dispose()
     {
+        _samples?.Dispose(); _resolved?.Dispose();
+        _resolveVs?.Dispose(); _resolvePs?.Dispose();
         _coverage?.Dispose(); _output?.Dispose(); _segments?.Dispose();
         _over?.Dispose(); _raster?.Dispose(); _depth?.Dispose();
         _parameters?.Dispose(); _vs?.Dispose(); _ps?.Dispose(); _commands?.Dispose();
     }
+
+    private const string ResolveVertex = """
+        float4 main(uint id : SV_VertexID) : SV_Position {
+            return float4(id == 1 ? 3 : -1, id == 2 ? 3 : -1, 0, 1);
+        }
+        """;
+    private const string ResolvePixel = """
+        cbuffer Params : register(b0) { float4 basis, screen, color, radius; };
+        Texture2DMS<float, 8> coverage : register(t0);
+        float4 main(float4 position : SV_Position) : SV_Target {
+            float sum = 0;
+            [unroll] for (int i = 0; i < 8; ++i)
+                sum += coverage.Load(int2(position.xy), i);
+            return float4(color.rgb, 1) * (sum / 8);
+        }
+        """;
 
     private const string Shared = """
         cbuffer Params : register(b0) { float4 basis, screen, color, radius; };
@@ -184,7 +228,7 @@ public sealed class GpuOutlineStream : IDisposable
         float4 main(V v) : SV_Target {
             float2 d = float2(v.uv.x - clamp(v.uv.x, 0, v.len), v.uv.y);
             clip(radius.x * radius.x - dot(d,d));
-            return color;
+            return color.aaaa;
         }
         """;
 }

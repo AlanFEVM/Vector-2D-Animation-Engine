@@ -192,7 +192,7 @@ internal sealed partial class Direct2DStageRenderer
             if (prepareOnly) return true;
             var ratio = stage.Zoom / group.Zoom;
             if ((record is not null ? CanReplayComposed(stage, group.Zoom, group.Origin, origin)
-                    : ratio is >= .75f and <= 1.5f && (!stage.VectorTransformPreviewActive || ratio == 1))
+                    : ratio is >= .75f and <= 1.2f && (!stage.VectorTransformPreviewActive || ratio == 1))
                 && CollectionsMarshal.AsSpan(_vectorKey).SequenceEqual(group.Key))
             {
                 ReplayVectorGroup(context, group, origin, ratio);
@@ -287,9 +287,21 @@ internal sealed partial class Direct2DStageRenderer
 
     private static void DrawGroupPixels(ID2D1DeviceContext context, VectorGroup group, float x, float y, float ratio, bool snap)
     {
-        context.DrawBitmap(group.Pixels,
-            Rect(snap ? MathF.Round(x) : x, snap ? MathF.Round(y) : y, group.Area.Width * ratio, group.Area.Height * ratio),
-            1f, snap ? BitmapInterpolationMode.NearestNeighbor : BitmapInterpolationMode.Linear,
-            Rect(0, 0, group.Area.Width, group.Area.Height));
+        DrawNavigationPixels(context, group.Pixels, snap ? MathF.Round(x) : x, snap ? MathF.Round(y) : y,
+            group.Area.Width, group.Area.Height, ratio, snap);
+    }
+
+    private static void DrawNavigationPixels(ID2D1RenderTarget target, ID2D1Bitmap pixels,
+        float x, float y, int width, int height, float scale, bool snap)
+    {
+        var destination = Rect(x, y, width * scale, height * scale);
+        var source = Rect(0, 0, width, height);
+        if (scale != 1 && target is ID2D1DeviceContext context)
+        {
+            context.DrawBitmap(pixels, destination, 1, InterpolationMode.Cubic, source, null);
+            return;
+        }
+        target.DrawBitmap(pixels, destination, 1,
+            snap ? BitmapInterpolationMode.NearestNeighbor : BitmapInterpolationMode.Linear, source);
     }
 }

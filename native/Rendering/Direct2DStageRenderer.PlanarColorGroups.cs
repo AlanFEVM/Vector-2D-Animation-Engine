@@ -10,6 +10,7 @@ internal sealed partial class Direct2DStageRenderer
     private bool _recordingPlanarColorGroup;
     private bool _drawPlanarColorGroups;
     private ID2D1Bitmap1? _planarGroupTarget;
+    private (VectorScene? Scene, IReadOnlyList<int>[]? Children) _planarUnderlayTree;
     private const long MaxRetainedPlanarSurfaceBytes = 128L * 1024 * 1024;
     private readonly Stack<ID2D1Bitmap1> _planarSurfacePool = new();
     private readonly Stack<ID2D1Bitmap1> _planarFrameSurfaces = new();
@@ -76,7 +77,13 @@ internal sealed partial class Direct2DStageRenderer
         var range = _underlayDrawingRange ?? (Start: 0, Count: scene.LayerCount);
         if (_underlayDrawingRange is not null && !HasVisibleUnderlay()) return 0;
 
-        var children = LayerBlendCompositor.BuildLayerTree(scene);
+        // All host ranges of a layered underlay use the same tree during this
+        // synchronous draw. Discard it before another frame can edit the scene.
+        var children = _underlayDrawingRange.HasValue && ReferenceEquals(_planarUnderlayTree.Scene, scene)
+            ? _planarUnderlayTree.Children!
+            : LayerBlendCompositor.BuildLayerTree(scene);
+        if (_underlayDrawingRange.HasValue && _drawPlanarColorGroups && _recordingPlanarColorGroup)
+            _planarUnderlayTree = (scene, children);
         var reference = ReferenceEquals(stage, _compositedSymbolReference);
         var maskPlan = reference ? stage.CompositionMasksFor(scene) : null;
         // All ranges of a scene share this frame's mask geometry. A nested
@@ -187,7 +194,7 @@ internal sealed partial class Direct2DStageRenderer
             if (!scene.ShouldRenderLayerContent(layer)) return true;
             var objects = _renderOrder.GetLayerObjects(layer);
             for (var i = 0; i < objects.Count; i++)
-                if (!_planarPanInterior.Contains(_renderOrder.CollectedWorldBounds(objects[i]))) return false;
+                if (!CanReusePanObject(scene, objects[i])) return false;
             count = objects.Count;
             return true;
         }

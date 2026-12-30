@@ -34,6 +34,7 @@ internal sealed partial class TimelineStrip
     internal Func<bool>? CanStartHeightResize { get; set; }
     internal Func<int>? MaximumContentHeight { get; set; }
     internal event EventHandler? HeightResizeStarted;
+    internal event Action? HeightResizeApplied;
     internal event Action<bool>? HeightResizeCompleted;
 
     internal void DockToWorkbench(Control? rightDock = null)
@@ -89,19 +90,20 @@ internal sealed partial class TimelineStrip
         BeginInvoke(() =>
         {
             _dockLayoutQueued = false;
-            ApplyPendingHeight();
+            if (ApplyPendingHeight()) HeightResizeApplied?.Invoke();
         });
     }
 
-    private void ApplyPendingHeight()
+    private bool ApplyPendingHeight()
     {
-        if (_pendingDockHeight is not { } height) return;
+        if (_pendingDockHeight is not { } height) return false;
         _pendingDockHeight = null;
-        if (height == ContentHeight) return;
+        if (height == ContentHeight) return false;
         var previewFailed = _resizePreview is not null && !PresentResizePreview(height);
         SetContentHeight(height);
         if (previewFailed) ReleaseResizePreview();
         if (_resizePreview is null) Update();
+        return true;
     }
 
     internal bool EndHeightResize(bool canceled)
@@ -136,6 +138,9 @@ internal sealed partial class TimelineStrip
         _regionBeforeResize = Region?.Clone();
         _resizePreviewClip = new Region(Rectangle.Empty);
         Region = _resizePreviewClip;
+        // The clipped header controls do not move relative to one another.
+        // Lay them out once when the live window becomes visible again.
+        SuspendLayout();
     }
 
     protected override void OnInvalidated(InvalidateEventArgs e)
@@ -216,6 +221,7 @@ internal sealed partial class TimelineStrip
         try
         {
             if (_resizePreviewClip is null) return;
+            ResumeLayout(performLayout: false);
             Region = _regionBeforeResize;
             _resizePreviewClip = null;
             _regionBeforeResize = null;

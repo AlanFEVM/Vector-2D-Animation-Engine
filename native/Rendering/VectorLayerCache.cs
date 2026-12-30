@@ -60,7 +60,7 @@ internal sealed class VectorLayerCache
     // Compare ordered values, including the local controls, not a geometry
     // revision or a hash. A scene rebuild can replace arrays on every drag.
     internal static bool AppendObject(List<int> key, VectorScene scene, int index, int wordLimit = 32768,
-        bool allowPolygons = false, bool includePose = true)
+        bool allowPolygons = false, bool includePose = true, bool storedNodesOnly = false)
     {
         var style = scene.GetSvgStrokeStyle(index);
         key.Add((int)scene.ShapeKind[index]);
@@ -100,10 +100,16 @@ internal sealed class VectorLayerCache
         }
         if (scene.ShapeKind[index] != ShapeKind.Freeform || !scene.TryGetFreehandLocalPoints(index, out var points))
             return false;
-        if (points.Length > 1 && style.HasValue && scene.TryGetFreehandBezierLocalNodes(index, out var nodes))
+        if (points.Length > 1 && style.HasValue)
         {
-            key.Add(1);
-            return Append(key, MemoryMarshal.Cast<PathBezierNode, int>(nodes.AsSpan()), wordLimit);
+            PathBezierNode[] nodes;
+            if (storedNodesOnly ? scene.TryGetStoredFreehandNodes(index, out nodes)
+                : scene.TryGetFreehandBezierLocalNodes(index, out nodes))
+            {
+                key.Add(1);
+                return Append(key, MemoryMarshal.Cast<PathBezierNode, int>(nodes.AsSpan()), wordLimit);
+            }
+            if (storedNodesOnly) return false;
         }
         key.Add(0);
         return Append(key, MemoryMarshal.Cast<PointF, int>(points.AsSpan()), wordLimit);

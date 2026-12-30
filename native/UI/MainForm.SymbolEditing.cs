@@ -295,7 +295,9 @@ internal sealed partial class MainForm
         if (_postWorkspace) return false;
         // The stage fills the workbench width left by the inspector. Use that
         // width before docking so moving the header cannot interrupt layout.
-        var inspectorWidth = _inspectorHost.Visible ? _inspectorHost.Width : 0;
+        // Visible is false until the parent form is shown. Count the open
+        // inspector on first layout so the first divider release cannot add a row.
+        var inspectorWidth = _inspectorPanelOpen || _inspectorHost.Visible ? _inspectorHost.Width : 0;
         return DisplayRectangle.Width - inspectorWidth >= ScaleDrawingObjectTabMetric(1280);
     }
 

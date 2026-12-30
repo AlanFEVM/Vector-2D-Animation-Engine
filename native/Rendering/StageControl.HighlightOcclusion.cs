@@ -12,6 +12,10 @@ internal sealed partial class StageControl
     private long _highlightOcclusionState;
     private long _selectionOcclusionState;
     private int? _bitmapHighlightWorldState;
+    private int? _resizeHighlightState;
+    private float _resizeHighlightMargin;
+    private int _resizeHighlightPointCount;
+    private readonly Dictionary<int, PointF[][]> _resizeHighlightClips = new();
     internal long HighlightCoverageBuilds { get; private set; }
 
     internal long SelectionOcclusionState
@@ -54,11 +58,12 @@ internal sealed partial class StageControl
             hash.Add(Scene); hash.Add(Scene.GeometryRevision); hash.Add(Scene.SummaryRevision);
             hash.Add(Scene.ActiveContentRevision); hash.Add(Frame);
             hash.Add(layers);
-            // Only ordinary 2D bitmap contours are independent of view scale.
-            // Sparse local queries use a screen-sized padding and retain their
-            // original per-view invalidation, as do projection and previews.
-            var reusable = Scene.ObjectCount <= LocalHighlightOcclusionThreshold && !UsesReferenceProjection
-                && !HasDistortPreview && !Scene.HasDisplayLayerEffects && !HasSceneCompositionMaskClips(Scene);
+            // Full bitmap coverage and padded vector layer clips have different
+            // view dependencies. Neither can be shared with a projected view.
+            var simpleView = !UsesReferenceProjection && !HasDistortPreview
+                && !Scene.HasDisplayLayerEffects && !HasSceneCompositionMaskClips(Scene);
+            var reusable = simpleView && Scene.ObjectCount <= LocalHighlightOcclusionThreshold;
+            var resizeVectors = simpleView && _heightResizeView.HasValue && !Scene.HasObjectDistortions;
             // Cursor hit testing can prepare the highlight outside OnPaint. Resolve
             // each shared bitmap source once for this occlusion calculation as well.
             _highlightOcclusionPrepared = false;
@@ -72,6 +77,14 @@ internal sealed partial class StageControl
                 hash.Add(Scene.Width[index]); hash.Add(Scene.Height[index]); hash.Add(Scene.Angle[index]);
                 hash.Add(Scene.ObjectHidden[index]);
                 hash.Add(Scene.Argb[index]);
+                if (resizeVectors)
+                {
+                    resizeVectors = Scene.ShapeKind[index] != ShapeKind.Bitmap;
+                    hash.Add(Scene.ObjectOrder[index]);
+                    hash.Add(Scene.ObjectSubOrder[index]);
+                    hash.Add(Scene.ObjectLayer[index]);
+                    hash.Add(IsObjectHiddenForRendering(Scene, index));
+                }
                 if (Scene.ShapeKind[index] != ShapeKind.Bitmap)
                 {
                     _hasPotentialHighlightOccluder |= Scene.IsOpaqueSelectionFill(index);
@@ -89,6 +102,15 @@ internal sealed partial class StageControl
                 _hasPotentialHighlightOccluder |= source is { Opaque: true } && (uint)Scene.Argb[index] >> 24 == 255;
             }
             var worldState = hash.ToHashCode();
+            if (resizeVectors && (_resizeHighlightState != worldState || _resizeHighlightMargin < ScreenLengthToWorld(5)))
+            {
+                ClearResizeHighlightClips();
+                _resizeHighlightState = worldState;
+                // World-space clips stay exact as long as they cover the whole
+                // screen-width stroke. Requery before zooming out past that halo.
+                _resizeHighlightMargin = ScreenLengthToWorld(8);
+            }
+            else if (!resizeVectors && _resizeHighlightState.HasValue) ClearResizeHighlightClips();
             if (!reusable || _bitmapHighlightWorldState != worldState)
             {
                 _highlightOcclusionContours.Clear();
@@ -121,10 +143,7 @@ internal sealed partial class StageControl
         if (local || Scene.ObjectCount > LocalHighlightOcclusionThreshold)
         {
             if (_localHighlightOcclusionContours.TryGetValue(objectIndex, out var nearby)) return nearby;
-            var localCoverage = CollectLocalHighlightFills(objectIndex);
-            if (localCoverage.Count > 1 && !TryDecomposeHighlightRectangles(localCoverage, out localCoverage))
-                localCoverage = Clipper.Union(localCoverage, new PathsD(), FillRule.NonZero, 4);
-            nearby = HighlightPoints(localCoverage);
+            nearby = LocalHighlightCoverage(objectIndex, Scene.GetObjectWorldBounds(objectIndex));
             _localHighlightOcclusionContours[objectIndex] = nearby;
             return nearby;
         }
@@ -148,12 +167,58 @@ internal sealed partial class StageControl
         return _highlightOcclusionContours.GetValueOrDefault(objectIndex, []);
     }
 
-    private PathsD CollectLocalHighlightFills(int objectIndex)
+    private void ClearResizeHighlightClips()
+    {
+        _resizeHighlightState = null;
+        _resizeHighlightPointCount = 0;
+        _resizeHighlightClips.Clear();
+    }
+
+    // Layer outlines can span a whole symbol, beyond the representative object's bounds.
+    // Keep these queries separate from the per-object selection clip cache.
+    internal PointF[][] LayerHighlightOcclusion(int objectIndex, out RectangleF? box)
+    {
+        box = null;
+        if (Scene.ShapeKind[objectIndex] == ShapeKind.Bitmap || Scene.HasNonBitmapDistortions
+            || HasDistortPreview || UsesReferenceProjection || !_layerVectorBoxes.TryGetValue(objectIndex, out var bounds))
+            return GetHighlightOcclusionContours(objectIndex);
+
+        box = bounds;
+        if (!HasPotentialHighlightOccluder) return [];
+        if (_resizeHighlightState is null) return LocalHighlightCoverage(objectIndex, bounds);
+        if (_resizeHighlightClips.TryGetValue(objectIndex, out var clips)) return clips;
+        clips = LocalHighlightCoverage(objectIndex, bounds, _resizeHighlightMargin);
+        // Bound retained geometry even when many overlapping contours share
+        // the same area. Uncached objects still take the full clipping path.
+        const int maxPoints = 1_000_000;
+        if (_resizeHighlightClips.Count < 16_384)
+        {
+            var points = 0;
+            foreach (var contour in clips)
+            {
+                if (contour.Length > maxPoints - _resizeHighlightPointCount - points) return clips;
+                points += contour.Length;
+            }
+            _resizeHighlightPointCount += points;
+            _resizeHighlightClips.Add(objectIndex, clips);
+        }
+        return clips;
+    }
+
+    private PointF[][] LocalHighlightCoverage(int objectIndex, RectangleF bounds, float? margin = null)
+    {
+        var coverage = CollectLocalHighlightFills(objectIndex, bounds, margin);
+        if (coverage.Count > 1 && !TryDecomposeHighlightRectangles(coverage, out coverage))
+            coverage = Clipper.Union(coverage, new PathsD(), FillRule.NonZero, 4);
+        return HighlightPoints(coverage);
+    }
+
+    private PathsD CollectLocalHighlightFills(int objectIndex, RectangleF bounds, float? margin)
     {
         var coverage = new PathsD();
         var tiles = new List<(float Top, float Bottom, float Left, float Right)>();
         if (!_hasPotentialHighlightOccluder || (uint)objectIndex >= Scene.ObjectCount) return coverage;
-        foreach (var candidate in QueryLocalHighlightOccluders(objectIndex))
+        foreach (var candidate in QueryLocalHighlightOccluders(objectIndex, bounds, margin))
         {
             if (Scene.ShapeKind[candidate] == ShapeKind.Bitmap
                 && Scene.Angle[candidate] == 0
@@ -258,10 +323,9 @@ internal sealed partial class StageControl
         return true;
     }
 
-    private IEnumerable<int> QueryLocalHighlightOccluders(int objectIndex)
+    private IEnumerable<int> QueryLocalHighlightOccluders(int objectIndex, RectangleF bounds, float? padding = null)
     {
-        var bounds = Scene.GetObjectWorldBounds(objectIndex);
-        var margin = ScreenLengthToWorld(5);
+        var margin = padding ?? ScreenLengthToWorld(5);
         bounds.Inflate(margin, margin);
         foreach (var candidate in Scene.QueryObjects(bounds, Frame, int.MaxValue))
         {
@@ -290,18 +354,18 @@ internal sealed partial class StageControl
         {
             var prefix = GetHighlightOcclusionContours(objectIndex);
             if (prefix.Length == 0) return false;
-            contours = DifferenceHighlightPolylines(GetLayerContentHighlightWorldContours(objectIndex),
+            contours = DifferenceHighlightPolylines(GetObjectBoundaryContoursForRendering(Scene, objectIndex),
                 closed, clipToView: false, ToHighlightClipPaths(prefix));
             return true;
         }
 
-        var candidates = QueryLocalHighlightOccluders(objectIndex)
+        var candidates = QueryLocalHighlightOccluders(objectIndex, Scene.GetObjectWorldBounds(objectIndex))
             .Select(index => (Index: index, Fill: NormalizedHighlightFill(index)))
             .Where(candidate => candidate.Fill.Count > 0)
             .OrderBy(candidate => CenterDistanceSquared(candidate.Index))
             .ToArray();
         if (candidates.Length == 0) return false;
-        var outline = GetLayerContentHighlightWorldContours(objectIndex);
+        var outline = GetObjectBoundaryContoursForRendering(Scene, objectIndex);
         var visible = BuildHighlightSubjects(outline, closed);
         const int clipBatchSize = 12;
         var coverage = new PathsD();
@@ -374,10 +438,10 @@ internal sealed partial class StageControl
         return DifferenceHighlightPolylines(contours, closed, clipToView, ToHighlightClipPaths(occlusion));
     }
 
-    internal bool HasVisibleLayerHighlightOutline(int objectIndex, ShapeKind shape, PointF[][] occlusion)
+    internal bool HasVisibleLayerHighlightOutline(int objectIndex, PointF[][] occlusion)
     {
         var outline = GetLayerContentHighlightWorldContours(objectIndex);
-        if (shape == ShapeKind.Bitmap && outline is [var rectangle] && occlusion.Length <= 16
+        if (outline is [var rectangle] && occlusion.Length <= 16
             && TryGetHighlightRectangle(rectangle, out _))
         {
             Span<RectangleF> covers = stackalloc RectangleF[occlusion.Length];

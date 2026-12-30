@@ -9,6 +9,7 @@ internal static partial class Benchmark
         RunExplicitGpuRegression(RunHighlightOcclusionRegression);
         RunBitmapBreakApartSelectionArrowRegression();
         var defaults = new SelectionArrowSettings();
+        AssertTimeline(!defaults.ShowVectorSelectionBoxes, "Vector selection boxes must be opt-in.");
         AssertTimeline(defaults.BehaviorFor(ToolMode.ObjectSelect) == SelectionArrowBehavior.Object
             && defaults.BehaviorFor(ToolMode.Select) == SelectionArrowBehavior.Path,
             "Selection arrow defaults lost the object/path distinction.");
@@ -20,13 +21,23 @@ internal static partial class Benchmark
         AssertTimeline(invalid.BlackArrow == defaults.BlackArrow && invalid.WhiteArrow == defaults.WhiteArrow
             && invalid.OutlineWidth == 1.5f && invalid.HitTolerancePixels == 20,
             "Invalid selection preferences were not normalized.");
-        var swapped = defaults with { BlackArrow = SelectionArrowBehavior.Path, WhiteArrow = SelectionArrowBehavior.Object };
+        var swapped = defaults with { BlackArrow = SelectionArrowBehavior.Path, WhiteArrow = SelectionArrowBehavior.Object,
+            ShowVectorSelectionBoxes = true };
         var roundTrip = ApplicationSettingsStore.Normalize(JsonSerializer.Deserialize<ApplicationSettings>(
             JsonSerializer.Serialize(new ApplicationSettings { SelectionArrows = swapped }))!);
         AssertTimeline(roundTrip.SelectionArrows == swapped,
             "Selection preferences did not survive settings JSON.");
         var legacy = ApplicationSettingsStore.Normalize(JsonSerializer.Deserialize<ApplicationSettings>("{\"SelectionArrows\":null}")!);
         AssertTimeline(legacy.SelectionArrows == defaults, "Legacy settings did not restore safe arrow defaults.");
+        var previous = JsonSerializer.Deserialize<SelectionArrowSettings>("{\"ShowCornerMarks\":true}")!;
+        AssertTimeline(previous.ShowCornerMarks && !previous.ShowVectorSelectionBoxes,
+            "Existing selection preferences must keep boxes off when the field is missing.");
+        using (var panel = new SelectionPreferencesPanel())
+        {
+            AssertTimeline(panel.SelectedSettings == defaults, "The selection panel lost its default values.");
+            panel.Bind(roundTrip.SelectionArrows);
+            AssertTimeline(panel.SelectedSettings == swapped, "The selection panel did not restore the saved preferences.");
+        }
         AssertTimeline(ToolShortcutMap.ResolveCommandId(ShortcutProfiles.GetBuiltInProfile(ToolShortcutPreset.TraditionalFlash), Keys.V)
                 == ShortcutCommandIds.ToolObjectSelect
             && ToolShortcutMap.ResolveCommandId(ShortcutProfiles.GetBuiltInProfile(ToolShortcutPreset.TraditionalFlash), Keys.A)

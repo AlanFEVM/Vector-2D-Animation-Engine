@@ -1142,6 +1142,10 @@ internal static partial class Benchmark
                 new SymbolFilters { FlashFilters = new([RegressionFlashGlow]) }.ToEditableEffects(),
                 new SymbolFilters { FlashFilters = new([RegressionFlashGlow with { BlurX = 0, BlurY = 0, HideObject = true }]) },
                 new SymbolFilters { FlashFilters = new([RegressionFlashGlow with { BlurX = 150, BlurY = 3, Strength = 14 }]) },
+                new SymbolFilters { FlashFilters = new([RegressionFlashGlow with
+                    { Kind = SymbolFlashFilterKind.Blur, BlurX = 255, BlurY = 42.25f, Quality = 2 }]) },
+                new SymbolFilters { Glow = SymbolGlowFilter.Default with
+                    { QuantizedBlur = true, BlurX = 24, BlurY = 128, Quality = 3 } },
                 new SymbolFilters { FlashFilters = new([RegressionFlashGlow,
                     RegressionFlashGlow with { Kind = SymbolFlashFilterKind.Blur, BlurX = 0, BlurY = 5, Quality = 1 },
                     RegressionFlashGlow with { BlurX = 0, BlurY = 0, Inner = true }]) },
@@ -1191,7 +1195,7 @@ internal static partial class Benchmark
                 RegressionSymbolFilters with { Shadow = SymbolShadowFilter.Default with { Distance = 256, Angle = 43 } }
             };
             var maxError = 0;
-            foreach (var size in new[] { new Size(96, 80), new Size(257, 121), new Size(80, 129) })
+            foreach (var size in new[] { new Size(96, 80), new Size(257, 121), new Size(80, 129), new Size(121, 257) })
             foreach (var alpha in new[] { 1, 137, 255 })
             foreach (var filter in cases)
             {

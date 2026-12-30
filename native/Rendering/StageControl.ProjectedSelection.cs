@@ -6,6 +6,12 @@ internal sealed partial class StageControl
     // Keep the selection in screen coordinates, including during a retained drag.
     internal bool UsesProjectedSelectionBox => UsesSpatialFrontProjection;
 
+    // Keep the projected bounds available for drag hit testing even when the artwork
+    // is highlighted along its contours. Bitmap-only selections keep their own boxes.
+    internal bool DrawProjectedSelectionBoxes => UsesProjectedSelectionBox
+        && (SelectionArrows.ShowVectorSelectionBoxes || TransformMode || DistortMode
+            || !_reference3DSelectedObjects.Any(i => (uint)i < Scene.ObjectCount && Scene.ShapeKind[i] != ShapeKind.Bitmap));
+
     internal List<RectangleF> ProjectedSelectionBoxes()
     {
         var boxes = new List<RectangleF>();

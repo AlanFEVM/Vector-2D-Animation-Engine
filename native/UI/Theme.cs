@@ -195,6 +195,8 @@ internal static partial class Theme
         Warning: Color.FromArgb(214, 169, 106),
         Danger: Color.FromArgb(232, 126, 132));
 
+    // ResolvePalette also measures contrast, so the exact byte lookup must be ready first.
+    private static readonly double[] LinearChannels = BuildLinearChannels();
     private static ThemePalette _palette = ResolvePalette(DefaultPalette);
 
     public static ApplicationColorTheme ColorTheme { get; private set; } = ApplicationColorTheme.Dark;
@@ -854,20 +856,23 @@ internal static partial class Theme
             (int)Math.Round(foreground.B * alpha + background.B * (1d - alpha)));
     }
 
-    private static double RelativeLuminance(Color color)
+    private static double[] BuildLinearChannels()
     {
-        static double LinearChannel(int channel)
+        var channels = new double[256];
+        for (var channel = 0; channel < channels.Length; channel++)
         {
             var normalized = channel / 255d;
-            return normalized <= 0.03928d
+            channels[channel] = normalized <= 0.03928d
                 ? normalized / 12.92d
                 : Math.Pow((normalized + 0.055d) / 1.055d, 2.4d);
         }
-
-        return 0.2126d * LinearChannel(color.R)
-            + 0.7152d * LinearChannel(color.G)
-            + 0.0722d * LinearChannel(color.B);
+        return channels;
     }
+
+    private static double RelativeLuminance(Color color) =>
+        0.2126d * LinearChannels[color.R]
+        + 0.7152d * LinearChannels[color.G]
+        + 0.0722d * LinearChannels[color.B];
 
     internal static float AdvanceRowMotion(float from, float to, double elapsedMs, double durationMs)
     {

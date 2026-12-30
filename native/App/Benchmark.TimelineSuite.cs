@@ -1287,7 +1287,80 @@ internal static partial class Benchmark
             && strip.SelectedFrameCells.SequenceEqual(selectedCells) && strip.SelectedTween == selectedTween,
             "Timeline height resize refreshed model data or notified selection/tween inspectors.");
         Console.WriteLine("timeline_native_resize_no_stale_pixel_copy=ok,bottom_anchor=ok,cancel=ok,layout_only=ok,completion=ok,stage_repaint=ok");
+        RunTimelineHeightResizeViewRegression();
         RunTimelineHeightResizeToolPaletteRegression();
+    }
+
+    private static void RunTimelineHeightResizeViewRegression()
+    {
+        using var form = new MainForm
+        {
+            ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+            Location = new Point(-30_000, -30_000), WindowState = FormWindowState.Normal,
+            ClientSize = new Size(1480, 920)
+        };
+        ConfigureExperimental3DForRegression(form);
+        form.Show();
+        Application.DoEvents();
+        var strip = (TimelineStrip)RequireField(typeof(MainForm), "_timeline").GetValue(form)!;
+        var stage = (StageControl)RequireField(typeof(MainForm), "_stage").GetValue(form)!;
+        using var inputScope = new ShotScrubInputScope(strip);
+        var startY = strip.PointToScreen(Point.Empty).Y;
+        var startHeight = stage.ClientSize.Height;
+        stage.RestoreViewState(stage.CaptureViewState() with
+        {
+            Zoom = 6.58f, CameraX = 315.5f, CameraY = -204.75f, CanvasRotation = 0.37f
+        });
+        var original = stage.CaptureViewState();
+        strip.BeginHeightResize(startY);
+        var updates = 0;
+        var presentedHeight = 0;
+        var presentedOnMove = 0;
+        stage.FrameRendered += (_, _) => presentedHeight = stage.Height;
+        strip.HeightResizeApplied += () =>
+        {
+            updates++;
+            presentedOnMove = presentedHeight;
+        };
+        foreach (var delta in new[] { 81, 133, 0, 57 })
+        {
+            var before = updates;
+            strip.UpdateHeightResize(startY - delta - 1);
+            strip.UpdateHeightResize(startY - delta);
+            Application.DoEvents();
+            var expected = original.Zoom * (startHeight - delta) / startHeight;
+            AssertTimeline(updates == before + 1 && presentedOnMove == startHeight - delta,
+                "A burst of timeline moves did not present the latest size before the next input.");
+            AssertTimeline(stage.ClientSize.Height == startHeight - delta
+                && Math.Abs(stage.Zoom - expected) < 0.00001f
+                && (stage.CaptureViewState() with { Zoom = original.Zoom }) == original,
+                $"Timeline drag changed the drawing view center or scale at {delta}px: {stage.Zoom} vs {expected}.");
+        }
+        strip.EndHeightResize(canceled: true);
+        AssertTimeline(stage.ClientSize.Height == startHeight && stage.CaptureViewState() == original,
+            "Canceling a timeline drag did not restore the exact drawing view.");
+
+        strip.BeginHeightResize(startY);
+        strip.UpdateHeightResize(startY - 103);
+        strip.EndHeightResize(canceled: false);
+        var committed = stage.Zoom;
+        AssertTimeline(Math.Abs(committed - original.Zoom * (startHeight - 103) / startHeight) < 0.00001f,
+            "Releasing the timeline grip lost the last zoom change.");
+        strip.SetContentHeight(strip.ContentHeight - 103);
+        AssertTimeline(stage.ClientSize.Height == startHeight && stage.Zoom == committed,
+            "Timeline height scaling leaked into ordinary workbench layout.");
+
+        stage.ConfigureReferenceView(null, SceneDimension.ThreeD, ReferenceCameraMotion.Immediate);
+        var reference = stage.CaptureViewState();
+        strip.BeginHeightResize(startY);
+        strip.UpdateHeightResize(startY - 71);
+        strip.Capture = false;
+        var resized = stage.CaptureViewState();
+        AssertTimeline(!strip.HeightResizeActive && stage.UsesReferenceProjection
+            && Math.Abs(resized.ReferenceZoomScale - reference.ReferenceZoomScale * (startHeight - 71) / startHeight) < 0.00001f
+            && (resized with { ReferenceZoomScale = reference.ReferenceZoomScale }) == reference,
+            "Timeline capture loss changed the scene camera pose or scaled the inactive drawing view.");
+        Console.WriteLine("timeline_height_resize_view=ok,center=ok,cancel=ok,release=ok,reference=ok");
     }
 
     private static void RunTimelineHeightResizeToolPaletteRegression()

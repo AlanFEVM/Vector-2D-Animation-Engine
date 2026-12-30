@@ -25,6 +25,8 @@ internal sealed class StageGpuDevice : IDisposable
     private readonly IDXGISwapChain1 _swapChain;
     private IDXGISurface? _backBuffer;
     private ID2D1Bitmap1? _targetBitmap;
+    private bool _heightReserveUnavailable;
+    internal bool CroppedForResize { get; private set; }
     private bool _disposed;
 
     private StageGpuDevice(
@@ -183,19 +185,40 @@ internal sealed class StageGpuDevice : IDisposable
         return null;
     }
 
-    public void Resize(Size size)
+    public void Resize(Size size, int heightCapacity = 0)
     {
         ThrowIfDisposed();
 
         var width = Math.Max(1, size.Width);
         var height = Math.Max(1, size.Height);
-        if (_targetBitmap is not null
-            && _targetBitmap.PixelSize.Width == width
-            && _targetBitmap.PixelSize.Height == height)
+        var buffer = _targetBitmap?.PixelSize ?? default;
+        if (heightCapacity > 0 && !_heightReserveUnavailable && buffer.Width == width)
         {
+            // Scaling.None clips the back buffer to the HWND. Keep rendering in
+            // client pixels, reserving the remaining divider travel only on growth.
+            if (height > buffer.Height)
+            {
+                try
+                {
+                    ResizeBuffers(width, Math.Max(heightCapacity, height));
+                }
+                catch (SharpGenException ex) when (heightCapacity > height)
+                {
+                    AppLog.Warn($"Stage height reserve unavailable, using exact buffers: {ex.Message}");
+                    _heightReserveUnavailable = true;
+                    ResizeBuffers(width, height);
+                }
+            }
+            CroppedForResize = _targetBitmap!.PixelSize.Height != height;
             return;
         }
 
+        if (!CroppedForResize && buffer.Width == width && buffer.Height == height) return;
+        ResizeBuffers(width, height);
+    }
+
+    private void ResizeBuffers(int width, int height)
+    {
         UnbindAndDisposeTarget();
         FlushImmediateContext();
         _swapChain.ResizeBuffers(
@@ -205,6 +228,7 @@ internal sealed class StageGpuDevice : IDisposable
             Format.Unknown,
             SwapChainFlags.None).CheckError();
         CreateTargetBitmap();
+        CroppedForResize = false;
     }
 
     public void Present()
@@ -289,7 +313,9 @@ internal sealed class StageGpuDevice : IDisposable
                 false,
                 Usage.RenderTargetOutput,
                 3,
-                Scaling.Stretch,
+                // The camera already scales with the viewport. Stretching spare
+                // rows into the client would compress artwork until mouse-up.
+                Scaling.None,
                 SwapEffect.FlipDiscard,
                 Vortice.DXGI.AlphaMode.Ignore,
                 SwapChainFlags.None);

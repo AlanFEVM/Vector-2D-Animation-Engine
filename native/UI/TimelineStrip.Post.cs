@@ -7,6 +7,7 @@ internal sealed partial class TimelineStrip
     private Panel? _postPanel;
     private DubbingTrackView? _postTracks;
     private bool _postMode;
+    private bool _switchingWorkspace;
     private readonly Dictionary<AudioAction, Button> _postAudioButtons = [];
     internal Func<SceneShotDefinition?>? PostCamera { get; set; }
     internal event Action? PostBindingChanged;
@@ -39,6 +40,26 @@ internal sealed partial class TimelineStrip
         };
         if (HasVisualSelection && key != Keys.None) _postTracks!.EditPostSelection(key);
         else AudioRequested?.Invoke(action);
+    }
+
+    // Both the inspector width and the timeline height may change while switching
+    // workspaces. Keep the outgoing controls at their old size until the new
+    // context and final dock bounds are available.
+    internal void BeginWorkspaceLayout()
+    {
+        _switchingWorkspace = true;
+        SuspendLayout();
+    }
+
+    internal void EndWorkspaceLayout()
+    {
+        _switchingWorkspace = false;
+        try
+        {
+            if (_postMode) LayoutPostPanel();
+            else LayoutHeaderControls(CreateLayout(), IsOnionSkinControlsAvailable());
+        }
+        finally { ResumeLayout(true); }
     }
 
     internal void SetPostMode(bool enabled)
@@ -86,7 +107,10 @@ internal sealed partial class TimelineStrip
         _postPanel.Controls.Add(toolbar);
         Controls.Add(_postPanel);
         _postPanel.BringToFront();
-        SizeChanged += (_, _) => LayoutPostPanel();
+        SizeChanged += (_, _) =>
+        {
+            if (!_switchingWorkspace) LayoutPostPanel();
+        };
         IconButton(SvgIconKind.Camera, "Camera details", tracks.ToggleCameraDetails);
         var grid = IconButton(SvgIconKind.Grid, "Frame grid", () =>
         {

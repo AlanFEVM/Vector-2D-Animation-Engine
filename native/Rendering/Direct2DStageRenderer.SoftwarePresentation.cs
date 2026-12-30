@@ -51,8 +51,7 @@ internal sealed partial class Direct2DStageRenderer
             drawing = true;
             _target.Transform = Matrix3x2.Identity;
             _target.AntialiasMode = AntialiasMode.PerPrimitive;
-            _target.DrawBitmap(_hardwareRasterZoomBitmap, new Rect(x, y, source.Width * scale, source.Height * scale),
-                1, BitmapInterpolationMode.Linear, new Rect(0, 0, source.Width, source.Height));
+            DrawNavigationPixels(_target, _hardwareRasterZoomBitmap, x, y, source.Width, source.Height, scale, snap: false);
             elapsed = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             DrawCanvasFrame(stage);
             DrawCollisionTerrainOverlay(stage, stage.Scene);

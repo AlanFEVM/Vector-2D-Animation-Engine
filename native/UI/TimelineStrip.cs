@@ -5653,7 +5653,7 @@ internal sealed partial class TimelineStrip : Control
 
     private void LayoutHeaderControls(TimelineLayout layout, bool onionSkinAvailable)
     {
-        if (_resizeHeaderImage is not null || _postTracks?.PostScene != null) return;
+        if (_switchingWorkspace || _resizeHeaderImage is not null || _postTracks?.PostScene != null) return;
         LayoutTabGroupControls(layout);
         LayoutMotionParentToggle(layout);
         SetControlVisible(_soloUnlockButton, !_shotFilterActive);

@@ -3,6 +3,7 @@ using System.Drawing;
 using System.Drawing.Imaging;
 using System.Numerics;
 using System.Runtime.InteropServices;
+using Vector2D.RenderCore;
 
 namespace VectorAnimationEngine;
 
@@ -540,6 +541,14 @@ internal static class SymbolFilterRasterizer
         int whole = (int)Math.Ceiling(radius) - 1;
         int weight = (int)Math.Floor((radius - whole) * 255);
         double divisor = 255 * kernelWidth;
+        if (width * height >= 4096 && FilterKernels.TryFlashBlur(input, output, width, height,
+            horizontal, whole, weight, divisor, ParallelBatch.WorkerCount(width * height, 65536))) return;
+        FlashAxisManaged(input, output, width, height, horizontal, whole, weight, divisor);
+    }
+
+    internal static void FlashAxisManaged(ReadOnlySpan<byte> input, Span<byte> output, int width, int height,
+        bool horizontal, int whole, int weight, double divisor)
+    {
         int length = horizontal ? width : height, lines = horizontal ? height : width;
         int step = horizontal ? 1 : width;
         for (int line = 0; line < lines; line++)
@@ -604,6 +613,14 @@ internal static class SymbolFilterRasterizer
         int whole = checked((int)Math.Floor(radius));
         double fraction = radius - whole;
         double inverse = 1 / (2 * radius + 1);
+        if (width * height >= 4096 && FilterKernels.TryBlur(input, output, width, height,
+            horizontal, whole, fraction, inverse, ParallelBatch.WorkerCount(width * height, 65536))) return;
+        BoxBlurManaged(input, output, width, height, horizontal, whole, fraction, inverse);
+    }
+
+    internal static void BoxBlurManaged(float[] input, float[] output, int width, int height,
+        bool horizontal, int whole, double fraction, double inverse)
+    {
         int length = horizontal ? width : height;
         int lines = horizontal ? height : width;
         int step = horizontal ? 1 : width;

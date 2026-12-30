@@ -6071,6 +6071,8 @@ internal static partial class Benchmark
             throw new InvalidOperationException("Distort pointer regression did not expose the selected-object envelope.");
         }
 
+        var originalShape = scene.CreateSnapshot();
+        var originalGuide = stage.DistortFrame;
         var startWorld = stage.DistortFrame.TopLeft;
         var endWorld = new PointF(startWorld.X - 32, startWorld.Y - 24);
         var start = Point.Round(stage.WorldToScreen(startWorld.X, startWorld.Y));
@@ -6163,6 +6165,10 @@ internal static partial class Benchmark
             var rasterReuseStarted = Stopwatch.GetTimestamp();
             drawGdi.Invoke(stage, [previewGraphics]);
             previewRasterReuseMilliseconds = Stopwatch.GetElapsedTime(rasterReuseStarted).TotalMilliseconds;
+            var vectorBuilds = stage.DistortVectorBuildCount;
+            drawGdi.Invoke(stage, [previewGraphics]);
+            AssertTimeline(vectorBuilds > 0 && stage.DistortVectorBuildCount == vectorBuilds,
+                "Painting the same Distort pointer sample twice re-fitted its geometry.");
             if (buildsAfterFirstFrame != 0
                 || stage.DistortPreviewRasterBuildCount != 0
                 || stage.DistortPreviewRasterReuseCount != 0)
@@ -6176,12 +6182,14 @@ internal static partial class Benchmark
 
         mouseUp.Invoke(form, [stage, new MouseEventArgs(MouseButtons.Left, 1, end.X, end.Y, 0)]);
 
-        if (!scene.TryGetObjectDistortions(objectIndex, out var distortions)
-            || distortions.Length != 1
-            || distortions[0].Envelope == DistortEnvelope.FromBounds(scene.GetRawObjectWorldBounds(objectIndex)))
-        {
-            throw new InvalidOperationException("Dragging a visible Distort anchor did not persist an object warp.");
-        }
+        AssertTimeline(!stage.HasDistortPreview && !scene.HasObjectDistortions
+            && scene.ShapeKind[objectIndex] == ShapeKind.Path && !stage.SceneRequiresSoftwareDistortion(scene),
+            "The committed drawing retained a warp or still requires software distortion.");
+        var legacyWarp = new DistortWarp(TransformOverlayFrame.FromBounds(originalGuide.Bounds), movedEnvelope);
+        var releasedCorner = VectorUnits.Quantize(legacyWarp.Map(new PointF(-120, -80)));
+        if (!scene.TryGetPathBezierWorldContours(objectIndex, out var committed)
+            || committed.Length != 1 || !committed[0].Any(node => node.Anchor == releasedCorner))
+            throw new InvalidOperationException("The released anchor was not committed as editable geometry.");
         if (scene.GeometryIndexBuildCount != geometryBuildsBeforePreview + 1)
         {
             throw new InvalidOperationException(
@@ -6193,6 +6201,41 @@ internal static partial class Benchmark
             throw new InvalidOperationException(
                 "Persistent Distort rendering left the continuous selection highlight timer running.");
         }
+
+        var committedBuilds = stage.DistortVectorBuildCount;
+        using (var buffer = new Bitmap(stage.Width, stage.Height))
+        using (var graphics = Graphics.FromImage(buffer))
+        {
+            for (var frame = 0; frame < 8; frame++) drawGdi.Invoke(stage, [graphics]);
+            AssertTimeline(stage.DistortVectorBuildCount == committedBuilds && stage.LastGdiDistortRasterBuilds == 0,
+                "A committed path performed distortion work during redraw.");
+        }
+        var project = (VectorProject)projectField.GetValue(form)!;
+        var temporaryRoot = CreateTemporaryDirectory("committed-vector-distort");
+        try
+        {
+            var path = Path.Combine(temporaryRoot, "Paths.v2dProject");
+            ProjectVaultStore.Save(project, path);
+            var reopened = ProjectVaultStore.Load(path).DrawingObjects.Single(o => o.Id == project.DrawingObjects[0].Id).Scene;
+            AssertTimeline(!reopened.HasObjectDistortions && reopened.TryGetPathBezierWorldContours(objectIndex, out var saved)
+                && saved.Length == 1 && saved[0].SequenceEqual(committed[0]), "Save/Open changed the committed Distort curve.");
+        }
+        finally { DeleteTemporaryDirectory(temporaryRoot); }
+        AssertTimeline(RequireMethod(typeof(MainForm), "UndoLastEdit", Type.EmptyTypes).Invoke(form, null) is true
+            && scene.ShapeKind[objectIndex] == ShapeKind.Rectangle && !scene.HasObjectDistortions,
+            "Undo failed to restore the original primitive.");
+        AssertTimeline(RequireMethod(typeof(MainForm), "RedoLastEdit", Type.EmptyTypes).Invoke(form, null) is true
+            && scene.TryGetPathBezierWorldContours(objectIndex, out var redone)
+            && redone[0].SequenceEqual(committed[0]) && !scene.HasObjectDistortions,
+            "Redo changed a committed Distort path or restored an envelope.");
+        Console.WriteLine("distort_committed_path_redraw_builds=0,save_open=ok,undo_redo=ok");
+
+        // Legacy parameterized documents must still satisfy every raster and idle budget.
+        scene.RestoreSnapshot(originalShape);
+        AssertTimeline(scene.SetObjectDistortions(objectIndex, [legacyWarp]), "Could not restore a legacy warp.");
+        setSelection.Invoke(form, [objectIndex, false]);
+        activateTool.Invoke(form, [ToolMode.Distort]);
+        updateOverlay.Invoke(form, null);
 
         var persistentIdleAverageMilliseconds = 0d;
         var persistentRasterBuilds = 0;
@@ -6259,9 +6302,9 @@ internal static partial class Benchmark
                     "A persistent primitive Distort material change did not rebuild its vector base frame.");
             }
 
-            var changedEnvelope = distortions[0].Envelope.Transform(point =>
+            var changedEnvelope = legacyWarp.Envelope.Transform(point =>
                 new PointF(point.X + 1, point.Y));
-            scene.SetObjectDistortions(objectIndex, [distortions[0].WithEnvelope(changedEnvelope)]);
+            scene.SetObjectDistortions(objectIndex, [legacyWarp.WithEnvelope(changedEnvelope)]);
             stage.Invalidate();
             drawBufferedGdi.Invoke(stage, [persistentGraphics]);
             basePresentationPendingField.SetValue(stage, false);
@@ -6291,8 +6334,6 @@ internal static partial class Benchmark
             }
         }
 
-        var project = projectField.GetValue(form) as VectorProject
-            ?? throw new InvalidOperationException("Distort pointer regression did not find the project.");
         var container = project.DrawingObjects[0];
         var child = project.AddDrawingObject("Distort Regression Child");
         child.Scene.AppendObject(
@@ -8291,6 +8332,15 @@ internal static partial class Benchmark
         finally { Environment.SetEnvironmentVariable("VECTOR_DISABLE_EXPLICIT_GPU", previousGpuPolicy); }
     }
 
+    private static bool NavigationTipMatches(StageControl stage, ToolMode tool, Point? zoomPointer)
+    {
+        if (zoomPointer is not { } pointer
+            || tool is not (ToolMode.Brush or ToolMode.PressureBrush or ToolMode.MixingBrush or ToolMode.Eraser))
+            return !stage.BrushTipCursorVisible && stage.LineCursor is null;
+        return stage.BrushTipCursorVisible && stage.BrushTipCursorScreen == pointer
+            && stage.BrushTipCursorShape is not null && stage.BrushTipCursorIsEraser == (tool == ToolMode.Eraser);
+    }
+
     private static void RunDenseToolNavigationRegression()
     {
         using var form = new MainForm
@@ -8327,10 +8377,11 @@ internal static partial class Benchmark
         var timings = new List<double>();
         void Pointer(System.Reflection.MethodInfo method, MouseButtons button, Point point) =>
             method.Invoke(form, [stage, new MouseEventArgs(button, 1, point.X, point.Y, 0)]);
-        void AssertNoToolFeedback(string operation) => AssertTimeline(
-            !stage.FillPreviewVisible && !stage.FillToolCursorVisible && !stage.BrushTipCursorVisible
+        void AssertNavigationFeedback(string operation, Point? zoomPointer = null) => AssertTimeline(
+            !stage.FillPreviewVisible && !stage.FillToolCursorVisible
+            && NavigationTipMatches(stage, (ToolMode)toolField.GetValue(form)!, zoomPointer)
             && RequireField(typeof(MainForm), "_snapPointCandidate").GetValue(form) is null,
-            $"{operation} ran tool hover/preview work during navigation.");
+            $"{operation} showed unexpected navigation feedback or lost the zoom brush tip.");
         try
         {
             foreach (var tool in Enum.GetValues<ToolMode>())
@@ -8351,7 +8402,7 @@ internal static partial class Benchmark
                         panField.SetValue(form, false);
                         zoomField.SetValue(form, true);
                     }
-                    AssertNoToolFeedback($"{tool}/{mode} start");
+                    AssertNavigationFeedback($"{tool}/{mode} start");
                     var origin = stage.WorldToScreen(0, 0);
                     var zoom = stage.CaptureViewState().Zoom;
                     for (var step = 1; step <= 64; step++)
@@ -8360,14 +8411,16 @@ internal static partial class Benchmark
                         var started = Stopwatch.GetTimestamp();
                         Pointer(move, button, point);
                         timings.Add(Stopwatch.GetElapsedTime(started).TotalMilliseconds);
-                        AssertNoToolFeedback($"{tool}/{mode} move");
+                        Point? zoomPointer = mode == "middle-zoom" ? point : null;
+                        AssertNavigationFeedback($"{tool}/{mode} move", zoomPointer);
                         // Simulate a delayed feedback callback that was queued before navigation.
                         pendingHover.SetValue(form, point);
                         AssertTimeline(hover.Invoke(form, null) is false,
                             $"{tool}/{mode} executed deferred tool hit testing.");
                         RequireMethod(typeof(MainForm), "ApplyToolCursor").Invoke(form, null);
+                        RequireMethod(typeof(MainForm), "UpdateInteractionCursor").Invoke(form, [start]);
                         RequireMethod(typeof(MainForm), "UpdateFillHoverPreview").Invoke(form, [point]);
-                        AssertNoToolFeedback($"{tool}/{mode} callback");
+                        AssertNavigationFeedback($"{tool}/{mode} callback", zoomPointer);
                     }
                     var after = stage.WorldToScreen(0, 0);
                     AssertTimeline(mode == "middle-zoom"
@@ -8470,10 +8523,11 @@ internal static partial class Benchmark
         var timings = new List<double>();
         float IntendedZoom() => stage.SmoothZoomActive ? (float)zoomTarget.GetValue(stage)! : stage.Zoom;
         void Scroll(int delta) => wheel.Invoke(stage, [new MouseEventArgs(MouseButtons.None, 0, anchor.X, anchor.Y, delta)]);
-        void AssertSuspended(string label) => AssertTimeline(active.GetValue(form) is true
-            && !stage.FillPreviewVisible && !stage.FillToolCursorVisible && !stage.BrushTipCursorVisible
+        void AssertSuspended(string label, Point? zoomPointer = null) => AssertTimeline(active.GetValue(form) is true
+            && !stage.FillPreviewVisible && !stage.FillToolCursorVisible
+            && NavigationTipMatches(stage, (ToolMode)tool.GetValue(form)!, zoomPointer)
             && RequireField(typeof(MainForm), "_snapPointCandidate").GetValue(form) is null,
-            $"{label} ran tool feedback during wheel navigation.");
+            $"{label} showed unexpected wheel feedback or lost the zoom brush tip.");
         try
         {
             foreach (var mode in Enum.GetValues<ToolMode>())
@@ -8482,34 +8536,54 @@ internal static partial class Benchmark
                 stage.RestoreViewState(view);
                 stage.SetFillPreview([[new PointF(-100, -100), new PointF(100, -100), new PointF(0, 100)]], Color.Coral);
                 stage.SetFillToolCursor(anchor, Color.Coral);
+                var pointer = anchor;
                 for (var step = 0; step < 64; step++)
                 {
                     var world = stage.ScreenToWorld(anchor);
                     var started = Stopwatch.GetTimestamp();
                     Scroll(step % 2 == 0 ? 120 : -120);
-                    move.Invoke(form, [stage, new MouseEventArgs(MouseButtons.None, 0, anchor.X + step % 2, anchor.Y, 0)]);
+                    var wheelTipCorrect = NavigationTipMatches(stage, mode, anchor);
+                    pointer = new Point(anchor.X + step % 2, anchor.Y);
+                    move.Invoke(form, [stage, new MouseEventArgs(MouseButtons.None, 0, pointer.X, pointer.Y, 0)]);
                     pending.SetValue(form, anchor);
                     RequireMethod(typeof(MainForm), "ApplyPendingHoverFeedback").Invoke(form, null);
                     RequireMethod(typeof(MainForm), "UpdateInteractionCursor").Invoke(form, [anchor]);
                     RequireMethod(typeof(MainForm), "ApplyToolCursor").Invoke(form, null);
                     timings.Add(Stopwatch.GetElapsedTime(started).TotalMilliseconds);
-                    AssertSuspended(mode.ToString());
+                    AssertTimeline(wheelTipCorrect, $"{mode} wheel input did not update the tip at the anchor.");
+                    AssertSuspended(mode.ToString(), pointer);
                     AssertTimeline(PointsWithin(world, stage.ScreenToWorld(anchor), 0.05f),
                         "Wheel zoom moved its world anchor.");
                 }
                 AssertTimeline(Math.Abs(IntendedZoom() - view.Zoom) < 0.001f, "Reverse wheel steps changed the zoom target.");
                 lastInput.SetValue(form, Stopwatch.GetTimestamp());
                 tick.Invoke(form, null);
-                AssertSuspended("early idle tick");
+                AssertSuspended("early idle tick", pointer);
                 Scroll(120);
                 AssertTimeline(stage.SmoothZoomActive, "The wheel test must start a smooth zoom.");
                 lastInput.SetValue(form, Stopwatch.GetTimestamp() - Stopwatch.Frequency);
                 tick.Invoke(form, null);
-                AssertSuspended("idle tick during smooth zoom");
+                AssertSuspended("idle tick during smooth zoom", anchor);
                 stage.RestoreViewState(view);
                 tick.Invoke(form, null);
                 AssertTimeline(active.GetValue(form) is false, "Wheel idle did not release tool feedback.");
             }
+            tool.SetValue(form, ToolMode.Brush);
+            Scroll(120);
+            RequireMethod(typeof(Control), "OnMouseLeave").Invoke(stage, [EventArgs.Empty]);
+            AssertSuspended("pointer left stage");
+            move.Invoke(form, [stage, new MouseEventArgs(MouseButtons.None, 0, anchor.X, anchor.Y, 0)]);
+            AssertSuspended("pointer returned to stage", anchor);
+            end.Invoke(form, [false]);
+            AssertTimeline(!stage.BrushTipCursorVisible, "Cancelled wheel navigation retained its brush tip.");
+            var settings = (DrawSettings)RequireField(typeof(MainForm), "_drawSettings").GetValue(form)!;
+            tool.SetValue(form, ToolMode.Eraser);
+            settings.PointEraser = true;
+            Scroll(120);
+            AssertSuspended("point eraser");
+            end.Invoke(form, [false]);
+            settings.PointEraser = false;
+            stage.RestoreViewState(view);
             Scroll(60);
             Scroll(60);
             var split = IntendedZoom();
@@ -8609,6 +8683,16 @@ internal static partial class Benchmark
         stage.SetVisibleWorldWidth(4000);
         var anchor = new Point(stage.Width / 2 + 60, stage.Height / 2 - 40);
         var wheel = RequireMethod(typeof(Control), "OnMouseWheel");
+        var tool = RequireField(typeof(MainForm), "_tool");
+        var originalTool = tool.GetValue(form);
+        tool.SetValue(form, ToolMode.Brush);
+        var brushWidth = RequireField(typeof(MainForm), "_brushStrokeWidthPoints");
+        var originalWidth = brushWidth.GetValue(form);
+        brushWidth.SetValue(form, 64f);
+        var diameter = VectorUnits.StrokePointsToUnits(64);
+        var checkTip = true;
+        var tipFrames = 0;
+        var missedTipFrames = 0;
         var before = stage.Zoom;
         var anchorWorld = stage.ScreenToWorld(anchor);
         var presentedFrames = 0;
@@ -8616,6 +8700,13 @@ internal static partial class Benchmark
         EventHandler countFrame = (_, _) =>
         {
             presentedFrames++;
+            if (checkTip)
+            {
+                tipFrames++;
+                var radius = Math.Max(2, stage.WorldLengthToScreen(diameter) * 0.5f);
+                if (!NavigationTipMatches(stage, ToolMode.Brush, anchor)
+                    || Math.Abs(stage.BrushTipCursorRadiusPixels - radius) > 0.01f) missedTipFrames++;
+            }
             if (stage.UsesReferenceProjection)
                 cameraSamples.Add((stage.ReferenceZoomScale, stage.ReferenceDistance));
         };
@@ -8656,6 +8747,11 @@ internal static partial class Benchmark
             Settle();
             AssertTimeline(Math.Abs(stage.Zoom - before) < 0.001f,
                 "Reverse smooth wheel zoom drifted away from the starting zoom.");
+            checkTip = false;
+            AssertTimeline(missedTipFrames == 0,
+                $"Brush tip was missing, displaced or incorrectly scaled in {missedTipFrames}/{tipFrames} smooth zoom frames.");
+            tool.SetValue(form, originalTool);
+            brushWidth.SetValue(form, originalWidth);
 
             // 部分刻度累积：两次 60 与一次 120 必须落在同一个目标上。
             Scroll(60);
@@ -8709,7 +8805,7 @@ internal static partial class Benchmark
                 "Adding a shot did not activate the director.");
             CheckReferenceStep("Director front");
             Console.WriteLine(FormattableString.Invariant(
-                $"smooth_wheel_zoom=frames={presentedFrames},step={StageControl.WheelZoomStepBase:0.###}"));
+                $"smooth_wheel_zoom=frames={presentedFrames},step={StageControl.WheelZoomStepBase:0.###},brush_tip_frames={tipFrames}"));
         }
         finally { stage.FrameRendered -= countFrame; }
 

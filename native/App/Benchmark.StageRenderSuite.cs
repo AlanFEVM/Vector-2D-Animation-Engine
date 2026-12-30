@@ -8627,6 +8627,7 @@ internal static partial class Benchmark
 
     public static void RunStageRendererRegression()
     {
+        RunFilterKernelRegression();
         RunExplicitGpuRegression(RunIndependentRenderCoreRegression);
         RunExplicitGpuRegression(RunDensePlanarPanRegression);
         RunExplicitGpuRegression(RunVectorGroupPreviewRegression);

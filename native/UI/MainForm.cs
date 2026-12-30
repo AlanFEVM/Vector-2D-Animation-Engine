@@ -1692,7 +1692,8 @@ internal sealed partial class MainForm : Form, IMessageFilter
         {
             var previousHeight = lastStageHeight;
             lastStageHeight = stagePanel.ClientSize.Height;
-            if (!TimelineHeightResizeActive) RefreshWorkspaceNavigationLayout();
+            if (TimelineHeightResizeActive) UpdateNavigationStatusThrottled();
+            else RefreshWorkspaceNavigationLayout();
             LayoutToolPalette();
             // The fixed palette never moves, so newly exposed child windows need
             // their own paint before the next timeline preview arrives.
@@ -1709,7 +1710,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
                 }
             }
             // The drawer bottoms out at the stage edge, which the timeline band moves.
-            LayoutVaultDrawer();
+            if (!TimelineHeightResizeActive || vaultDrawer.Visible) LayoutVaultDrawer();
         };
         stagePanel.LocationChanged += (_, _) => LayoutVaultDrawer();
         _stage.LocationChanged += (_, _) =>
@@ -1735,7 +1736,15 @@ internal sealed partial class MainForm : Form, IMessageFilter
         _timeline.HeightResizeStarted += (_, _) =>
         {
             _stage.DeferResizePaint = true;
+            if (TimelineHeightResizeActive && !_postWorkspace && !_enterPlaybackViewActive)
+                _stage.BeginProportionalHeightResize(_timeline.Height - _timeline.MinimumSize.Height);
             HideToolFlyouts();
+        };
+        // WM_MOUSEMOVE has priority over WM_PAINT. Present the coalesced size
+        // once docking has settled, even if the pointer never pauses.
+        _timeline.HeightResizeApplied += () =>
+        {
+            if (_stage.HeightResizeCapacity > 0 && _stage.Visible) _stage.Update();
         };
         _timeline.HeightResizeCompleted += changed =>
         {
@@ -1752,9 +1761,11 @@ internal sealed partial class MainForm : Form, IMessageFilter
             }
             finally
             {
+                _stage.EndProportionalHeightResize();
                 _stage.DeferResizePaint = false;
             }
             if (_postWorkspace) ResizePostPreview();
+            UpdateStatusBar();
             _stage.Invalidate();
             RefreshShotPreview();
         };
@@ -1783,7 +1794,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
     private void ZoomActiveView(float factor)
     {
         if (!float.IsFinite(factor) || factor <= 0f) return;
-        BeginTransientViewNavigation();
+        BeginTransientViewNavigation(_stage.BrushTipCursorVisible ? _stage.BrushTipCursorScreen : null);
         if (_stage.RendersReferenceProjection)
         {
             _stage.ZoomReferenceCamera(factor);
@@ -2609,7 +2620,8 @@ internal sealed partial class MainForm : Form, IMessageFilter
     /// </summary>
     private void LayoutVaultDrawer()
     {
-        if (_vaultDrawer is not { Parent: { } host } vaultDrawer || _stage.Parent is not { } stagePanel) return;
+        if (_switchingWorkspace || _postWorkspace || _vaultDrawer is not { Parent: { } host } vaultDrawer
+            || _stage.Parent is not { } stagePanel) return;
         var left = stagePanel.Left + stagePanel.Padding.Left;
         var top = stagePanel.Top + _stage.Top;
         var width = Math.Max(1, _vaultDrawerExpandedWidth - stagePanel.Padding.Left);
@@ -3548,7 +3560,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
 
     private void BindActiveDrawingObjectScene(bool resetView) => BindActiveDrawingObjectSceneCore(resetView, false);
 
-    private void BindActiveDrawingObjectSceneCore(bool resetView, bool preserveHistory)
+    private void BindActiveDrawingObjectSceneCore(bool resetView, bool preserveHistory, bool refreshPanels = true)
     {
         if (_inspectorGeometryGesture) CompleteInspectorGeometryEdit();
         if (_anchorGesture) CompleteAnchorEdit();
@@ -3584,15 +3596,18 @@ internal sealed partial class MainForm : Form, IMessageFilter
         SyncTimelineFrameRange();
         SetFrame(Math.Clamp(_frame, 0, _scene.FrameCount - 1));
         ClearSelection();
-        RefreshLayers();
+        if (refreshPanels) RefreshLayers();
+        else _timeline.RefreshTimeline();
         if (resetView) _stage.ResetDefaultView();
+        if (!refreshPanels) return;
         UpdateInspector();
         UpdateStatusBar();
     }
 
     private void BindSceneEditStage(bool resetView) => BindSceneEditStageCore(resetView, false);
 
-    private void BindSceneEditStageCore(bool resetView, bool preserveHistory, bool preserveTimelineBinding = false)
+    private void BindSceneEditStageCore(bool resetView, bool preserveHistory, bool preserveTimelineBinding = false,
+        bool refreshPanels = true)
     {
         CloseNativeExtensionChunk(restoreTimeline: false);
         if (_inspectorGeometryGesture) CompleteInspectorGeometryEdit();
@@ -3632,13 +3647,15 @@ internal sealed partial class MainForm : Form, IMessageFilter
             refreshScenePanels: false,
             reuseCachedSceneComposition: true);
         ClearSelection();
-        RefreshLayers();
-        if (!_lastSceneCompositionReused || _playing)
+        if (refreshPanels) RefreshLayers();
+        else _timeline.RefreshTimeline();
+        if (!_lastSceneCompositionReused || _playing || IsSceneDrawingContext())
         {
             _hierarchyPanel.BindScene(_scene);
         }
         _sceneEditorPanel.BindProject(_scenes, _activeSceneIndex, _drawingObjects);
         if (resetView) _stage.ResetDefaultView();
+        if (!refreshPanels) return;
         UpdateInspector();
         UpdateStatusBar();
     }
@@ -3672,7 +3689,8 @@ internal sealed partial class MainForm : Form, IMessageFilter
         _stage.HeldBlockScrubFrame = null;
         RestoreEditableCompositionScene();
         var sceneDefinition = ActiveScene();
-        var frameCompositionCached = PrepareSceneFrameCompositionCache(sceneDefinition, preserveWorkspaceFrameCache);
+        var frameCompositionCached = PrepareSceneFrameCompositionCache(sceneDefinition, preserveWorkspaceFrameCache,
+            rebindWorkspace: _switchingWorkspace && reuseCachedComposition);
         var editable = sceneDefinition?.ActiveMaskScene()
             ?? (ShouldUseSceneDrawingSurface(sceneDefinition) ? sceneDefinition!.DrawingScene : _sceneEditStage);
         if (!ReferenceEquals(_scene, editable))

@@ -50,7 +50,7 @@ internal static partial class Benchmark
         before = renderer.VectorGroupReuses;
         stage.ZoomAt(new Point(320, 210), 1.1f, interactivePreview: true);
         PaintStage(stage);
-        AssertTimeline(stage.VectorPreviewActive && renderer.VectorGroupReuses > before,
+        AssertTimeline(stage.LastFrameUsedDirect2D && stage.VectorPreviewActive && renderer.VectorGroupReuses > before,
             "An interactive zoom should reuse unchanged vector groups.");
         RequireMethod(typeof(StageControl), "EndZoomLodPreview").Invoke(stage, [true]);
         var settled = CaptureStageGpuPixels(stage);
@@ -61,6 +61,7 @@ internal static partial class Benchmark
         stage.Pan(1, 1);
         PaintStage(stage);
         AssertTimeline(!stage.VectorPreviewActive, "Disabled navigation preview should not cache vectors.");
+        RunDrawingDistortGpuRegression();
         RunComposedVectorNavigationRegression();
         RunRectangularSelectionRegression();
         RunDenseOutlineRegression();
@@ -73,6 +74,48 @@ internal static partial class Benchmark
         RunDarkenMeshReleaseRegression();
         RunVectorLoopCacheRegression();
         RunSingleVectorPlaybackRegression();
+    }
+
+    private static void RunDrawingDistortGpuRegression()
+    {
+        var scene = new VectorScene();
+        scene.CreateEmpty();
+        var index = scene.AppendObject(0, PointF.Empty, new SizeF(4000, 3000), 0, 50,
+            Color.CornflowerBlue, Color.Navy, 8, ShapeKind.Rectangle);
+        scene.CompleteDeferredBuild();
+        using var form = new Form { ClientSize = new Size(640, 420), ShowInTaskbar = false,
+            StartPosition = FormStartPosition.Manual, Location = new Point(-3000, -3000) };
+        using var stage = new StageControl(scene) { Dock = DockStyle.Fill, WorldGridOpacity = 0 };
+        form.Controls.Add(stage);
+        form.Show();
+        Application.DoEvents();
+        stage.RestoreViewState(stage.CaptureViewState() with { Zoom = 1, CameraX = 0, CameraY = 0 });
+        PaintStage(stage);
+        var renderer = (Direct2DStageRenderer)RequireField(typeof(StageControl), "_direct2DRenderer").GetValue(stage)!;
+        var original = CaptureStageGpuPixels(stage);
+        var guide = DistortWarp.FromBounds(scene.GetObjectWorldBounds(index));
+        var warp = guide.WithEnvelope(guide.Envelope.WithHandle(TransformHandleKind.TopRight,
+            guide.Envelope.TopRight, new PointF(3000, -2300)));
+        stage.SetDistortPreview(scene, new Dictionary<int, DistortWarp[]> { [index] = [warp] }, editingStrokes: true);
+        var preview = CaptureStageGpuPixels(stage);
+        AssertTimeline(renderer.DistortPreviewDraws >= 2 && !original.AsSpan().SequenceEqual(preview)
+            && stage.DistortVectorBuildCount == 1 && stage.LastStats.DrawnObjects == 1,
+            "The GPU preview must draw fill and stroke from one fitted path.");
+        renderer.ReleaseTarget();
+        PaintStage(stage);
+        AssertTimeline(preview.AsSpan().SequenceEqual(CaptureStageGpuPixels(stage)) && stage.DistortVectorBuildCount == 1,
+            "Recreating the device changed the preview or recalculated its curves.");
+        AssertTimeline(stage.GetDistortGeometryForCommit(scene, index, [warp]).HasValue
+            && !stage.GetDistortGeometryForCommit(scene, index, [guide]).HasValue,
+            "The release cache accepted a different envelope or lost the visible preview.");
+        AssertTimeline(scene.CommitObjectDistortions([(index, new[] { warp })], stage.GetDistortGeometryForCommit),
+            "Failed to commit the GPU preview.");
+        stage.ClearDistortPreview();
+        var committed = CaptureStageGpuPixels(stage);
+        AssertTimeline(!scene.HasObjectDistortions && !committed.AsSpan().SequenceEqual(original)
+            && stage.DistortVectorBuildCount == 1 && stage.LastStats.DrawnObjects == 1,
+            "The committed shape did not return to normal Direct2D rendering.");
+        Console.WriteLine("distort_gpu_preview=ok,fill_stroke=ok,device_reset=ok,commit=ok,curve_builds=1");
     }
 
     private static void RunRectangularSelectionRegression()
@@ -112,10 +155,35 @@ internal static partial class Benchmark
             && stage.HitTestMultiSelectionBox(new Point((int)Math.Ceiling(outer.Left), (int)Math.Ceiling(outer.Top)))
             && !stage.HitTestMultiSelectionBox(new Point((int)Math.Floor(outer.Right) + 1, gap.Y)),
             "The whole outer box, including its padding and gaps, must be draggable.");
-        var selected = CaptureStageGpuPixels(stage);
         using var overlay = new Bitmap(stage.Width, stage.Height);
-        using (var graphics = Graphics.FromImage(overlay))
+        byte[] CaptureSelection()
+        {
+            using var graphics = Graphics.FromImage(overlay);
+            graphics.Clear(Color.Transparent);
             RequireMethod(typeof(StageControl), "DrawSelection").Invoke(stage, [graphics]);
+            return CaptureStageGpuPixels(stage);
+        }
+        void CheckHiddenBoxes()
+        {
+            var pixels = CaptureSelection();
+            foreach (var point in new[] { new PointF(gap.X, outer.Top), boxes[1].Location })
+            {
+                var sample = Point.Round(point);
+                for (var y = sample.Y - 1; y <= sample.Y + 1; y++)
+                for (var x = sample.X - 1; x <= sample.X + 1; x++)
+                {
+                    var pos = (y * stage.Width + x) * 4;
+                    AssertTimeline(plain.AsSpan(pos, 4).SequenceEqual(pixels.AsSpan(pos, 4))
+                        && overlay.GetPixel(x, y).A == 0, "Hidden selection boxes left a member or outer edge.");
+                }
+            }
+            AssertTimeline(stage.HitTestMultiSelectionBox(gap), "Hiding selection boxes disabled dragging from a gap.");
+        }
+        CheckHiddenBoxes();
+        stage.ConfigureSelectionArrows(new SelectionArrowSettings(), false);
+        CheckHiddenBoxes();
+        stage.ConfigureSelectionArrows(new SelectionArrowSettings { ShowVectorSelectionBoxes = true }, true);
+        var selected = CaptureSelection();
         foreach (var box in boxes)
         {
             int x = (int)Math.Round(box.Left), y = (int)Math.Round(box.Top + box.Height / 2);
@@ -129,6 +197,24 @@ internal static partial class Benchmark
         var offset = (center.Y * stage.Width + center.X) * 4;
         AssertTimeline(plain.AsSpan(offset, 4).SequenceEqual(selected.AsSpan(offset, 4))
             && overlay.GetPixel(center.X, center.Y).A == 0, "Selection painted the ellipse interior.");
+        stage.ConfigureSelectionArrows(new SelectionArrowSettings(), true);
+        CheckHiddenBoxes();
+        stage.SetSelectionState([c], c, []);
+        var toolBounds = art.GetObjectWorldBounds(c);
+        var corner = Point.Round(boxes[1].Location);
+        void CheckToolHandle()
+        {
+            var pixels = CaptureSelection();
+            var pos = (corner.Y * stage.Width + corner.X) * 4;
+            AssertTimeline(!plain.AsSpan(pos, 4).SequenceEqual(pixels.AsSpan(pos, 4))
+                && overlay.GetPixel(corner.X, corner.Y).A > 0, "Hiding selection boxes also hid a tool handle.");
+        }
+        stage.SetTransformOverlay(true, toolBounds);
+        CheckToolHandle();
+        stage.SetTransformOverlay(false, RectangleF.Empty);
+        stage.SetDistortOverlay(true, DistortEnvelope.FromBounds(toolBounds));
+        CheckToolHandle();
+        stage.SetDistortOverlay(false, default);
         stage.SetSelectionState([], -1, []);
         AssertTimeline(plain.AsSpan().SequenceEqual(CaptureStageGpuPixels(stage)), "Stale object box after clearing.");
         stage.SetLayerContentHighlightLayer(0, Color.Magenta);
@@ -177,7 +263,7 @@ internal static partial class Benchmark
             }
         }
 
-        Console.WriteLine("rectangular_selection=ok members=2 outer=1 interior=clear gpu=ok gdi=ok");
+        Console.WriteLine("rectangular_selection=ok default=off toggle=ok members=2 outer=1 interior=clear gpu=ok gdi=ok");
     }
 
     private static void RunDenseOutlineRegression()
@@ -241,8 +327,9 @@ internal static partial class Benchmark
             "Changing a contour retained old vertices.");
         renderer.ReleaseTarget();
         PaintStage(stage);
-        AssertTimeline(edited.AsSpan().SequenceEqual(CaptureStageGpuPixels(stage)) && renderer.OutlineUploads == uploads + 2,
-            "Device reset changed the outline.");
+        var recreated = CaptureStageGpuPixels(stage);
+        AssertTimeline(edited.AsSpan().SequenceEqual(recreated) && renderer.OutlineUploads == uploads + 2,
+            $"Device reset changed the outline. Uploads={renderer.OutlineUploads}, expected={uploads + 2}.");
         stage.ClearLayerContentHighlight();
         AssertTimeline(!edited.AsSpan().SequenceEqual(CaptureStageGpuPixels(stage)), "Stale layer highlight after clear.");
         Console.WriteLine("dense_outline=ok contours=512");
@@ -664,13 +751,23 @@ internal static partial class Benchmark
         var uploads = renderer.FilteredRangeUploads;
         stage.ZoomAt(new Point(230, 160), 1.8f, interactivePreview: true);
         PaintStage(stage);
-        AssertTimeline(stage.VectorPreviewActive && renderer.VectorGroupReuses > hits && renderer.FilteredRangeUploads == uploads,
+        AssertTimeline(stage.LastFrameUsedDirect2D && stage.VectorPreviewActive && renderer.VectorGroupReuses > hits && renderer.FilteredRangeUploads == uploads,
             "An in-bounds zoom rebuilt the masked frame during navigation.");
         RequireMethod(typeof(StageControl), "EndZoomLodPreview").Invoke(stage, [true]);
         var settled = Capture();
         renderer.ClearVectorGroups();
         AssertTimeline(!stage.VectorPreviewActive && settled.AsSpan().SequenceEqual(Capture()),
             "Settled masked pixels differ from an uncached frame at the new scale.");
+        uploads = renderer.FilteredRangeUploads;
+        stage.ZoomAt(new Point(230, 160), 2.2f, interactivePreview: true);
+        var detailed = Capture();
+        AssertTimeline(stage.LastFrameUsedDirect2D && renderer.FilteredRangeUploads > uploads,
+            "The GPU kept enlarging a low-resolution masked tile after a large zoom.");
+        RequireMethod(typeof(StageControl), "EndZoomLodPreview").Invoke(stage, [true]);
+        renderer.ClearVectorGroups();
+        AssertTimeline(detailed.AsSpan().SequenceEqual(Capture()),
+            "Large-zoom masked preview pixels do not match a full redraw.");
+        Console.WriteLine("composed_gpu_large_zoom_exact_pixels=ok");
         art.SetLayerBlendMode(2, LayerBlendMode.Multiply);
         stage.Invalidate();
         PaintStage(stage);
@@ -879,6 +976,19 @@ internal static partial class Benchmark
         RequireMethod(typeof(StageControl), "ClearGdiBaseFrameCache").Invoke(stage, null);
         var fresh = RenderStagePixels(stage, draw, stage.Size);
         AssertTimeline(CompareStagePixels(settled, fresh).Equal, "Settled vector pixels differ from a fresh render.");
+        stage.ZoomAt(anchor, 1.15f, interactivePreview: true);
+        RenderStagePixels(stage, draw, stage.Size);
+        AssertTimeline(stage.LastGdiBaseFrameZoomPreviews == 1, "A small wheel step failed to reuse the current raster.");
+        stage.ZoomAt(anchor, 1.15f, interactivePreview: true);
+        var refreshed = RenderStagePixels(stage, draw, stage.Size);
+        AssertTimeline(stage.LastGdiBaseFrameZoomPreviews == 0 && stage.LastGdiBaseFrameCacheBuilds == 1,
+            "Cumulative wheel zoom kept stretching the original GDI raster.");
+        RequireMethod(typeof(StageControl), "ClearGdiBaseFrameCache").Invoke(stage, null);
+        AssertTimeline(CompareStagePixels(refreshed, RenderStagePixels(stage, draw, stage.Size)).Equal,
+            "GDI raster refresh at the new scale changed visible pixels.");
+        settle.Invoke(stage, [true]);
+        RenderStagePixels(stage, draw, stage.Size);
+        Console.WriteLine("composed_gdi_cumulative_zoom_exact_pixels=ok");
         stage.ZoomAt(anchor, 1.05f, interactivePreview: true);
         artwork.TranslateObjectsForPreview([256], 100, 200);
         RenderStagePixels(stage, draw, stage.Size);

@@ -340,7 +340,7 @@ internal sealed partial class SettingsDialog : ModernDialogForm
 
     private Control BuildEditingPage()
     {
-        var content = SettingsPageLayout.CreateContent(28, 80, 40, 36, 40, 308);
+        var content = SettingsPageLayout.CreateContent(28, 80, 40, 36, 40, 344);
         SettingsPageLayout.AddHeading(content, 0, "Operation preferences");
         content.Controls.Add(_operationPreferences, 0, 1);
 

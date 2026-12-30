@@ -149,7 +149,13 @@ internal sealed partial class VectorScene
             segments);
         if (segments.Count == 0) return false;
 
-        nodes = new PathBezierNode[segments.Count + 1];
+        nodes = CreateOpenStrokeNodes(segments);
+        return true;
+    }
+
+    private static PathBezierNode[] CreateOpenStrokeNodes(IReadOnlyList<CubicBoundarySegment> segments)
+    {
+        var nodes = new PathBezierNode[segments.Count + 1];
         nodes[0] = new PathBezierNode(
             VectorUnits.Quantize(segments[0].Start),
             VectorUnits.Quantize(segments[0].Start),
@@ -169,7 +175,7 @@ internal sealed partial class VectorScene
             VectorUnits.Quantize(last.End),
             VectorUnits.Quantize(last.Control2),
             VectorUnits.Quantize(last.End));
-        return true;
+        return nodes;
     }
 
     internal static PointF[] SampleOpenFreehandBezierNodes(IReadOnlyList<PathBezierNode> nodes)

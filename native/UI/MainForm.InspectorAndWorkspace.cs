@@ -1038,6 +1038,54 @@ internal sealed partial class MainForm : Form
 
     private InspectorTransitionOverlay? _inspectorTransition;
     private WorkspaceView? _displayedInspectorWorkspace;
+    private bool _switchingWorkspace;
+
+    // Keep binding, focus, selection and playback synchronous. Only calculate
+    // control positions and present the stage after the last dock change.
+    private readonly struct WorkspaceLayout : IDisposable
+    {
+        private readonly MainForm? _owner;
+        private readonly bool _deferredPaint;
+
+        internal WorkspaceLayout(MainForm owner)
+        {
+            if (owner._switchingWorkspace) return;
+            _owner = owner;
+            owner._switchingWorkspace = true;
+            _deferredPaint = owner._stage.DeferResizePaint;
+            owner._stage.DeferResizePaint = true;
+            owner._timeline.BeginWorkspaceLayout();
+            owner._toolPalette.SuspendLayout();
+            owner._inspectorHost.SuspendLayout();
+        }
+
+        public void Dispose()
+        {
+            if (_owner is not { } form) return;
+            try
+            {
+                try { form._timeline.EndWorkspaceLayout(); }
+                finally
+                {
+                    try { form._inspectorHost.ResumeLayout(true); }
+                    finally
+                    {
+                        form._switchingWorkspace = false;
+                        form._toolPalette.ResumeLayout(true);
+                    }
+                }
+                form.LayoutToolPalette();
+                form.LayoutVaultDrawer();
+                if (form._vaultDrawerOpen && form._vaultDrawer is { } drawer) drawer.Visible = true;
+                if (!form._postWorkspace) form.LayoutInspectorCategoryRail();
+            }
+            finally
+            {
+                form._stage.DeferResizePaint = _deferredPaint;
+                form._stage.Invalidate();
+            }
+        }
+    }
 
     private void ShowWorkspace(WorkspaceView view)
     {
@@ -1060,9 +1108,8 @@ internal sealed partial class MainForm : Form
         _toolTip.HideTip();
         if (view != WorkspaceView.BasicDrawing) HideBrushColorPalette();
         var basicDrawing = view == WorkspaceView.BasicDrawing || IsSymbolEditing;
-        var sceneEdit = view == WorkspaceView.SceneEditor && !IsSymbolEditing;
-        var sceneWorkspace = sceneEdit;
-        var inspector = _basicInspectorPage.Parent;
+        var sceneWorkspace = view == WorkspaceView.SceneEditor && !IsSymbolEditing;
+        using var layout = new WorkspaceLayout(this);
         var animateInspector = false;
         if (_displayedInspectorWorkspace is { } previousView && previousView != view && Visible)
         {
@@ -1070,7 +1117,6 @@ internal sealed partial class MainForm : Form
         }
         var switchedInspector = false;
         SuspendLayout();
-        inspector?.SuspendLayout();
         _basicInspectorPage.SuspendContentLayout();
         _sceneEditPage.SuspendContentLayout();
         try
@@ -1081,12 +1127,11 @@ internal sealed partial class MainForm : Form
             UpdateShotDirectorWorkspace(view);
             if (basicDrawing)
             {
-                BindActiveDrawingObjectScene(resetView: false);
-                ApplySymbolEditingReference();
+                BindActiveDrawingObjectSceneCore(resetView: false, preserveHistory: false, refreshPanels: false);
             }
             else if (sceneWorkspace)
             {
-                BindSceneEditStage(resetView: false);
+                BindSceneEditStageCore(resetView: false, preserveHistory: false, refreshPanels: false);
                 _timeline.Context.Timeline.SetActiveTabGroup(openShots
                     ? AnimationTimeline.ShotTabGroupId : AnimationTimeline.AllTabGroupId);
             }
@@ -1122,11 +1167,10 @@ internal sealed partial class MainForm : Form
             RefreshTweenCurveInspector();
 
             UpdateSceneSpatialControlsVisibility();
-            UpdateSpatialTransformPanelState();
-            RefreshSceneOpticsInspector();
             UpdateInspector();
             RefreshShotDirector(force: true);
             RefreshStageLayerContentHighlight();
+            UpdateStatusBar();
             switchedInspector = true;
             _displayedInspectorWorkspace = view;
         }
@@ -1134,10 +1178,7 @@ internal sealed partial class MainForm : Form
         {
             _basicInspectorPage.ResumeContentLayout(performLayout: basicDrawing);
             _sceneEditPage.ResumeContentLayout(performLayout: sceneWorkspace);
-            inspector?.ResumeLayout(performLayout: true);
             ResumeLayout(performLayout: true);
-            LayoutToolPalette();
-            LayoutInspectorCategoryRail();
             if (animateInspector)
             {
                 if (switchedInspector) CompleteInspectorTransition();

@@ -152,8 +152,6 @@ internal sealed partial class StageControl
         _rulerMenuButton.Visible = _horizontalRuler.Visible = _verticalRuler.Visible = _rulersVisible;
         _horizontalRuler.Invalidate();
         _verticalRuler.Invalidate();
-        // Keep ticks in sync with the live divider without forcing a stage render.
-        if (DeferResizePaint && _verticalRuler.Visible) _verticalRuler.Update();
     }
 
     private bool IsOnRuler(Point point) => _rulersVisible &&

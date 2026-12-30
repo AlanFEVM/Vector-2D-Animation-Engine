@@ -69,23 +69,36 @@ internal sealed class ProjectTabs : Panel
     public void SetTabs(ProjectTabCaption[] captions, int activeIndex)
     {
         if (_activeIndex == activeIndex && _captions.AsSpan().SequenceEqual(captions)) return;
+        var previous = _captions;
         _activeIndex = activeIndex;
         _captions = captions;
-        while (_tabs.Count > captions.Length)
+        if (_tabs.Count == captions.Length)
         {
-            var tab = _tabs[^1];
-            _toolTip.SetToolTip(tab.Caption, null);
-            _toolTip.SetToolTip(tab.Close, null);
-            tab.Dispose();
-            _tabs.RemoveAt(_tabs.Count - 1);
+            UpdateCaptions(previous);
+            return;
         }
-        while (_tabs.Count < captions.Length) AddTab(_tabs.Count);
-        RefreshCaptions();
+
+        SuspendLayout();
+        try
+        {
+            while (_tabs.Count > captions.Length)
+            {
+                var tab = _tabs[^1];
+                _toolTip.SetToolTip(tab.Caption, null);
+                _toolTip.SetToolTip(tab.Close, null);
+                tab.Dispose();
+                _tabs.RemoveAt(_tabs.Count - 1);
+            }
+            while (_tabs.Count < captions.Length) AddTab(_tabs.Count);
+            UpdateCaptions(previous);
+        }
+        finally { ResumeLayout(performLayout: true); }
     }
 
     private void AddTab(int index)
     {
-        var tab = new ProjectTab { TabIndex = index };
+        // Let LayoutTabs create handles only for tabs that fit in the strip.
+        var tab = new ProjectTab { TabIndex = index, Visible = false };
         tab.Caption.Click += (_, _) =>
         {
             if (tab.Selected) RenameRequested?.Invoke();
@@ -104,29 +117,51 @@ internal sealed class ProjectTabs : Panel
         Controls.Add(tab);
     }
 
-    private void RefreshCaptions()
+    private void RefreshCaptions() => UpdateCaptions(previous: null);
+
+    private void UpdateCaptions(ProjectTabCaption[]? previous)
     {
-        AccessibleName = UiLocalization.T("Project tabs");
-        _add.AccessibleName = UiLocalization.T("New Project");
-        _overflow.AccessibleName = AccessibleName;
-        _toolTip.SetToolTip(_add, _add.AccessibleName);
-        _toolTip.SetToolTip(_overflow, _overflow.AccessibleName);
+        // Language changes replace all localized labels. Ordinary selection and
+        // dirty-state changes leave unrelated native tooltips and captions intact.
+        if (previous is null)
+        {
+            AccessibleName = UiLocalization.T("Project tabs");
+            _add.AccessibleName = UiLocalization.T("New Project");
+            _overflow.AccessibleName = AccessibleName;
+            _toolTip.SetToolTip(_add, _add.AccessibleName);
+            _toolTip.SetToolTip(_overflow, _overflow.AccessibleName);
+        }
+        var layout = previous is null || previous.Length != _tabs.Count;
         for (var index = 0; index < _tabs.Count; index++)
         {
             var tab = _tabs[index];
             var caption = _captions[index];
-            tab.Selected = index == _activeIndex;
-            UiLocalization.SetDataText(tab.Caption, caption.DisplayName);
-            tab.Caption.Dirty = caption.Dirty;
-            tab.Caption.AccessibleName = caption.Text;
-            tab.Caption.AccessibleDescription = caption.Path;
-            tab.Close.AccessibleName = string.Format(UiLocalization.T("Close project {0}"), caption.DisplayName);
+            var selected = index == _activeIndex;
+            var changed = previous is null || index >= previous.Length || previous[index] != caption;
+            if (!changed && tab.Selected == selected) continue;
+
+            layout |= tab.Selected != selected;
+            tab.Selected = selected;
+            if (changed)
+            {
+                if (previous is null || index >= previous.Length || previous[index].Name != caption.Name)
+                {
+                    layout = true;
+                    UiLocalization.SetDataText(tab.Caption, caption.DisplayName);
+                    tab.Close.AccessibleName = string.Format(UiLocalization.T("Close project {0}"), caption.DisplayName);
+                    _toolTip.SetToolTip(tab.Close, tab.Close.AccessibleName);
+                }
+                tab.Caption.Dirty = caption.Dirty;
+                tab.Caption.AccessibleName = caption.Text;
+                tab.Caption.AccessibleDescription = caption.Path;
+            }
             var tip = string.IsNullOrEmpty(caption.Path) ? caption.Text : caption.Path;
             if (tab.Selected) tip += Environment.NewLine + UiLocalization.T("Click to rename project");
             _toolTip.SetToolTip(tab.Caption, tip);
-            _toolTip.SetToolTip(tab.Close, tab.Close.AccessibleName);
             tab.Invalidate(true);
         }
+        // The dirty marker has dedicated space even when hidden.
+        if (!layout) return;
         _add.TabIndex = _tabs.Count;
         _overflow.TabIndex = _add.TabIndex + 1;
         LayoutTabs();
@@ -176,22 +211,32 @@ internal sealed class ProjectTabs : Panel
         if (room < Scale(CloseWidth + CaptionInset + 28)) count = 0;
         if (count == 0 && _tabs.Count > 0) showOverflow = room >= actionWidth;
         var first = Math.Clamp(_activeIndex - count + 1, 0, _tabs.Count - count);
-        var widths = _tabs.Skip(first).Take(count).Select(tab => tab.PreferredWidth).ToArray();
         var availableTabWidth = Math.Max(0, room - count * gap);
-        if (widths.Sum() > availableTabWidth)
-            Array.Fill(widths, availableTabWidth / count);
-        for (var index = 0; index < _tabs.Count; index++)
+        var preferred = 0;
+        for (var index = first; index < first + count; index++)
+            preferred += _tabs[index].PreferredWidth;
+        var compressed = preferred > availableTabWidth;
+        SuspendLayout();
+        try
         {
-            var tab = _tabs[index];
-            tab.Visible = index >= first && index < first + count;
-            if (index < first || index >= first + count) continue;
-            var width = widths[index - first];
-            tab.SetBounds(x, top, width, itemHeight);
-            x += width + gap;
+            for (var index = 0; index < _tabs.Count; index++)
+            {
+                var tab = _tabs[index];
+                if (index < first || index >= first + count)
+                {
+                    tab.Visible = false;
+                    continue;
+                }
+                var width = compressed ? availableTabWidth / count : tab.PreferredWidth;
+                tab.SetBounds(x, top, width, itemHeight);
+                tab.Visible = true;
+                x += width + gap;
+            }
+            _add.SetBounds(x, top, actionWidth, itemHeight);
+            _overflow.Visible = showOverflow;
+            _overflow.SetBounds(_add.Right, top, actionWidth, itemHeight);
         }
-        _add.SetBounds(x, top, actionWidth, itemHeight);
-        _overflow.Visible = showOverflow;
-        _overflow.SetBounds(_add.Right, top, actionWidth, itemHeight);
+        finally { ResumeLayout(performLayout: true); }
         Invalidate();
     }
 
@@ -222,6 +267,8 @@ internal sealed class ProjectTabs : Panel
 
     private sealed class ProjectTab : Panel
     {
+        private int _measuredDpi = -1;
+        private int _preferredWidth;
         public TabButton Caption { get; } = new() { AccessibleRole = AccessibleRole.PageTab, TabIndex = 0 };
         public TabButton Close { get; } = new(SvgIconKind.Close) { TabIndex = 1 };
         public bool Selected { get; set; }
@@ -229,17 +276,22 @@ internal sealed class ProjectTabs : Panel
         {
             get
             {
+                if (_measuredDpi == DeviceDpi) return _preferredWidth;
                 var scale = DeviceDpi / 96d;
                 var textWidth = TextRenderer.MeasureText(Caption.Text, Caption.Font).Width;
                 var padding = (int)Math.Round((CloseWidth + CaptionInset + 7 + DirtyMarkerWidth) * scale);
-                return Math.Clamp(textWidth + padding,
+                _preferredWidth = Math.Clamp(textWidth + padding,
                     (int)Math.Round(MinimumTabWidth * scale), (int)Math.Round(MaximumTabWidth * scale));
+                _measuredDpi = DeviceDpi;
+                return _preferredWidth;
             }
         }
 
         public ProjectTab()
         {
             TabStop = false;
+            Caption.TextChanged += (_, _) => _measuredDpi = -1;
+            Caption.FontChanged += (_, _) => _measuredDpi = -1;
             Controls.Add(Caption);
             Controls.Add(Close);
         }

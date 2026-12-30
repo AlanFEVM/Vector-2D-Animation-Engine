@@ -2149,7 +2149,7 @@ internal sealed partial class StageControl
     private void DrawReference3DSelection(Graphics graphics)
     {
         if (_reference3DSelectedObjects.Length == 0) return;
-        if (UsesProjectedSelectionBox)
+        if (DrawProjectedSelectionBoxes)
         {
             using var border = new Pen(Reference3DSelectionLineColor, SelectionArrows.OutlineWidth * DeviceDpi / 96f);
             foreach (var box in ProjectedSelectionBoxes())

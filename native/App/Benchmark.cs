@@ -36,6 +36,7 @@ internal static partial class Benchmark
             throw new InvalidOperationException("Parallel stress generation is not deterministic.");
         }
         RunParallelRenderOrderRegression(duplicate);
+        RunDenseCellCollectionRegression();
         RunInstanceTranslationPreviewRegression();
 
         var viewports = new[]

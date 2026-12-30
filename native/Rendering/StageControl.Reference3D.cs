@@ -886,7 +886,9 @@ internal sealed partial class StageControl
 
     internal bool HasSceneCompositionMaskClips(VectorScene scene)
     {
-        return _sceneCompositionMaskClips.Any(clip => ReferenceEquals(clip.TargetScene, scene));
+        foreach (var clip in _sceneCompositionMaskClips)
+            if (ReferenceEquals(clip.TargetScene, scene)) return true;
+        return false;
     }
 
     internal void SetReference3DSelection(IReadOnlyCollection<int>? objectIndices)

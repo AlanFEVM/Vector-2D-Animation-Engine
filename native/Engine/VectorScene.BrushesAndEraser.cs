@@ -2199,6 +2199,10 @@ internal sealed partial class VectorScene
         return true;
     }
 
+    // Parallel render-key comparisons must never populate the legacy node cache.
+    internal bool TryGetStoredFreehandNodes(int index, out PathBezierNode[] nodes) =>
+        _freehandBezierLocalNodes.TryGetValue(index, out nodes!) && nodes.Length >= 2;
+
     internal bool TryGetFreehandBezierLocalNodes(int objectIndex, out PathBezierNode[] nodes)
     {
         if ((uint)objectIndex >= ObjectCount

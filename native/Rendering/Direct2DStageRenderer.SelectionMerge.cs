@@ -157,10 +157,8 @@ internal sealed partial class Direct2DStageRenderer
             return false;
         }
 
-        var bounds = scene.GetObjectWorldBounds(objectIndex);
-        if (bounds.Width <= 0 || bounds.Height <= 0) return true;
         var fillKind = stage.SelectionHighlightForObject(objectIndex, SelectionHighlightKind.Fill);
-        AppendMergedRectangle(stage, bounds, fillKind);
+        AppendMergedContour(stage, scene.GetShapeBoundary(objectIndex), closed: true, fillKind);
         return true;
     }
 

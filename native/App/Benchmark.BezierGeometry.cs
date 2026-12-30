@@ -2827,6 +2827,7 @@ internal static partial class Benchmark
 
         RunCrossLayerFlipCenterRegression();
         RunDistortSingleAnchorRegression();
+        RunDistortGeometryCommitRegression();
     }
 
     // FlipObjects mirrors around the union of GetObjectWorldBounds across every target, regardless
@@ -2924,6 +2925,50 @@ internal static partial class Benchmark
         }
 
         Console.WriteLine("cross_layer_flip_center_regression=ok");
+    }
+
+    private static void RunDistortGeometryCommitRegression()
+    {
+        var scene = new VectorScene();
+        scene.CreateEmpty();
+        var shape = scene.AddPathObjectContours(0, [
+            [new(-800,-500), new(800,-500), new(800,500), new(-800,500)],
+            [new(-200,-150), new(200,-150), new(200,150), new(-200,150)]],
+            12, Color.Teal, Color.Navy, 8);
+        var pencil = scene.AddFreehandStroke(0, [new(-500, 300), new(0, 340), new(510, 250)], 14, Color.Coral, false, 6);
+        var line = scene.AddObject(0, PointF.Empty, new SizeF(1000, 80), 0, 20, Color.Transparent, Color.Navy, 4, ShapeKind.Line);
+        var gradient = scene.AddObject(0, PointF.Empty, new SizeF(700, 500), 0, 0, Color.Blue, Color.Transparent, 4, ShapeKind.Ellipse);
+        scene.SetLinearGradient(gradient, Color.Blue, Color.Red, new(-300, 0), new(300, 0));
+        var source = DistortWarp.FromBounds(new RectangleF(-900, -600, 1800, 1200));
+        var warp = source.WithEnvelope(source.Envelope.WithHandle(TransformHandleKind.TopRight,
+            source.Envelope.TopRight, new PointF(1210, -780)));
+        var before = scene.CreateSnapshot();
+        var builds = scene.GeometryIndexBuildCount;
+        var order = scene.ObjectOrder[shape];
+        var layer = scene.ObjectLayer[shape];
+        var cel = scene.ObjectKeyframeFrame[shape];
+        AssertTimeline(!scene.CommitObjectDistortions([(shape, new[] { warp }), (line, new[] { default(DistortWarp) })])
+            && !scene.HasObjectDistortions && scene.GeometryIndexBuildCount == builds,
+            "An invalid batch partially committed a Distort edit.");
+        AssertTimeline(scene.CommitObjectDistortions([(shape, new[] { warp }), (pencil, new[] { warp }),
+                (line, new[] { warp }), (gradient, new[] { warp })])
+            && scene.GeometryIndexBuildCount == builds + 1 && scene.ObjectCount == 4
+            && scene.DistortedObjectIndices.SequenceEqual([gradient]) && scene.HasGradient(gradient)
+            && scene.TryGetPathBezierWorldContours(shape, out var contours) && contours.Length == 2
+            && scene.TryGetFreehandBezierWorldNodes(pencil, out var stroke) && stroke.Length >= 2
+            && scene.ShapeKind[line] is ShapeKind.Line or ShapeKind.Freeform
+            && scene.ObjectOrder[shape] == order && scene.ObjectLayer[shape] == layer && scene.ObjectKeyframeFrame[shape] == cel
+            && scene.Argb[shape] == Color.Teal.ToArgb() && scene.StrokeArgb[shape] == Color.Navy.ToArgb(),
+            "A mixed Distort commit lost its hole, stroke, color field, order, or Cel.");
+        var previous = scene.GetObjectWorldBounds(shape);
+        AssertTimeline(scene.CommitObjectDistortions([(shape, new[] { warp })])
+            && !scene.TryGetObjectDistortionsView(shape, out _) && scene.GetObjectWorldBounds(shape) != previous
+            && scene.TryGetPathBezierWorldContours(shape, out var twice) && twice.Length == 2,
+            "A second Distort drag did not operate on the committed shape.");
+        scene.RestoreSnapshot(before);
+        AssertTimeline(!scene.HasObjectDistortions && scene.ShapeKind[line] == ShapeKind.Line,
+            "Restoring the source snapshot retained changes from a mixed Distort commit.");
+        Console.WriteLine("distort_geometry_commit=ok,compound_hole=ok,stroke=ok,gradient_fallback=ok,repeated=ok");
     }
 
     // The Distort tool exposes exactly one inserted anchor across the whole envelope. Corners stay

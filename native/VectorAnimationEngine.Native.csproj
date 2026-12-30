@@ -11,6 +11,32 @@
     <ApplicationIcon Condition="'$(UseAppHost)' != 'false'">$(BrandingIcon)</ApplicationIcon>
     <TieredCompilation>false</TieredCompilation>
   </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Rendering\SymbolFilters.hlsl" LogicalName="SymbolFilters.hlsl" />
+    <_FilterCompiler Include="$(MSBuildProgramFiles32)\Windows Kits\10\bin\10.*\x64\fxc.exe"
+                     Condition="'$(OS)' == 'Windows_NT' and '$(PrecompileFilters)' != 'false'" />
+    <_FilterPass Include="Pixels;Lines;FlashTiles" />
+  </ItemGroup>
+  <!-- Match D3DCompile's strictness and optimization flags. Without the Windows
+       SDK the embedded source is still compiled on demand by the renderer. -->
+  <Target Name="CompileSymbolFilters" Inputs="Rendering\SymbolFilters.hlsl;$(MSBuildProjectFullPath);@(_FilterCompiler)"
+          Outputs="@(_FilterPass->'$(IntermediateOutputPath)filters\%(Identity).Color.cso');@(_FilterPass->'$(IntermediateOutputPath)filters\%(Identity).Alpha.cso')">
+    <PropertyGroup>
+      <_Compilers>@(_FilterCompiler->Reverse())</_Compilers>
+      <_Fxc>$(_Compilers.Split(';').GetValue(0))</_Fxc>
+    </PropertyGroup>
+    <MakeDir Directories="$(IntermediateOutputPath)filters" />
+    <Exec Command="&quot;$(_Fxc)&quot; /nologo /Ges /O2 /T cs_5_0 /E %(_FilterPass.Identity) /Fo &quot;$(IntermediateOutputPath)filters\%(_FilterPass.Identity).Color.cso&quot; Rendering\SymbolFilters.hlsl" />
+    <Exec Command="&quot;$(_Fxc)&quot; /nologo /Ges /O2 /T cs_5_0 /E %(_FilterPass.Identity) /D ALPHA_ONLY /Fo &quot;$(IntermediateOutputPath)filters\%(_FilterPass.Identity).Alpha.cso&quot; Rendering\SymbolFilters.hlsl" />
+  </Target>
+  <Target Name="IncludeSymbolFilters" BeforeTargets="AssignTargetPaths" DependsOnTargets="CompileSymbolFilters"
+          Condition="'@(_FilterCompiler)' != '' and '$(DesignTimeBuild)' != 'true'">
+    <ItemGroup>
+      <_CompiledFilter Include="@(_FilterPass->'$(IntermediateOutputPath)filters\%(Identity).Color.cso');@(_FilterPass->'$(IntermediateOutputPath)filters\%(Identity).Alpha.cso')" />
+      <EmbeddedResource Include="@(_CompiledFilter)" LogicalName="SymbolFilters.%(_CompiledFilter.Filename).cso" WithCulture="false" />
+      <FileWrites Include="@(_CompiledFilter)" />
+    </ItemGroup>
+  </Target>
   <PropertyGroup>
     <Q0FlaRoot>$(MSBuildProjectDirectory)\..\tools\q0fla</Q0FlaRoot>
   </PropertyGroup>

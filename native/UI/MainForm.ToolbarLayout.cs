@@ -11,7 +11,7 @@ internal sealed partial class MainForm
     private void LayoutToolPalette()
     {
         var tools = _toolPalette;
-        if (tools.Parent is not Control host || !tools.Visible || host.ClientSize.Width <= 0) return;
+        if (_switchingWorkspace || tools.Parent is not Control host || !tools.Visible || host.ClientSize.Width <= 0) return;
         var bottom = host.ClientSize.Height - host.Padding.Bottom;
         var vertical = WindowState == FormWindowState.Maximized;
         if (TimelineHeightResizeActive && !vertical)

@@ -340,15 +340,20 @@ internal sealed partial class MainForm
 
         _shotDirectorFingerprint = fingerprint;
         _timeline.RefreshPostCamera();
-        _shotDirectorPanel.Bind(BuildShotDirectorState(scene));
+        var state = BuildShotDirectorState(scene);
+        _shotDirectorPanel.Bind(state);
+        // Bind already populated the camera editors for this frame. Only push a
+        // second time if evaluation differs from the selected item's framing.
         _shotDirectorFramingPushed = null;
-        PushShotDirectorFraming();
+        PushShotDirectorFramingCore(state);
         UpdateShotFramingGizmo();
         RefreshShotPreview(force: true);
     }
 
     /// <summary>Keeps the framed-viewport editors aligned with the framing evaluated at the playhead.</summary>
-    private void PushShotDirectorFraming()
+    private void PushShotDirectorFraming() => PushShotDirectorFramingCore(null);
+
+    private void PushShotDirectorFramingCore(ShotDirectorState? bound)
     {
         if (!_shotDirectorInitialized) return;
         var scene = IsSceneBuildingContext() ? ActiveScene() : null;
@@ -359,9 +364,14 @@ internal sealed partial class MainForm
         if (!hasFraming) settings = SceneShotSettings.Default;
         if (_shotDirectorFramingPushed == settings) return;
         _shotDirectorFramingPushed = settings;
-        _shotDirectorPanel.SetSelectedShotFraming(
-            settings,
-            hasFraming && IsShotFramingEditable(scene!, _activeShotId));
+        var editable = hasFraming && IsShotFramingEditable(scene!, _activeShotId);
+        if (bound is not null)
+        {
+            var selected = bound.Shots.FirstOrDefault(shot => shot.IsActive);
+            if ((selected?.Framing ?? SceneShotSettings.Default) == settings
+                && (selected?.FramingEditable ?? false) == editable) return;
+        }
+        _shotDirectorPanel.SetSelectedShotFraming(settings, editable);
     }
 
     private bool IsShotFramingEditable(SceneDefinition scene, string shotId)

@@ -315,6 +315,8 @@ internal sealed partial class StageControl
         var key = (Scene, composition, Frame, LayerContentHighlightRevision, Scene.GeometryRevision,
             Scene.SummaryRevision, Scene.ActiveContentRevision, Scene.LayerPresentationRevision, LayerHighlightUnderlayContours);
         if (_layerBoxesKey == key) return;
+        _resizeHighlightClips.Clear();
+        _resizeHighlightPointCount = 0;
         _layerVectorBoxes.Clear();
         _layerOuterBounds = null;
         if (LayerHighlightUnderlayContours.Length == 0
@@ -516,11 +518,10 @@ internal sealed partial class StageControl
         Pen glowPen,
         Pen linePen)
     {
-        var shape = Scene.ShapeKind[objectIndex];
-        var occlusion = GetHighlightOcclusionContours(objectIndex);
+        var occlusion = LayerHighlightOcclusion(objectIndex, out _);
         if (occlusion.Length > 0)
         {
-            if (!HasVisibleLayerHighlightOutline(objectIndex, shape, occlusion)) return;
+            if (!HasVisibleLayerHighlightOutline(objectIndex, occlusion)) return;
             var state = graphics.Save();
             try
             {

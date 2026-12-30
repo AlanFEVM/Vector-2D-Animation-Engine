@@ -50,6 +50,7 @@ internal static partial class Benchmark
         var times = new double[24];
         var visible = new int[times.Length];
         var redrawn = new int[times.Length];
+        long strokeBuilds = 0, strokeReuses = 0;
         for (int i = 0; i < times.Length; i++)
         {
             var start = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -59,6 +60,8 @@ internal static partial class Benchmark
             times[i] = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             visible[i] = stage.LastStats.DrawnObjects;
             redrawn[i] = visible[i] - renderer.LastPlanarPanReusedObjects;
+            strokeBuilds += renderer.LastFreehandGeometryBuilds;
+            strokeReuses += renderer.LastFreehandGeometryReuses;
             AssertTimeline(stage.LastFrameUsedDirect2D && visible[i] >= 14_000
                 && visible[i] == stage.LastStats.VisibleObjects, "Planar pan dropped artwork or changed renderer.");
         }
@@ -66,6 +69,8 @@ internal static partial class Benchmark
             $"redrawn={redrawn.Min()}..{redrawn.Max()},first_ms={times[0]:F3},avg_ms={times.Average():F3}," +
             $"p95_ms={times.Order().ElementAt(22):F3},max_ms={times.Max():F3}");
         AssertTimeline(redrawn.All(n => n > 0 && n < count / 4), "Planar pan did not reuse the visible interior on every frame.");
+        Console.WriteLine($"planar_pan_strokes built={strokeBuilds} reused={strokeReuses}");
+        AssertTimeline(strokeBuilds > 0 && strokeReuses > 0, "A dense pan stopped reusing edge stroke geometry.");
         AssertTimeline(initial.AsSpan().SequenceEqual(CaptureStageGpuPixels(stage)), "Round-trip planar pan changed pixels.");
         ComparePan(19, -7);
         ComparePan(-43, 0);

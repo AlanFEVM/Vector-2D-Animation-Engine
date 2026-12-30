@@ -4,6 +4,7 @@ internal static partial class Benchmark
 {
     private static void RunHighlightOcclusionRegression()
     {
+        RunResizeHighlightRegression();
         var types = new[] { ShapeKind.Rectangle, ShapeKind.Ellipse, ShapeKind.Path, ShapeKind.Line,
             ShapeKind.Text, ShapeKind.ImportedSvg, ShapeKind.Bitmap };
         foreach (var shape in types)
@@ -46,7 +47,7 @@ internal static partial class Benchmark
                 scene.TransformObjects([cover], point => new PointF(point.X + 3500, point.Y));
                 var occlusion = stage.GetHighlightOcclusionContours(selected);
                 var outline = stage.GetLayerContentHighlightWorldContours(selected);
-                AssertTimeline(occlusion.Length > 0 && stage.HasVisibleLayerHighlightOutline(selected, shape, occlusion)
+                AssertTimeline(occlusion.Length > 0 && stage.HasVisibleLayerHighlightOutline(selected, occlusion)
                     && stage.ClipHighlightPolylines(selected, outline, closed: true, clipToView: true).Length > 0,
                     "A partially covered bitmap lost its visible highlight edge.");
             }
@@ -152,5 +153,43 @@ internal static partial class Benchmark
             "Moving bitmap occluders reused old world coverage.");
         Console.WriteLine("bitmap_highlight_world_cache=passed,zoom_pan_reuse=ok,opacity=ok,movement=ok");
         Console.WriteLine("highlight_occlusion=passed,types=rectangle/ellipse/path/line/text/svg/bitmap,gdi=ok,direct2d=exact,opaque_bitmap=ok,transparent=ok,partial=ok,movement=ok");
+    }
+
+    private static void RunResizeHighlightRegression()
+    {
+        var scene = new VectorScene();
+        scene.CreateEmpty();
+        int Add(float x) => scene.AddObject(0, new PointF(x, 0), new SizeF(400, 400),
+            0, 0, Color.Blue, 4, ShapeKind.Rectangle);
+        var left = Add(-1600);
+        var right = Add(1600);
+        scene.ObjectImportedComponent[left] = scene.ObjectImportedComponent[right] = 5;
+        var cover = Add(-1800);
+        for (var index = 0; index < 256; index++) Add(6000 + index * 500);
+        scene.RebuildGeometryIndex();
+        using var stage = new StageControl(scene) { Size = new Size(800, 600) };
+        stage.SetVisibleWorldWidth(6000);
+        stage.SetLayerContentHighlightObjects([left, right], Color.Cyan);
+        stage.BeginProportionalHeightResize(120);
+        PointF[][] Resize(int height)
+        {
+            stage.Height = height;
+            AssertTimeline(stage.IsLayerBoxRepresentative(right), "Missing grouped layer outline.");
+            return stage.LayerHighlightOcclusion(right, out _);
+        }
+        var clips = Resize(570);
+        AssertTimeline(clips.Length == 1 && clips[0].All(point => point.X < 0)
+            && ReferenceEquals(clips, Resize(540)) && stage.HighlightCoverageBuilds == 0,
+            "Divider drag lost the distant edge of a grouped outline or rebuilt unrelated occluders.");
+        scene.Argb[cover] = Color.FromArgb(120, Color.Blue).ToArgb();
+        AssertTimeline(Resize(510).Length == 0, "A transparent fill retained its resize clip.");
+        scene.Argb[cover] = Color.Blue.ToArgb();
+        scene.ObjectOrder[cover] = scene.ObjectOrder[left] - 1;
+        AssertTimeline(Resize(480).Length == 0, "A reordered fill retained its resize clip.");
+        scene.ObjectOrder[cover] = scene.ObjectOrder[right] + 1;
+        AssertTimeline(Resize(460).Length == 1, "An opaque foreground fill lost its resize clip.");
+        stage.EndProportionalHeightResize();
+        AssertTimeline(stage.HeightResizeCapacity == 0, "Resize state survived release.");
+        Console.WriteLine("timeline_resize_highlight=ok,group_bounds=ok,reuse=ok,opacity=ok,order=ok");
     }
 }

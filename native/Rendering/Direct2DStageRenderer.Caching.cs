@@ -1076,7 +1076,19 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
         _bitmapObjectCacheBytes = 0;
     }
 
-    private ID2D1PathGeometry FreehandGeometry(VectorScene scene, int objectIndex, GdiPointF[] localPoints)
+    private long _freehandFrame, _freehandSweepFrame = -1;
+    internal int LastFreehandGeometryBuilds { get; private set; }
+    internal int LastFreehandGeometryReuses { get; private set; }
+
+    private readonly record struct FreehandLease(ID2D1PathGeometry Geometry, bool Temporary) : IDisposable
+    {
+        public void Dispose()
+        {
+            if (Temporary) Geometry.Dispose();
+        }
+    }
+
+    private FreehandLease FreehandGeometry(VectorScene scene, int objectIndex, GdiPointF[] localPoints)
     {
         var exactNodes = scene.GetSvgStrokeStyle(objectIndex) is not null
             && scene.TryGetFreehandBezierLocalNodes(objectIndex, out var nodes) ? nodes : null;
@@ -1084,40 +1096,68 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
         _freehandGeometryCache.TryGetValue(key, out var cached);
         if (cached is not null)
         {
-            if (ReferenceEquals(cached.Points, localPoints) && ReferenceEquals(cached.Nodes, exactNodes)) return cached.Geometry;
+            if (ReferenceEquals(cached.Points, localPoints) && ReferenceEquals(cached.Nodes, exactNodes))
+            {
+                cached.LastUsedFrame = _freehandFrame;
+                LastFreehandGeometryReuses++;
+                return new(cached.Geometry, false);
+            }
             _freehandGeometryCache.Remove(key);
             _freehandGeometryCachePointCount -= cached.Points.Length;
             cached.Dispose();
         }
 
-        if (_freehandGeometryCache.Count >= MaxFreehandGeometryCacheEntries
-            || _freehandGeometryCachePointCount > MaxFreehandGeometryCachePoints - localPoints.Length)
+        // A scan of thousands of imported strokes must not flush the hot
+        // edge strokes on every overflow. Sweep cold entries once per frame.
+        bool Full() => _freehandGeometryCache.Count >= MaxFreehandGeometryCacheEntries
+            || _freehandGeometryCachePointCount > MaxFreehandGeometryCachePoints - localPoints.Length;
+        if (Full() && _freehandSweepFrame != _freehandFrame)
         {
-            EvictFreehandGeometryCache();
+            _freehandSweepFrame = _freehandFrame;
+            foreach (var (oldKey, item) in _freehandGeometryCache)
+            {
+                if (item.LastUsedFrame >= _freehandFrame - 1) continue;
+                _freehandGeometryCache.Remove(oldKey);
+                _freehandGeometryCachePointCount -= item.Points.Length;
+                item.Dispose();
+            }
         }
 
+        LastFreehandGeometryBuilds++;
         var geometry = _factory!.CreatePathGeometry();
-        using (var sink = geometry.Open())
+        try
         {
+            using var sink = geometry.Open();
             sink.BeginFigure(new Vector2(localPoints[0].X, localPoints[0].Y), FigureBegin.Hollow);
             if (exactNodes is not null)
             {
+                var segments = exactNodes.Length > 4 ? new BezierSegment[exactNodes.Length - 1] : null;
                 for (var i = 1; i < exactNodes.Length; i++)
                 {
                     var previous = exactNodes[i - 1];
                     var node = exactNodes[i];
-                    sink.AddBezier(new BezierSegment(new Vector2(previous.OutgoingControl.X, previous.OutgoingControl.Y),
-                        new Vector2(node.IncomingControl.X, node.IncomingControl.Y), new Vector2(node.Anchor.X, node.Anchor.Y)));
+                    var segment = new BezierSegment(ToVector(previous.OutgoingControl),
+                        ToVector(node.IncomingControl), ToVector(node.Anchor));
+                    if (segments is null) sink.AddBezier(segment);
+                    else segments[i - 1] = segment;
                 }
+                if (segments is not null) sink.AddBeziers(segments);
             }
-            else for (var i = 1; i < localPoints.Length; i++) sink.AddLine(new Vector2(localPoints[i].X, localPoints[i].Y));
+            else AppendReference3DContourLines(sink, localPoints);
             sink.EndFigure(FigureEnd.Open);
             sink.Close();
         }
+        catch
+        {
+            geometry.Dispose();
+            throw;
+        }
 
-        _freehandGeometryCache[key] = new CachedFreehandGeometry(localPoints, geometry, exactNodes);
+        if (Full()) return new(geometry, true);
+        _freehandGeometryCache[key] = new CachedFreehandGeometry(localPoints, geometry, exactNodes)
+            { LastUsedFrame = _freehandFrame };
         _freehandGeometryCachePointCount += localPoints.Length;
-        return geometry;
+        return new(geometry, false);
     }
 
     private ID2D1StrokeStyle RoundStrokeStyle()
@@ -1219,7 +1259,7 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
             && _freehandSceneObjectCounts.TryGetValue(dragPreviewScene, out var previousPreviewCount)
             && dragPreviewScene.ObjectCount < previousPreviewCount;
 
-        if (sceneSetChanged || editableShrank || underlayShrank || onionSkinShrank)
+        if (sceneSetChanged || editableShrank || underlayShrank || onionSkinShrank || dragPreviewShrank)
         {
             if (_coreScene != editableScene && _coreScene != underlayScene || editableShrank || underlayShrank)
                 ClearCoreLayers();

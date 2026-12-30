@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 
@@ -11,6 +12,20 @@ internal enum SceneRenderPass : byte
 
 internal static class SceneRenderOrder
 {
+    internal interface IObjectPassSink
+    {
+        void Draw(int index, SceneRenderPass pass);
+    }
+
+    private readonly struct DelegateSink(Action<int> fill, Action<int> stroke) : IObjectPassSink
+    {
+        public void Draw(int index, SceneRenderPass pass)
+        {
+            if (pass == SceneRenderPass.Fill) fill(index);
+            else stroke(index);
+        }
+    }
+
     internal const int DenseObjectLodMinimumVisibleObjects = 320;
     private const long DenseObjectLodMinimumVisibleAtoms = 1024;
     private const double DenseObjectLodCoverageMultiplier = 8d;
@@ -76,7 +91,15 @@ internal static class SceneRenderOrder
         ArgumentNullException.ThrowIfNull(objects);
         ArgumentNullException.ThrowIfNull(drawFill);
         ArgumentNullException.ThrowIfNull(drawStroke);
+        DrawObjectPasses(scene, objects, start, deferredFillObjects, new DelegateSink(drawFill, drawStroke));
+    }
 
+    // Both renderers use a value-type sink. Keep the three passes together so
+    // the deferred front fill still includes objects before the draw limit.
+    internal static void DrawObjectPasses<TSink>(
+        VectorScene scene, IReadOnlyList<int> objects, int start,
+        IReadOnlySet<int>? deferredFillObjects, TSink sink) where TSink : struct, IObjectPassSink
+    {
         start = Math.Clamp(start, 0, objects.Count);
         for (var index = start; index < objects.Count; index++)
         {
@@ -84,14 +107,15 @@ internal static class SceneRenderOrder
             if (HasFill(scene.ShapeKind[objectIndex])
                 && deferredFillObjects?.Contains(objectIndex) != true)
             {
-                drawFill(objectIndex);
+                sink.Draw(objectIndex, SceneRenderPass.Fill);
             }
         }
 
         for (var index = start; index < objects.Count; index++)
         {
             var objectIndex = objects[index];
-            if (HasStroke(scene.ShapeKind[objectIndex], scene.Stroke[objectIndex])) drawStroke(objectIndex);
+            if (HasStroke(scene.ShapeKind[objectIndex], scene.Stroke[objectIndex]))
+                sink.Draw(objectIndex, SceneRenderPass.Stroke);
         }
 
         if (deferredFillObjects is null || deferredFillObjects.Count == 0) return;
@@ -100,7 +124,7 @@ internal static class SceneRenderOrder
             var objectIndex = objects[index];
             if (HasFill(scene.ShapeKind[objectIndex]) && deferredFillObjects.Contains(objectIndex))
             {
-                drawFill(objectIndex);
+                sink.Draw(objectIndex, SceneRenderPass.Fill);
             }
         }
     }
@@ -109,7 +133,9 @@ internal static class SceneRenderOrder
 internal sealed class SceneRenderOrderBuffer
 {
     private const int ParallelCollectThreshold = 8192;
-    private List<int>?[] _layers = [];
+    private readonly CollectBatchBuffer _collection = new();
+    private readonly List<SpatialSlice> _spatialSlices = [];
+    private bool[] _renderableLayers = [];
     private int[] _activeKeyframes = [];
     private CollectBatchBuffer[] _collectBatches = [];
     private VectorScene? _summaryMatchScene;
@@ -127,19 +153,14 @@ internal sealed class SceneRenderOrderBuffer
     private long _worldBoundsContentRevision = -1;
     private int _worldBoundsFrame = int.MinValue;
     private int _worldBoundsObjectCount = -1;
-    private long[] _layerSortKeys = [];
-    private int[] _layerSortItems = [];
-    private long[] _radixKeys = [];
-    private int[] _radixItems = [];
-    private int[]? _radixCounts;
     private RectangleF _allObjectBounds;
     private (VectorScene? Scene, long Geometry, long Content, long Summary, long Presentation, int Frame, int Count) _completeCollectionKey;
     private bool _hasCompleteCollection;
 
-    public int VisibleCount { get; private set; }
-    public int ScannedCount { get; private set; }
-    public long VisibleAtoms { get; private set; }
-    public double VisibleBoundsArea { get; private set; }
+    public int VisibleCount => _collection.VisibleCount;
+    public int ScannedCount => _collection.ScannedCount;
+    public long VisibleAtoms => _collection.VisibleAtoms;
+    public double VisibleBoundsArea => _collection.VisibleBoundsArea;
     public bool SummaryMatchesActiveContent { get; private set; }
     public int LastCollectBatchCount { get; private set; } = 1;
 
@@ -153,7 +174,7 @@ internal sealed class SceneRenderOrderBuffer
     {
         using var navigationTrace = NavigationTrace.Measure();
         var phaseStarted = Stopwatch.GetTimestamp();
-        EnsureLayerCapacity(scene.LayerCount);
+        _collection.EnsureLayerCapacity(scene.LayerCount);
         EnsureWorldBounds(scene, frame);
         DiagnosticBoundsMs = Stopwatch.GetElapsedTime(phaseStarted).TotalMilliseconds;
         var collectionKey = (scene, scene.GeometryRevision, scene.ActiveContentRevision, scene.SummaryRevision,
@@ -163,94 +184,69 @@ internal sealed class SceneRenderOrderBuffer
         {
             // Every world-space object still fits. Neither membership nor the
             // stable painter order can change just because the camera moved.
-            ScannedCount = 0;
+            _collection.ScannedCount = 0;
             DiagnosticCollectPhaseMs = DiagnosticSortPhaseMs = 0;
             return;
         }
         _hasCompleteCollection = false;
         phaseStarted = Stopwatch.GetTimestamp();
-        foreach (var layer in _layers) layer?.Clear();
+        _collection.Reset();
         if (_activeKeyframes.Length < scene.LayerCount) Array.Resize(ref _activeKeyframes, scene.LayerCount);
         scene.PopulateActiveKeyframeFrames(frame, _activeKeyframes);
         SummaryMatchesActiveContent = HasSummaryMatchingActiveContent(scene, frame);
 
-        var activeObjects = scene.GetActiveObjectIndices(frame);
-        if (ShouldUseActiveObjectIndex(scene, activeObjects.Length))
+        // Fetch mutable scene caches once on the owner thread. Collection tasks
+        // only read borrowed indices, disjoint slices and the prepared bounds.
+        var active = scene.GetActiveObjectMemory(frame);
+        var count = active.Length;
+        if (!ShouldUseActiveObjectIndex(scene, count))
         {
-            CollectActiveObjects(scene, activeObjects, bounds);
-            LastCollectBatchCount = 1;
-            DiagnosticCollectPhaseMs = Stopwatch.GetElapsedTime(phaseStarted).TotalMilliseconds;
-            var singleSortStarted = Stopwatch.GetTimestamp();
-            SortLayers(scene, parallel: false, workers: 1);
-            DiagnosticSortPhaseMs = Stopwatch.GetElapsedTime(singleSortStarted).TotalMilliseconds;
-            RememberCompleteCollection();
-            return;
+            active = default;
+            count = PrepareSpatialSlices(scene, bounds);
         }
-
-        VisibleCount = 0;
-        ScannedCount = 0;
-        VisibleAtoms = 0;
-        VisibleBoundsArea = 0;
-        var left = bounds.Left;
-        var right = bounds.Right;
-        var top = bounds.Top;
-        var bottom = bounds.Bottom;
-        scene.GetIndexRange(bounds, out var minX, out var maxX, out var minY, out var maxY);
-        var columns = maxX - minX + 1;
-        var rows = maxY - minY + 1;
-        var cellSlots = Math.Max(0, columns * rows);
-        for (var slot = 0; slot < cellSlots; slot++)
-        {
-            var cell = CellForSlot(scene, slot, minX, minY, columns);
-            ScannedCount += scene.GetSpatialCellObjectCount(cell);
-        }
-
-        var workers = Math.Min(cellSlots, ParallelBatch.WorkerCount(ScannedCount, ParallelCollectThreshold));
-        if (workers <= 1)
-        {
-            LastCollectBatchCount = 1;
-            CollectSequential(scene, minX, minY, columns, cellSlots, left, right, top, bottom);
-            DiagnosticCollectPhaseMs = Stopwatch.GetElapsedTime(phaseStarted).TotalMilliseconds;
-            var sequentialSortStarted = Stopwatch.GetTimestamp();
-            SortLayers(scene, parallel: false, workers: 1);
-            DiagnosticSortPhaseMs = Stopwatch.GetElapsedTime(sequentialSortStarted).TotalMilliseconds;
-            RememberCompleteCollection();
-            return;
-        }
-
+        var workers = ParallelBatch.WorkerCount(count, ParallelCollectThreshold, ParallelBatch.MaximumWorkerCountFor(12));
         LastCollectBatchCount = workers;
-        EnsureCollectBatchCapacity(workers, scene.LayerCount);
+        if (count > 0)
+        {
+            if (_renderableLayers.Length != scene.LayerCount) Array.Resize(ref _renderableLayers, scene.LayerCount);
+            for (var layer = 0; layer < scene.LayerCount; layer++)
+                _renderableLayers[layer] = scene.ShouldRenderLayerContent(layer);
+
+            if (workers == 1) CollectRange(scene, bounds, active, 0, count, _collection);
+            else CollectParallel(scene, bounds, active, count, workers);
+        }
+
+        DiagnosticCollectPhaseMs = Stopwatch.GetElapsedTime(phaseStarted).TotalMilliseconds;
+        phaseStarted = Stopwatch.GetTimestamp();
+        if (VisibleCount != 0) SortLayers(scene, workers);
+        DiagnosticSortPhaseMs = Stopwatch.GetElapsedTime(phaseStarted).TotalMilliseconds;
+        if (scene.ObjectCount > 0 && bounds.Contains(_allObjectBounds))
+        {
+            _completeCollectionKey = collectionKey;
+            _hasCompleteCollection = true;
+        }
+    }
+
+    private void CollectParallel(VectorScene scene, RectangleF bounds, ReadOnlyMemory<int> active, int count, int workers)
+    {
+        if (_collectBatches.Length < workers) Array.Resize(ref _collectBatches, workers);
         Parallel.For(0, workers, worker =>
         {
-            var batch = _collectBatches[worker];
-            batch.Reset(scene.LayerCount);
-            var start = (int)((long)cellSlots * worker / workers);
-            var end = (int)((long)cellSlots * (worker + 1) / workers);
-            for (var slot = start; slot < end; slot++)
-            {
-                var cell = CellForSlot(scene, slot, minX, minY, columns);
-                CollectCell(scene, cell, left, right, top, bottom, batch);
-            }
+            var batch = _collectBatches[worker] ??= new CollectBatchBuffer();
+            batch.EnsureLayerCapacity(scene.LayerCount);
+            batch.Reset();
+            var start = (int)((long)count * worker / workers);
+            var end = (int)((long)count * (worker + 1) / workers);
+            CollectRange(scene, bounds, active, start, end, batch);
         });
 
         for (var worker = 0; worker < workers; worker++)
         {
-            VisibleCount += _collectBatches[worker].VisibleCount;
-            VisibleAtoms += _collectBatches[worker].VisibleAtoms;
-            VisibleBoundsArea += _collectBatches[worker].VisibleBoundsArea;
-        }
-
-        DiagnosticCollectPhaseMs = Stopwatch.GetElapsedTime(phaseStarted).TotalMilliseconds;
-        var parallelSortStarted = Stopwatch.GetTimestamp();
-        SortLayers(scene, parallel: true, workers);
-        DiagnosticSortPhaseMs = Stopwatch.GetElapsedTime(parallelSortStarted).TotalMilliseconds;
-        RememberCompleteCollection();
-
-        void RememberCompleteCollection()
-        {
-            if (scene.ObjectCount == 0 || !bounds.Contains(_allObjectBounds)) return;
-            _completeCollectionKey = collectionKey;
-            _hasCompleteCollection = true;
+            var batch = _collectBatches[worker];
+            _collection.ScannedCount += batch.ScannedCount;
+            _collection.VisibleCount += batch.VisibleCount;
+            _collection.VisibleAtoms += batch.VisibleAtoms;
+            _collection.VisibleBoundsArea += batch.VisibleBoundsArea;
         }
     }
 
@@ -331,148 +327,99 @@ internal sealed class SceneRenderOrderBuffer
         return activeObjectCount * 4L <= Math.Max(1, scene.ObjectCount) * 3L;
     }
 
-    private void CollectActiveObjects(
-        VectorScene scene,
-        ReadOnlySpan<int> activeObjects,
-        RectangleF bounds)
+    private readonly record struct SpatialSlice(int Start, int Length, int PendingCell = -1);
+
+    // A row of cells is one contiguous range in the packed index. Split it
+    // only where appended objects have to follow their owning cell. Slots
+    // removed by compaction are excluded from ScannedCount during collection.
+    private int PrepareSpatialSlices(VectorScene scene, RectangleF bounds)
     {
-        VisibleCount = 0;
-        ScannedCount = activeObjects.Length;
-        VisibleAtoms = 0;
-        VisibleBoundsArea = 0;
+        _spatialSlices.Clear();
+        scene.GetIndexRange(bounds, out var minX, out var maxX, out var minY, out var maxY);
+        if (maxX < minX || maxY < minY) return 0;
+        var starts = scene.CellStart;
+        var hasPending = scene.HasPendingSpatialCells;
+        var count = 0;
+        for (var y = minY; y <= maxY; y++)
+        {
+            var first = scene.CellIndex(minX, y);
+            var last = scene.CellIndex(maxX, y);
+            var start = starts[first];
+            count += starts[last + 1] - start;
+            if (hasPending)
+            {
+                for (var cell = first; cell <= last; cell++)
+                {
+                    var pending = scene.GetPendingSpatialCellObjects(cell).Length;
+                    if (pending == 0) continue;
+                    var end = starts[cell + 1];
+                    if (end > start) _spatialSlices.Add(new(start, end - start));
+                    _spatialSlices.Add(new(0, pending, cell));
+                    count += pending;
+                    start = end;
+                }
+            }
+
+            var remaining = starts[last + 1] - start;
+            if (remaining > 0) _spatialSlices.Add(new(start, remaining));
+        }
+        return count;
+    }
+
+    private void CollectRange(VectorScene scene, RectangleF bounds, ReadOnlyMemory<int> active,
+        int start, int end, CollectBatchBuffer batch)
+    {
+        if (!active.IsEmpty)
+        {
+            CollectIndices(scene, bounds, active.Span[start..end], batch, activeOnly: true);
+            return;
+        }
+
+        // Divide by object slots, including inside a single dense cell.
+        var packed = scene.CellObjects;
+        foreach (var slice in _spatialSlices)
+        {
+            if (start < slice.Length)
+            {
+                ReadOnlySpan<int> indices = slice.PendingCell < 0
+                    ? packed.AsSpan(slice.Start, slice.Length)
+                    : scene.GetPendingSpatialCellObjects(slice.PendingCell);
+                CollectIndices(scene, bounds, indices[start..Math.Min(end, slice.Length)], batch, activeOnly: false);
+            }
+            end -= slice.Length;
+            if (end <= 0) break;
+            start = Math.Max(0, start - slice.Length);
+        }
+    }
+
+    private void CollectIndices(VectorScene scene, RectangleF bounds, ReadOnlySpan<int> indices,
+        CollectBatchBuffer batch, bool activeOnly)
+    {
         var left = bounds.Left;
         var right = bounds.Right;
         var top = bounds.Top;
         var bottom = bounds.Bottom;
-        for (var activeIndex = 0; activeIndex < activeObjects.Length; activeIndex++)
+        var scanned = indices.Length;
+        foreach (var index in indices)
         {
-            var index = activeObjects[activeIndex];
-            var layer = scene.ObjectLayer[index];
-            if (!scene.ShouldRenderLayerContent(layer)) continue;
-            var objectBounds = CachedWorldBounds(index);
-            if (objectBounds.Right < left
-                || objectBounds.Left > right
-                || objectBounds.Bottom < top
-                || objectBounds.Top > bottom)
+            if ((uint)index >= scene.ObjectCount)
             {
+                scanned--;
                 continue;
             }
 
-            (_layers[layer] ??= new List<int>(64)).Add(index);
-            VisibleCount++;
-            VisibleAtoms += scene.AtomCount[index];
-            VisibleBoundsArea += VisibleArea(objectBounds, left, right, top, bottom);
-        }
-    }
-
-    private void CollectSequential(
-        VectorScene scene,
-        int minX,
-        int minY,
-        int columns,
-        int cellSlots,
-        float left,
-        float right,
-        float top,
-        float bottom)
-    {
-        for (var slot = 0; slot < cellSlots; slot++)
-        {
-            var cell = CellForSlot(scene, slot, minX, minY, columns);
-            var start = scene.CellStart[cell];
-            var end = scene.CellStart[cell + 1];
-            for (var p = start; p < end; p++)
-            {
-                var index = scene.CellObjects[p];
-                if ((uint)index >= scene.ObjectCount) continue;
-                var layer = scene.ObjectLayer[index];
-                if (!scene.ShouldRenderLayerContent(layer)) continue;
-                if (scene.ObjectHidden[index] || scene.ObjectKeyframeFrame[index] != _activeKeyframes[layer]) continue;
-                var objectBounds = CachedWorldBounds(index);
-                if (objectBounds.Right < left
-                    || objectBounds.Left > right
-                    || objectBounds.Bottom < top
-                    || objectBounds.Top > bottom)
-                {
-                    continue;
-                }
-
-                (_layers[layer] ??= new List<int>(64)).Add(index);
-                VisibleCount++;
-                VisibleAtoms += scene.AtomCount[index];
-                VisibleBoundsArea += VisibleArea(objectBounds, left, right, top, bottom);
-            }
-
-            foreach (var index in scene.GetPendingSpatialCellObjects(cell))
-            {
-                if ((uint)index >= scene.ObjectCount) continue;
-                var layer = scene.ObjectLayer[index];
-                if (!scene.ShouldRenderLayerContent(layer)) continue;
-                if (scene.ObjectHidden[index] || scene.ObjectKeyframeFrame[index] != _activeKeyframes[layer]) continue;
-                var objectBounds = CachedWorldBounds(index);
-                if (objectBounds.Right < left
-                    || objectBounds.Left > right
-                    || objectBounds.Bottom < top
-                    || objectBounds.Top > bottom)
-                {
-                    continue;
-                }
-
-                (_layers[layer] ??= new List<int>(64)).Add(index);
-                VisibleCount++;
-                VisibleAtoms += scene.AtomCount[index];
-                VisibleBoundsArea += VisibleArea(objectBounds, left, right, top, bottom);
-            }
-        }
-    }
-
-    private void CollectCell(
-        VectorScene scene,
-        int cell,
-        float left,
-        float right,
-        float top,
-        float bottom,
-        CollectBatchBuffer batch)
-    {
-        var start = scene.CellStart[cell];
-        var end = scene.CellStart[cell + 1];
-        for (var p = start; p < end; p++)
-        {
-            var index = scene.CellObjects[p];
-            if ((uint)index >= scene.ObjectCount) continue;
             var layer = scene.ObjectLayer[index];
-            if (!scene.ShouldRenderLayerContent(layer)) continue;
-            if (scene.ObjectHidden[index] || scene.ObjectKeyframeFrame[index] != _activeKeyframes[layer]) continue;
-            var objectBounds = CachedWorldBounds(index);
-            if (objectBounds.Right < left
-                || objectBounds.Left > right
-                || objectBounds.Bottom < top
-                || objectBounds.Top > bottom)
-            {
+            if (layer >= _renderableLayers.Length || !_renderableLayers[layer]) continue;
+            if (!activeOnly && (scene.ObjectHidden[index] || scene.ObjectKeyframeFrame[index] != _activeKeyframes[layer]))
                 continue;
-            }
+
+            var objectBounds = CachedWorldBounds(index);
+            if (objectBounds.Right < left || objectBounds.Left > right
+                || objectBounds.Bottom < top || objectBounds.Top > bottom) continue;
 
             batch.Add(layer, index, scene.AtomCount[index], VisibleArea(objectBounds, left, right, top, bottom));
         }
-
-        foreach (var index in scene.GetPendingSpatialCellObjects(cell))
-        {
-            if ((uint)index >= scene.ObjectCount) continue;
-            var layer = scene.ObjectLayer[index];
-            if (!scene.ShouldRenderLayerContent(layer)) continue;
-            if (scene.ObjectHidden[index] || scene.ObjectKeyframeFrame[index] != _activeKeyframes[layer]) continue;
-            var objectBounds = CachedWorldBounds(index);
-            if (objectBounds.Right < left
-                || objectBounds.Left > right
-                || objectBounds.Bottom < top
-                || objectBounds.Top > bottom)
-            {
-                continue;
-            }
-
-            batch.Add(layer, index, scene.AtomCount[index], VisibleArea(objectBounds, left, right, top, bottom));
-        }
+        batch.ScannedCount += scanned;
     }
 
     private static double VisibleArea(RectangleF bounds, float left, float right, float top, float bottom)
@@ -538,176 +485,117 @@ internal sealed class SceneRenderOrderBuffer
         return true;
     }
 
-    private void SortLayers(VectorScene scene, bool parallel, int workers)
+    private void SortLayers(VectorScene scene, int workers)
     {
-        // A single renderable layer makes the parallel fan-out costlier than the
-        // merge itself, so the merge and the sort stay on the calling thread.
-        if (!parallel || scene.LayerCount <= 1)
+        if (workers == 1 || scene.LayerCount <= 1 || VisibleCount < 1024)
         {
-            for (var layerIndex = 0; layerIndex < scene.LayerCount; layerIndex++)
-            {
-                var target = parallel
-                    ? MergeCollectBatches(layerIndex, workers)
-                    : (_layers.Length > layerIndex ? _layers[layerIndex] : null);
-                SortLayerInPlace(scene, target, useSharedSortBuffers: true);
-            }
-
+            for (var layer = 0; layer < scene.LayerCount; layer++)
+                SortLayerInPlace(scene, workers == 1 ? _collection.Layers[layer] : MergeCollectBatches(layer, workers));
             return;
         }
 
-        // Layers sort on parallel workers, so they cannot share the reusable
-        // sort buffers and allocate their own instead.
-        Parallel.For(0, scene.LayerCount, new ParallelOptions { MaxDegreeOfParallelism = workers }, layerIndex =>
-        {
-            SortLayerInPlace(scene, MergeCollectBatches(layerIndex, workers), useSharedSortBuffers: false);
-        });
+        Parallel.For(0, scene.LayerCount, new ParallelOptions { MaxDegreeOfParallelism = workers }, layer =>
+            SortLayerInPlace(scene, MergeCollectBatches(layer, workers)));
     }
 
-    private List<int>? MergeCollectBatches(int layerIndex, int workers)
+    private List<int>? MergeCollectBatches(int layer, int workers)
     {
-        List<int>? target = null;
+        var count = 0;
+        for (var worker = 0; worker < workers; worker++)
+            count += _collectBatches[worker].Layers[layer]?.Count ?? 0;
+        if (count == 0) return null;
+
+        var target = _collection.Layers[layer] ??= new List<int>(count);
+        target.EnsureCapacity(count);
         for (var worker = 0; worker < workers; worker++)
         {
-            var source = _collectBatches[worker].Layers[layerIndex];
-            if (source is not { Count: > 0 }) continue;
-            if (target is null)
-            {
-                // Reserve the merged size up front; growing while appending every
-                // worker batch otherwise re-copies the whole layer several times.
-                var mergedCount = 0;
-                for (var remaining = worker; remaining < workers; remaining++)
-                {
-                    mergedCount += _collectBatches[remaining].Layers[layerIndex]?.Count ?? 0;
-                }
-
-                target = _layers[layerIndex] ??= new List<int>(Math.Max(64, mergedCount));
-            }
-
-            target.AddRange(source);
+            var source = _collectBatches[worker].Layers[layer];
+            if (source is { Count: > 0 }) target.AddRange(source);
         }
-
         return target;
     }
 
-    private void SortLayerInPlace(VectorScene scene, List<int>? layer, bool useSharedSortBuffers)
+    private readonly struct ObjectComparer(VectorScene scene) : IComparer<int>
     {
-        if (layer is not { Count: > 1 }) return;
-        // Collect() walks the spatial grid, which already yields render order for
-        // documents that were never re-stacked in the frame. Verify that in one
-        // linear pass so the O(n log n) comparison sort (and its delegate calls)
-        // only runs when the order actually changed.
-        if (IsOrderedForRendering(scene, layer)) return;
-        if (TrySortLayerByOrderKey(scene, layer, useSharedSortBuffers)) return;
-        layer.Sort((a, b) => CompareObjects(scene, a, b));
+        public int Compare(int x, int y) => CompareObjects(scene, x, y);
     }
 
-    private bool TrySortLayerByOrderKey(VectorScene scene, List<int> layer, bool useSharedSortBuffers)
+    private static void SortLayerInPlace(VectorScene scene, List<int>? layer)
     {
-        var count = layer.Count;
+        if (layer is not { Count: > 1 } || IsOrderedForRendering(scene, layer)) return;
         var objects = CollectionsMarshal.AsSpan(layer);
-        var keys = scene.ObjectOrder;
-        long[] sortKeys;
-        int[] sortItems;
-        if (useSharedSortBuffers)
+        var orders = scene.ObjectOrder;
+        if (objects.Length <= 256)
         {
-            if (_layerSortKeys.Length < count) Array.Resize(ref _layerSortKeys, count);
-            if (_layerSortItems.Length < count) Array.Resize(ref _layerSortItems, count);
-            sortKeys = _layerSortKeys;
-            sortItems = _layerSortItems;
+            Span<long> keys = stackalloc long[objects.Length];
+            for (var i = 0; i < objects.Length; i++) keys[i] = orders[objects[i]];
+            keys.Sort(objects);
         }
         else
         {
-            sortKeys = new long[count];
-            sortItems = new int[count];
+            RadixSortLayerKeys(orders, objects);
         }
 
-        for (var index = 0; index < count; index++)
+        // Resolve just the tied runs, including their stable index tie-break.
+        var start = 0;
+        for (var i = 1; i <= objects.Length; i++)
         {
-            var objectIndex = objects[index];
-            sortItems[index] = objectIndex;
-            sortKeys[index] = keys[objectIndex];
+            if (i < objects.Length && orders[objects[i]] == orders[objects[start]]) continue;
+            if (i - start == 2)
+            {
+                if (CompareObjects(scene, objects[start], objects[start + 1]) > 0)
+                    (objects[start], objects[start + 1]) = (objects[start + 1], objects[start]);
+            }
+            else if (i - start > 2) objects[start..i].Sort(new ObjectComparer(scene));
+            start = i;
         }
-
-        // ObjectOrder is allocated from a monotonic counter, so unique keys make
-        // the ordering exactly equal to the ObjectOrder/ObjectSubOrder/index
-        // comparison. Duplicate keys fall back to the comparing sort, which keeps
-        // the original sub-order and index tie-breaking.
-        var maximumKey = 0L;
-        var minimumKey = long.MaxValue;
-        for (var index = 0; index < count; index++)
-        {
-            var key = sortKeys[index];
-            if (key < minimumKey) minimumKey = key;
-            if (key > maximumKey) maximumKey = key;
-        }
-
-        if (useSharedSortBuffers && minimumKey >= 0 && maximumKey <= uint.MaxValue)
-        {
-            RadixSortLayerKeys(sortKeys, sortItems, count);
-        }
-        else
-        {
-            Array.Sort(sortKeys, sortItems, 0, count);
-        }
-
-        for (var index = 1; index < count; index++)
-        {
-            if (sortKeys[index - 1] == sortKeys[index]) return false;
-        }
-
-        for (var index = 0; index < count; index++) objects[index] = sortItems[index];
-        return true;
     }
 
-    /// <summary>
-    /// Two-pass 16-bit least-significant-digit radix sort. Object order keys stay
-    /// inside the non-negative 32-bit range, so this orders a layer in linear time
-    /// without the delegate and comparison overhead of a comparison sort.
-    /// </summary>
-    private void RadixSortLayerKeys(long[] keys, int[] items, int count)
+    // Stable byte passes over the varying part of signed ObjectOrder. Every
+    // worker rents just one scratch index per object for its current layer.
+    private static void RadixSortLayerKeys(long[] orders, Span<int> objects)
     {
-        if (_radixKeys.Length < count) Array.Resize(ref _radixKeys, count);
-        if (_radixItems.Length < count) Array.Resize(ref _radixItems, count);
-        // The bucket table is only needed once a layer actually reaches the radix
-        // path, so it is allocated lazily instead of reserving 256 KB per buffer.
-        var counts = _radixCounts ??= new int[65536];
-        var sourceKeys = keys;
-        var sourceItems = items;
-        var targetKeys = _radixKeys;
-        var targetItems = _radixItems;
-        for (var pass = 0; pass < 2; pass++)
+        var first = orders[objects[0]];
+        long different = 0;
+        foreach (var item in objects) different |= first ^ orders[item];
+        if (different == 0) return;
+
+        var scratch = ArrayPool<int>.Shared.Rent(objects.Length);
+        try
         {
-            var shift = pass * 16;
-            Array.Clear(counts);
-            for (var index = 0; index < count; index++)
+            Span<int> counts = stackalloc int[256];
+            var source = objects;
+            var target = scratch.AsSpan(0, objects.Length);
+            for (int shift = 0; different != 0; different >>>= 8, shift += 8)
             {
-                counts[(int)((sourceKeys[index] >>> shift) & 0xFFFF)]++;
-            }
+                if ((different & 255) == 0) continue;
+                counts.Clear();
+                foreach (var item in source)
+                    counts[(int)(((orders[item] ^ long.MinValue) >>> shift) & 255)]++;
 
-            var total = 0;
-            for (var bucket = 0; bucket < counts.Length; bucket++)
-            {
-                var bucketCount = counts[bucket];
-                counts[bucket] = total;
-                total += bucketCount;
-            }
+                var total = 0;
+                for (var i = 0; i < counts.Length; i++)
+                {
+                    var count = counts[i];
+                    counts[i] = total;
+                    total += count;
+                }
 
-            for (var index = 0; index < count; index++)
-            {
-                var bucket = (int)((sourceKeys[index] >>> shift) & 0xFFFF);
-                var destination = counts[bucket]++;
-                targetKeys[destination] = sourceKeys[index];
-                targetItems[destination] = sourceItems[index];
-            }
+                foreach (var item in source)
+                {
+                    var bucket = (int)(((orders[item] ^ long.MinValue) >>> shift) & 255);
+                    target[counts[bucket]++] = item;
+                }
 
-            (sourceKeys, targetKeys) = (targetKeys, sourceKeys);
-            (sourceItems, targetItems) = (targetItems, sourceItems);
+                var previous = source;
+                source = target;
+                target = previous;
+            }
+            if (source != objects) source.CopyTo(objects);
         }
-
-        if (!ReferenceEquals(sourceKeys, keys))
+        finally
         {
-            Array.Copy(sourceKeys, keys, count);
-            Array.Copy(sourceItems, items, count);
+            ArrayPool<int>.Shared.Return(scratch);
         }
     }
 
@@ -738,13 +626,6 @@ internal sealed class SceneRenderOrderBuffer
         return comparison != 0 ? comparison : a.CompareTo(b);
     }
 
-    private static int CellForSlot(VectorScene scene, int slot, int minX, int minY, int columns)
-    {
-        var y = minY + slot / columns;
-        var x = minX + slot % columns;
-        return scene.CellIndex(x, y);
-    }
-
     public int Draw(VectorScene scene, int drawLimit, Action<int> drawFill, Action<int> drawStroke)
     {
         ArgumentNullException.ThrowIfNull(drawFill);
@@ -763,7 +644,7 @@ internal sealed class SceneRenderOrderBuffer
 
     public IReadOnlyList<int> GetLayerObjects(int layer)
     {
-        return (uint)layer < _layers.Length && _layers[layer] is { } objects
+        return (uint)layer < _collection.Layers.Length && _collection.Layers[layer] is { } objects
             ? objects
             : Array.Empty<int>();
     }
@@ -797,38 +678,23 @@ internal sealed class SceneRenderOrderBuffer
         return drawn;
     }
 
-    private void EnsureLayerCapacity(int layerCount)
-    {
-        if (_layers.Length == layerCount) return;
-        Array.Resize(ref _layers, layerCount);
-    }
-
-    private void EnsureCollectBatchCapacity(int workers, int layerCount)
-    {
-        if (_collectBatches.Length < workers) Array.Resize(ref _collectBatches, workers);
-        for (var worker = 0; worker < workers; worker++)
-        {
-            _collectBatches[worker] ??= new CollectBatchBuffer();
-            _collectBatches[worker].EnsureLayerCapacity(layerCount);
-        }
-    }
-
     private sealed class CollectBatchBuffer
     {
         public List<int>?[] Layers = [];
-        public int VisibleCount { get; private set; }
-        public long VisibleAtoms { get; private set; }
-        public double VisibleBoundsArea { get; private set; }
+        public int ScannedCount;
+        public int VisibleCount;
+        public long VisibleAtoms;
+        public double VisibleBoundsArea;
 
         public void EnsureLayerCapacity(int layerCount)
         {
             if (Layers.Length != layerCount) Array.Resize(ref Layers, layerCount);
         }
 
-        public void Reset(int layerCount)
+        public void Reset()
         {
-            EnsureLayerCapacity(layerCount);
             foreach (var layer in Layers) layer?.Clear();
+            ScannedCount = 0;
             VisibleCount = 0;
             VisibleAtoms = 0;
             VisibleBoundsArea = 0;
@@ -836,10 +702,8 @@ internal sealed class SceneRenderOrderBuffer
 
         public void Add(int layer, int objectIndex, uint atoms, double visibleBoundsArea)
         {
-            // Collect() partitions the spatial cells across workers, so a single
-            // worker batch can hold thousands of objects per layer. Start from a
-            // reasonable capacity so appending does not repeatedly re-copy it.
-            (Layers[layer] ??= new List<int>(256)).Add(objectIndex);
+            // Sparse documents may touch many layers in each worker.
+            (Layers[layer] ??= new List<int>(16)).Add(objectIndex);
             VisibleCount++;
             VisibleAtoms += atoms;
             VisibleBoundsArea += visibleBoundsArea;

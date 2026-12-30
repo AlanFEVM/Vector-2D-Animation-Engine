@@ -206,7 +206,7 @@ internal static partial class Benchmark
         using var readback = context.CreateBitmap(new Vortice.Mathematics.SizeI(size.Width, size.Height), IntPtr.Zero, 0,
             new BitmapProperties1(new Vortice.DCommon.PixelFormat(Format.B8G8R8A8_UNorm,
                 Vortice.DCommon.AlphaMode.Premultiplied), 96, 96, BitmapOptions.CpuRead | BitmapOptions.CannotDraw));
-        readback.CopyFromBitmap(source).CheckError();
+        readback.CopyFromBitmap(Point.Empty, source, new Rectangle(Point.Empty, size)).CheckError();
         var mapped = readback.Map(MapOptions.Read);
         try
         {

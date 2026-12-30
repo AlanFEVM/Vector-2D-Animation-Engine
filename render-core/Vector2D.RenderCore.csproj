@@ -4,9 +4,28 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AssemblyName>Vector2D.RenderCore</AssemblyName>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="VectorAnimationEngine" />
     <PackageReference Include="Vortice.Direct2D1" Version="3.8.3" />
     <PackageReference Include="Vortice.Direct3D11" Version="3.8.3" />
   </ItemGroup>
+  <!-- The portable renderer remains usable on machines without MSVC. Put
+       the optional x64 accelerator next to the assembly, including publish. -->
+  <Target Name="CompilePixelKernels" Inputs="kernels\blur.c;kernels\build.cmd"
+          Outputs="$(IntermediateOutputPath)kernels\Vector2D.Kernels.dll">
+    <MakeDir Directories="$(IntermediateOutputPath)kernels" />
+    <Delete Files="$(IntermediateOutputPath)kernels\Vector2D.Kernels.dll" />
+    <Exec WorkingDirectory="$(IntermediateOutputPath)kernels"
+          Command="call &quot;$(MSBuildProjectDirectory)\kernels\build.cmd&quot;" />
+  </Target>
+  <Target Name="IncludePixelKernels" BeforeTargets="AssignTargetPaths" DependsOnTargets="CompilePixelKernels"
+          Condition="'$(OS)' == 'Windows_NT' and '$(DesignTimeBuild)' != 'true' and '$(BuildNativeKernels)' != 'false'">
+    <ItemGroup Condition="Exists('$(IntermediateOutputPath)kernels\Vector2D.Kernels.dll')">
+      <None Include="$(IntermediateOutputPath)kernels\Vector2D.Kernels.dll" Link="Vector2D.Kernels.dll"
+            CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+      <FileWrites Include="$(IntermediateOutputPath)kernels\Vector2D.Kernels.dll" />
+    </ItemGroup>
+  </Target>
 </Project>

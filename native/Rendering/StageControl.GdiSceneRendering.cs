@@ -606,27 +606,44 @@ internal sealed partial class StageControl : Control
         var outlineLayerColor = scene.GetEffectiveLayerOutlineColor(layer);
         if (!outlineLayerColor.IsEmpty)
         {
-            for (var index = start; index < objects.Count; index++)
-            {
-                var objectIndex = objects[index];
-                DrawWithSceneCompositionMaskClips(
-                    graphics,
-                    objectIndex,
-                    () => DrawObjectOutline(graphics, objectIndex, outlineLayerColor),
-                    reference3D: false);
-            }
+            DrawLayerOutlines(graphics, objects, start, outlineLayerColor);
             return;
         }
 
         var deferredFills = SelectionFillDragFrontObjectsFor(scene);
         if ((deferredFills is null or { Count: 0 }) && TryDrawGdiBlockBitmapLayer(graphics, scene, objects, start)) return;
-        SceneRenderOrder.DrawObjectPasses(
-            scene,
-            objects,
-            start,
-            deferredFills,
-            objectIndex => DrawObject(graphics, objectIndex, SceneRenderPass.Fill),
-            objectIndex => DrawObject(graphics, objectIndex, SceneRenderPass.Stroke));
+        var direct = !SelectionMoveFeedbackActive && SceneCompositionMaskClips.Count == 0;
+        SceneRenderOrder.DrawObjectPasses(scene, objects, start, deferredFills,
+            new GdiObjectPass(this, graphics, direct));
+    }
+
+    private readonly struct GdiObjectPass(StageControl stage, Graphics graphics, bool direct)
+        : SceneRenderOrder.IObjectPassSink
+    {
+        public void Draw(int index, SceneRenderPass pass)
+        {
+            if (!direct)
+            {
+                stage.DrawObject(graphics, index, pass);
+                return;
+            }
+
+            using var trace = NavigationTrace.Measure(nameof(DrawObject));
+            stage.DrawObjectUnclipped(graphics, index, pass);
+        }
+    }
+
+    private void DrawLayerOutlines(Graphics graphics, IReadOnlyList<int> objects, int start, Color outlineLayerColor)
+    {
+        for (var index = start; index < objects.Count; index++)
+        {
+            var objectIndex = objects[index];
+            DrawWithSceneCompositionMaskClips(
+                graphics,
+                objectIndex,
+                () => DrawObjectOutline(graphics, objectIndex, outlineLayerColor),
+                reference3D: false);
+        }
     }
 
     private bool TryDrawGdiBlockBitmapLayer(Graphics graphics, VectorScene scene, IReadOnlyList<int> objects, int start)
@@ -1350,8 +1367,10 @@ internal sealed partial class StageControl : Control
             }
 
             var longestSide = Math.Max(sourceScreenBounds.Width, sourceScreenBounds.Height);
-            var segmentCount = distortions.Sum(distortion =>
-                Enum.GetValues<DistortSide>().Sum(side => distortion.Envelope.GetSegments(side).Length));
+            // Four original sides plus one segment for each inserted anchor.
+            var segmentCount = 4 * distortions.Count;
+            for (var i = 0; i < distortions.Count; i++)
+                segmentCount += distortions[i].Envelope.InsertedAnchorCount;
             var maximumDivisions = interactivePreview
                 ? DistortPreviewMeshMaximumDivisions
                 : DistortMeshMaximumDivisions;
@@ -1381,8 +1400,9 @@ internal sealed partial class StageControl : Control
                         WorldToScreen(source),
                         sourceScreenBounds,
                         rasterScale);
-                    destinationPoints[row, column] = WorldToScreen(
-                        MapObjectPointForRendering(scene, objectIndex, source));
+                    var destination = source;
+                    for (var i = 0; i < distortions.Count; i++) destination = distortions[i].Map(destination);
+                    destinationPoints[row, column] = WorldToScreen(destination);
                 }
             }
 

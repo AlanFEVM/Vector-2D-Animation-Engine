@@ -30,27 +30,28 @@ internal sealed partial class MainForm
         FinishPointerInteractionForContextChange();
         HideToolFlyouts();
         _timeline.EndHeightResize(canceled: true);
-        if (_postInspector is null) CreatePostWorkspace(host);
-        _postWorkspace = enabled;
-        if (enabled)
-            _beforePost = (_inspectorPanelOpen, _timelinePanelOpen, _vaultDrawerOpen, _stage.Enabled,
-                _timeline.Context, _stage.CaptureViewState());
-        _inspectorPanelOpen = !enabled && _beforePost.Inspector;
-        _timelinePanelOpen = enabled || _beforePost.Timeline;
-        _vaultDrawerOpen = !enabled && _beforePost.Vault;
-        CompleteVaultDrawerAnimation();
+        using var layout = new WorkspaceLayout(this);
         host.SuspendLayout();
         try
         {
+            if (_postInspector is null) CreatePostWorkspace(host);
+            _postWorkspace = enabled;
+            if (enabled)
+                _beforePost = (_inspectorPanelOpen, _timelinePanelOpen, _vaultDrawerOpen, _stage.Enabled,
+                    _timeline.Context, _stage.CaptureViewState());
+            _inspectorPanelOpen = !enabled && _beforePost.Inspector;
+            _timelinePanelOpen = enabled || _beforePost.Timeline;
+            _vaultDrawerOpen = !enabled && _beforePost.Vault;
+            CompleteVaultDrawerAnimation();
             _stage.Enabled = !enabled && _beforePost.StageEnabled;
             _stageMetrics.Visible = _toolPalette.Visible = !enabled;
             _postInspector!.Visible = _postAssets.Visible = _postTitle.Visible = _postTransport.Visible = enabled;
             ApplyResponsiveWorkbenchLayout(CalculateResponsiveWindowMetrics(Screen.FromControl(this).WorkingArea,
                 DeviceDpi, ClientSize, _timelinePanelPreferredHeight));
-            _timeline.SetPostMode(enabled);
             UpdateWorkspacePanelButtonStyles();
         }
         finally { host.ResumeLayout(true); }
+        _timeline.SetPostMode(enabled);
         LayoutShotPreviewOverlay();
         if (enabled)
         {
@@ -109,7 +110,7 @@ internal sealed partial class MainForm
         host.ClientSizeChanged += (_, _) => ResizeColumns();
         _stage.SizeChanged += (_, _) =>
         {
-            if (_postWorkspace && !TimelineHeightResizeActive) ResizePostPreview();
+            if (_postWorkspace && !_switchingWorkspace && !TimelineHeightResizeActive) ResizePostPreview();
         };
         CreateMediaBin();
         _timeline.PostHistoryRequested += ReplayNumericDocumentHistory;

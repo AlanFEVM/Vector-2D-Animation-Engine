@@ -396,7 +396,8 @@ internal sealed partial class Direct2DStageRenderer
 
             using ID2D1Geometry? dotPath = dot ? Dot(ToVector(points![0]), scene.Stroke[i] * .5f,
                 scene.GetSvgStrokeStyle(i) is { Cap: SvgNativeCap.Square }) : null;
-            ID2D1Geometry? path = dotPath ?? (free ? FreehandGeometry(scene, i, points!)
+            using var freehand = free && !dot ? FreehandGeometry(scene, i, points!) : default;
+            ID2D1Geometry? path = dotPath ?? (free ? freehand.Geometry
                 : (stroke ? ObjectStrokePathGeometry(scene, i) : null) ?? ObjectPathGeometry(scene, i));
             if (path is null) throw new NotSupportedException($"Degenerate path {i}.");
             if (mask is null && stroke && !dot)

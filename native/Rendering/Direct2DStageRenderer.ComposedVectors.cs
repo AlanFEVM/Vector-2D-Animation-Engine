@@ -24,7 +24,9 @@ internal sealed partial class Direct2DStageRenderer
         var ratio = stage.Zoom / zoom;
         // Like the stage's raster navigation preview, require full source coverage.
         // A settled view or an object transform always requires the exact camera.
-        if (!float.IsFinite(ratio) || ratio <= 0) return false;
+        // A filtered/masked group is expensive to regenerate. Permit a longer
+        // gesture than plain vector groups, but never stretch one tile indefinitely.
+        if (!(ratio > 0 && ratio <= 1.8f)) return false;
         var x = next.X - origin.X * ratio;
         var y = next.Y - origin.Y * ratio;
         return x <= _vectorMargin * ratio && y <= _vectorMargin * ratio
@@ -591,9 +593,7 @@ internal sealed partial class Direct2DStageRenderer
             if (image is null) return;
             var x = origin.X + (rect.X - source.X) * scale;
             var y = origin.Y + (rect.Y - source.Y) * scale;
-            context.DrawBitmap(image, Rect(x, y, rect.Width * scale, rect.Height * scale), 1,
-                scale == 1 ? BitmapInterpolationMode.NearestNeighbor : BitmapInterpolationMode.Linear,
-                Rect(0, 0, rect.Width, rect.Height));
+            DrawNavigationPixels(context, image, x, y, rect.Width, rect.Height, scale, snap: scale == 1);
         }
     }
 }

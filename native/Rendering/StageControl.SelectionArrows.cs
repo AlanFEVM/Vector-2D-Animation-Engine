@@ -355,7 +355,9 @@ internal sealed partial class StageControl
         foreach (var objectIndex in SelectedObjects)
         {
             if ((uint)objectIndex >= Scene.ObjectCount || !Scene.IsObjectActive(objectIndex, Frame)) continue;
-            if (!ObjectArrowUsesBounds(objectIndex)) continue;
+            var decorateVector = Scene.ShapeKind[objectIndex] != ShapeKind.Bitmap
+                && (SelectionArrows.ShowCornerMarks || SelectionArrows.ShowSelectionLabel);
+            if (!decorateVector && !ObjectArrowUsesBounds(objectIndex)) continue;
             var objectBounds = SelectionComponent(objectIndex) > 0
                 ? GetImportedSelectionMemberBounds(objectIndex)
                 : Scene.GetObjectWorldBounds(objectIndex);

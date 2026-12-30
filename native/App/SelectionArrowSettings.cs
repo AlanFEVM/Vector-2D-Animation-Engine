@@ -11,6 +11,7 @@ internal sealed record SelectionArrowSettings
     public SelectionArrowBehavior BlackArrow { get; init; } = SelectionArrowBehavior.Object;
     public SelectionArrowBehavior WhiteArrow { get; init; } = SelectionArrowBehavior.Path;
     public bool DoubleClickEntersSymbols { get; init; } = true;
+    public bool ShowVectorSelectionBoxes { get; init; }
     public bool ShowCornerMarks { get; init; }
     public bool ShowSelectionLabel { get; init; }
     public float OutlineWidth { get; init; } = 1.5f;

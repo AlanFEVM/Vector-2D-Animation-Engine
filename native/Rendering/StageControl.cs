@@ -1929,14 +1929,20 @@ internal sealed partial class StageControl : Control
             || (ReferenceEquals(scene, _editingTextScene) && objectIndex == _editingTextObject);
     }
 
+    private bool _distortPreviewEditingStrokes;
+    internal IReadOnlyDictionary<int, DistortWarp[]>? DrawingDistortPreview =>
+        _distortPreviewEditingStrokes && ReferenceEquals(Scene, _distortPreviewScene) ? _distortPreviewOverrides : null;
+    internal long DistortVectorBuildCount { get; private set; }
+
     internal void SetDistortPreview(
         VectorScene scene,
-        IReadOnlyDictionary<int, DistortWarp[]> overrides)
+        IReadOnlyDictionary<int, DistortWarp[]> overrides,
+        bool editingStrokes = false)
     {
         ArgumentNullException.ThrowIfNull(scene);
         ArgumentNullException.ThrowIfNull(overrides);
         var next = new Dictionary<int, DistortWarp[]>(overrides.Count);
-        var targetsChanged = !ReferenceEquals(_distortPreviewScene, scene);
+        var targetsChanged = !ReferenceEquals(_distortPreviewScene, scene) || _distortPreviewEditingStrokes != editingStrokes;
         foreach (var (index, warps) in overrides)
         {
             if ((uint)index >= scene.ObjectCount || warps is not { Length: > 0 }) continue;
@@ -1952,7 +1958,8 @@ internal sealed partial class StageControl : Control
             if (!targetsChanged && !_distortPreviewOverrides.ContainsKey(index)) targetsChanged = true;
         }
         targetsChanged |= next.Count != _distortPreviewOverrides.Count;
-        if (targetsChanged) ClearDistortRasterCache();
+        if (targetsChanged) DiscardDistortPreviewResources();
+        _distortPreviewEditingStrokes = editingStrokes;
         _distortPreviewScene = next.Count > 0 ? scene : null;
         _distortPreviewOverrides = next;
         if (_pendingDistortBake is { } pending && ReferenceEquals(pending.Key.Scene, scene)
@@ -1969,18 +1976,45 @@ internal sealed partial class StageControl : Control
         // Ordinary Select clicks finish through this cleanup even with no Distort
         // preview. Preserve committed results; lifecycle callers still clear them.
         if (invalidate && !hadPreview) return;
+        if (invalidate) DiscardDistortPreviewResources();
+        else
+        {
+            _distortedVectorGeometryCache.Clear();
+            ClearDistortRasterCache();
+        }
         _distortPreviewScene = null;
+        _distortPreviewEditingStrokes = false;
         _distortPreviewOverrides = new Dictionary<int, DistortWarp[]>();
-        _distortedVectorGeometryCache.Clear();
-        ClearDistortRasterCache();
         DistortPreviewRasterBuildCount = 0;
         DistortPreviewRasterReuseCount = 0;
         if (invalidate && hadPreview) RequestStageFrame(basePresentationChanged: true);
     }
 
+    private void DiscardDistortPreviewResources()
+    {
+        // The committed raster/boundary caches are keyed by actual geometry and
+        // image data. Editing one shape must not evict other images' native bakes.
+        if (_distortPreviewScene is not { } scene) return;
+        foreach (var index in _distortPreviewOverrides.Keys)
+        {
+            var key = (scene, index);
+            _distortedVectorGeometryCache.Remove(key);
+            if (_distortResultCache.Remove(key, out var result))
+                _distortResultCacheBytes -= result.Result?.Raster.Pixels.LongLength ?? 0;
+            if (_distortBoundaryCache.Remove(key, out var boundary)) _distortBoundaryCacheBytes -= boundary.Bytes;
+            if (_bitmapPreviewRasters.Remove(key, out var bitmap)) _bitmapPreviewRasterBytes -= bitmap.Bytes;
+        }
+        ClearDistortSourceRasters();
+    }
+
     private void ClearDistortRasterCache()
     {
         ClearDistortResultCache();
+        ClearDistortSourceRasters();
+    }
+
+    private void ClearDistortSourceRasters()
+    {
         foreach (var bitmap in _distortRasterCache.Values) bitmap.Dispose();
         _distortRasterCache.Clear();
         _distortRasterCacheBytes = 0;
@@ -2032,7 +2066,7 @@ internal sealed partial class StageControl : Control
         return mapped;
     }
 
-    private bool TryGetDistortedVectorGeometryForRendering(
+    internal bool TryGetDistortedVectorGeometryForRendering(
         VectorScene scene,
         int objectIndex,
         IReadOnlyList<DistortWarp> distortions,
@@ -2047,17 +2081,31 @@ internal sealed partial class StageControl : Control
             return true;
         }
 
-        if (!scene.TryBuildDistortedVectorGeometry(objectIndex, distortions, out geometry))
+        var editingStroke = _distortPreviewEditingStrokes && ReferenceEquals(scene, _distortPreviewScene)
+            && _distortPreviewOverrides.ContainsKey(objectIndex);
+        if (!scene.TryBuildDistortedVectorGeometry(objectIndex, distortions, out geometry, editingStroke))
         {
             _distortedVectorGeometryCache.Remove(key);
             return false;
         }
 
+        DistortVectorBuildCount++;
         _distortedVectorGeometryCache[key] = new DistortedVectorGeometryCacheEntry(
             scene.GeometryRevision,
             distortions,
             geometry);
         return true;
+    }
+
+    internal DistortedVectorGeometry? GetDistortGeometryForCommit(
+        VectorScene scene, int index, IReadOnlyList<DistortWarp> warps)
+    {
+        // Mouse-up may have delivered another position since the last paint.
+        // Only consume the preview for this exact source and final envelope.
+        return ReferenceEquals(scene, _distortPreviewScene) && _distortPreviewOverrides.ContainsKey(index)
+            && _distortedVectorGeometryCache.TryGetValue((scene, index), out var cached)
+            && cached.GeometryRevision == scene.GeometryRevision
+            && VectorScene.DistortionsEqual(cached.Distortions, warps) ? cached.Geometry : null;
     }
 
     private DistortedBezierSegment[] GetPresentedBezierSegments(
@@ -3640,10 +3688,13 @@ internal sealed partial class StageControl : Control
 
     private bool CanUseGdiRasterZoomPreview()
     {
-        return _gdiBaseFrameBitmap is not null
+        // Bound cumulative magnification relative to the actual raster, not
+        // the previous wheel tick. Beyond this, render a fresh vector frame.
+        return NavigationPreviewEnabled && _gdiBaseFrameBitmap is not null
             && !_gdiBaseFrameBorrowed
             && _gdiBaseFrameOverscan > 0
             && _gdiBaseFrameZoom > 0f
+            && Zoom <= _gdiBaseFrameZoom * 1.25f
             && !PlaybackActive
             && !ShotWorkspacePreviewActive
             && !RenderingCanvasOutput
@@ -3687,8 +3738,8 @@ internal sealed partial class StageControl : Control
                 graphics.ResetTransform();
                 graphics.CompositingMode = CompositingMode.SourceCopy;
                 graphics.SmoothingMode = SmoothingMode.None;
-                graphics.PixelOffsetMode = PixelOffsetMode.HighSpeed;
-                graphics.InterpolationMode = InterpolationMode.Bilinear;
+                graphics.PixelOffsetMode = PixelOffsetMode.Half;
+                graphics.InterpolationMode = scale == 1 ? InterpolationMode.NearestNeighbor : InterpolationMode.HighQualityBicubic;
                 graphics.SetClip(new Rectangle(0, 0, ClientSize.Width, ClientSize.Height));
                 graphics.TranslateTransform(offsetX, offsetY);
                 graphics.ScaleTransform(scale, scale);
@@ -4265,10 +4316,50 @@ internal sealed partial class StageControl : Control
 
     internal bool DeferResizePaint { get; set; }
 
+    private (int Height, float Zoom, bool Reference, int MaxHeight)? _heightResizeView;
+    internal int HeightResizeCapacity => _heightResizeView?.MaxHeight ?? 0;
+
+    internal void BeginProportionalHeightResize(int extraHeight)
+    {
+        if (ClientSize.Height <= 0 || ShotWorkspacePreviewActive) return;
+        CancelSmoothZoom();
+        var reference = UsesReferenceProjection;
+        var zoom = reference ? CaptureReferenceCameraFrameForPersistence().ZoomScale : Zoom;
+        _heightResizeView = (ClientSize.Height, zoom, reference, ClientSize.Height + Math.Max(0, extraHeight));
+    }
+
+    internal void EndProportionalHeightResize()
+    {
+        _heightResizeView = null;
+        ClearResizeHighlightClips();
+    }
+
+    private void ScaleViewForHeightResize()
+    {
+        if (_heightResizeView is not { } start || ClientSize.Height <= 0
+            || start.Reference != UsesReferenceProjection || ShotWorkspacePreviewActive) return;
+
+        // Always scale from the grab point. Odd viewport sizes and zoom limits
+        // must not move the camera or accumulate rounding errors on the way back.
+        var zoom = (float)(start.Zoom * ((double)ClientSize.Height / start.Height));
+        if (start.Reference)
+        {
+            // A transferred front view can start beyond the usual reference zoom limits.
+            _referenceZoomScale = Math.Clamp(zoom, Math.Min(start.Zoom, MinimumReferenceZoom),
+                Math.Max(start.Zoom, MaximumReferenceZoom));
+        }
+        else
+        {
+            Zoom = Math.Clamp(zoom, MinimumZoom, MaximumZoom);
+            RefreshBrushTipCursorScale();
+        }
+    }
+
     protected override void OnResize(EventArgs e)
     {
         var paintWasInProgress = _paintInProgress;
         CompleteReferenceCameraTransition(invalidate: false);
+        ScaleViewForHeightResize();
         base.OnResize(e);
         ResetFrameSchedulerState();
         _paintInProgress = paintWasInProgress;
@@ -5308,7 +5399,7 @@ internal sealed partial class StageControl : Control
         if (SelectionZoomPreviewActive) return;
         var hasSelection = _selectedObjects.Any(index =>
             (uint)index < Scene.ObjectCount && !SuppressFillEdgeBezierSelectionOutline(index));
-        if (!SimpleSelectionHighlightEnabled && hasSelection && !HasVectorSelection
+        if (!SimpleSelectionHighlightEnabled && hasSelection && !HasVectorSelection && !DistortMode
             && !HasSoftwareDistortionForCurrentFrame()
             && ShouldAnimateSelectionHighlight(Scene.ObjectCount, Scene.VirtualAtomCount)
             && Visible
@@ -5327,7 +5418,7 @@ internal sealed partial class StageControl : Control
 
     private void TickSelectionHighlight()
     {
-        if (SimpleSelectionHighlightEnabled || !Visible
+        if (SimpleSelectionHighlightEnabled || !Visible || DistortMode
             || !IsHandleCreated
             || HasSoftwareDistortionForCurrentFrame()
             || !ShouldAnimateSelectionHighlight(Scene.ObjectCount, Scene.VirtualAtomCount)

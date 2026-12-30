@@ -15,7 +15,7 @@ internal sealed partial class Direct2DStageRenderer
 
     private void DrawSelection(StageControl stage)
     {
-        if (stage.TryGetVectorSelectionBoxes(out var boxes))
+        if (stage.TryGetVectorSelectionOverlay(out var boxes))
         {
             if (stage.ShowSymbolPartStipple) DrawObjectArrowStipple(stage);
             var outline = BrushFor(Theme.Accent.ToArgb());
@@ -372,9 +372,15 @@ internal sealed partial class Direct2DStageRenderer
             return;
         }
 
-        // Fill-type objects: rectangular bounding box (consistent with instance & 3D views).
-        DrawSelectionBoundsRect(stage, i);
+        if (IsPrimitiveFillShape(shape))
+        {
+            var points = stage.Scene.GetShapeBoundary(i).Select(point => WorldToVector(stage, point)).ToArray();
+            if (points.Length >= 3)
+                DrawSelectionPolyline(CloseSelectionPolyline(points), primary, SelectionHighlightKind.Fill);
+            return;
+        }
 
+        DrawSelectionBoundsRect(stage, i);
         if (!primary || shape is ShapeKind.Path or ShapeKind.Text || stage.TransformMode || stage.DistortMode) return;
         foreach (var handle in BoundaryHandles()) DrawHandle(WorldToVector(stage, stage.GetBoundaryHandleWorldPoint(i, handle)), BrushFor(GdiColor.FromArgb(255, 255, 240, 168).ToArgb()), 9);
     }
@@ -444,21 +450,18 @@ internal sealed partial class Direct2DStageRenderer
                 DrawSelectionDot(WorldToVector(stage, world[0]), primary, highlightKind);
             foreach (var contour in stage.Scene.GetVisiblePathSelectionPolylines(objectIndex, stage.Frame, [world], closed: false))
                 DrawSelectionPolyline(contour.Select(point => WorldToVector(stage, point)).ToArray(), primary, highlightKind);
-            if (world.Length == 0) TryDrawSelectionBoundsRect(stage, objectIndex);
+            if (world.Length == 0 && IsPrimitiveFillShape(shape)) DrawSelectionOutlineCore(stage, objectIndex, primary);
         }
 
         if (hit.Key.Kind == DrawingElementKind.Fill)
         {
-            // Primitive closed shapes use the same rectangular bounding box as whole-object
-            // selection instead of a contour hugging the shape.
-            if (TryDrawSelectionBoundsRect(stage, objectIndex)) return;
             foreach (var contour in shape == ShapeKind.Path
                 ? stage.Scene.GetVisiblePathSelectionPolylines(objectIndex, stage.Frame, stage.GetSelectedFillPartContours(hit))
                 : stage.GetSelectedFillPartContours(hit))
             {
                 var points = contour.Select(point => WorldToVector(stage, point)).ToArray();
                 if (points.Length >= 2) DrawSelectionPolyline(shape == ShapeKind.Path ? points : CloseSelectionPolyline(points), primary,
-                    shape == ShapeKind.Path ? SelectionHighlightKind.Fill : SelectionHighlightKind.Fill);
+                    SelectionHighlightKind.Fill);
             }
 
             return;
@@ -476,7 +479,7 @@ internal sealed partial class Direct2DStageRenderer
                 DrawSelectionDot(points[points.Length - 1], primary, SelectionHighlightKind.Stroke);
                 return;
             }
-            if (TryDrawSelectionBoundsRect(stage, objectIndex)) return;
+            if (IsPrimitiveFillShape(shape)) DrawSelectionOutlineCore(stage, objectIndex, primary);
         }
     }
 
@@ -842,11 +845,6 @@ internal sealed partial class Direct2DStageRenderer
         _target.DrawRectangle(in rect, BrushFor(GdiColor.FromArgb(255, 104, 244, 214).ToArgb()), 1.5f);
         return true;
     }
-
-    private bool TryDrawSelectionBoundsRect(StageControl stage, int objectIndex) =>
-        (uint)objectIndex < stage.Scene.ObjectCount
-        && IsPrimitiveFillShape(stage.Scene.ShapeKind[objectIndex])
-        && DrawSelectionBoundsRect(stage, objectIndex);
 
     private void DrawComponentSelectionContours(StageControl stage, PointF[][] contours, ID2D1Brush brush, float width)
     {

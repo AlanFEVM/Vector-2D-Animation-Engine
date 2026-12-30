@@ -95,6 +95,12 @@ internal static partial class Benchmark
                     throw new InvalidOperationException($"{arrow} did not select partially enclosed symbols.");
                 stage.ConfigureSelectionArrows(new SelectionArrowSettings(), arrow == ToolMode.ObjectSelect);
                 var boxes = stage.ProjectedSelectionBoxes();
+                if (stage.DrawProjectedSelectionBoxes)
+                    throw new InvalidOperationException("Projected vector boxes must default to off.");
+                stage.ConfigureSelectionArrows(new SelectionArrowSettings { ShowVectorSelectionBoxes = true },
+                    arrow == ToolMode.ObjectSelect);
+                if (!stage.DrawProjectedSelectionBoxes || !boxes.SequenceEqual(stage.ProjectedSelectionBoxes()))
+                    throw new InvalidOperationException("Enabling projected boxes changed selection geometry.");
                 if (!stage.UsesProjectedSelectionBox || boxes.Count != 4 || !boxes[^1].Contains(pointer)
                     || boxes.Take(3).Any(item => !boxes[^1].Contains(item)))
                     throw new InvalidOperationException("Projected selection needs three instance boxes and a shared box.");

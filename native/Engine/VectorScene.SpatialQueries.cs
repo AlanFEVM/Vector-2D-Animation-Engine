@@ -944,6 +944,8 @@ internal sealed partial class VectorScene
             : count;
     }
 
+    internal bool HasPendingSpatialCells => _spatialAppendCells is { Count: > 0 };
+
     internal ReadOnlySpan<int> GetPendingSpatialCellObjects(int cell)
     {
         return _spatialAppendCells is not null && _spatialAppendCells.TryGetValue(cell, out var appended)

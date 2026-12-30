@@ -6,6 +6,7 @@ internal sealed class SelectionPreferencesPanel : TableLayoutPanel
     private readonly ComboBox _blackArrow = CreateBehaviorSelector();
     private readonly ComboBox _whiteArrow = CreateBehaviorSelector();
     private readonly ModernToggleSwitch _enterSymbols = new() { Text = "Double-click to enter symbol editing" };
+    private readonly ModernToggleSwitch _vectorBoxes = new() { Text = "Show vector selection boxes" };
     private readonly ModernToggleSwitch _corners = new() { Text = "Show group corner marks" };
     private readonly ModernToggleSwitch _label = new() { Text = "Show group selection label" };
     private readonly ModernNumericUpDown _width = new() { Minimum = 0.75m, Maximum = 3, Increment = 0.25m, DecimalPlaces = 2 };
@@ -24,10 +25,12 @@ internal sealed class SelectionPreferencesPanel : TableLayoutPanel
         AddField("White arrow", _whiteArrow, SettingsPageLayout.ChoiceFieldWidth);
         AddField("Group outline width (px)", _width, SettingsPageLayout.NumericFieldWidth);
         AddField("Selection hit tolerance (px)", _tolerance, SettingsPageLayout.NumericFieldWidth);
-        const string arrowHelp = "Each selected vector object has its own rectangular box. Multiple objects also share an outer box. Marquee and lasso can cut raw fills. Path editing shows handles. Open a symbol to edit its contents.";
+        const string arrowHelp = "Marquee and lasso can cut raw fills. Path editing shows handles. Open a symbol to edit its contents.";
         SettingsPageLayout.SetHelp(_help, _blackArrow, arrowHelp);
         SettingsPageLayout.SetHelp(_help, _whiteArrow, arrowHelp);
-        foreach (var toggle in new[] { _enterSymbols, _corners, _label })
+        SettingsPageLayout.SetHelp(_help, _vectorBoxes,
+            "Draw a rectangle around each selected vector object and an outer rectangle around multiple objects.");
+        foreach (var toggle in new[] { _enterSymbols, _vectorBoxes, _corners, _label })
         {
             var row = RowCount++;
             toggle.Dock = DockStyle.Fill;
@@ -62,6 +65,7 @@ internal sealed class SelectionPreferencesPanel : TableLayoutPanel
         BlackArrow = (SelectionArrowBehavior)_blackArrow.SelectedIndex,
         WhiteArrow = (SelectionArrowBehavior)_whiteArrow.SelectedIndex,
         DoubleClickEntersSymbols = _enterSymbols.Checked,
+        ShowVectorSelectionBoxes = _vectorBoxes.Checked,
         ShowCornerMarks = _corners.Checked,
         ShowSelectionLabel = _label.Checked,
         OutlineWidth = (float)_width.Value,
@@ -74,6 +78,7 @@ internal sealed class SelectionPreferencesPanel : TableLayoutPanel
         _blackArrow.SelectedIndex = (int)settings.BlackArrow;
         _whiteArrow.SelectedIndex = (int)settings.WhiteArrow;
         _enterSymbols.Checked = settings.DoubleClickEntersSymbols;
+        _vectorBoxes.Checked = settings.ShowVectorSelectionBoxes;
         _corners.Checked = settings.ShowCornerMarks;
         _label.Checked = settings.ShowSelectionLabel;
         _width.Value = (decimal)settings.OutlineWidth;

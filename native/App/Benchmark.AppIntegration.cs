@@ -46,6 +46,7 @@ internal static partial class Benchmark
         RunUiCornerRenderingRegression();
         RunImmediateColorEditingRegression();
         RunUiCompositionRegression();
+        RunWorkspaceSwitchLayoutRegression();
         RunInspectorCompositionWorkspaceRegression();
         RunInspectorWorkflowRegression();
         RunUiDiscoverabilityRegression();
@@ -827,6 +828,101 @@ internal static partial class Benchmark
         finally { space.SetValue(form, false); }
         update.Invoke(form, [true]);
         AssertTimeline(category.GetValue(form)?.ToString() == "Document", "Space panning stole inspector navigation.");
+    }
+
+    private static void RunWorkspaceSwitchLayoutRegression()
+    {
+        using var form = new MainForm { ShowInTaskbar = false };
+        form.Load += (_, _) => form.Location = new Point(-30000, -30000);
+        form.Show();
+        Application.DoEvents();
+        T Field<T>(string name) => (T)RequireField(typeof(MainForm), name).GetValue(form)!;
+        var tabs = Field<WorkspaceTabs>("_workspaceTabs");
+        var stage = Field<StageControl>("_stage");
+        var timeline = Field<TimelineStrip>("_timeline");
+        var inspector = Field<Control>("_inspectorHost");
+        var tools = Field<Control>("_toolPalette");
+        var project = Field<VectorProject>("_project");
+        var layouts = 0;
+        timeline.Layout += (_, _) => layouts++;
+        foreach (var width in new[] { 1480, 1000 })
+        {
+            form.Width = width;
+            Application.DoEvents();
+            tabs.SelectedView = WorkspaceView.SceneEditor;
+            AssertTimeline(ReferenceEquals(timeline.Context, project.Scenes[0]) && stage.Enabled,
+                "Scene selection did not bind the timeline synchronously.");
+            stage.Pan(17, 9);
+            var view = stage.CaptureViewState();
+            var frame = timeline.CurrentFrame;
+            var sceneSize = stage.Size;
+            var inspectorWidth = inspector.Width;
+            var play = (Control)RequireField(typeof(TimelineStrip), "_playbackButton").GetValue(timeline)!;
+            var playVisible = play.Visible;
+            layouts = 0;
+            tabs.SelectedView = WorkspaceView.PostProduction;
+            var post = (Control)RequireField(typeof(TimelineStrip), "_postPanel").GetValue(timeline)!;
+            AssertTimeline(post.Visible && !stage.Enabled && !tools.Visible && !inspector.Visible
+                && inspector.Width == inspectorWidth && !play.Visible && timeline.ClientRectangle.Contains(post.Bounds),
+                "Post did not present a single fitted timeline or resized the hidden inspector.");
+            var enterLayouts = layouts;
+            var postResizes = 0;
+            void CountResize(object? sender, EventArgs e) => postResizes++;
+            post.SizeChanged += CountResize;
+            layouts = 0;
+            tabs.SelectedView = WorkspaceView.SceneEditor;
+            post.SizeChanged -= CountResize;
+            var restored = stage.CaptureViewState();
+            AssertTimeline(postResizes == 0 && !post.Visible && stage.Enabled && tools.Visible && inspector.Visible
+                && play.Visible == playVisible && stage.Size == sceneSize && timeline.CurrentFrame == frame
+                && restored.Zoom == view.Zoom && restored.CameraX == view.CameraX && restored.CameraY == view.CameraY,
+                "Leaving Post relaid out the outgoing surface or lost the scene view, header or playhead.");
+            Console.WriteLine($"workspace_switch width={form.Width} timeline_layouts_enter={enterLayouts} "
+                + $"timeline_layouts_leave={layouts} departing_post_resizes={postResizes}");
+            tabs.SelectedView = WorkspaceView.BasicDrawing;
+            tabs.SelectedView = WorkspaceView.PostProduction;
+            tabs.SelectedView = WorkspaceView.BasicDrawing;
+            AssertTimeline(ReferenceEquals(timeline.Context, project.DrawingObjects[0]) && !post.Visible
+                && stage.Enabled && !stage.DeferResizePaint && tools.Visible && !Field<bool>("_switchingWorkspace"),
+                "Fast Drawing/Post round trip retained a pending layout or the wrong context.");
+        }
+        Console.WriteLine("workspace_switch_layout=ok");
+
+        // A single-frame sprite sheet has no frame seeks. Returning to the
+        // scene should reuse the derived vectors unless a source was edited.
+        var scene = project.Scenes[0];
+        scene.Dimension = SceneDimension.TwoD;
+        scene.DrawingScene.AddObject(0, new PointF(-900, -600), new SizeF(80, 60),
+            0, 0, Color.Coral, Color.Transparent, 4, ShapeKind.Rectangle);
+        var symbol = project.DrawingObjects[0];
+        symbol.Scene.AddObject(0, PointF.Empty, new SizeF(300, 240),
+            0, 0, Color.Teal, Color.Transparent, 4, ShapeKind.Rectangle);
+        AssertTimeline(project.TryAddSceneInstance(scene.Id, symbol.Id, PointF.Empty, 0, out _),
+            "Could not create the workspace underlay.");
+        foreach (var track in scene.Timeline.Tracks.ToArray()) scene.Timeline.SetTrackDuration(track.Id, 1);
+        tabs.SelectedView = WorkspaceView.SceneEditor;
+        var first = stage.UnderlayScene;
+        AssertTimeline(scene.FrameCount == 1 && first?.ObjectCount == 1, "Missing single-frame workspace fixture.");
+        var composition = Field<SceneCompositionResult>("_sceneCompositionResult");
+        var x = first!.X[0];
+        tabs.SelectedView = WorkspaceView.BasicDrawing;
+        tabs.SelectedView = WorkspaceView.SceneEditor;
+        AssertTimeline(Field<bool>("_lastSceneCompositionReused") && ReferenceEquals(stage.Scene, scene.DrawingScene)
+            && ReferenceEquals(first, stage.UnderlayScene)
+            && ReferenceEquals(composition, Field<SceneCompositionResult>("_sceneCompositionResult")),
+            "An unchanged workspace rebuilt the single-frame underlay or lost the editable scene.");
+        tabs.SelectedView = WorkspaceView.BasicDrawing;
+        scene.Instances.Single().X += 200;
+        tabs.SelectedView = WorkspaceView.SceneEditor;
+        AssertTimeline(!Field<bool>("_lastSceneCompositionReused") && stage.UnderlayScene!.X[0] != x,
+            "Returning to the scene used the old instance position.");
+        tabs.SelectedView = WorkspaceView.BasicDrawing;
+        symbol.Scene.AddObject(0, new PointF(520, 260), new SizeF(120, 80),
+            0, 0, Color.Blue, Color.Transparent, 4, ShapeKind.Rectangle);
+        tabs.SelectedView = WorkspaceView.SceneEditor;
+        AssertTimeline(!Field<bool>("_lastSceneCompositionReused") && stage.UnderlayScene?.ObjectCount == 2,
+            "Returning to the scene missed a source symbol edit.");
+        Console.WriteLine("workspace_switch_underlay=ok,single_frame=ok,instance_and_symbol_invalidation=ok");
     }
 
     private static void RunInspectorCompositionWorkspaceRegression()

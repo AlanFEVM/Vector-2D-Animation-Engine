@@ -82,6 +82,14 @@ internal sealed partial class VectorScene
         _activeObjectIndexFrame = int.MinValue;
     }
 
+    // Borrow only for synchronous collection. Materialize on the scene owner
+    // before fanning out and finish all readers before the next frame query.
+    internal ReadOnlyMemory<int> GetActiveObjectMemory(int frame)
+    {
+        var count = GetActiveObjectIndices(frame).Length;
+        return _activeObjectIndices.AsMemory(0, count);
+    }
+
     internal ReadOnlySpan<int> GetActiveObjectIndices(int frame)
     {
         EnsureCelIndex();

@@ -19,6 +19,20 @@ Source development requires the stable .NET 8 SDK selected by `global.json`, sta
 
 On Windows, the build uses Cargo from `PATH` first. If needed, it looks in `%CARGO_HOME%\bin` and then `%USERPROFILE%\.cargo\bin` for `cargo.exe`. Only the importer build receives the extra directory.
 
+The renderer has two optional build accelerators. On Windows x64, MSVC compiles
+[`blur.c`](render-core/kernels/blur.c) into `Vector2D.Kernels.dll` next to
+`Vector2D.RenderCore.dll`. The bridge pins separate source and destination planes
+for one synchronous axis pass. A missing library or an unsupported architecture
+selects the managed implementation. Set `VECTOR_DISABLE_NATIVE_KERNELS=1` before
+starting the process to compare that path, or build with `-p:BuildNativeKernels=false`.
+
+When Windows SDK 10 provides `fxc.exe`, the build embeds the six Direct3D 11
+compute shader variants from [SymbolFilters.hlsl](native/Rendering/SymbolFilters.hlsl).
+Without FXC, or with `-p:PrecompileFilters=false`, the compositor compiles the same
+source on demand. Quantized Flash blur uses shared-memory prefix sums for wide
+kernels. Unquantized blur preserves its original floating-point accumulation order.
+The existing CPU fallback handles unavailable devices and failed GPU work.
+
 ```powershell
 scripts\publish-development-launcher.ps1
 .\VectorAnimationEngine.exe

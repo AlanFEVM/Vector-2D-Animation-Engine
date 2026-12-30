@@ -662,7 +662,10 @@ internal sealed partial class MainForm : Form
     private void BeginGlobalViewDrag(MouseEventArgs e, bool referencePan = false)
     {
         CancelLassoPointerForLifecycle();
-        ClearCanvasNavigationFeedback();
+        var isReferenceView = IsSceneReferenceView();
+        var controlPressed = IsControlPressed();
+        _viewZooming = !isReferenceView && controlPressed;
+        ClearCanvasNavigationFeedback(_viewZooming ? e.Location : null);
         _stage.SetSpatialTransformHover(SpatialTransformHandleHit.None);
         _stage.Capture = true;
         _lastMouse = e.Location;
@@ -678,17 +681,14 @@ internal sealed partial class MainForm : Form
         _marqueeSelecting = false;
         _marqueeStart = null;
         _pointerHitWasAlreadySelected = false;
-        var isReferenceView = IsSceneReferenceView();
         var isScene3DView = IsScene3DView();
         var shiftPressed = IsShiftPressed();
-        var controlPressed = IsControlPressed();
         _viewReferenceZooming = isReferenceView && !referencePan && !shiftPressed && controlPressed;
         _viewReferencePanning = isReferenceView
             && !_viewReferenceZooming
             && (referencePan || shiftPressed || !isScene3DView);
         _viewOrbiting = isScene3DView && !_viewReferencePanning && !_viewReferenceZooming;
         if (isScene3DView && !_viewReferenceZooming) _stage.BeginReference3DOpticalInteractionPreview();
-        _viewZooming = !isReferenceView && controlPressed;
         _viewPanning = !isReferenceView && !_viewZooming;
         _firstCanvasPanMove = _viewPanning;
         CancelTraditionalPenPath();
@@ -871,14 +871,15 @@ internal sealed partial class MainForm : Form
     private bool CanvasNavigationFeedbackSuspended =>
         CanvasViewDragActive || _transientViewNavigationActive || _spacePanHeld;
 
-    private void BeginTransientViewNavigation()
+    private void BeginTransientViewNavigation(Point? zoomPointer = null)
     {
         // Preserve live drawing/edit sessions; only suppress idle tool feedback.
         if (_lastMouse is not null || _tabletPressurePointerId is not null) return;
         var enteringNavigation = !_transientViewNavigationActive;
         _transientViewNavigationActive = true;
         _lastViewNavigationInput = Stopwatch.GetTimestamp();
-        if (enteringNavigation) ClearCanvasNavigationFeedback();
+        if (enteringNavigation) ClearCanvasNavigationFeedback(zoomPointer);
+        else if (zoomPointer is { } screen) UpdateZoomBrushTip(screen);
         // The tick checks the last input timestamp. Recreating the native timer
         // and clearing every overlay on every wheel event stalls navigation.
         if (!_viewNavigationIdleTimer.Enabled) _viewNavigationIdleTimer.Start();
@@ -889,7 +890,11 @@ internal sealed partial class MainForm : Form
         _viewNavigationIdleTimer.Stop();
         if (!_transientViewNavigationActive) return;
         _transientViewNavigationActive = false;
-        if (!restoreFeedback) _stage.CancelSmoothZoom();
+        if (!restoreFeedback)
+        {
+            _stage.CancelSmoothZoom();
+            _stage.ClearBrushTipCursor();
+        }
         if (!IsDisposed && !Disposing) UpdateStatusBar();
         if (restoreFeedback) PostDeferredPresentationRefresh();
         if (!restoreFeedback || IsDisposed || Disposing || CanvasViewDragActive || _lastMouse is not null) return;
@@ -909,7 +914,7 @@ internal sealed partial class MainForm : Form
     private void StageMouseWheel(object? sender, MouseEventArgs e)
     {
         if (e.Delta == 0 || ReferenceCameraRightLookSessionActive || _lassoPointerActive) return;
-        BeginTransientViewNavigation();
+        BeginTransientViewNavigation(e.Location);
         if (IsSceneReferenceView()) _stage.ScrollReferenceCamera(e.Delta, zoomOnly: IsControlPressed());
         else _stage.ZoomAtSmooth(e.Location, MathF.Pow(StageControl.WheelZoomStepBase, e.Delta / 120f));
         UpdateNavigationStatusThrottled();
@@ -924,10 +929,23 @@ internal sealed partial class MainForm : Form
         SetToolStripText(_zoomStatus, $"Zoom {_stage.ActiveViewZoom * 100:0}%");
     }
 
-    private void ClearCanvasNavigationFeedback()
+    // The tip follows pointer input and the stage scales it on each zoom frame.
+    // Keep scene hit testing and deferred hover callbacks suspended.
+    private void UpdateZoomBrushTip(Point screen)
+    {
+        if ((IsBrushTool(_tool) || _tool == ToolMode.Eraser && !_drawSettings.PointEraser)
+            && !_spacePanHeld && !_brushColorPaletteActive
+            && _stage.ClientRectangle.Contains(screen) && !IsSceneReferenceView() && !IsShotDirectorContext())
+            _stage.SetBrushTipCursor(screen, ActiveBrushShape(), ActiveStrokeUnits(), _tool == ToolMode.Eraser);
+        else
+            _stage.ClearBrushTipCursor();
+    }
+
+    private void ClearCanvasNavigationFeedback(Point? zoomPointer = null)
     {
         _pendingHoverScreen = null;
-        _stage.ClearBrushTipCursor();
+        if (zoomPointer is { } screen) UpdateZoomBrushTip(screen);
+        else _stage.ClearBrushTipCursor();
         _stage.ClearFillToolCursor();
         ClearFillHoverPreview();
         _stage.ClearHoveredLineElement();
@@ -973,6 +991,7 @@ internal sealed partial class MainForm : Form
         }
         else if (_viewZooming)
         {
+            UpdateZoomBrushTip(e.Location);
             var factor = Math.Clamp(Math.Exp(-dy * 0.01), 0.2, 5.0);
             _stage.ZoomAt(e.Location, (float)factor, interactivePreview: true);
             UpdateNavigationStatusThrottled();
@@ -2290,6 +2309,7 @@ internal sealed partial class MainForm : Form
 
     private void UpdateTransformOverlay()
     {
+        if (_tool != ToolMode.Distort || _selectedObjects.Count == 0) _pendingDistortAnchor = null;
         if (IsShotDirectorContext())
         {
             _stage.SetTransformOverlay(false, RectangleF.Empty);
@@ -2370,8 +2390,8 @@ internal sealed partial class MainForm : Form
 
         if (_tool == ToolMode.Distort)
         {
-            // Whole raster objects use the same envelope and persistent warp as vectors;
-            // the renderer maps their pixels without materializing editable vertices.
+            // Committed vector paths get a new guide. Images and instance keyframes
+            // still expose their placement's editable warp.
             if (SelectedSceneInstance() is null
                 && (_selectedObjects.Count == 0
                     || !_selectedObjects.All(i => _scene.SupportsDistortion(i))))

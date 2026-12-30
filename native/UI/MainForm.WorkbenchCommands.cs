@@ -971,7 +971,7 @@ internal sealed partial class MainForm : Form
             ClearShotFramingFeedback();
             _stage.SetSceneLightGizmoHover(SceneLightGizmoHandleHit.None);
             _stage.SetSpatialTransformHover(SpatialTransformHandleHit.None);
-            _stage.ClearBrushTipCursor();
+            if (!_viewZooming) _stage.ClearBrushTipCursor();
             return;
         }
 

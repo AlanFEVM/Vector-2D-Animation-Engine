@@ -404,7 +404,8 @@ public sealed class GpuTriangleStream : IDisposable
         internal readonly ID2D1Bitmap1 Bitmap;
         internal readonly int Width, Height;
 
-        internal Output(ID3D11Device device, ID2D1DeviceContext target, int width, int height)
+        internal Output(ID3D11Device device, ID2D1DeviceContext target, int width, int height,
+            bool outlineCoverage = false)
         {
             Width = width;
             Height = height;
@@ -418,6 +419,11 @@ public sealed class GpuTriangleStream : IDisposable
                     new Vortice.DCommon.PixelFormat(SurfaceFormat, Vortice.DCommon.AlphaMode.Premultiplied),
                     96, 96, BitmapOptions.None));
                 desc.BindFlags = BindFlags.RenderTarget;
+                if (outlineCoverage)
+                {
+                    desc.Format = Format.R16_Float;
+                    desc.BindFlags |= BindFlags.ShaderResource;
+                }
                 desc.SampleDescription = new SampleDescription(Samples, 0);
                 Multisample = device.CreateTexture2D(desc);
                 Surface = device.CreateRenderTargetView(Multisample);

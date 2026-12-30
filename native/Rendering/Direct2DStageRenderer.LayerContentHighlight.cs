@@ -10,7 +10,7 @@ namespace VectorAnimationEngine;
 internal sealed partial class Direct2DStageRenderer
 {
     private const int MinCachedLayerContentHighlightObjects = 24;
-    private static readonly Lazy<Task<(byte[] Vertex, byte[] Pixel)>> OutlineShaders =
+    private static readonly Lazy<Task<(byte[] Vertex, byte[] Pixel, byte[] ResolveVertex, byte[] ResolvePixel)>> OutlineShaders =
         new(() => Task.Run(() => GpuOutlineStream.Compile(StageGpuOpticalShader.CompileComputeShader)));
     private GpuOutlineStream? _outlineStream;
     private PointF[][]? _uploadedContours;
@@ -109,7 +109,8 @@ internal sealed partial class Direct2DStageRenderer
     private bool TryDrawCachedLayerContentHighlight(StageControl stage)
     {
         var objects = stage.LayerContentHighlightObjects;
-        if (objects.Count + stage.LayerHighlightUnderlayContours.Length < MinCachedLayerContentHighlightObjects
+        if (stage.HeightResizeCapacity > 0
+            || objects.Count + stage.LayerHighlightUnderlayContours.Length < MinCachedLayerContentHighlightObjects
             || _target is not ID2D1DeviceContext context)
         {
             ClearLayerContentHighlightCommands();
@@ -236,22 +237,25 @@ internal sealed partial class Direct2DStageRenderer
             // viewport without its outline producing any visible pixels.
             if (!bounds.IntersectsWith(viewport) || bounds.Contains(viewport)) return;
         }
-        // A few host paths may sit above thousands of nested contours. The
-        // full prefix unions every fill on the stage, including distant ones.
-        // The local query includes the entire stroke halo in its bounds.
-        var local = shape == ShapeKind.Path && stage.LayerContentHighlightObjects.Count <= 32
-            && !stage.Scene.HasNonBitmapDistortions && !stage.HasDistortPreview
-            && !stage.UsesReferenceProjection;
-        var occlusion = stage.GetHighlightOcclusionContours(objectIndex, local);
+        var occlusion = stage.LayerHighlightOcclusion(objectIndex, out var box);
         if (occlusion.Length > 0)
         {
-            if (!stage.HasVisibleLayerHighlightOutline(objectIndex, shape, occlusion)) return;
+            if (!stage.HasVisibleLayerHighlightOutline(objectIndex, occlusion)) return;
+            // A full-viewport opacity layer per small outline serializes the GPU.
+            // Include the round 5px stroke, antialiasing and fractional screen positions.
+            RectangleF? clip = null;
+            if (box is { } bounds)
+            {
+                var screen = stage.WorldToScreenBounds(bounds);
+                screen.Inflate(5, 5);
+                clip = screen;
+            }
             using var mask = SelectionMoveMask(stage, occlusion, outside: true);
             var previousMask = _maskedLayerHighlight;
             try
             {
                 _maskedLayerHighlight = true;
-                DrawSelectionMoveOpacity(1, mask, () => DrawLayerContentHighlightObjectCore(stage, objectIndex, glow, line));
+                DrawSelectionMoveOpacity(1, mask, () => DrawLayerContentHighlightObjectCore(stage, objectIndex, glow, line), clip);
             }
             finally { _maskedLayerHighlight = previousMask; }
             return;
@@ -263,6 +267,17 @@ internal sealed partial class Direct2DStageRenderer
         ID2D1SolidColorBrush glow, ID2D1SolidColorBrush line)
     {
         var shape = stage.Scene.ShapeKind[objectIndex];
+        if (shape != ShapeKind.Bitmap && stage.PlanarCanvasRotation == 0
+            && stage.GetLayerContentHighlightWorldContours(objectIndex) is [{ Length: 4 } corners])
+        {
+            var first = WorldToVector(stage, corners[0]);
+            var last = WorldToVector(stage, corners[2]);
+            var rect = Rect(first.X, first.Y, last.X - first.X, last.Y - first.Y);
+            var style = LineStrokeStyle(CapStyle.Round, CapStyle.Round, miterJoin: false);
+            _target!.DrawRectangle(rect, glow, 5f, style);
+            _target.DrawRectangle(rect, line, 1.4f, style);
+            return;
+        }
         const bool closed = true;
         var previousClip = _clipBitmapHighlight;
         _clipBitmapHighlight = shape == ShapeKind.Bitmap && !_maskedLayerHighlight

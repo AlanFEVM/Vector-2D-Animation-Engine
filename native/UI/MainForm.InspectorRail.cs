@@ -216,7 +216,7 @@ internal sealed partial class MainForm
     private void LayoutInspectorCategoryRail()
     {
         var host = _inspectorHost;
-        if (_layingOutInspectorRail || !ReferenceEquals(_inspectorRail.Parent, host)) return;
+        if (_switchingWorkspace || _layingOutInspectorRail || !ReferenceEquals(_inspectorRail.Parent, host)) return;
         _layingOutInspectorRail = true;
         host.SuspendLayout();
         try

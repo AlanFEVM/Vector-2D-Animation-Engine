@@ -11,23 +11,25 @@ internal sealed partial class MainForm
         long ActiveContent, long Presentation, UnderlaySources? Sources);
 
     private bool CanCacheDrawingUnderlay(SceneDefinition? definition) =>
-        definition is { BlockGrid: null, Instances.Count: > 0, FrameCount: > 1 }
+        definition is { BlockGrid: null, Instances.Count: > 0 }
         && IsSceneDrawingContext() && ShouldUseSceneDrawingSurface(definition)
         && !_postWorkspace && !_stage.ShotWorkspacePreviewActive;
 
-    private bool PrepareSceneFrameCompositionCache(SceneDefinition? definition, bool preserveWorkspaceFrames)
+    private bool PrepareSceneFrameCompositionCache(SceneDefinition? definition, bool preserveWorkspaceFrames,
+        bool rebindWorkspace)
     {
         var enabled = !_playing && IsSceneCompositionContext();
         var underlay = enabled && CanCacheDrawingUnderlay(definition);
-        if (!enabled || !preserveWorkspaceFrames
+        // A drawing/scene round trip discards viewport bitmaps, but even a
+        // one-frame import can reuse its derived geometry after source checks.
+        var rebindUnderlay = rebindWorkspace && underlay && _sceneCompositionCacheFrame == _frame;
+        var discardFrames = !enabled || (!preserveWorkspaceFrames && !rebindUnderlay)
             || !SceneCompositionSourcesMatch(definition, allowDrawingUnderlay: underlay)
             || _sceneFrameCompositions.Count > 0 && (underlay
                 ? _sceneFrameCompositions[0].Sources?.Matches(definition!, _drawingObjects) != true
-                : _sceneFrameCompositions[0].Sources is not null))
-        {
-            _sceneFrameCompositions.Clear();
-            ClearPreparedWorkspaceFrames();
-        }
+                : _sceneFrameCompositions[0].Sources is not null);
+        if (discardFrames) _sceneFrameCompositions.Clear();
+        if (discardFrames || !preserveWorkspaceFrames) ClearPreparedWorkspaceFrames();
         if (!enabled) return false;
         // Workspace bitmaps contain the host artwork too. An editable host must
         // always retain its live scene, even when the derived underlay is cached.

@@ -11,7 +11,7 @@ internal sealed partial class StageControl : Control
     private void DrawSelection(Graphics g)
     {
         if (SelectionFeedbackSuppressed) return;
-        if (TryGetVectorSelectionBoxes(out var boxes))
+        if (TryGetVectorSelectionOverlay(out var boxes))
         {
             if (ShowSymbolPartStipple) DrawObjectArrowStipple(g);
             using var outline = new Pen(Theme.Accent, SelectionArrows.OutlineWidth * DeviceDpi / 96f);
@@ -302,20 +302,13 @@ internal sealed partial class StageControl : Control
                 }
             }
         }
+        else if (IsPrimitiveFillShape(shape))
+        {
+            DrawSelectionPolygon(g, Scene.GetShapeBoundary(i).Select(WorldToScreen).ToArray(), primary, SelectionHighlightKind.Fill);
+        }
         else
         {
-            if (!TransformMode && !DistortMode)
-            {
-                var worldBounds = Scene.GetObjectWorldBounds(i);
-                var rect = WorldToScreenBounds(worldBounds);
-                if (rect.Width > 0.001f && rect.Height > 0.001f)
-                {
-                    if (!SimpleSelectionHighlightEnabled) g.DrawRectangle(_drawingObjectSelectionOuterGlowPen, rect.X, rect.Y, rect.Width, rect.Height);
-                    if (!SimpleSelectionHighlightEnabled) g.DrawRectangle(_drawingObjectSelectionGlowPen, rect.X, rect.Y, rect.Width, rect.Height);
-                    g.DrawRectangle(_drawingObjectSelectionPen, rect.X, rect.Y, rect.Width, rect.Height);
-                }
-            }
-
+            DrawSelectionBoundsBox(g, i);
             if (primary && shape is not ShapeKind.Path and not ShapeKind.Text && !(TransformMode || DistortMode)) DrawBoundaryHandles(g, i);
         }
     }
@@ -354,16 +347,6 @@ internal sealed partial class StageControl : Control
     {
         foreach (var bounds in BlockChunkSelectionBoxes()) DrawSelectionBoundsBox(g, bounds);
         foreach (var box in ImportedComponentSelectionBoxes()) DrawSelectionBoundsBox(g, box.Bounds);
-    }
-
-    private bool TryDrawPrimitiveFillSelectionBounds(Graphics g, int objectIndex)
-    {
-        if ((uint)objectIndex >= Scene.ObjectCount || !IsPrimitiveFillShape(Scene.ShapeKind[objectIndex]))
-        {
-            return false;
-        }
-
-        return DrawSelectionBoundsBox(g, objectIndex);
     }
 
     private void DrawElementSelectionOutline(Graphics g, DrawingElementHit hit, bool primary)
@@ -432,14 +415,11 @@ internal sealed partial class StageControl : Control
                 DrawSelectionDot(g, WorldToScreen(world[0]), primary, highlightKind);
             foreach (var contour in Scene.GetVisiblePathSelectionPolylines(objectIndex, Frame, [world], closed: false))
                 DrawSelectionPolyline(g, contour.Select(WorldToScreen).ToArray(), primary, highlightKind);
-            if (world.Length == 0) TryDrawPrimitiveFillSelectionBounds(g, objectIndex);
+            if (world.Length == 0 && IsPrimitiveFillShape(shape)) DrawSelectionOutlineCore(g, objectIndex, primary);
         }
 
         if (hit.Key.Kind == DrawingElementKind.Fill)
         {
-            // Primitive closed shapes use the same rectangular bounding box as whole-object
-            // selection instead of a contour hugging the shape.
-            if (TryDrawPrimitiveFillSelectionBounds(g, objectIndex)) return;
             foreach (var contour in shape == ShapeKind.Path
                 ? Scene.GetVisiblePathSelectionPolylines(objectIndex, Frame, GetSelectedFillPartContours(hit))
                 : GetSelectedFillPartContours(hit))
@@ -463,7 +443,7 @@ internal sealed partial class StageControl : Control
                 DrawSelectionDot(g, points[points.Length - 1], primary, SelectionHighlightKind.Stroke);
                 return;
             }
-            if (TryDrawPrimitiveFillSelectionBounds(g, objectIndex)) return;
+            if (IsPrimitiveFillShape(shape)) DrawSelectionOutlineCore(g, objectIndex, primary);
         }
     }
 

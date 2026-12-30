@@ -221,6 +221,17 @@ internal static partial class Benchmark
                 };
                 var renderer = (Direct2DStageRenderer)RequireField(typeof(StageControl), "_direct2DRenderer").GetValue(stage)!;
                 if (backend == "gdi") RequireField(typeof(Direct2DStageRenderer), "_disabled").SetValue(renderer, true);
+                timeline.HeightResizeStarted += (_, _) =>
+                {
+                    stage.DeferResizePaint = true;
+                    stage.BeginProportionalHeightResize(timeline.Height - timeline.MinimumSize.Height);
+                };
+                timeline.HeightResizeCompleted += _ =>
+                {
+                    stage.EndProportionalHeightResize();
+                    stage.DeferResizePaint = false;
+                    stage.Invalidate();
+                };
                 host.Controls.Add(stage);
                 window.Controls.Add(host);
                 window.Controls.Add(timeline);
@@ -230,6 +241,10 @@ internal static partial class Benchmark
                 FlushWorkspaceCapture();
                 Thread.Sleep(60);
                 Application.DoEvents();
+                // Resizing a captured HWND can post WM_MOUSEMOVE for the real
+                // desktop cursor. Only the scripted grip positions belong here.
+                using var inputScope = new ShotScrubInputScope(timeline);
+                var minimumContentHeight = timeline.MinimumSize.Height - (timeline.Height - timeline.ContentHeight);
                 foreach (var dimension in new[] { SceneDimension.TwoD, SceneDimension.ThreeD })
                 {
                     stage.ConfigureReferenceView(null, dimension, ReferenceCameraMotion.Immediate);
@@ -237,6 +252,8 @@ internal static partial class Benchmark
                     foreach (var dragging in new[] { false, true })
                     {
                         const int startY = 600;
+                        var gpu = (StageGpuDevice?)RequireField(typeof(Direct2DStageRenderer), "_gpuDevice").GetValue(renderer);
+                        var initialBuffer = gpu?.TargetBitmap;
                         if (dragging) timeline.BeginHeightResize(startY);
                         foreach (var height in new[] { 320, 128, 384, 160, 256, 192 })
                         {
@@ -247,6 +264,13 @@ internal static partial class Benchmark
                                 Application.DoEvents();
                             }
                             else timeline.SetContentHeight(height);
+                            // The 128px step also exercises the expanded timeline's minimum.
+                            var expectedHeight = Math.Max(height, minimumContentHeight);
+                            AssertTimeline(timeline.ContentHeight == expectedHeight,
+                                $"Timeline moved away from the simulated grip: {timeline.ContentHeight} vs {expectedHeight}.");
+                            if (dragging && gpu is not null && height == 320)
+                                AssertTimeline(gpu.CroppedForResize && ReferenceEquals(initialBuffer, gpu.TargetBitmap),
+                                    $"Shrinking the live stage replaced the GPU swap-chain buffers: {dimension}, stage={stage.Size}, buffer={gpu.TargetBitmap?.PixelSize}.");
                             AssertTimeline(stage.RenderedFrameCount > previousFrames,
                                 $"Stage resize returned without presenting a frame: backend={backend}, view={dimension}, drag={dragging}, height={height}.");
                             AssertTimeline(backend == "gpu" ? renderer.ExplicitGpuDeviceActive && stage.LastFrameUsedDirect2D
@@ -283,15 +307,83 @@ internal static partial class Benchmark
                             }
                         }
                         Console.WriteLine($"stage_resize_immediate_present_{backend}_{dimension}_drag_{dragging}=ok,screen_pixels=ok,steps=6");
-                        if (dragging) timeline.EndHeightResize(canceled: false);
+                        if (dragging)
+                        {
+                            timeline.EndHeightResize(canceled: false);
+                            stage.Update();
+                            AssertTimeline(stage.HeightResizeCapacity == 0 && (gpu is null || !gpu.CroppedForResize
+                                && gpu.TargetBitmap?.PixelSize == new SizeI(stage.Width, stage.Height)),
+                                "Finishing a divider drag did not restore the exact stage buffer size.");
+                        }
                     }
                 }
+                CheckDividerAspectRatio(backend, stage, timeline, renderer);
             }
         }
         finally
         {
             Environment.SetEnvironmentVariable("VECTOR_DISABLE_EXPLICIT_GPU", previous);
             if (previousDpiContext != IntPtr.Zero) SetResizeCaptureDpiContext(previousDpiContext);
+        }
+    }
+
+    // A solid background and a readback before Present cannot detect stretching
+    // by the window compositor. Measure all four edges on the actual desktop.
+    private static void CheckDividerAspectRatio(string backend, StageControl stage, TimelineStrip timeline,
+        Direct2DStageRenderer renderer)
+    {
+        var fill = Color.FromArgb(79, 179, 162);
+        stage.ConfigureReferenceView(null, SceneDimension.TwoD, ReferenceCameraMotion.Immediate);
+        stage.SetVisibleWorldWidth(12800);
+        stage.Scene.AddObject(0, PointF.Empty, new SizeF(3200, 1600), 0, 0, fill, 6, ShapeKind.Rectangle);
+        stage.Refresh();
+        var originalHeight = stage.Height;
+        var originalWidth = stage.WorldLengthToScreen(3200);
+        var startHeight = timeline.ContentHeight;
+        const int grip = 600;
+        timeline.BeginHeightResize(grip);
+        foreach (var height in new[] { 320, 160, 320 })
+        {
+            timeline.UpdateHeightResize(grip + startHeight - height);
+            Application.DoEvents();
+            CheckScreen("drag");
+        }
+        timeline.EndHeightResize(canceled: false);
+        stage.Update();
+        CheckScreen("release");
+        Console.WriteLine($"stage_divider_screen_aspect_{backend}=ok,shrink=ok,grow=ok,release=ok");
+
+        void CheckScreen(string phase)
+        {
+            AssertTimeline(stage.LastFrameUsedDirect2D == (backend != "gdi")
+                && renderer.ExplicitGpuDeviceActive == (backend == "gpu"),
+                $"Screen aspect check changed rendering backend: expected={backend}.");
+            FlushWorkspaceCapture();
+            using var image = new Bitmap(stage.Width, stage.Height);
+            using (var graphics = Graphics.FromImage(image))
+                graphics.CopyFromScreen(stage.PointToScreen(Point.Empty), Point.Empty, stage.ClientSize);
+            var expectedWidth = originalWidth * stage.Height / originalHeight;
+            var cx = stage.Width / 2;
+            var cy = stage.Height / 2;
+            int Edge(int dx, int dy)
+            {
+                var radius = 0;
+                while (radius < (dx == 0 ? cy : cx))
+                {
+                    var pixel = image.GetPixel(cx + dx * radius, cy + dy * radius);
+                    if (Math.Abs(pixel.R - fill.R) > 2 || Math.Abs(pixel.G - fill.G) > 2
+                        || Math.Abs(pixel.B - fill.B) > 2) break;
+                    radius++;
+                }
+                return radius;
+            }
+            var left = Edge(-1, 0);
+            var right = Edge(1, 0);
+            var top = Edge(0, -1);
+            var bottom = Edge(0, 1);
+            AssertTimeline(Math.Abs(left - expectedWidth / 2) <= 2 && Math.Abs(right - expectedWidth / 2) <= 2
+                && Math.Abs(top - expectedWidth / 4) <= 2 && Math.Abs(bottom - expectedWidth / 4) <= 2,
+                $"Screen rectangle stretched or shifted: {backend} {phase}, stage={stage.Size}, expected width={expectedWidth}, edges={left},{right},{top},{bottom}.");
         }
     }
 }

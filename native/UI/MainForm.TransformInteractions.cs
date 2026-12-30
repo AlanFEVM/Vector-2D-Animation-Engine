@@ -130,7 +130,11 @@ internal sealed partial class MainForm : Form
         if (UpdateCanvasRotationPointer(e)) return;
         if (HandleReferenceCameraRightLookMouseMove(e)) return;
         if (UpdateCanvasViewDrag(e)) return;
-        if (_transientViewNavigationActive && _lastMouse is null) return;
+        if (_transientViewNavigationActive && _lastMouse is null)
+        {
+            UpdateZoomBrushTip(e.Location);
+            return;
+        }
 
         if (_brushColorPaletteActive)
         {
@@ -1309,12 +1313,18 @@ internal sealed partial class MainForm : Form
         if (IsRotationHandle(handle)) TryBeginRotationTransformFrame();
     }
 
+    // Inserting an anchor splits the tool's guide without changing the drawing.
+    // Keep that handle available for the next drag, never in the saved object.
+    private sealed record PendingDistortAnchor(VectorScene Scene, long Revision, int Frame, int[] Targets, DistortWarp Warp);
+    private PendingDistortAnchor? _pendingDistortAnchor;
+
     private void BeginDistortPointer(MouseEventArgs e)
     {
         if (e.Button != MouseButtons.Left) return;
         var world = _stage.TransformOverlayScreenToWorld(e.Location);
 
-        if (!TryResolveDistortWarp(out var activeWarp))
+        var existingWarp = TryResolveDistortWarp(out var activeWarp);
+        if (!existingWarp)
         {
             var overlayEnvelope = _stage.DistortFrame;
             var bounds = _stage.DistortFrame.Bounds;
@@ -1354,7 +1364,7 @@ internal sealed partial class MainForm : Form
         _distortCurrentEnvelope = activeWarp.Envelope;
         _distortVisualHandleActive = false;
         _activeDistortVisualHandle = default;
-        _distortReplaceExistingWarp = activeWarp.IsValid;
+        _distortReplaceExistingWarp = existingWarp && _pendingDistortAnchor is null;
 
         var hasVisualHandle = _stage.TryHitTestDistortVisualHandle(e.Location, out var visualHandle);
         if (IsControlPressed()
@@ -1374,7 +1384,14 @@ internal sealed partial class MainForm : Form
             _geometryDirty = false;
             _distortStartEnvelope = insertedEnvelope;
             _distortCurrentEnvelope = insertedEnvelope;
-            if (PresentDistortPointerPreview(new DistortWarp(_distortSourceFrame, insertedEnvelope)))
+            var insertedWarp = new DistortWarp(_distortSourceFrame, insertedEnvelope);
+            if (!existingWarp && SelectedSceneInstance() is null && _selectedObjects.Count > 0
+                && _selectedObjects.All(i => !_scene.TryGetObjectDistortionsView(i, out _)))
+            {
+                _pendingDistortAnchor = new(_scene, _scene.GeometryRevision, _frame, _selectedObjects.ToArray(), insertedWarp);
+                _stage.SetDistortOverlay(true, insertedEnvelope, ProjectedSceneTransformOverlay());
+            }
+            else if (PresentDistortPointerPreview(insertedWarp))
             {
                 _stage.SetDistortOverlay(
                     true,
@@ -1504,8 +1521,15 @@ internal sealed partial class MainForm : Form
     {
         if (!warp.IsValid || !EnsureDistortPointerPreviewTargets()) return false;
         var overrides = new Dictionary<int, DistortWarp[]>(_distortPreviewBaseStacks.Count);
+        DistortWarp[]? shared = null;
         foreach (var (objectIndex, baseline) in _distortPreviewBaseStacks)
         {
+            // Stacks are immutable between paints. Most selections share a single warp.
+            if (baseline.Length == 0 || baseline.Length == 1 && _distortPreviewReplaceLast.Contains(objectIndex))
+            {
+                overrides[objectIndex] = shared ??= [warp];
+                continue;
+            }
             DistortWarp[] next;
             if (_distortPreviewReplaceLast.Contains(objectIndex) && baseline.Length > 0)
             {
@@ -1522,7 +1546,7 @@ internal sealed partial class MainForm : Form
         }
 
         if (_distortPreviewScene is null || overrides.Count == 0) return false;
-        _stage.SetDistortPreview(_distortPreviewScene, overrides);
+        _stage.SetDistortPreview(_distortPreviewScene, overrides, editingStrokes: ReferenceEquals(_distortPreviewScene, _scene));
         _distortPreviewChanged = true;
         return true;
     }
@@ -1590,7 +1614,7 @@ internal sealed partial class MainForm : Form
         _distortPreviewChanged = false;
         try
         {
-            if (warp.IsValid) ApplyPersistentDistortWarp(warp);
+            if (warp.IsValid && ApplyPersistentDistortWarp(warp)) _pendingDistortAnchor = null;
         }
         finally
         {
@@ -1616,6 +1640,16 @@ internal sealed partial class MainForm : Form
     {
         warp = default;
         var instance = SelectedSceneInstance();
+        if (_pendingDistortAnchor is { } anchor)
+        {
+            if (instance is null && ReferenceEquals(anchor.Scene, _scene) && anchor.Revision == _scene.GeometryRevision
+                && _frame == anchor.Frame && _selectedObjects.SequenceEqual(anchor.Targets))
+            {
+                warp = anchor.Warp;
+                return true;
+            }
+            _pendingDistortAnchor = null;
+        }
         if (instance is not null)
         {
             var state = instance.EvaluateState(_frame);
@@ -1720,8 +1754,12 @@ internal sealed partial class MainForm : Form
             else if (next.Count == 0 || next[^1] != warp) next.Add(warp);
             updates.Add((objectIndex, next));
         }
-        var changedObjects = _scene.SetObjectDistortionsBatch(updates);
-        if (changedObjects) MarkProjectDirty();
+        var changedObjects = _scene.CommitObjectDistortions(updates, _stage.GetDistortGeometryForCommit);
+        if (changedObjects)
+        {
+            if (_scene.RefreshTimelineTweenMaterializationsAtEndpointFrame(_frame)) RebuildOnionSkinPreview();
+            MarkProjectDirty();
+        }
         return changedObjects;
     }
 

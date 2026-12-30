@@ -254,7 +254,10 @@ internal sealed partial class MainForm
             _inspectorPanelAnimationToWidth = _inspectorPanelOpen ? metrics.InspectorWidth : 0;
             _timelinePanelAnimationToHeight = _timelinePanelOpen ? metrics.TimelineHeight : 0;
 
-            _inspectorHost.Width = _inspectorPanelOpen ? metrics.InspectorWidth : 0;
+            // A hidden dock consumes no width. Keeping its previous size in Post
+            // avoids reflowing every inspector twice (to zero, then back).
+            if (!_postWorkspace)
+                _inspectorHost.Width = _inspectorPanelOpen ? metrics.InspectorWidth : 0;
             _inspectorHost.Visible = _inspectorPanelOpen;
             UpdateWorkspaceHeaderHeight();
             if (_timelinePanelOpen)

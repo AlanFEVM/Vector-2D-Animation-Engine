@@ -3551,7 +3551,7 @@ internal sealed partial class Direct2DStageRenderer
 
     private void DrawReference3DSelection(StageControl stage)
     {
-        if (stage.UsesProjectedSelectionBox)
+        if (stage.DrawProjectedSelectionBoxes)
         {
             foreach (var box in stage.ProjectedSelectionBoxes())
             {

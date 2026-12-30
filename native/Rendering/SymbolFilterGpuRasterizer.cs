@@ -14,16 +14,34 @@ namespace VectorAnimationEngine;
 internal sealed class SymbolFilterGpuRasterizer : IDisposable
 {
     private const int MaximumPixels = 4 * 1024 * 1024;
-    private static readonly Lazy<byte[]>[] Bytecode =
-    [
-        new(() => Compile(ShaderSource, "Pixels")),
-        new(() => Compile(ShaderSource, "Lines")),
-        new(() => Compile("#define ALPHA_ONLY\n" + ShaderSource, "Pixels")),
-        new(() => Compile("#define ALPHA_ONLY\n" + ShaderSource, "Lines"))
-    ];
+    private enum ComputePass { Pixels, Lines, FlashTiles }
+    // Each entry point has both a full-color and an alpha-only target.
+    private static readonly Lazy<byte[]>[] Bytecode = Enum.GetValues<ComputePass>()
+        .SelectMany(pass => new[] { LoadShader(pass, false), LoadShader(pass, true) }).ToArray();
+
+    private static Lazy<byte[]> LoadShader(ComputePass pass, bool alphaOnly) => new(() =>
+    {
+        var assembly = typeof(SymbolFilterGpuRasterizer).Assembly;
+        var variant = alphaOnly ? "Alpha" : "Color";
+        using var compiled = assembly.GetManifestResourceStream($"SymbolFilters.{pass}.{variant}.cso");
+        if (compiled is not null)
+        {
+            var bytes = new byte[checked((int)compiled.Length)];
+            compiled.ReadExactly(bytes);
+            return bytes;
+        }
+
+        // SDK-less builds retain the same HLSL and compile only on first use.
+        using var stream = assembly.GetManifestResourceStream("SymbolFilters.hlsl")
+            ?? throw new InvalidOperationException("Missing symbol filter shader.");
+        using var reader = new StreamReader(stream);
+        return Compile((alphaOnly ? "#define ALPHA_ONLY\n" : "") + reader.ReadToEnd(), pass.ToString());
+    });
+
     private ID3D11Device? _device;
     private ID3D11DeviceContext? _context;
     private readonly ID3D11ComputeShader?[] _shaders = new ID3D11ComputeShader?[Bytecode.Length];
+    private int _boundShader = -1;
     private readonly ID3D11ShaderResourceView[] _views = new ID3D11ShaderResourceView[2];
     private ID3D11Buffer? _constants;
     private Texture? _input, _output;
@@ -204,7 +222,9 @@ internal sealed class SymbolFilterGpuRasterizer : IDisposable
             {
                 // Commit only after every dispatch/readback succeeds. The CPU fallback
                 // rereads the bitmap if any part of the readback fails.
-                for (int y = 0; y < height; y++)
+                if (mapped.RowPitch == width * 4)
+                    Marshal.Copy(mapped.DataPointer, bytes, 0, width * height * 4);
+                else for (int y = 0; y < height; y++)
                     Marshal.Copy(mapped.DataPointer + checked((int)mapped.RowPitch * y), bytes, y * width * 4, width * 4);
             }
             finally { _context.Unmap(_readback!, 0); }
@@ -227,8 +247,12 @@ internal sealed class SymbolFilterGpuRasterizer : IDisposable
                     var target = Available(source, alphaOnly);
                     int whole = flash ? (int)Math.Ceiling(radius) - 1 : (int)Math.Floor(radius);
                     float fraction = flash ? (float)Math.Floor((radius - whole) * 255) : radius - whole;
+                    // Flash rounds every tap to a byte, so integer prefix sums are exact.
+                    // Keep the original accumulation order for unquantized float images.
+                    var dispatchPass = flash && radius >= 8 ? ComputePass.FlashTiles
+                        : radius > 32 ? ComputePass.Lines : ComputePass.Pixels;
                     Dispatch(source, null, target, new(new(width, height, flash ? 6 : 0, vertical ? 1 : 0),
-                        new(radius, whole, fraction, 2 * radius + 1), new(0, 0, 0, source.SingleChannel ? 1 : 0), default), radius > 32);
+                        new(radius, whole, fraction, 2 * radius + 1), new(0, 0, 0, source.SingleChannel ? 1 : 0), default), dispatchPass);
                     source = target;
                 }
             }
@@ -315,6 +339,9 @@ internal sealed class SymbolFilterGpuRasterizer : IDisposable
         using (var dxgi = _device!.QueryInterface<IDXGIDevice>())
         using (var adapter = dxgi.GetAdapter()) AdapterName = adapter.Description.Description;
         _constants = _device.CreateBuffer(new Constants[1], BindFlags.ConstantBuffer, ResourceUsage.Default, CpuAccessFlags.None, ResourceOptionFlags.None, 0, 0);
+        // This context is private to the filter accelerator. Keep the constant
+        // buffer and current shader bound until a switch or ClearState on release.
+        _context!.CSSetConstantBuffer(0, _constants);
     }
 
     private void EnsureSurfaces(int width, int height)
@@ -332,29 +359,38 @@ internal sealed class SymbolFilterGpuRasterizer : IDisposable
             (uint)_capacityWidth, (uint)_capacityHeight, 1, 1, BindFlags.None, ResourceUsage.Staging, CpuAccessFlags.Read, 1, 0, ResourceOptionFlags.None));
     }
 
-    private void Dispatch(Texture source, Texture? mask, Texture target, Constants constants, bool lines = false)
+    private void Dispatch(Texture source, Texture? mask, Texture target, Constants constants, ComputePass pass = ComputePass.Pixels)
     {
-        int index = (target.SingleChannel ? 2 : 0) + (lines ? 1 : 0);
-        var shader = _shaders[index] ??= _device!.CreateComputeShader(Bytecode[index].Value, null);
+        int index = 2 * (int)pass + (target.SingleChannel ? 1 : 0);
+        if (_boundShader != index)
+        {
+            var shader = _shaders[index] ??= _device!.CreateComputeShader(Bytecode[index].Value, null);
+            _context!.CSSetShader(shader);
+            _boundShader = index;
+        }
         _context!.UpdateSubresource(in constants, _constants!, 0, 0, 0, null);
-        _context.CSSetShader(shader);
-        _context.CSSetConstantBuffer(0, _constants!);
         try
         {
             _views[0] = source.View;
             _views[1] = mask?.View!;
             _context.CSSetShaderResources(0, _views);
             _context.CSSetUnorderedAccessView(0, target.Write!, 0);
-            if (lines) _context.Dispatch((uint)(((constants.Bounds.W == 0 ? constants.Bounds.Y : constants.Bounds.X) + 63) / 64), 1, 1);
-            else _context.Dispatch((uint)((constants.Bounds.X + 15) / 16), (uint)((constants.Bounds.Y + 15) / 16), 1);
+            uint width = (uint)constants.Bounds.X, height = (uint)constants.Bounds.Y;
+            if (pass == ComputePass.Pixels)
+                _context.Dispatch((width + 15) / 16, (height + 15) / 16, 1);
+            else
+            {
+                bool vertical = constants.Bounds.W != 0;
+                uint length = vertical ? height : width, count = vertical ? width : height;
+                if (pass == ComputePass.FlashTiles) _context.Dispatch((length + 255) / 256, count, 1);
+                else _context.Dispatch((count + 63) / 64, 1, 1);
+            }
         }
         finally
         {
             _views[0] = _views[1] = null!;
             _context.CSSetShaderResources(0, _views);
             _context.CSSetUnorderedAccessView(0, null!, 0);
-            _context.CSSetConstantBuffer(0, null!);
-            _context.CSSetShader(null!);
         }
     }
 
@@ -425,6 +461,7 @@ internal sealed class SymbolFilterGpuRasterizer : IDisposable
     {
         _results.Clear();
         _context?.ClearState();
+        _boundShader = -1;
         ReleaseSurfaces();
         _constants?.Dispose(); _constants = null;
         foreach (var item in _shaders) item?.Dispose();
@@ -525,148 +562,4 @@ internal sealed class SymbolFilterGpuRasterizer : IDisposable
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate uint ReleaseComObject(IntPtr blob);
-
-
-    private const string ShaderSource = """
-        cbuffer Settings : register(b0) { float4 bounds; float4 kernel; float4 tint; float4 effect; float4 endTint; float4 stopColors[16]; float4 stopOffsets[4]; };
-        Texture2D<float4> source : register(t0);
-        Texture2D<float4> mask : register(t1);
-        #ifdef ALPHA_ONLY
-        #define TEXEL float
-        #else
-        #define TEXEL float4
-        #endif
-        RWTexture2D<TEXEL> target : register(u0);
-        TEXEL Read(int2 p) {
-            if (any(p < 0) || any(p >= (int2)bounds.xy)) return 0;
-            float4 v = source.Load(int3(p, 0));
-            #ifdef ALPHA_ONLY
-            // First axis reads the original alpha. Later axes read R32_FLOAT.
-            return tint.w != 0 ? v.x : v.w;
-            #else
-            return float4(min(v.xyz, v.www), v.w);
-            #endif
-        }
-        float Alpha(int2 p) {
-            if (any(p < 0) || any(p >= (int2)bounds.xy)) return 0;
-            // When neither axis ran, the original RGBA image is still the mask.
-            float4 v = mask.Load(int3(p, 0));
-            return effect.w != 0 ? v.w : v.x;
-        }
-        float SampleAlpha(float2 q) {
-            int2 a = (int2)floor(q); float2 f = q - a;
-            return lerp(lerp(Alpha(a), Alpha(a+int2(1,0)), f.x), lerp(Alpha(a+int2(0,1)), Alpha(a+1), f.x), f.y);
-        }
-        float PlacedAlpha(int2 p) {
-            float alpha = 0;
-            [branch] if (all(effect.xy == 0)) alpha = Alpha(p);
-            else alpha = SampleAlpha((float2)p - effect.xy);
-            return alpha;
-        }
-        float4 PackColor(float4 value) {
-            // Match CPU half-up rounding, including premultiplied channel bounds.
-            value = floor(saturate(value) * 255 + 0.5) / 255;
-            return float4(min(value.xyz, value.www), value.w);
-        }
-        float Offset(uint i) { return stopOffsets[i / 4u][i % 4u]; }
-        float3 EncodeLinear(float3 v) {
-            float3 encoded = 1.055 * pow(max(v, 0), 1.0 / 2.4) - 0.055;
-            return v <= 0.0031308 ? v * 12.92 : encoded;
-        }
-        float4 Gradient(float t) {
-            int count = (int)kernel.y;
-            float4 color = stopColors[count - 1];
-            if (t < Offset(0)) color = stopColors[0];
-            else for (int i = 1; i < count; i++) {
-                if (t >= Offset(i)) continue;
-                color = lerp(stopColors[i - 1], stopColors[i], saturate((t - Offset(i - 1)) / max(1e-10, Offset(i) - Offset(i - 1))));
-                break;
-            }
-            return float4(color.w > 0 ? EncodeLinear(color.xyz / max(color.w, 1e-10)) : 0, color.w);
-        }
-        [numthreads(16,16,1)]
-        void Pixels(uint3 id : SV_DispatchThreadID) {
-            int2 p = id.xy;
-            if (any(p >= (int2)bounds.xy)) return;
-            if (bounds.z == 0 || bounds.z == 6) {
-                int2 axis = bounds.w == 0 ? int2(1,0) : int2(0,1);
-                bool flash = bounds.z == 6;
-                int radius = flash ? (int)kernel.y : (int)floor(kernel.x);
-                float fraction = flash ? kernel.z : kernel.x - radius;
-                TEXEL value = 0;
-                for (int i = -radius; i <= radius; i++)
-                    value += flash ? floor(Read(p + axis * i) * 255 + 0.5) : Read(p + axis * i);
-                TEXEL edge = Read(p - axis * (radius + 1));
-                TEXEL other = Read(p + axis * (radius + 1));
-                if (flash) value = saturate(floor((value * 255 + fraction * (floor(edge * 255 + 0.5) + floor(other * 255 + 0.5))) / (255 * kernel.w)) / 255);
-                else value = saturate((value + fraction * (edge + other)) / (2 * kernel.x + 1));
-                target[p] = value;
-                return;
-            }
-            #ifndef ALPHA_ONLY
-            float4 value = Read(p);
-            if (bounds.z == 1) {
-                float alpha = PlacedAlpha(p);
-                float behind = saturate(alpha * effect.z) * tint.w * (1 - value.w);
-                value += float4(tint.xyz, 1) * behind;
-                if (bounds.w != 0) value = PackColor(value);
-            } else if (bounds.z == 7) {
-                int options = (int)bounds.w;
-                bool inner = (options & 1) != 0;
-                bool knockout = (options & 2) != 0;
-                bool hide = (options & 4) != 0;
-                float alpha = PlacedAlpha(p);
-                float coverage = saturate((inner ? 1 - alpha : alpha) * effect.z * tint.w);
-                float added = coverage * (inner ? value.w : hide ? 1 : 1 - value.w);
-                float keep = knockout || hide ? 0 : inner ? 1 - coverage : 1;
-                value = PackColor(value * keep + float4(tint.xyz, 1) * added);
-            } else if (bounds.z == 8) {
-                value.xyz = value.w > 0 ? saturate(value.xyz / value.w * tint.xyz + effect.xyz) * value.w : 0;
-                value *= tint.w;
-            } else if (bounds.z == 9) {
-                value.xyz = clamp(float3(dot(kernel, value), dot(tint, value), dot(effect, value)), 0, value.www);
-            } else if (bounds.z >= 3) {
-                bool glow = bounds.z == 5;
-                float signal = glow ? Alpha(p) : SampleAlpha((float2)p + effect.xy) - SampleAlpha((float2)p - effect.xy);
-                float t = glow ? saturate(signal) : bounds.z == 4 ? (signal + 1) * 0.5 : signal >= 0 ? 1 : 0;
-                float4 color = kernel.y >= 2 ? Gradient(t) : lerp(tint, endTint, t);
-                float alpha = saturate(abs(signal) * effect.z) * kernel.x * color.w;
-                alpha *= glow ? 1 - value.w : value.w;
-                float keep = glow ? 1 : 1 - alpha / max(value.w, 1e-10);
-                value.xyz = value.xyz * keep + color.xyz * alpha;
-                if (glow) value.w += alpha;
-            } else {
-                value = PackColor(value);
-            }
-            target[p] = value;
-            #endif
-        }
-        // Large radii use sliding sums, so cost stays O(area), not O(area*radius).
-        [numthreads(64,1,1)]
-        void Lines(uint3 id : SV_DispatchThreadID) {
-            bool vertical = bounds.w != 0;
-            int length = vertical ? bounds.y : bounds.x;
-            int count = vertical ? bounds.x : bounds.y;
-            if (id.x >= (uint)count) return;
-            int2 axis = vertical ? int2(0,1) : int2(1,0);
-            int2 start = vertical ? int2(id.x,0) : int2(0,id.x);
-            bool flash = bounds.z == 6;
-            int radius = flash ? (int)kernel.y : (int)floor(kernel.x);
-            float fraction = flash ? kernel.z : kernel.x - radius;
-            TEXEL sum = 0;
-            for (int i=0; i<=min(radius,length-1); i++)
-                sum += flash ? floor(Read(start+axis*i) * 255 + 0.5) : Read(start+axis*i);
-            for (int pos=0; pos<length; pos++) {
-                TEXEL edge = Read(start+axis*(pos-radius-1));
-                TEXEL other = Read(start+axis*(pos+radius+1));
-                TEXEL value = flash
-                    ? floor((sum * 255 + fraction * (floor(edge * 255 + 0.5) + floor(other * 255 + 0.5))) / (255 * kernel.w)) / 255
-                    : (sum + fraction * (edge + other)) / (2*kernel.x+1);
-                target[start+axis*pos] = saturate(value);
-                TEXEL leaving = Read(start+axis*(pos-radius));
-                sum -= flash ? floor(leaving * 255 + 0.5) : leaving;
-                sum += flash ? floor(other * 255 + 0.5) : other;
-            }
-        }
-        """;
 }
