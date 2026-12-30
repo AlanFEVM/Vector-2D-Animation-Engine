@@ -230,7 +230,7 @@ internal sealed partial class MainForm
                         PointF.Empty, frame, opacity: 1, parentFps: projectFps);
                 stage.SetSceneCompositionResult(composition, requestPaint: false);
                 if (scene is not null)
-                    stage.SetSceneCompositionMaskClips(CreateSceneCompositionMaskClips(scene, frame, compositionSurface, composition));
+                    stage.SetSceneCompositionMaskClips(SceneCompositionMaskClip.Create(scene, frame, compositionSurface, composition));
                 previousExposure = exposure;
             }
             stage.Frame = frame;

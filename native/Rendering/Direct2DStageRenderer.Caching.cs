@@ -20,6 +20,7 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
 {
     private void ResetTarget()
     {
+        ClearPlanarGlow();
         ReleaseRenderCore();
         ClearVectorGroups();
         ClearEnvironmentSurface();

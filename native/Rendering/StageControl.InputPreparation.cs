@@ -2,17 +2,35 @@ namespace VectorAnimationEngine;
 
 internal sealed partial class StageControl
 {
+    // A standalone Stage can receive wheel input before MainForm has finished
+    // preparing its tools. Compile these methods once while the HWND opens.
+    private static int _zoomInputQueued;
+    private static void QueueZoomInputPreparation()
+    {
+        if (!System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled
+            || Interlocked.Exchange(ref _zoomInputQueued, 1) != 0) return;
+        _ = Task.Run(static () =>
+        {
+            StageInputPreparation.Compile(typeof(StageControl),
+                nameof(ZoomAt), nameof(ApplyZoomAt), nameof(CameraForZoomAt), nameof(PulseVectorPreview),
+                nameof(PulsePlanarHighlightPreview), nameof(ShouldUseGdiRasterZoomPreview),
+                nameof(CanUseGdiRasterZoomPreview), nameof(CompleteReferenceCameraTransitionForDirectInput),
+                nameof(ShouldUseZoomLodPreview), nameof(ZoomAtSmooth), nameof(QueueSmoothZoom),
+                nameof(ZoomReferenceCamera), nameof(ApplyReferenceZoom), nameof(PulseReferenceNavigationPreview),
+                nameof(PulseZoomLodIdleTimer), nameof(ScrollReferenceCamera), nameof(Update));
+            StageInputPreparation.Compile(typeof(Reference3DRenderPlanCacheKey), nameof(Reference3DRenderPlanCacheKey.Equals));
+        });
+    }
+
     internal static void PrepareNavigationCode() =>
         StageInputPreparation.Compile(typeof(StageControl),
             nameof(OnMouseDown), nameof(OnMouseMove), nameof(OnMouseUp), nameof(OnMouseCaptureChanged),
             nameof(TryBeginExistingGuideDrag), nameof(BeginInteractiveInput), nameof(EndInteractiveInput),
             nameof(LogSlowPointerFeedback), nameof(SetMotionTrackHover), nameof(PresentPendingInteractiveFrame),
-            nameof(Pan), nameof(PulseVectorPreview), nameof(PulsePlanarHighlightPreview),
-            nameof(OnMouseWheel), nameof(ZoomAtSmooth), nameof(QueueSmoothZoom), nameof(StartSmoothZoomFrames),
+            nameof(Pan), nameof(OnMouseWheel), nameof(StartSmoothZoomFrames),
             "get_" + nameof(SmoothZoomValue), "get_" + nameof(SmoothZoomFrameInterval),
             nameof(PresentSmoothZoomFrame),
-            nameof(AdvanceSmoothZoomFrame), nameof(ShouldUseGdiRasterZoomPreview),
-            nameof(CanUseGdiRasterZoomPreview), nameof(SetCanvasRotation),
+            nameof(AdvanceSmoothZoomFrame), nameof(SetCanvasRotation),
             nameof(TryGetObjectArrowSelectionBounds), nameof(SetDrawingObjectSelectionOverlay),
             nameof(HitTestFillEdgeBezierOverlay), nameof(HitTestHoveredLineHandle),
             nameof(GetCompositionHighlightContours), nameof(TryAccumulateTerrainInstanceHighlight),

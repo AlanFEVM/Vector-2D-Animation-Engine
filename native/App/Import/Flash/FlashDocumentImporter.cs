@@ -34,7 +34,8 @@ internal static partial class FlashDocumentImporter
         IProgress<FlashParseProgress>? progress = null, bool animationOnly = false)
     {
         if (FlashLegacyConversionBridge.IsLegacyBinaryFla(path) && FlashLegacyXflConverter.FindInstalled() is { } converter)
-            return converter.Import(path, progress, editableGeometry, animationOnly: animationOnly);
+            return LoadLegacy(converter, path, progress,
+                output => LoadConvertedLegacy(path, output, editableGeometry, progress, animationOnly));
 
         return LoadXfl(path, path, editableGeometry, progress, convertedLegacy: false, animationOnly);
     }
@@ -46,11 +47,40 @@ internal static partial class FlashDocumentImporter
     {
         (progress as ICancelableFlashProgress)?.Cancellation.ThrowIfCancellationRequested();
         if (FlashLegacyConversionBridge.IsLegacyBinaryFla(path) && FlashLegacyXflConverter.FindInstalled() is { } converter)
-            return converter.Import(path, progress, editableGeometry: true, animationOnly, direct: true);
+            return LoadLegacy(converter, path, progress,
+                output => LoadDirectXfl(output, path, progress, convertedLegacy: true, animationOnly));
         return LoadDirectXfl(path, path, progress, convertedLegacy: false, animationOnly);
     }
 
-    internal static FlashDocumentImportResult LoadDirectXfl(string path, string sourcePath,
+    private static FlashDocumentImportResult LoadLegacy(FlashLegacyXflConverter converter,
+        string sourcePath, IProgress<FlashParseProgress>? progress, Func<string, FlashDocumentImportResult> readConverted)
+    {
+        var cancellation = (progress as ICancelableFlashProgress)?.Cancellation ?? default;
+        cancellation.ThrowIfCancellationRequested();
+        progress?.Report(new("Converting legacy Flash document", Item: Path.GetFileName(sourcePath)));
+        var directory = Directory.CreateTempSubdirectory("v2d-legacy-fla-");
+        try
+        {
+            var (output, charset) = converter.ConvertToXfl(sourcePath, directory.FullName, cancellation);
+            if (!IsZipContainer(output))
+                throw new InvalidDataException("JPEXS FLA Convert did not produce a ZIP/XFL document.");
+
+            var converted = readConverted(output);
+            return converted with
+            {
+                Diagnostics = [new FlashImportDiagnostic("legacy-ansi-charset", Path.GetFileName(sourcePath),
+                    UiLocalization.T("Legacy ANSI encoding") + " · " + charset), .. converted.Diagnostics]
+            };
+        }
+        finally
+        {
+            try { directory.Delete(recursive: true); }
+            catch (IOException exception) { AppLog.Warn($"Could not clean up legacy FLA conversion files: {exception.Message}"); }
+            catch (UnauthorizedAccessException exception) { AppLog.Warn($"Could not clean up legacy FLA conversion files: {exception.Message}"); }
+        }
+    }
+
+    private static FlashDocumentImportResult LoadDirectXfl(string path, string sourcePath,
         IProgress<FlashParseProgress>? progress, bool convertedLegacy, bool animationOnly)
     {
         FlashImportDiagnostic? retry = null;

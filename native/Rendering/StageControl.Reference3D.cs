@@ -55,12 +55,6 @@ internal readonly record struct SpatialTransformHandleHit(
 
 internal readonly record struct SpatialRay(Vector3 Origin, Vector3 Direction);
 
-internal sealed record SceneCompositionMaskClip(
-    VectorScene TargetScene,
-    VectorScene MaskScene,
-    int Frame,
-    IReadOnlySet<int> TargetObjectIndices);
-
 internal readonly record struct Reference3DProjectedContour(
     PointF[] Points,
     bool Closed,

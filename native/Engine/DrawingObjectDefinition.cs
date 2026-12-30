@@ -469,26 +469,4 @@ internal sealed class DrawingObjectDefinition : ICompositionDefinition, IEditabl
 
         if (reassignedInstance) _instanceIndex.Invalidate();
     }
-
-    public VaultItem ToVaultItem()
-    {
-        var payload = string.Join(Environment.NewLine, new[]
-        {
-            $"DrawingObjectId: {Id}",
-            $"Name: {Name}",
-            $"Kind: {Kind}",
-            $"CreatedAt: {CreatedAt:O}",
-            Detail
-        });
-
-        return new VaultItem
-        {
-            Kind = "Symbol",
-            Name = Name,
-            Detail = Detail,
-            Payload = payload,
-            ReferenceKind = "DrawingObject",
-            ReferenceId = Id
-        };
-    }
 }

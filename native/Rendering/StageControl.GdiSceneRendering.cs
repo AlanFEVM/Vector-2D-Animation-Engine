@@ -247,23 +247,30 @@ internal sealed partial class StageControl : Control
             if (shape is not (ShapeKind.Path or ShapeKind.Freeform)
                 && !(includePrimitives && shape is ShapeKind.Rectangle or ShapeKind.Ellipse)
                 || TryGetObjectDistortionsForRendering(scene, index, out _)) return null;
-            var box = order.CollectedWorldBounds(index);
-            var first = WorldToScreen(box.Left, box.Top);
-            var last = WorldToScreen(box.Right, box.Bottom);
-            var pixels = RectangleF.FromLTRB(first.X, first.Y, last.X, last.Y);
-            // Include AA, the minimum screen pen, square caps and long miter joins.
-            var join = scene.GetSvgStrokeStyle(index) is { Join: SvgNativeJoin.Miter } style
-                ? style.MiterLimit : 1f;
-            var margin = 4 + Math.Max(1.5f, WorldLengthToScreen(scene.Stroke[index])) * join;
-            pixels.Inflate(margin, margin);
-            if (!float.IsFinite(pixels.Left + pixels.Top + pixels.Right + pixels.Bottom)) return null;
-            area = area.IsEmpty ? pixels : RectangleF.Union(area, pixels);
+            if (!IncludeFilterSource(scene, order, index, ref area)) return null;
         }
         var padding = compositor.Padding;
         area.Intersect(new RectangleF(-padding.Left, -padding.Top, compositor.SurfaceSize.Width, compositor.SurfaceSize.Height));
         if (area.IsEmpty) return null;
         return Rectangle.FromLTRB((int)MathF.Floor(area.Left), (int)MathF.Floor(area.Top),
             (int)MathF.Ceiling(area.Right), (int)MathF.Ceiling(area.Bottom));
+    }
+
+    // Both compositors need the same unrotated source bounds, including AA,
+    // the minimum screen pen, square caps and long miter joins.
+    internal bool IncludeFilterSource(VectorScene scene, SceneRenderOrderBuffer order, int index, ref RectangleF area)
+    {
+        var box = order.CollectedWorldBounds(index);
+        var first = WorldToScreen(box.Left, box.Top);
+        var last = WorldToScreen(box.Right, box.Bottom);
+        var pixels = RectangleF.FromLTRB(first.X, first.Y, last.X, last.Y);
+        var join = scene.GetSvgStrokeStyle(index) is { Join: SvgNativeJoin.Miter } style
+            ? style.MiterLimit : 1f;
+        var margin = 4 + Math.Max(1.5f, WorldLengthToScreen(scene.Stroke[index])) * join;
+        pixels.Inflate(margin, margin);
+        if (!float.IsFinite(pixels.Left + pixels.Top + pixels.Right + pixels.Bottom)) return false;
+        area = area.IsEmpty ? pixels : RectangleF.Union(area, pixels);
+        return true;
     }
 
     private LayerBlendCompositor LayerCompositor()

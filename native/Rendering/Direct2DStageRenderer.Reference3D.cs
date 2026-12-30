@@ -1451,6 +1451,8 @@ internal sealed partial class Direct2DStageRenderer
             {
                 color = solidStrokeArgb;
             }
+            if (_recordingFrontGlow && RecordFrontGlowHairline(stage, objectIndex, geometry, BrushFor(color), width))
+                return;
             if (shape == ShapeKind.Line)
             {
                 DrawReference3DLineStroke(stage, item, BrushFor(color), width);

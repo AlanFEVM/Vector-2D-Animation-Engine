@@ -10,7 +10,7 @@ internal sealed partial class Direct2DStageRenderer
 
     private bool TryRecordReferenceNavigationFillEdge(ID2D1Geometry geometry, ID2D1Brush brush, float width)
     {
-        if (!_recordingReferenceNavigation) return false;
+        if (!_recordingReferenceNavigation && !_recordingFrontGlow) return false;
         _referenceNavigationFixedEdgeStyle ??= _factory!.CreateStrokeStyle(new StrokeStyleProperties1
         { TransformType = StrokeTransformType.Fixed, MiterLimit = 10 });
         _target!.DrawGeometry(geometry, brush, width, _referenceNavigationFixedEdgeStyle);
@@ -26,14 +26,25 @@ internal sealed partial class Direct2DStageRenderer
     private bool TryRecordReferenceNavigationGeometry(ID2D1Geometry geometry, ID2D1Brush brush,
         bool fill, float width = 0, ID2D1StrokeStyle? style = null)
     {
-        if (!_recordingReferenceNavigation || _deviceContext2 is null) return false;
+        if ((!_recordingReferenceNavigation && !_recordingFrontGlow) || _deviceContext2 is null) return false;
         // Retain device-side tessellation at a tolerance sufficient for the
         // maximum supported navigation zoom, rather than re-tessellating paths
         // every time a command list is replayed at a new scale.
         var transform = _target!.Transform;
         var transformScale = MathF.Sqrt(transform.M11 * transform.M11 + transform.M12 * transform.M12
             + transform.M21 * transform.M21 + transform.M22 * transform.M22);
-        var tolerance = 0.2f / Math.Max(1, transformScale * 8 / _referenceNavigationZoom);
+        float zoom = _recordingFrontGlow ? _frontGlowZoom : _referenceNavigationZoom;
+        var tolerance = 0.2f / Math.Max(1, transformScale * 8 / zoom);
+        if (_recordingFrontGlow)
+        {
+            // The command list retains the realization. Keep these out of the
+            // separate, pointer-keyed reference navigation cache.
+            using var front = fill
+                ? _deviceContext2.CreateFilledGeometryRealization(geometry, tolerance)
+                : _deviceContext2.CreateStrokedGeometryRealization(geometry, tolerance, width, style);
+            _deviceContext2.DrawGeometryRealization(front, brush);
+            return true;
+        }
         var key = (geometry.NativePointer, fill, width, style?.NativePointer ?? IntPtr.Zero, tolerance);
         if (_retainedNavigationRealizations.TryGetValue(key, out var cached))
         {

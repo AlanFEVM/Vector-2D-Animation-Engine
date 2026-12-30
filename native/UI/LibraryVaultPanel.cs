@@ -1480,11 +1480,9 @@ internal sealed partial class LibraryVaultPanel : UserControl
                 {
                     if (!includeAllSymbols && !filter.Matches(symbol.AssetTagIds,
                         symbol.Name, symbol.Kind, symbol.Detail)) continue;
-                    var item = symbol.ToVaultItem();
-                    item.Detail = DrawingObjectDetail(symbol);
                     var node = new TreeNode(symbol.Name)
                     {
-                        Tag = new VaultRow(item, symbol, IsProjectObject: true)
+                        Tag = new VaultRow(CreateSymbolVaultItem(symbol), symbol, IsProjectObject: true)
                     };
                     ApplyAssetTagNodeStyle(node, symbol, tagOrder, project.AssetTags);
                     nodes.Add(node);
@@ -1657,11 +1655,21 @@ internal sealed partial class LibraryVaultPanel : UserControl
         }
     }
 
-    private static string DrawingObjectDetail(DrawingObjectDefinition drawingObject)
+    private static VaultItem CreateSymbolVaultItem(DrawingObjectDefinition symbol) => new()
     {
-        return $"{drawingObject.Scene.ObjectCount} objects, {drawingObject.Scene.LayerCount} layers, "
-            + $"{drawingObject.Instances.Count} nested instances";
-    }
+        Kind = "Symbol",
+        Name = symbol.Name,
+        Detail = $"{symbol.Scene.ObjectCount} objects, {symbol.Scene.LayerCount} layers, "
+            + $"{symbol.Instances.Count} nested instances",
+        Payload = string.Join(Environment.NewLine,
+            $"DrawingObjectId: {symbol.Id}",
+            $"Name: {symbol.Name}",
+            $"Kind: {symbol.Kind}",
+            $"CreatedAt: {symbol.CreatedAt:O}",
+            symbol.Detail),
+        ReferenceKind = "DrawingObject",
+        ReferenceId = symbol.Id
+    };
 
     private static void AddEmptyRow(ListView list, string name, string detail)
     {

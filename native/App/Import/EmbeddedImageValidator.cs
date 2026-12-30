@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 namespace VectorAnimationEngine;
 
 /// <summary>Only bounded PNG/JPEG raster data may cross the SVG bundle resource boundary.</summary>
-internal static class FlashEmbeddedImageValidator
+internal static class EmbeddedImageValidator
 {
     internal static bool IsValidDataImage(string value)
     {

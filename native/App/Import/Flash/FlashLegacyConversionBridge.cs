@@ -2,6 +2,7 @@ using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
 using System.Xml;
+using static VectorAnimationEngine.FlashBridgeFiles;
 
 namespace VectorAnimationEngine;
 
@@ -17,16 +18,13 @@ internal sealed record FlashLegacyConversionPlan(
 /// </summary>
 internal static class FlashLegacyConversionBridge
 {
-    private const long MaximumFlaBytes = 512L * 1024 * 1024;
+    private const string ReparseError = "Conversion paths cannot contain symbolic links or reparse points.";
     private const long MaximumDocumentBytes = 32L * 1024 * 1024;
-    private const long MaximumStatusBytes = 64L * 1024;
     private const string SourceName = "legacy-source.fla";
     private const string ScriptName = "convert.jsfl";
     private const string OutputName = "converted.fla";
     private const string StatusName = "conversion-status.txt";
     private const string XflNamespace = "http://ns.adobe.com/xfl/2008/";
-    private static readonly byte[] OleSignature = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
-    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
     internal static bool IsLegacyBinaryFla(string path)
     {
@@ -34,7 +32,7 @@ internal static class FlashLegacyConversionBridge
         {
             var fullPath = RequireAbsolutePath(path, nameof(path));
             if (!string.Equals(Path.GetExtension(fullPath), ".fla", StringComparison.OrdinalIgnoreCase)) return false;
-            EnsureSafePath(fullPath);
+            EnsureSafePath(fullPath, ReparseError);
             using var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read);
             if (stream.Length is < 8 or > MaximumFlaBytes) return false;
             Span<byte> signature = stackalloc byte[8];
@@ -53,25 +51,9 @@ internal static class FlashLegacyConversionBridge
         using var sourceStream = OpenBinarySource(sourceFlaPath);
 
         var directory = RequireAbsolutePath(outputDirectory, nameof(outputDirectory));
-        EnsureSafePath(directory);
-        if (File.Exists(directory)) throw new IOException("The conversion destination must be a directory.");
-        Directory.CreateDirectory(directory);
-        EnsureSafePath(directory);
-        if (Directory.EnumerateFileSystemEntries(directory).Any())
-        {
-            throw new IOException("The conversion destination must be empty; existing files will not be overwritten.");
-        }
-
-        var plan = new FlashLegacyConversionPlan(
-            Path.Combine(directory, SourceName),
-            Path.Combine(directory, ScriptName),
-            Path.Combine(directory, OutputName),
-            Path.Combine(directory, StatusName));
-        using (var copy = new FileStream(plan.WorkingSourcePath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-        {
-            sourceStream.CopyTo(copy);
-            copy.Flush(true);
-        }
+        PrepareDirectory(directory, "conversion", ReparseError);
+        var plan = PlanFor(Path.Combine(directory, OutputName));
+        CopySource(sourceStream, plan.WorkingSourcePath);
         WriteNewText(plan.CompletionPath, "PENDING\nRun convert.jsfl using Commands > Run Command in Flash CS5 or later / Adobe Animate.\n");
         WriteNewText(plan.ScriptPath, CreateScript(plan));
         return plan;
@@ -83,7 +65,7 @@ internal static class FlashLegacyConversionBridge
         var source = RequireAbsolutePath(path, nameof(path));
         if (!Path.GetExtension(source).Equals(".fla", StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("The legacy source must be a .fla file.", nameof(path));
-        EnsureSafePath(source);
+        EnsureSafePath(source, ReparseError);
 
         var stream = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read);
         try
@@ -104,6 +86,21 @@ internal static class FlashLegacyConversionBridge
         }
     }
 
+    private static FlashLegacyConversionPlan PlanFor(string output)
+    {
+        var directory = Path.GetDirectoryName(output)!;
+        return new(Path.Combine(directory, SourceName), Path.Combine(directory, ScriptName),
+            output, Path.Combine(directory, StatusName));
+    }
+
+    internal static void ValidateOutputIfPresent(string output)
+    {
+        if (!Path.GetFileName(output).Equals(OutputName, StringComparison.OrdinalIgnoreCase)) return;
+        var plan = PlanFor(output);
+        if (File.Exists(plan.CompletionPath) && !TryGetCompletedPath(plan, out _, out var error))
+            throw new InvalidDataException(error);
+    }
+
     internal static bool TryGetCompletedPath(FlashLegacyConversionPlan plan, out string path, out string error)
     {
         path = string.Empty;
@@ -117,21 +114,14 @@ internal static class FlashLegacyConversionBridge
                 error = "The Adobe conversion has not reported a result. Run convert.jsfl using Commands > Run Command.";
                 return false;
             }
-            var statusInfo = new FileInfo(plan.CompletionPath);
-            if (statusInfo.Length is <= 0 or > MaximumStatusBytes)
-            {
-                throw new InvalidDataException("The Adobe conversion status file is empty or too large.");
-            }
-            var status = File.ReadAllText(plan.CompletionPath, StrictUtf8).TrimStart('\ufeff');
-            var firstLineEnd = status.IndexOf('\n');
-            var state = (firstLineEnd < 0 ? status : status[..firstLineEnd]).TrimEnd('\r');
+            var (state, detail) = ReadStatus(plan.CompletionPath, "The Adobe conversion status file is empty or too large.");
             if (!string.Equals(state, "SUCCEEDED", StringComparison.Ordinal))
             {
                 error = state switch
                 {
                     "PENDING" => "The Adobe conversion is pending. Run convert.jsfl in Flash CS5 or later / Adobe Animate.",
                     "RUNNING" => "Adobe has started conversion but has not completed it. Check Adobe for an open-file error, dialog, or cancelled script.",
-                    "FAILED" => "Adobe conversion failed: " + (firstLineEnd < 0 ? "No details were reported." : status[(firstLineEnd + 1)..].Trim()),
+                    "FAILED" => "Adobe conversion failed: " + (detail ?? "No details were reported."),
                     _ => "The Adobe conversion reported an unrecognized status."
                 };
                 return false;
@@ -260,7 +250,7 @@ internal static class FlashLegacyConversionBridge
             {
                 throw new ArgumentException("Conversion plan files must use the prepared names in one directory.", nameof(plan));
             }
-            EnsureSafePath(fullPath);
+            EnsureSafePath(fullPath, ReparseError);
         }
     }
 
@@ -273,31 +263,5 @@ internal static class FlashLegacyConversionBridge
         var fullPath = Path.GetFullPath(path);
         if (fullPath.Length > 1024) throw new ArgumentException("The normalized conversion path is too long.", parameter);
         return fullPath;
-    }
-
-    private static void EnsureSafePath(string path)
-    {
-        var current = path;
-        while (!string.IsNullOrEmpty(current))
-        {
-            if (File.Exists(current) || Directory.Exists(current))
-            {
-                if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
-                {
-                    throw new InvalidDataException("Conversion paths cannot contain symbolic links or reparse points.");
-                }
-            }
-            var parent = Path.GetDirectoryName(current);
-            if (string.Equals(parent, current, StringComparison.OrdinalIgnoreCase)) break;
-            current = parent;
-        }
-    }
-
-    private static void WriteNewText(string path, string text)
-    {
-        using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-        var bytes = StrictUtf8.GetBytes(text);
-        stream.Write(bytes);
-        stream.Flush(true);
     }
 }

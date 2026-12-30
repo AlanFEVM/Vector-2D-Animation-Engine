@@ -76,6 +76,13 @@ internal static class ProjectVaultStore
 
     private static readonly UTF8Encoding Utf8WithoutBom = new(encoderShouldEmitUTF8Identifier: false);
 
+    internal static string SafeProjectFileName(string name)
+    {
+        var invalid = Path.GetInvalidFileNameChars().ToHashSet();
+        var normalized = new string(name.Trim().Select(character => invalid.Contains(character) ? '_' : character).ToArray()).Trim();
+        return string.IsNullOrWhiteSpace(normalized) ? "Untitled Project" : normalized;
+    }
+
     internal static string Save(VectorProject project, string manifestPath) => Save(project, manifestPath, null);
 
     internal static string Save(VectorProject project, string manifestPath, IProgress<ProjectSaveProgress>? progress)

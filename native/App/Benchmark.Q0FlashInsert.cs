@@ -8,23 +8,23 @@ internal static partial class Benchmark
         AssertImportedLiveGlows(root);
         foreach (var animation in new[] { false, true })
         {
-            var result = MainForm.LoadFlashImportSource(fla, animationOnly: animation);
+            var result = FlashProjectImport.Load(fla, animationOnly: animation);
             AssertTimeline(result.Fps == 24 && result.Diagnostics.Any(note => note.Code == "q0fla-warning")
                 && result.Width == 160 && result.Height == 120 && result.FrameCount == 4,
                 "Insert did not use q0fla's integer clock and conversion report.");
             Check(result.Project);
-            var path = MainForm.SaveImportedFlashProject(result, Path.Combine(root, "Rust" + animation));
+            var path = FlashProjectImport.SaveNewProject(result, Path.Combine(root, "Rust" + animation));
             Check(ProjectVaultStore.Load(path));
         }
 
         var damaged = Path.Combine(root, "损坏的动画.FLA");
         File.WriteAllBytes(damaged, FlashOleFixture());
-        ExpectInvalidData(() => MainForm.LoadFlashImportSource(damaged), "q0fla accepted a truncated OLE container.");
+        ExpectInvalidData(() => FlashProjectImport.Load(damaged), "q0fla accepted a truncated OLE container.");
         using var stop = new CancellationTokenSource();
         stop.Cancel();
         try
         {
-            MainForm.LoadFlashImportSource(fla, new CancelFlashPathImport(stop));
+            FlashProjectImport.Load(fla, new CancelFlashPathImport(stop));
             throw new InvalidOperationException("Canceled q0fla import opened a document.");
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
@@ -117,13 +117,13 @@ internal static partial class Benchmark
         foreach (var file in new[] { fla, xfl })
         foreach (var animation in new[] { false, true })
         {
-            var result = MainForm.LoadFlashImportSource(file, animationOnly: animation);
+            var result = FlashProjectImport.Load(file, animationOnly: animation);
             AssertTimeline(!result.Diagnostics.Any(n => n.Code is "flash-glow-fallback" or "flash-filter-bitmaps")
                 && (file != fla || result.Diagnostics.Any(n => n.Code == "flash-glow-source")),
                 "Flash import did not recover live glow from the original placement.");
             Check(result.Project);
             var output = Path.Combine(root, "GlowSaved" + Path.GetExtension(file) + animation);
-            Check(ProjectVaultStore.Load(MainForm.SaveImportedFlashProject(result, output)));
+            Check(ProjectVaultStore.Load(FlashProjectImport.SaveNewProject(result, output)));
         }
         static void Check(VectorProject project)
         {
@@ -148,7 +148,7 @@ internal static partial class Benchmark
                 + "</elements></DOMFrame>"));
             foreach (var file in new[] { fla, xfl })
             {
-                var scene = MainForm.LoadFlashImportSource(file).Project.Scenes.Single();
+                var scene = FlashProjectImport.Load(file).Project.Scenes.Single();
                 var middle = scene.Instances.Select(i => i.EvaluateState(1)).Single(s => s.Visible);
                 var actual = middle.Filters.Glow;
                 AssertTimeline(actual is { Opacity: 0.5f, QuantizedBlur: true }
@@ -172,7 +172,7 @@ internal static partial class Benchmark
         WriteFlashZipFixture(fla, ("DOMDocument.xml", nested), ("LIBRARY/Leaf.xml", symbol), ("LIBRARY/Holder.xml", holder));
         foreach (var file in new[] { fla, xfl })
         {
-            var project = MainForm.LoadFlashImportSource(file).Project;
+            var project = FlashProjectImport.Load(file).Project;
             var parent = project.DrawingObjects.Single(s => s.Name == "Holder");
             AssertTimeline(project.ImageAssets.Count == 0 && project.Scenes.Single().Instances.Single().Filters.Blur.Enabled
                 && parent.Instances.Single().Filters.Glow is { Strength: 6, Opacity: 0.5f },
@@ -181,7 +181,7 @@ internal static partial class Benchmark
 
         Write(Document("<DOMFrame index='0'><elements>" + Instance(20, "<GlowFilter strength='300'/>")
             + Instance(60, glow + "<BevelFilter/>") + "</elements></DOMFrame>"));
-        var fallback = MainForm.LoadFlashImportSource(fla);
+        var fallback = FlashProjectImport.Load(fla);
         var recovered = fallback.Project.Scenes.Single().Instances.OrderBy(i => i.X).ToArray();
         AssertTimeline(fallback.Diagnostics.Any(d => d.Code == "flash-glow-fallback")
             && fallback.Diagnostics.Any(d => d.Code == "flash-effect-omitted")

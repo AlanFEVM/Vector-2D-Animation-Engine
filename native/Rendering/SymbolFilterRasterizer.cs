@@ -13,7 +13,7 @@ internal readonly record struct SymbolFilterPadding(int Left, int Top, int Right
 // All work is local to this invocation; no bitmap, device, or Stage state is retained.
 internal static class SymbolFilterRasterizer
 {
-    private const int BoxPasses = 3;
+    internal const int BoxPasses = 3;
 
     // Preserve the original per-pass kernel (radius BlurX/Y * pixelScale / 3).
     // Quality controls repetitions; missing legacy fields retain three passes.

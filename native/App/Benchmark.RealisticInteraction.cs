@@ -34,6 +34,14 @@ internal static partial class Benchmark
         try
         {
             Environment.SetEnvironmentVariable("VECTOR_DISABLE_EXPLICIT_GPU", null);
+            var glowView = Environment.GetEnvironmentVariable("VECTOR_BENCH_GLOW_ZOOM");
+            if (glowView is "1" or "front" or "strong" or "front-strong")
+            {
+                RunGlowZoomBenchmark(front: glowView.StartsWith("front", StringComparison.Ordinal),
+                    strength: glowView.EndsWith("strong", StringComparison.Ordinal) ? 10 : 1);
+                Console.WriteLine("realistic_interaction=ok");
+                return;
+            }
             if (Environment.GetEnvironmentVariable("VECTOR_BENCH_LIVE_PAN") == "1")
             {
                 var available = RunLiveGdiPanCaptureCheck();
@@ -74,6 +82,153 @@ internal static partial class Benchmark
         }
 
         Console.WriteLine("realistic_interaction=ok");
+    }
+
+    // Measure the first actual zoom through Present as well as the entire
+    // bidirectional sweep. Screenshots are taken separately, never per sample.
+    private static void RunGlowZoomBenchmark(bool front, float strength)
+    {
+        const int count = 200, half = 24;
+        var project = VectorProject.CreateEmpty();
+        var scene = project.Scenes[0];
+        var symbols = new[] { project.DrawingObjects[0], project.AddDrawingObject() };
+        for (int i = 0; i < symbols.Length; ++i)
+            symbols[i].Scene.AddObject(0, PointF.Empty, new SizeF(140, 96), 0, 12.5f,
+                Color.Teal, Color.White, 4, i == 0 ? ShapeKind.Rectangle : ShapeKind.Ellipse);
+        Color[] colors = [Color.Red, Color.Lime, Color.Blue];
+        PointF Position(int i) => new((i % 20 - 9.5f) * 281.25f, (i / 20 - 4.5f) * 303.75f);
+        for (int i = 0; i < count; ++i)
+        {
+            AssertTimeline(project.TryAddSceneInstance(scene.Id, symbols[i % 2].Id, Position(i), 0, out var item),
+                "Could not create a glow instance.");
+            item!.RotationZ = 0.07f * (i % 13);
+            item.Filters = new() { Glow = SymbolGlowFilter.NewLight.WithStrength(strength) with { ColorArgb = colors[i % 3].ToArgb() } };
+        }
+        var composed = new VectorScene();
+        var result = SceneCompositionBuilder.Build(composed, scene, project.DrawingObjects, 0,
+            includeDirectDrawing: front, compositeWithHostLayers: !front);
+        AssertTimeline(composed.ObjectCount == count && Enumerable.Range(0, composed.LayerCount)
+            .Count(layer => composed.GetLayerSymbolFilters(layer).UsesAdditiveGlow) == count,
+            "Expected 200 separately filtered symbols.");
+        using var host = new Form { AutoScaleMode = AutoScaleMode.None, FormBorderStyle = FormBorderStyle.None,
+            ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Location = Point.Empty,
+            ClientSize = new Size(1920, 1080) };
+        using var stage = new StageControl(front ? composed : scene.DrawingScene) { Dock = DockStyle.Fill,
+            WorldGridOpacity = 0, BackColor = Color.FromArgb(18, 20, 22) };
+        host.Controls.Add(stage);
+        stage.ConfigureReferenceView(scene, SceneDimension.TwoD);
+        stage.SetSceneCompositionResult(result, composed);
+        if (!front) stage.BindUnderlayScene(composed, result.HostLayerRanges);
+        stage.RestoreViewState(stage.CaptureViewState() with { Zoom = 4, CameraX = 0, CameraY = 0,
+            ReferenceTargetX = 0, ReferenceTargetY = 0, ReferenceTargetZ = 0, ReferenceZoomScale = 4 });
+        AssertTimeline(stage.RendersReferenceProjection == front, "Unexpected glow camera.");
+        var show = Stopwatch.GetTimestamp();
+        host.Show();
+        Application.DoEvents();
+        var initial = Stopwatch.GetElapsedTime(show).TotalMilliseconds;
+        var renderer = (Direct2DStageRenderer)RequireField(typeof(StageControl), "_direct2DRenderer").GetValue(stage)!;
+        AssertTimeline(stage.ClientSize == new Size(1920, 1080) && stage.LastStats.DrawnObjects == count,
+            $"Glow fixture size={stage.ClientSize}, stats={stage.LastStats}");
+        Console.WriteLine($"glow_zoom_setup_ms={initial:F3},viewport=1920x1080,front={front},zoom={stage.ActiveViewZoom}..{stage.ActiveViewZoom * 2},instances={count},"
+            + $"strength={strength},layers={composed.LayerCount},adapter={renderer.GpuAdapterName},warmup_zoom_frames=0");
+        var samples = new double[half * 4];
+        var factor = MathF.Pow(2, 1f / half);
+        var anchor = new Point(960, 540);
+        var paths = new Dictionary<string, int>();
+        int minDrawn = int.MaxValue;
+        int worst = 0;
+        double inputMs = 0, commandsMs = 0, presentMs = 0;
+        for (int i = 0; i < samples.Length; ++i)
+        {
+            var before = stage.RenderedFrameCount;
+            var started = Stopwatch.GetTimestamp();
+            var step = i % (half * 2) < half ? factor : 1f / factor;
+            if (front) stage.ZoomReferenceCamera(step);
+            else stage.ZoomAt(anchor, step, interactivePreview: true);
+            long inputEnd = Stopwatch.GetTimestamp();
+            stage.Update();
+            if (stage.RenderedFrameCount == before) PaintStage(stage);
+            samples[i] = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+            if (samples[i] >= samples[worst])
+            {
+                worst = i;
+                inputMs = Stopwatch.GetElapsedTime(started, inputEnd).TotalMilliseconds;
+                commandsMs = stage.LastDirect2DCommandMilliseconds;
+                presentMs = stage.LastDirect2DPresentMilliseconds;
+            }
+            minDrawn = Math.Min(minDrawn, stage.LastStats.DrawnObjects);
+            var path = stage.LastFrameUsedDirect2D ? stage.LastDirect2DSceneDrawPath : "gdi";
+            paths[path] = paths.GetValueOrDefault(path) + 1;
+            var zoom = front ? stage.ReferenceZoomScale : stage.Zoom;
+            if (i % half == half - 1) AssertTimeline(Math.Abs(zoom - (i / half % 2 == 0 ? 8 : 4)) < 0.001f,
+                "Glow zoom did not reach the requested scale.");
+        }
+        var first = samples[0];
+        Console.WriteLine($"glow_zoom_slowest_frame={worst + 1},input_ms={inputMs:F3},commands_ms={commandsMs:F3},present_ms={presentMs:F3}");
+        Array.Sort(samples);
+        var slow = samples.Count(t => t >= 10);
+        Console.WriteLine($"glow_zoom_frames={samples.Length},first_ms={first:F3},avg_ms={samples.Average():F3},"
+            + $"p95_ms={samples[(int)Math.Ceiling(samples.Length * 0.95) - 1]:F3},max_ms={samples[^1]:F3},"
+            + $"slow_frames={slow},min_drawn={minDrawn},paths={string.Join("|", paths.Select(p => $"{p.Key}:{p.Value}"))}");
+        Console.WriteLine($"glow_zoom_budget_met={(slow == 0).ToString().ToLowerInvariant()}");
+        AssertTimeline(minDrawn == count && paths.GetValueOrDefault("gpu-glow") == samples.Length,
+            "Glow zoom missed a symbol or left the native GPU path.");
+        if (front) stage.ZoomReferenceCamera(2);
+        else stage.ZoomAt(anchor, 2, interactivePreview: true);
+        var pixels = CaptureStageGpuPixels(stage);
+        // With strong diffusion, nearer lights reach even the centers of
+        // neighboring objects. Compare those samples to the full compositor.
+        var reference = strength == 1 ? null : RenderStagePixels(stage,
+            RequireMethod(typeof(StageControl), "DrawGdi", [typeof(Graphics)]), stage.ClientSize).Pixels;
+        int maxCenterError = 0;
+        int firstPixel = 0;
+        for (int i = 0; i < count; i++)
+        {
+            var point = Position(i);
+            PointF projected = stage.WorldToScreen(point.X, point.Y);
+            if (front) AssertTimeline(stage.TryProjectScenePosition(new(point.X, point.Y, 0), out projected, out _),
+                "The front camera lost a light.");
+            var screen = Point.Round(projected);
+            int offset = (screen.Y * stage.Width + screen.X) * 4;
+            if (i == 0) firstPixel = offset;
+            if (reference is null)
+                AssertTimeline(pixels[offset] == 128 && pixels[offset + 1] == 128 && pixels[offset + 2] == 0,
+                    $"Missing or tinted emitter {i} at {screen}.");
+            else
+            {
+                for (int c = offset; c < offset + 3; c++)
+                    maxCenterError = Math.Max(maxCenterError, Math.Abs(pixels[c] - reference[c]));
+                AssertTimeline(pixels[offset] >= 128 && pixels[offset + 1] >= 128 && maxCenterError <= 8,
+                    $"Strong glow center differs from the compositor at {screen}, error={maxCenterError}.");
+            }
+            // Outside the rotated source (including its stroke) but inside its
+            // own halo. A body-only pass must not satisfy this measurement.
+            int channel = 2 - i % 3;
+            AssertTimeline(pixels[offset + (front ? 30 : 34) * 4 + channel] > 45,
+                $"Missing halo for instance {i} at {screen}.");
+        }
+        if (reference is not null) Console.WriteLine($"glow_zoom_strong_max_center_error={maxCenterError}");
+        Console.WriteLine("glow_zoom_200_emitter_and_halo_pixels=ok");
+        if (!front) return;
+        // Verify retained projection commands are replaced on a visibility
+        // edit and device loss, and follow the real camera across a pan.
+        var firstPoint = Position(0);
+        int index = Enumerable.Range(0, composed.ObjectCount).MinBy(i =>
+            Math.Abs(composed.X[i] - firstPoint.X) + Math.Abs(composed.Y[i] - firstPoint.Y));
+        int layer = composed.ObjectLayer[index];
+        composed.SetLayerVisible(layer, false);
+        var hidden = CaptureStageGpuPixels(stage);
+        AssertTimeline(hidden[firstPixel] != 128 && stage.LastStats.DrawnObjects == count - 1,
+            "Hidden front-view emitter was retained.");
+        composed.SetLayerVisible(layer, true);
+        stage.PanReferenceCamera(26, 12);
+        renderer.ReleaseTarget();
+        PaintStage(stage);
+        var restored = CaptureStageGpuPixels(stage);
+        AssertTimeline(stage.LastDirect2DSceneDrawPath == "gpu-glow" && stage.LastStats.DrawnObjects == count
+            && restored[firstPixel + (12 * stage.Width + 26) * 4] == 128 && restored[firstPixel] != 128,
+            "The projected light did not follow the camera or recover from a device reset.");
+        Console.WriteLine("glow_zoom_front_visibility_pan_reset=ok");
     }
 
     private static int[] ReadRealisticInteractionCounts()

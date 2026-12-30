@@ -590,6 +590,7 @@ internal static partial class Benchmark
         AssertOuterGlowPixels();
         AssertAdditiveGlow();
         AssertGlowSpread();
+        RunExplicitGpuRegression(AssertPlanarGlowGpu);
         RunSymbolBlendRenderRegression();
         AssertNormalCompositingFastPath();
         AssertBoundedVectorCompositing();
@@ -1270,6 +1271,81 @@ internal static partial class Benchmark
                 "Adding red light darkened a white stage or changed the emitter.");
         }
         Console.WriteLine($"symbol_additive_glow=ok,rgb=white,secondaries=ok,half={half.R},hole=ok,clip=ok,gamma={low}/{normal}/{high}");
+    }
+
+    private static void AssertPlanarGlowGpu()
+    {
+        var artwork = new VectorScene();
+        artwork.CreateEmpty(layers: 4);
+        Color[] colors = [Color.Red, Color.Lime, Color.Blue];
+        PointF[] positions = [new(-450, 0), new(450, 0), new(0, -450)];
+        var glow = SymbolGlowFilter.NewLight.WithSpread(24).WithStrength(6);
+        for (int i = 0; i < 3; i++)
+        {
+            artwork.AddObject(i, positions[i], new SizeF(750, 750), 0, 0, Color.Coral, Color.Transparent, 4,
+                ShapeKind.Rectangle);
+            artwork.SetLayerSymbolFilters(i, new() { Glow = glow with { ColorArgb = colors[i].ToArgb() } });
+        }
+        using var host = new Form { ClientSize = new Size(256, 192), ShowInTaskbar = false,
+            FormBorderStyle = FormBorderStyle.None, AutoScaleMode = AutoScaleMode.None };
+        using var stage = new StageControl(artwork) { Dock = DockStyle.Fill, WorldGridOpacity = 0, BackColor = Color.Black };
+        host.Controls.Add(stage);
+        stage.RestoreViewState(stage.CaptureViewState() with { Zoom = 1, CameraX = 0, CameraY = 0 });
+        host.Show();
+        PaintStage(stage);
+        var renderer = (Direct2DStageRenderer)RequireField(typeof(StageControl), "_direct2DRenderer").GetValue(stage)!;
+        if (!renderer.ExplicitGpuDeviceActive || Environment.GetEnvironmentVariable("VECTOR_DISABLE_GPU_FILTERS") == "1")
+        {
+            Console.WriteLine("symbol_planar_glow_gpu=unavailable");
+            return;
+        }
+        Color Sample(int dx = 0, int dy = 0)
+        {
+            var pixels = CaptureStageGpuPixels(stage);
+            AssertTimeline(stage.LastDirect2DSceneDrawPath == "gpu-glow" && stage.FilterRasterOffset == default,
+                "Planar glow was not rendered or leaked the atlas transform.");
+            int p = ((stage.Height / 2 + dy) * stage.Width + stage.Width / 2 + dx) * 4;
+            return Color.FromArgb(pixels[p + 2], pixels[p + 1], pixels[p]);
+        }
+        AssertTimeline(Sample().ToArgb() == Color.White.ToArgb() && Sample(-18).ToArgb() == Color.Coral.ToArgb(),
+            "The GPU did not mix the three lights in linear space or altered the front emitter.");
+        artwork.SetLayerVisible(2, false);
+        AssertTimeline(Sample().ToArgb() == Color.Yellow.ToArgb(), "A hidden blue light persisted.");
+        artwork.SetLayerVisible(1, false);
+        int Halo(float gamma)
+        {
+            artwork.SetLayerSymbolFilters(0, new() { Glow = glow.WithStrength(1) with
+                { Gamma = gamma, ColorArgb = Color.Red.ToArgb(), BlurY = 8, Quality = 2 } });
+            return Sample(4).R;
+        }
+        int low = Halo(0.65f), normal = Halo(1), high = Halo(2.2f);
+        AssertTimeline(low < normal && normal < high && Sample(-18, 30).ToArgb() == Color.Black.ToArgb(),
+            $"GPU glow gamma or asymmetric padding changed: {low}/{normal}/{high}.");
+        stage.Pan(-110, 0);
+        host.ClientSize = new Size(210, 192);
+        AssertTimeline(Sample(-104).R > 0, "Offscreen emitter did not reach the viewport after resize.");
+        stage.Pan(110, 0);
+        renderer.ReleaseTarget();
+        PaintStage(stage);
+        AssertTimeline(Sample(4).R == high, "GPU glow changed after target recreation.");
+        artwork.AddObject(3, PointF.Empty, new SizeF(10000, 10000), 0, 0,
+            Color.Blue, Color.Transparent, 4, ShapeKind.Rectangle);
+        AssertTimeline(Sample(4) is { B: 255, G: 0 } additive && additive.R == high,
+            "The glow did not add light to the underlying artwork.");
+        var sourceOver = artwork.GetLayerSymbolFilters(0).Glow with { Additive = false };
+        artwork.SetLayerSymbolFilters(0, new() { Glow = sourceOver });
+        AssertTimeline(Sample(4) is { R: > 0, B: < 255, G: 0 }, "Disabling additive light did not restore source-over.");
+        artwork.AddPathObjectContours(0, [
+            [new(500, -1000), new(2500, -1000), new(2500, 1000), new(500, 1000)],
+            [new(1000, -500), new(1000, 500), new(2000, 500), new(2000, -500)]
+        ], 0, Color.White, Color.Transparent, 8);
+        artwork.SetLayerSymbolFilters(0, new() { Glow = SymbolGlowFilter.NewLight with { ColorArgb = Color.Red.ToArgb() } });
+        AssertTimeline(Sample(60).ToArgb() == Color.Blue.ToArgb() && Sample(30).ToArgb() == Color.White.ToArgb()
+            && Sample(41).R > 0, "A new vector path lost its hole or inner light edge.");
+        artwork.SetLayerSymbolFilters(0, new() { Glow = glow, Blur = SymbolBlurFilter.Default });
+        PaintStage(stage);
+        AssertTimeline(!stage.LastFrameUsedDirect2D, "The standalone glow shader consumed a filter chain.");
+        Console.WriteLine($"symbol_planar_glow_gpu=ok,rgb=white,visibility=ok,gamma={low}/{normal}/{high},resize=ok,reset=ok,backdrop=ok,hole=ok,chain=ok");
     }
 
     private static void AssertGlowSpread()

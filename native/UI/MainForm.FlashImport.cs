@@ -50,7 +50,7 @@ internal sealed partial class MainForm
             timer.Start();
             failureStage = "Reading and converting the Flash document";
             clock.Restart();
-            imported = await Task.Run(() => LoadFlashImportSource(sourcePath, progress, animationOnly), token);
+            imported = await Task.Run(() => FlashProjectImport.Load(sourcePath, progress, animationOnly), token);
             var converted = clock.Elapsed.TotalMilliseconds;
             token.ThrowIfCancellationRequested();
             // A modal dialog can pump this continuation. Finish the active edit before
@@ -185,62 +185,6 @@ internal sealed partial class MainForm
         }
         _flashReportStatus.Text = UiLocalization.T("Flash import report");
         _flashReportStatus.Visible = true;
-    }
-
-    internal static string ValidateFlashProjectDirectory(string directory)
-    {
-        if (string.IsNullOrWhiteSpace(directory) || !Path.IsPathFullyQualified(directory))
-            throw new InvalidDataException(UiLocalization.T("Choose an empty folder for the new V2D project."));
-        directory = Path.GetFullPath(directory);
-        for (var current = directory; !string.IsNullOrEmpty(current); current = Path.GetDirectoryName(current))
-            if ((Directory.Exists(current) || File.Exists(current))
-                && (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
-                throw new InvalidDataException("The V2D project folder cannot cross a reparse point.");
-        if (File.Exists(directory) || (Directory.Exists(directory) && Directory.EnumerateFileSystemEntries(directory).Any()))
-            throw new InvalidDataException(UiLocalization.T("Choose an empty folder for the new V2D project."));
-        return directory;
-    }
-
-    internal static string SaveImportedFlashProject(FlashDocumentImportResult imported, string directory)
-        => SaveImportedFlashProject(imported, directory, null);
-
-    private static string SaveImportedFlashProject(FlashDocumentImportResult imported, string directory,
-        IProgress<ProjectSaveProgress>? progress)
-    {
-        // Recheck after parsing and dialogs: never adopt an existing managed project.
-        directory = ValidateFlashProjectDirectory(directory);
-        return ProjectVaultStore.Save(imported.Project,
-            Path.Combine(directory, SafeProjectFileName(imported.Name).TrimEnd('.', ' ') + ProjectVaultStore.ProjectExtension), progress);
-    }
-
-    internal static FlashDocumentImportResult LoadFlashImportSource(string sourcePath, IProgress<FlashParseProgress>? progress = null,
-        bool animationOnly = false)
-    {
-        var directory = Path.GetDirectoryName(sourcePath)!;
-        if (Path.GetFileName(sourcePath).Equals("converted.fla", StringComparison.OrdinalIgnoreCase)
-            && File.Exists(Path.Combine(directory, "conversion-status.txt")))
-        {
-            var plan = new FlashLegacyConversionPlan(Path.Combine(directory, "legacy-source.fla"),
-                Path.Combine(directory, "convert.jsfl"), sourcePath, Path.Combine(directory, "conversion-status.txt"));
-            if (!FlashLegacyConversionBridge.TryGetCompletedPath(plan, out _, out var error))
-                throw new InvalidDataException(error);
-        }
-        if (Path.GetExtension(sourcePath).Equals(".fla", StringComparison.OrdinalIgnoreCase))
-            return FlashDocumentImporter.LoadQ0Fla(sourcePath, progress);
-        if (!Path.GetExtension(sourcePath).Equals(".json", StringComparison.OrdinalIgnoreCase))
-            return FlashDocumentImporter.LoadDirect(sourcePath, animationOnly, progress);
-        if (File.Exists(Path.Combine(directory, "visual-conversion-status.txt")))
-        {
-            var plan = new FlashVisualConversionPlan(Path.Combine(directory, "source-copy.fla"),
-                Path.Combine(directory, "export-frames.jsfl"), sourcePath, Path.Combine(directory, "visual-conversion-status.txt"));
-            if (!FlashVisualConversionBridge.TryGetCompletedPath(plan, out _, out var error))
-                throw new InvalidDataException(error);
-        }
-        var bundle = AnimationBundleImporter.Load(sourcePath);
-        return new(bundle.Project, bundle.Name, bundle.Fps, bundle.FrameCount,
-            bundle.Width / VectorUnits.UnitsPerPixel, bundle.Height / VectorUnits.UnitsPerPixel,
-            [new FlashImportDiagnostic("visual-animation-baked", bundle.Name,
-                UiLocalization.T("Visual frames are imported as whole SVG objects. Original library structure, editable tweens, audio, and scripts are not retained."))]);
     }
 
     private void PrepareFlashVisualBridgeFromDialog()

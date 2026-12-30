@@ -721,7 +721,11 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
         var drawTerrainReferenceBlends = needsLayerCompositing && !stage.ShotWorkspacePreviewActive
             && stage.UsesSpatialFrontProjection && CanDrawTerrainReferenceBlends(stage);
         var needsFilterPreview = needsLayerCompositing && !canDrawPlanarColors && !drawTerrainReferenceBlends;
-        if (needsFilterPreview && !CanPrepareFilteredRange(stage))
+        var tryGlow = needsFilterPreview && CanPreparePlanarGlow(stage);
+        if (_frontGlowRoot is not null && (!tryGlow || !stage.RendersReferenceProjection)) ClearFrontGlow();
+        if (_planarGlow is not null && !stage.Scene.HasSymbolFilters && stage.UnderlayScene?.HasSymbolFilters != true)
+            ClearPlanarGlow();
+        if (needsFilterPreview && !tryGlow && !CanPrepareFilteredRange(stage))
         {
             stage.Reference3DGpuOpticsEnabled = false;
             ClearBaseFrameCache();
@@ -743,7 +747,8 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
                 && stage.UnderlayScene is { HasSymbolFilters: false, ObjectCount: >= 128 } artwork
                 && Array.IndexOf(artwork.ShapeKind, ShapeKind.Path, 0, artwork.ObjectCount) >= 0)
                 PrepareFilteredRange(stage, meshOnly: true);
-            if (needsFilterPreview && !PrepareFilteredRange(stage))
+            var glow = tryGlow && PreparePlanarGlow(stage);
+            if (needsFilterPreview && !glow && !PrepareFilteredRange(stage))
             {
                 ClearBaseFrameCache();
                 stage.Reference3DGpuOpticsEnabled = false;
@@ -836,7 +841,7 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
             // is therefore safe to reuse here. It must be restored before
             // BeginDraw so the normal base-frame path can draw one bitmap and
             // still replay the scene-pass bookkeeping.
-            if (blockTiles is null && (!fastPlayback || cacheLoop) && stage.RendersReferenceProjection && !CanReuseBaseFrame(stage))
+            if (!glow && blockTiles is null && (!fastPlayback || cacheLoop) && stage.RendersReferenceProjection && !CanReuseBaseFrame(stage))
             {
                 TryRestoreReference3DWorkspaceFrame(stage, out _);
             }
@@ -852,7 +857,12 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
             {
                 var heldTerrainBlends = drawTerrainReferenceBlends
                     && (stage.HeldBlockScrubFrame is not null || stage.HeldBlockPlaybackFrame is not null);
-                if ((blockTiles is null || _heldMixedFrame.HasValue) && stage.InstanceMovePreviewObjects is null
+                if (glow)
+                {
+                    ClearBaseFrameCache();
+                    stats = DrawPlanarGlow(stage, out _);
+                }
+                else if ((blockTiles is null || _heldMixedFrame.HasValue) && stage.InstanceMovePreviewObjects is null
                     && CanReuseBaseFrame(stage, heldTerrainBlends || heldMixedTiles is not null))
                 {
                     DrawBaseFrame();
@@ -971,7 +981,12 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
 
             var objectDrawLimit = ObjectDrawLimit(stage.Zoom);
             RenderStats editableStats;
-            if (_vectorTree is null && blockTiles is null && !stage.BlockChunkDragActive && CanReuseBaseFrame(stage))
+            if (glow)
+            {
+                ClearBaseFrameCache();
+                stats = DrawPlanarGlow(stage, out editableStats);
+            }
+            else if (_vectorTree is null && blockTiles is null && !stage.BlockChunkDragActive && CanReuseBaseFrame(stage))
             {
                 DrawBaseFrame();
                 LastSymbolReferenceDrawnLive = liveSymbolReference is not null;
@@ -1193,6 +1208,7 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
             ClearTransientShapeGradientBitmaps();
             ClearTransientPathGradientBrushes();
             stage.Scene = editableScene;
+            _planarGlow?.EndFrame();
             _drawPlanarColorGroups = false;
             _filteredPreviewLayer = -1;
             _meshFrame = false;
@@ -2615,6 +2631,9 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
         var old = _target!.Transform;
         try
         {
+            if (_drawingGlowSource && shape == ShapeKind.Ellipse
+                && TryDrawGlowEllipse(w, h, scene.Angle[i], screen, scene.Stroke[i], screenStroke, brush, strokeBrush, pass))
+                return;
             _target.Transform = Matrix3x2.CreateRotation(scene.Angle[i] + stage.PlanarCanvasRotation, new Vector2(screen.X, screen.Y));
             DrawLocalShape(shape, shapeVertexCount, brush, strokeBrush, scene.Stroke[i], screenStroke, screen.X, screen.Y, w, h, pass);
         }
@@ -3448,6 +3467,9 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
         SceneRenderPass pass)
     {
         var rect = Rect(cx - w * 0.5f, cy - h * 0.5f, w, h);
+        // The isolated software emitter uses StrokePen's minimum width and
+        // round joins. The same silhouette feeds both the light and its body.
+        if (_drawingGlowSource) screenStroke = Math.Max(1.5f, screenStroke);
         switch (shape)
         {
             case ShapeKind.Ellipse:
@@ -3475,7 +3497,8 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
                     _target!.DrawRectangle(in rect, brush, FillEdgeCoverageWidthPixels);
                     _target.FillRectangle(in rect, brush);
                 }
-                else if (stroke > 0 && w > 4 && h > 4) _target!.DrawRectangle(in rect, strokeBrush, screenStroke);
+                else if (stroke > 0 && w > 4 && h > 4)
+                    _target!.DrawRectangle(rect, strokeBrush, screenStroke, _drawingGlowSource ? RoundStrokeStyle() : null);
                 break;
         }
     }
@@ -5006,8 +5029,11 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
             else if (scene.Stroke[objectIndex] > 0)
             {
                 var strokePath = ObjectStrokePathGeometry(scene, objectIndex) ?? path;
-                _target.DrawGeometry(strokePath, brush, scene.Stroke[objectIndex],
-                    scene.GetSvgStrokeStyle(objectIndex) is not null ? SvgStrokeStyle(scene, objectIndex) : null);
+                var svg = scene.GetSvgStrokeStyle(objectIndex) is not null;
+                var width = scene.Stroke[objectIndex];
+                if (_drawingGlowSource && !svg) width = Math.Max(width, stage.ScreenLengthToWorld(1.5f));
+                _target.DrawGeometry(strokePath, brush, width,
+                    svg ? SvgStrokeStyle(scene, objectIndex) : _drawingGlowSource ? RoundStrokeStyle() : null);
             }
         }
         finally

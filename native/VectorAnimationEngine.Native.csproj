@@ -13,14 +13,16 @@
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="Rendering\SymbolFilters.hlsl" LogicalName="SymbolFilters.hlsl" />
+    <EmbeddedResource Include="Rendering\StageGpuGlow.hlsl" LogicalName="StageGpuGlow.hlsl" />
     <_FilterCompiler Include="$(MSBuildProgramFiles32)\Windows Kits\10\bin\10.*\x64\fxc.exe"
                      Condition="'$(OS)' == 'Windows_NT' and '$(PrecompileFilters)' != 'false'" />
     <_FilterPass Include="Pixels;Lines;FlashTiles" />
+    <_GlowPass Include="HORIZONTAL;VERTICAL;COMPOSITE" />
   </ItemGroup>
   <!-- Match D3DCompile's strictness and optimization flags. Without the Windows
        SDK the embedded source is still compiled on demand by the renderer. -->
-  <Target Name="CompileSymbolFilters" Inputs="Rendering\SymbolFilters.hlsl;$(MSBuildProjectFullPath);@(_FilterCompiler)"
-          Outputs="@(_FilterPass->'$(IntermediateOutputPath)filters\%(Identity).Color.cso');@(_FilterPass->'$(IntermediateOutputPath)filters\%(Identity).Alpha.cso')">
+  <Target Name="CompileSymbolFilters" Inputs="Rendering\SymbolFilters.hlsl;Rendering\StageGpuGlow.hlsl;$(MSBuildProjectFullPath);@(_FilterCompiler)"
+          Outputs="@(_FilterPass->'$(IntermediateOutputPath)filters\%(Identity).Color.cso');@(_FilterPass->'$(IntermediateOutputPath)filters\%(Identity).Alpha.cso');@(_GlowPass->'$(IntermediateOutputPath)filters\Glow.%(Identity).cso')">
     <PropertyGroup>
       <_Compilers>@(_FilterCompiler->Reverse())</_Compilers>
       <_Fxc>$(_Compilers.Split(';').GetValue(0))</_Fxc>
@@ -28,11 +30,13 @@
     <MakeDir Directories="$(IntermediateOutputPath)filters" />
     <Exec Command="&quot;$(_Fxc)&quot; /nologo /Ges /O2 /T cs_5_0 /E %(_FilterPass.Identity) /Fo &quot;$(IntermediateOutputPath)filters\%(_FilterPass.Identity).Color.cso&quot; Rendering\SymbolFilters.hlsl" />
     <Exec Command="&quot;$(_Fxc)&quot; /nologo /Ges /O2 /T cs_5_0 /E %(_FilterPass.Identity) /D ALPHA_ONLY /Fo &quot;$(IntermediateOutputPath)filters\%(_FilterPass.Identity).Alpha.cso&quot; Rendering\SymbolFilters.hlsl" />
+    <Exec Command="&quot;$(_Fxc)&quot; /nologo /Ges /O3 /T cs_5_0 /E main /D %(_GlowPass.Identity) /Fo &quot;$(IntermediateOutputPath)filters\Glow.%(_GlowPass.Identity).cso&quot; Rendering\StageGpuGlow.hlsl" />
   </Target>
   <Target Name="IncludeSymbolFilters" BeforeTargets="AssignTargetPaths" DependsOnTargets="CompileSymbolFilters"
           Condition="'@(_FilterCompiler)' != '' and '$(DesignTimeBuild)' != 'true'">
     <ItemGroup>
       <_CompiledFilter Include="@(_FilterPass->'$(IntermediateOutputPath)filters\%(Identity).Color.cso');@(_FilterPass->'$(IntermediateOutputPath)filters\%(Identity).Alpha.cso')" />
+      <_CompiledFilter Include="@(_GlowPass->'$(IntermediateOutputPath)filters\Glow.%(Identity).cso')" />
       <EmbeddedResource Include="@(_CompiledFilter)" LogicalName="SymbolFilters.%(_CompiledFilter.Filename).cso" WithCulture="false" />
       <FileWrites Include="@(_CompiledFilter)" />
     </ItemGroup>

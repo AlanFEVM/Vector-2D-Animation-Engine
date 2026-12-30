@@ -5,7 +5,7 @@ $file = (Resolve-Path -LiteralPath $Source).Path
 $root = Split-Path $PSScriptRoot
 $out = Join-Path $root ('artifacts/fla-interaction/' + [guid]::NewGuid())
 $project = Join-Path $root 'native/VectorAnimationEngine.Native.csproj'
-dotnet build $project -c Release --no-restore "-p:CustomAfterMicrosoftCommonTargets=$PSScriptRoot/FlaInteraction.targets" -o $out
+dotnet build $project -c Release --no-restore "-p:CustomAfterMicrosoftCommonTargets=$PSScriptRoot/fla/FlaInteraction.targets" -o $out
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 Write-Host $out
 $failed = $false

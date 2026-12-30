@@ -51,13 +51,13 @@ internal static partial class Benchmark
             var project = FlashDocumentImporter.Load(fla).Project;
             var automatic = FlashDocumentImporter.Load(fla);
             var automaticDirectory = Path.Combine(root, "Automatic");
-            var automaticManifest = MainForm.SaveImportedFlashProject(automatic, automaticDirectory);
+            var automaticManifest = FlashProjectImport.SaveNewProject(automatic, automaticDirectory);
             AssertTimeline(File.Exists(automaticManifest), "Flash conversion did not automatically create its manifest.");
             AssertFlashAnimationProject(ProjectVaultStore.Load(automaticManifest), requireEditableGeometry: true);
             var manifestBefore = File.ReadAllBytes(automaticManifest);
-            ExpectInvalidData(() => MainForm.SaveImportedFlashProject(automatic, automaticDirectory), "Flash conversion reused an occupied project directory.");
+            ExpectInvalidData(() => FlashProjectImport.SaveNewProject(automatic, automaticDirectory), "Flash conversion reused an occupied project directory.");
             AssertTimeline(File.ReadAllBytes(automaticManifest).SequenceEqual(manifestBefore), "Rejected Flash destination changed the existing project.");
-            ExpectInvalidData(() => MainForm.ValidateFlashProjectDirectory(xflDirectory), "Flash conversion accepted its occupied source directory.");
+            ExpectInvalidData(() => FlashProjectImport.ValidateDestination(xflDirectory), "Flash conversion accepted its occupied source directory.");
             using (var savingDialog = new FlashImportProgressDialog())
             {
                 savingDialog.BeginSaving();
@@ -551,7 +551,7 @@ internal static partial class Benchmark
             AssertTimeline(composed.Width.Take(2).Any(width => MathF.Abs(width - VectorUnits.FromPixels(8)) < 0.01f)
                 && composed.Height.Take(2).Any(height => MathF.Abs(height - VectorUnits.FromPixels(9)) < 0.01f),
                 "Flash bitmap placement lost matrix scale.");
-            var manifest = MainForm.SaveImportedFlashProject(imported, Path.Combine(root, "BitmapSaved"));
+            var manifest = FlashProjectImport.SaveNewProject(imported, Path.Combine(root, "BitmapSaved"));
             var reopened = ProjectVaultStore.Load(manifest);
             FlashDocumentImporter.DeleteTemporaryImages(imported.TemporaryFiles);
             AssertTimeline(File.ReadAllBytes(reopened.ImageAssets.Single().SourcePath).SequenceEqual(original),
@@ -1355,7 +1355,7 @@ internal static partial class Benchmark
             image.Save(encoded, format);
             var data = "data:image/" + (format.Equals(ImageFormat.Png) ? "png" : "jpeg")
                 + ";base64," + Convert.ToBase64String(encoded.ToArray());
-            AssertTimeline(FlashEmbeddedImageValidator.IsValidDataImage(data),
+            AssertTimeline(EmbeddedImageValidator.IsValidDataImage(data),
                 "A valid bounded embedded PNG/JPEG was rejected.");
             File.WriteAllText(Path.Combine(directory, "frame.svg"), FlashEmbeddedImageSvg(data));
             var imported = AnimationBundleImporter.Load(manifest);
@@ -1376,7 +1376,7 @@ internal static partial class Benchmark
         BinaryPrimitives.WriteInt32BigEndian(oversized.AsSpan(16, 4), int.MaxValue);
         BinaryPrimitives.WriteInt32BigEndian(oversized.AsSpan(20, 4), int.MaxValue);
         var oversizedData = "data:image/png;base64," + Convert.ToBase64String(oversized);
-        AssertTimeline(!FlashEmbeddedImageValidator.IsValidDataImage(oversizedData),
+        AssertTimeline(!EmbeddedImageValidator.IsValidDataImage(oversizedData),
             "Embedded image decoding accepted an oversized PNG header.");
         foreach (var rejected in new[] { "https://example.invalid/image.png", "file:///C:/image.png",
             "data:image/svg+xml;base64," + Convert.ToBase64String(Encoding.UTF8.GetBytes("<svg/>")), oversizedData })
@@ -2095,6 +2095,8 @@ internal static partial class Benchmark
         File.WriteAllText(plan.CompletionPath, "FAILED\nAdobe save failed");
         AssertTimeline(!FlashLegacyConversionBridge.TryGetCompletedPath(plan, out _, out _),
             "Legacy conversion accepted output from a failed conversion.");
+        ExpectInvalidData(() => FlashProjectImport.Load(plan.ExpectedFlaPath),
+            "The editor bypassed a failed Adobe conversion when a readable FLA already existed.");
         File.WriteAllText(plan.CompletionPath, "SUCCEEDED\nSaved as current Animate document");
         AssertTimeline(FlashLegacyConversionBridge.TryGetCompletedPath(plan, out var completed, out var error)
             && completed == plan.ExpectedFlaPath && string.IsNullOrEmpty(error),
@@ -2153,6 +2155,13 @@ internal static partial class Benchmark
             AssertTimeline(FlashVisualConversionBridge.TryGetCompletedPath(plan, out var completed, out var error)
                 && completed == plan.ExpectedManifestPath && string.IsNullOrEmpty(error),
                 "Flash visual bake did not validate a complete full-stage animation-bundle fixture.");
+            var visual = FlashProjectImport.Load(completed);
+            AssertTimeline(visual.Diagnostics.Any(note => note.Code == "visual-animation-baked"),
+                "Opening the visual manifest lost its baked animation diagnostic.");
+            File.WriteAllText(plan.CompletionPath, "RUNNING");
+            ExpectInvalidData(() => FlashProjectImport.Load(completed),
+                "The editor imported a visual manifest while Adobe was still writing frames.");
+            File.WriteAllText(plan.CompletionPath, "SUCCEEDED");
             var imported = AnimationBundleImporter.Load(completed);
             var destination = new VectorScene();
             SceneCompositionBuilder.Build(destination, imported.Project.Scenes[0], imported.Project.DrawingObjects, 0, imported.Fps);

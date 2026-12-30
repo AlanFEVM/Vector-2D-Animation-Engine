@@ -1,6 +1,6 @@
 <Project>
   <PropertyGroup Condition="'$(MSBuildProjectName)' == 'VectorAnimationEngine.Native'">
-    <StartupObject>VectorAnimationEngine.MainForm</StartupObject>
+    <StartupObject>VectorAnimationEngine.FlaInteraction</StartupObject>
     <OutputType>Exe</OutputType>
   </PropertyGroup>
   <ItemGroup Condition="'$(MSBuildProjectName)' == 'VectorAnimationEngine.Native'">

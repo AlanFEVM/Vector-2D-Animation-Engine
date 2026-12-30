@@ -1551,6 +1551,25 @@ internal sealed partial class StageControl : Control
 
     public new void Invalidate() => RequestStageFrame(basePresentationChanged: true);
 
+    // Wheel and smooth-zoom frames request synchronous presentation. A
+    // flip-chain redraw owns the whole client area and can present directly,
+    // without waiting for UpdateWindow to dispatch a second window message.
+    // Validate before drawing so FrameRendered can still invalidate again.
+    public new void Update()
+    {
+        if (_basePresentationInvalidationPending && LastFrameUsedDirect2D
+            && LastDirect2DSceneDrawPath == "gpu-glow" && _direct2DRenderer.ExplicitGpuDeviceActive
+            && !_paintInProgress && !_offscreenCaptureInProgress && !_disposingResources
+            && !PlaybackActive && !_gdiBaseFrameBorrowed && !DeferResizePaint && !DeferStagePaintForShotPreview
+            && IsHandleCreated && !InvokeRequired && Visible && Width > 0 && Height > 0
+            && GetUpdateRect(Handle, IntPtr.Zero, false) && ValidateRect(Handle, IntPtr.Zero))
+        {
+            PaintStageFrame(null);
+            return;
+        }
+        base.Update();
+    }
+
     internal void InvalidatePreservingWorkspaceFrameCache()
     {
         RequestStageFrame(
@@ -2433,11 +2452,15 @@ internal sealed partial class StageControl : Control
             CameraY + VectorUnits.FromPixels((unrotated.Y - Height * 0.5f) / Zoom));
     }
 
+    // Integer offset used only while drawing an isolated emitter into the GPU atlas.
+    // Keep the camera and the subpixel phase of the actual viewport unchanged.
+    internal Point FilterRasterOffset { get; set; }
+
     public PointF WorldToScreen(float x, float y)
     {
         return RotateCanvasScreenPoint(new PointF(
-            (float)(Width * 0.5 + ((double)x - CameraX) / VectorUnits.UnitsPerPixel * Zoom),
-            (float)(Height * 0.5 + ((double)y - CameraY) / VectorUnits.UnitsPerPixel * Zoom)));
+            (float)(Width * 0.5 + ((double)x - CameraX) / VectorUnits.UnitsPerPixel * Zoom) + FilterRasterOffset.X,
+            (float)(Height * 0.5 + ((double)y - CameraY) / VectorUnits.UnitsPerPixel * Zoom) + FilterRasterOffset.Y));
     }
 
     public void Pan(float dx, float dy)
@@ -3370,6 +3393,14 @@ internal sealed partial class StageControl : Control
         public int TiltY;
     }
 
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ValidateRect(IntPtr window, IntPtr rectangle);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetUpdateRect(IntPtr window, IntPtr rectangle, [MarshalAs(UnmanagedType.Bool)] bool erase);
+
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetPointerPenInfo(uint pointerId, out PointerPenInfo penInfo);
@@ -3408,9 +3439,11 @@ internal sealed partial class StageControl : Control
         if (!CacheBitmapLookups) ClearBitmapLookups();
     }
 
-    protected override void OnPaint(PaintEventArgs e)
+    protected override void OnPaint(PaintEventArgs e) => PaintStageFrame(e);
+
+    private void PaintStageFrame(PaintEventArgs? paint)
     {
-        using var navigationTrace = NavigationTrace.Measure();
+        using var navigationTrace = NavigationTrace.Measure(nameof(OnPaint));
         // A parallel render-plan build on the UI thread can dispatch a nested WM_PAINT.
         // Never start a second BeginDraw or release the active target on that stack.
         if (_paintInProgress)
@@ -3450,6 +3483,8 @@ internal sealed partial class StageControl : Control
             LastPointerDownToPaintMilliseconds = ElapsedMilliseconds(_pointerDownStartedAt, frameStarted);
         }
         var rendered = false;
+        Graphics? fallback = null;
+        Graphics WindowGraphics() => paint?.Graphics ?? (fallback ??= CreateGraphics());
         _paintInProgress = true;
         _highlightOcclusionPrepared = false;
         try
@@ -3459,7 +3494,7 @@ internal sealed partial class StageControl : Control
             if (Reference3DPlaybackActive && RendersReferenceProjection
                 && (_direct2DRenderer.ExplicitGpuDeviceActive
                     ? _direct2DRenderer.TryUploadSoftwareFrame(this, TryDrawPlaybackFrame)
-                    : TryDrawPlaybackFrame(e.Graphics)))
+                    : TryDrawPlaybackFrame(WindowGraphics())))
             {
                 LastFrameUsedDirect2D = false;
                 _paintFailureLogged = false;
@@ -3468,7 +3503,7 @@ internal sealed partial class StageControl : Control
             else if (_gdiBaseFrameBorrowed && CanReuseGdiBaseFrame())
             {
                 if (!_direct2DRenderer.TryPresentSoftwareFrame(this, DrawGdiFrame, preparedFrame: true))
-                    DrawBufferedGdi(e.Graphics);
+                    DrawBufferedGdi(WindowGraphics());
                 LastFrameUsedDirect2D = false;
             }
             else if (_direct2DRenderer.TryRender(this, out var stats))
@@ -3486,7 +3521,7 @@ internal sealed partial class StageControl : Control
             {
                 if (!TryPresentGdiRasterZoomPreview()
                     && !_direct2DRenderer.TryPresentSoftwareFrame(this, DrawGdiFrame))
-                    DrawBufferedGdi(e.Graphics);
+                    DrawBufferedGdi(WindowGraphics());
                 LastFrameUsedDirect2D = false;
                 _paintFailureLogged = false;
             }
@@ -3509,12 +3544,13 @@ internal sealed partial class StageControl : Control
             {
                 // A corrupted development session may fail before renderer cleanup runs.
             }
-            DrawEmergencyBackground(e.Graphics);
+            DrawEmergencyBackground(WindowGraphics());
             LastStats = default;
             LastFrameUsedDirect2D = false;
         }
         finally
         {
+            fallback?.Dispose();
             _paintInProgress = false;
             if (!CacheBitmapLookups) ClearBitmapLookups();
             if (_stagePaintDeferredByRender)
@@ -4389,6 +4425,7 @@ internal sealed partial class StageControl : Control
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
+        QueueZoomInputPreparation();
         _marqueeOverlay.Prepare();
         UpdateSelectionHighlightAnimation();
         Invalidate();

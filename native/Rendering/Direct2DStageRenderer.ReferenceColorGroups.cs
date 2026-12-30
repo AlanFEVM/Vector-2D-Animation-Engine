@@ -210,6 +210,12 @@ internal sealed partial class Direct2DStageRenderer
                     {
                         for (var index = first; index < end; index++) DrawReference3DSceneItemUnmasked(stage, items[index]);
                     }) });
+                    if (_recordingFrontGlow)
+                    {
+                        var box = context.GetImageLocalBounds(batch.Children[^1].Commands!);
+                        batch.Children[^1].ContentBounds = RectangleF.FromLTRB(box.Left, box.Top, box.Right, box.Bottom);
+                        continue;
+                    }
                     for (var index = first; index < end; index++)
                         if (StageControl.TryGetReference3DProjectedBounds(items[index].Contours,
                             16 + stage.GetReference3DStrokeWidth(items[index].ObjectIndex, scene.Stroke[items[index].ObjectIndex]), out var bounds))

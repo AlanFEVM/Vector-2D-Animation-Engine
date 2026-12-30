@@ -3,7 +3,7 @@ using System.Globalization;
 
 namespace VectorAnimationEngine;
 
-internal sealed partial class MainForm
+internal static class FlaInteraction
 {
     [STAThread]
     public static void Main(string[] args)
@@ -11,7 +11,7 @@ internal sealed partial class MainForm
         CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
         ApplicationConfiguration.Initialize();
         var clock = Stopwatch.StartNew();
-        var import = LoadFlashImportSource(args[0], null, args[1] == "animation");
+        var import = FlashProjectImport.Load(args[0], animationOnly: args[1] == "animation");
         var load = clock.Elapsed.TotalMilliseconds;
         try
         {
@@ -43,7 +43,7 @@ internal sealed partial class MainForm
                     edit?.Invoke(i);
                     var composition = SceneCompositionBuilder.Build(surface, scene, p.DrawingObjects, frame, p.PlaybackFps);
                     stage.SetSceneCompositionResult(composition, requestPaint: false);
-                    stage.SetSceneCompositionMaskClips(CreateSceneCompositionMaskClips(scene, frame, surface, composition));
+                    stage.SetSceneCompositionMaskClips(SceneCompositionMaskClip.Create(scene, frame, surface, composition));
                     stage.Frame = frame;
                     double build = clock.Elapsed.TotalMilliseconds;
                     using var image = stage.CaptureAnimationCanvas();

@@ -1,4 +1,6 @@
-# FLA 导入对齐检查（进行中）
+# FLA 导入历史审计
+
+> 本文保留各次扫描的构建标识、样本、故障分析与像素对照。全量扫描来自 2026 年 10 月，后续单件复测各有日期。文中的“当前”指对应记录当时的实现。本机临时路径仅供追溯。编辑器现用的 q0fla 路径和批量 XFL 扫描分别见[验证方法](README.md#flash-import-checks)，操作说明见[用户指南](USER_GUIDE.md)。
 
 素材根目录：`D:\Animations\madness combat resources\madness combat resources\namek_flix sprite sheet wow`。
 

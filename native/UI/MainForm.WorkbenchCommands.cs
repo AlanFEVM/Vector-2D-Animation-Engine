@@ -2255,7 +2255,7 @@ internal sealed partial class MainForm : Form
             AddExtension = false,
             OverwritePrompt = true,
             FilterIndex = 1,
-            FileName = SafeProjectFileName(_project.Name) + ProjectPackageStore.PackageExtension,
+            FileName = ProjectVaultStore.SafeProjectFileName(_project.Name) + ProjectPackageStore.PackageExtension,
             InitialDirectory = !string.IsNullOrWhiteSpace(_projectPackagePath)
                 ? Path.GetDirectoryName(_projectPackagePath) ?? ""
                 : !string.IsNullOrWhiteSpace(_projectManifestPath)
@@ -2305,7 +2305,7 @@ internal sealed partial class MainForm : Form
             // 单文件容器模式下工作区清单固定叫 Project.v2dProject，此时默认用工程名。
             FileName = string.IsNullOrWhiteSpace(_projectPackagePath) && !string.IsNullOrWhiteSpace(_projectManifestPath)
                 ? Path.GetFileName(_projectManifestPath)
-                : SafeProjectFileName(_project.Name) + ProjectVaultStore.ProjectExtension,
+                : ProjectVaultStore.SafeProjectFileName(_project.Name) + ProjectVaultStore.ProjectExtension,
             InitialDirectory = !string.IsNullOrWhiteSpace(_projectPackagePath)
                 ? Path.GetDirectoryName(_projectPackagePath) ?? ""
                 : !string.IsNullOrWhiteSpace(_projectManifestPath)
@@ -2493,13 +2493,6 @@ internal sealed partial class MainForm : Form
             UiLocalization.T("Project"),
             MessageBoxButtons.OK,
             MessageBoxIcon.Error);
-    }
-
-    private static string SafeProjectFileName(string name)
-    {
-        var invalid = Path.GetInvalidFileNameChars().ToHashSet();
-        var normalized = new string(name.Trim().Select(character => invalid.Contains(character) ? '_' : character).ToArray()).Trim();
-        return string.IsNullOrWhiteSpace(normalized) ? "Untitled Project" : normalized;
     }
 
     private void RestoreRestartState(EditorRestartState state)

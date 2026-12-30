@@ -1,6 +1,6 @@
 # Vector 2D Animation Engine
 
-The source version is set in [Directory.Build.props](Directory.Build.props). See the [0.3.0 release notes](docs/RELEASE_NOTES_0.3.0.md) for that package and the [documentation index](docs/README.md) for ongoing changes.
+The source version is set in [Directory.Build.props](Directory.Build.props). See the [documentation index](docs/README.md) for the current guides and [release history](docs/README.md#release-history).
 
 Native Windows desktop prototype for a large-scale 2D vector animation engine. The workbench combines Adobe Animate-style drawing and timeline workflows with a dense WinForms desktop UI and Direct2D rendering.
 
@@ -98,13 +98,18 @@ Codex and other MCP clients can connect to the running editor after enabling **S
 ## Architecture
 
 ```text
-native/App/              Windows entry point, settings, diagnostics, MCP, I/O, export and benchmarks.
+native/App/              Windows entry point, settings, diagnostics, MCP, project I/O, export and benchmarks.
+  Import/                Animation bundles and validation of embedded SVG images.
+  Import/Flash/          Editor import, XFL and q0fla readers, Adobe bridges and legacy conversion.
   ProjectPackageStore.cs Single-file .v2d container and managed workspace.
   ProjectVaultStore.cs   Folder manifest, .Vault, .TimeLine, checksums and recovery.
 native/Engine/           Project model, timeline, packed geometry, snapshots and composition.
+  SceneCompositionMaskClip.cs  Mask targets shared by the editor, export and interaction tests.
 native/Rendering/        Stage control plus Direct2D/GDI rendering.
 native/UI/               WinForms workbench and reusable controls.
 native/Extensions/       Native integration, MC editing tools and textures.
+render-core/             Reusable render operations and optional native kernels.
+tools/q0fla/             Rust command-line importer used to open FLA documents.
 extensions/Contracts/    Versioned surface-effect contract shared by host and module.
 extensions/MinecraftScene/ Independently versioned MC weather module. See docs/RELEASE_MANAGER.md.
 assets/branding/         Application artwork and icon.
@@ -113,6 +118,7 @@ distribution-launcher/   Stable single-EXE bootstrap.
 release-manager/         Themed source release and release-note management tool.
 release/                 Bilingual release-notes.json used by the release tooling.
 scripts/                 Launcher, publishing, import checks and documentation captures.
+  fla/                   Standalone interaction probe and its build target.
 docs/                    Current guides, manual, Starlight encyclopedia, design records and releases.
 wiki/                    Separate Markdown reference with its own navigation and search.
 DemoProject/, demo2/     Sample project data.
@@ -121,6 +127,8 @@ TestCase/, svgTest/      Local test material and SVG examples.
 ```
 
 `VectorScene.BuildLayerHierarchy` keeps flat drawings in their original order. For grouped drawings, it indexes only folder and mask IDs during traversal. `TimelineStrip` reuses visible selection blocks across paints, `HierarchyPanel` delays hidden-tree work, and `LibraryVaultPanel` groups assets by folder when rebuilding a category. See the [UI contracts](docs/UI_COMPOSITION.md#大工程中的面板刷新) for invalidation and interaction rules.
+
+The editor and [FLA interaction probe](scripts/test-fla-interaction.ps1) both use [FlashProjectImport](native/App/Import/Flash/FlashProjectImport.cs). The [batch scanner](scripts/test-fla-import.ps1) uses the stricter XFL reader. See [Flash import checks](docs/README.md#flash-import-checks) for the scope of each result.
 
 The model stores scene data in packed arrays, uses spatial indices and deterministic parallel batches for large workloads, and retains complex vector topology on the CPU. Direct2D caches and rasterizes stable content while interaction overlays remain independently updatable. If Direct2D initialization fails, the Stage continues through GDI.
 

@@ -29,45 +29,21 @@ internal sealed class FlashLegacyXflConverter(string javaPath, string jarPath)
         _ => "windows-1252"
     };
 
-    internal FlashDocumentImportResult Import(string sourcePath, IProgress<FlashParseProgress>? progress,
-        bool editableGeometry, bool animationOnly = false, bool direct = false)
+    internal (string Output, string Charset) ConvertToXfl(string sourcePath, string directory, CancellationToken cancellation)
     {
-        var cancellation = (progress as ICancelableFlashProgress)?.Cancellation ?? default;
-        cancellation.ThrowIfCancellationRequested();
-        progress?.Report(new("Converting legacy Flash document", Item: Path.GetFileName(sourcePath)));
-        var directory = Directory.CreateTempSubdirectory("v2d-legacy-fla-");
-        try
-        {
-            var input = Path.Combine(directory.FullName, "source.fla");
-            using (var source = FlashLegacyConversionBridge.OpenBinarySource(sourcePath))
-            using (var copy = new FileStream(input, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                source.CopyTo(copy);
+        var input = Path.Combine(directory, "source.fla");
+        using (var source = FlashLegacyConversionBridge.OpenBinarySource(sourcePath))
+        using (var copy = new FileStream(input, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            source.CopyTo(copy);
 
-            var output = Path.Combine(directory.FullName, "converted.fla");
-            var charset = LegacyCharset(CultureInfo.CurrentCulture.TextInfo.ANSICodePage);
-            try { Convert(input, output, charset, cancellation); }
-            catch (InvalidDataException exception)
-            {
-                throw new InvalidDataException($"Legacy FLA conversion failed. {exception.Message}", exception);
-            }
-            if (!FlashDocumentImporter.IsZipContainer(output))
-                throw new InvalidDataException("JPEXS FLA Convert did not produce a ZIP/XFL document.");
-
-            var converted = direct
-                ? FlashDocumentImporter.LoadDirectXfl(output, sourcePath, progress, convertedLegacy: true, animationOnly)
-                : FlashDocumentImporter.LoadConvertedLegacy(sourcePath, output, editableGeometry, progress, animationOnly);
-            return converted with
-            {
-                Diagnostics = [new FlashImportDiagnostic("legacy-ansi-charset", Path.GetFileName(sourcePath),
-                    UiLocalization.T("Legacy ANSI encoding") + " · " + charset), .. converted.Diagnostics]
-            };
-        }
-        finally
+        var output = Path.Combine(directory, "converted.fla");
+        var charset = LegacyCharset(CultureInfo.CurrentCulture.TextInfo.ANSICodePage);
+        try { Convert(input, output, charset, cancellation); }
+        catch (InvalidDataException exception)
         {
-            try { directory.Delete(recursive: true); }
-            catch (IOException exception) { AppLog.Warn($"Could not clean up legacy FLA conversion files: {exception.Message}"); }
-            catch (UnauthorizedAccessException exception) { AppLog.Warn($"Could not clean up legacy FLA conversion files: {exception.Message}"); }
+            throw new InvalidDataException($"Legacy FLA conversion failed. {exception.Message}", exception);
         }
+        return (output, charset);
     }
 
     private void Convert(string input, string output, string charset, CancellationToken cancellation)

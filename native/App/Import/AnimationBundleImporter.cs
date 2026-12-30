@@ -603,7 +603,7 @@ internal static class AnimationBundleImporter
                     if (name.StartsWith("on", StringComparison.OrdinalIgnoreCase)
                         || (name.Equals("href", StringComparison.OrdinalIgnoreCase)
                             && !value.TrimStart().StartsWith('#')
-                            && !(isImageElement && FlashEmbeddedImageValidator.IsValidDataImage(value)))
+                            && !(isImageElement && EmbeddedImageValidator.IsValidDataImage(value)))
                         || value.Contains("javascript:", StringComparison.OrdinalIgnoreCase)
                         || ContainsExternalReference(value))
                     {

@@ -28,18 +28,26 @@
 | MC-04 光照与缓存 | 在边界一侧放火把、开洞、封洞并移除最后一个光源。检查另一侧明暗和暖色，增量结果与同状态的完整重算一致。撤销、重做和重开后检查光源与光照；更换帧或场景后采样画面，确认无上一状态残留。 | 已有跨区块光照、多光源、天空光、夜视、质量和重开断言。补同一手势跨光照和历史的重做，以及实际渲染的缓存失效。[现有光照回归](../native/Extensions/MinecraftScene/Benchmark.MinecraftBlockEditing.cs) |
 | MC-05 旧工程迁移 | 加载上一正式版冻结的工程，按场景 ID、图层 ID、代表方块坐标与材质、Vault 贴图、光照选项及 Cel 曝光比对。用新版编辑一处、另存、独立重启并重开，验证改动与原有内容，并继续编辑。移走工程外的导入贴图目录再重开，项目内贴图应正常显示。 | 已有同版本保存重开及已删除 Vault 贴图时的编辑回归。补由真实旧版写出的夹具和新版发布包迁移流程。[区块重开断言](../native/Extensions/MinecraftScene/Benchmark.MinecraftBlockEditing.cs) |
 | MC-06 时间轴与舞台 | 在「全部」组和区块编辑间切换，拖动播放头穿过有内容曝光、空白关键帧和下一处有内容关键帧，开启播放并改变镜头或视差。核对贴图、图层高亮、遮盖及可见性。用同一场景分别检查 Direct2D 与 GDI 路径，在色块内部和透明区域取样，并明确记录实际后端。 | 已有 held Cel、空白帧、隐藏层和部分渲染断言。补播放与镜头组合，扩展真实窗口的双后端检查。[现有拖帧与高亮回归](../native/Extensions/MinecraftScene/Benchmark.MinecraftBlockEditing.cs) · [舞台入口](../native/App/Benchmark.StageRenderSuite.cs) |
-| MC-07 交互性能 | 用固定的代表性工程测量首次打开、跨区块笔刷预览、松手提交及时间轴拖帧。记录实际可见方块数、分辨率、后端和缓存状态，冷启动单列，预热后报告中位数、P95 和最大耗时。相同机器串行比较上一版与候选版，并同时确认画面和编辑结果。 | 有笔刷拖动诊断源码。先建立可复现的基准和波动范围，再为稳定指标设预算。[笔刷拖动诊断](../native/Extensions/MinecraftScene/Diagnostics.MinecraftBlockBrushDrag.cs) |
+| MC-07 交互性能 | 用固定的代表性工程测量首次打开、跨区块笔刷预览、松手提交及时间轴拖帧。记录实际可见方块数、分辨率、后端和缓存状态，冷启动单列，预热后报告中位数、P95 和最大耗时。相同机器串行比较上一版与候选版，并同时确认画面和编辑结果。 | 用 [Minecraft 套件](../.agents/skills/vector2d-validate-change/references/suite-map.md) 核对绘制数量、画质、地形复用和交互预算。[笔刷拖动诊断](../native/Extensions/MinecraftScene/Diagnostics.MinecraftBlockBrushDrag.cs) |
 
 自动用例可以沿用临时生成的纯色 PNG 和小剖面 JSON。把近期发布版本的工程目录和 ZIP 随验收记录归档，记录来源和摘要。截图只用于有明确意义的区域，例如遮挡边界、透空位置和灯光影响范围。数据用例优先比较坐标、ID、曝光和贴图引用，避免以截图替代数据断言。
+
+### MC-07 真实工程复测
+
+用 `VECTOR_BENCH_MINECRAFT_SCRUB_PROJECT` 指向本地工程副本。测区块拖动时可将 `VECTOR_BENCH_BLOCK_CHUNK_DRAG_PROJECT` 指向同一副本。记录文件摘要、显示刷新率、设备、实际绘制数和缓存状态。
+
+1. 分别从刚打开、刚导入两个状态测首次拖动、平移、滚轮响应和图层重排。保留首样本，单列预热后的数据及地形重建与上传次数。
+2. 叠加位图色调、相机预览、视差和抖动。使用 30 FPS 工程与 60 FPS 镜头时，分别统计工程帧与镜头采样，报告预期、呈现和漏采数量、超过 16.7 ms 的间隔及最长间隔。保留套件原有预算。
+3. 快速拖动播放头穿过有内容曝光、空白帧与下一次曝光。区分主动合并的刷新和残留旧画面，松手后逐帧对照静止画面，核对最终位置、遮挡及临时状态清理。验证撤销、另存和重开。
 
 ## 接入与放行
 
 1. **先落实 MC-01 与 MC-05。** 对比上一正式版与候选版的实际发布包，覆盖引擎独立替换和真实旧工程，补齐同版本往返测试覆盖不到的升级场景。
 2. **复用现有回归入口补 MC-02 至 MC-04。** 现在 `Timeline` 通过 `--bench-timeline` 执行。将新增断言放在 Minecraft 扩展的测试 partial，通过现有入口调用，并用用例编号和阶段输出定位失败。测试摘要要能区分扩展用例执行成功与无扩展构建中 partial 调用被编译去除的情况。
-3. **渲染改动补 MC-06，优化改动补 MC-07。** 时间轴、项目存储、区块或扩展变更后选择 `Timeline`。舞台、渲染、相机或帧缓存变更时加 `Render`。发布前串行执行受影响套件和版本组合。兼容性断言失败时保留旧工程原件和首个失败阶段，修复后复跑该用例与受影响套件。未覆盖的后端标为未验收。
+3. **渲染改动补 MC-06，优化改动补 MC-07。** 时间轴、项目存储、区块或扩展变更后选择 `Timeline`。舞台、渲染、相机或帧缓存变更时加 `Render`。涉及大规模位图组合、地形缓存或相机编辑时加入 `Minecraft`。发布前串行执行受影响套件和版本组合。兼容性断言失败时保留旧工程原件和首个失败阶段，修复后复跑该用例与受影响套件。未覆盖的后端标为未验收。
 
 现有入口的计划检查命令如下。实际运行遵循仓库回归确认规则。[验证套件映射](../.agents/skills/vector2d-validate-change/references/suite-map.md) · [Timeline 调用入口](../native/App/Benchmark.TimelineSuite.cs)
 
 ```powershell
-& './.agents/skills/vector2d-validate-change/scripts/invoke-validation.ps1' -Suite Timeline,Render -Plan
+& './.agents/skills/vector2d-validate-change/scripts/invoke-validation.ps1' -Suite Timeline,Minecraft,Render -Plan
 ```

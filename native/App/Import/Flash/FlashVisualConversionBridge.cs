@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Xml;
+using static VectorAnimationEngine.FlashBridgeFiles;
 
 namespace VectorAnimationEngine;
 
@@ -14,18 +15,20 @@ internal sealed record FlashVisualConversionPlan(
 /// <summary>Creates an Adobe-operated visual bake, not a lossless document conversion.</summary>
 internal static class FlashVisualConversionBridge
 {
-    private const long MaximumFlaBytes = 512L * 1024 * 1024;
+    private const string ReparseError = "Visual bridge paths cannot contain symbolic links or reparse points.";
+    private const string SourceName = "source-copy.fla";
+    private const string ScriptName = "export-frames.jsfl";
+    private const string OutputName = "manifest.json";
+    private const string StatusName = "visual-conversion-status.txt";
     private const long MaximumManifestBytes = 16L * 1024 * 1024;
     private const long MaximumSvgBytes = 8L * 1024 * 1024;
-    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
-    private static readonly byte[] OleSignature = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
 
     internal static FlashVisualConversionPlan Prepare(string sourceFlaPath, string outputDirectory)
     {
         var source = Absolute(sourceFlaPath);
         if (!Path.GetExtension(source).Equals(".fla", StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("The visual bridge source must be a .fla file.", nameof(sourceFlaPath));
-        SafePath(source);
+        EnsureSafePath(source, ReparseError);
         using var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read);
         if (input.Length is < 512 or > MaximumFlaBytes) throw new InvalidDataException("FLA source must be between 512 bytes and 512 MiB.");
         Span<byte> signature = stackalloc byte[8];
@@ -51,25 +54,26 @@ internal static class FlashVisualConversionBridge
         input.Position = 0;
 
         var directory = Absolute(outputDirectory);
-        SafePath(directory);
-        if (File.Exists(directory)) throw new IOException("The visual bridge destination must be a directory.");
-        Directory.CreateDirectory(directory);
-        SafePath(directory);
-        if (Directory.EnumerateFileSystemEntries(directory).Any())
-            throw new IOException("The visual bridge destination must be empty; existing files will not be overwritten.");
-        var plan = new FlashVisualConversionPlan(
-            Path.Combine(directory, "source-copy.fla"),
-            Path.Combine(directory, "export-frames.jsfl"),
-            Path.Combine(directory, "manifest.json"),
-            Path.Combine(directory, "visual-conversion-status.txt"));
-        using (var copy = new FileStream(plan.WorkingSourcePath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-        {
-            input.CopyTo(copy);
-            copy.Flush(true);
-        }
-        WriteNew(plan.CompletionPath, "PENDING\nRun export-frames.jsfl through Commands > Run Command in Adobe Animate 2020 or later.\n");
-        WriteNew(plan.ScriptPath, Script(plan));
+        PrepareDirectory(directory, "visual bridge", ReparseError);
+        var plan = PlanFor(Path.Combine(directory, OutputName));
+        CopySource(input, plan.WorkingSourcePath);
+        WriteNewText(plan.CompletionPath, "PENDING\nRun export-frames.jsfl through Commands > Run Command in Adobe Animate 2020 or later.\n");
+        WriteNewText(plan.ScriptPath, Script(plan));
         return plan;
+    }
+
+    private static FlashVisualConversionPlan PlanFor(string output)
+    {
+        var directory = Path.GetDirectoryName(output)!;
+        return new(Path.Combine(directory, SourceName), Path.Combine(directory, ScriptName),
+            output, Path.Combine(directory, StatusName));
+    }
+
+    internal static void ValidateOutputIfPresent(string output)
+    {
+        var plan = PlanFor(output);
+        if (File.Exists(plan.CompletionPath) && !TryGetCompletedPath(plan, out _, out var error))
+            throw new InvalidDataException(error);
     }
 
     internal static bool TryGetCompletedPath(FlashVisualConversionPlan plan, out string path, out string error)
@@ -80,7 +84,7 @@ internal static class FlashVisualConversionBridge
         {
             ArgumentNullException.ThrowIfNull(plan);
             var paths = new[] { plan.WorkingSourcePath, plan.ScriptPath, plan.ExpectedManifestPath, plan.CompletionPath };
-            var names = new[] { "source-copy.fla", "export-frames.jsfl", "manifest.json", "visual-conversion-status.txt" };
+            var names = new[] { SourceName, ScriptName, OutputName, StatusName };
             var directory = Path.GetDirectoryName(Absolute(paths[0]));
             for (var index = 0; index < paths.Length; index++)
             {
@@ -88,21 +92,17 @@ internal static class FlashVisualConversionBridge
                 if (Path.GetFileName(fullPath) != names[index]
                     || !string.Equals(Path.GetDirectoryName(fullPath), directory, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("Visual bridge files must use the prepared names in one directory.");
-                SafePath(fullPath);
+                EnsureSafePath(fullPath, ReparseError);
             }
             if (!File.Exists(plan.CompletionPath)) throw new InvalidDataException("Adobe has not reported a visual export result.");
-            if (new FileInfo(plan.CompletionPath).Length is <= 0 or > 64 * 1024)
-                throw new InvalidDataException("The visual export status file is empty or too large.");
-            var status = File.ReadAllText(plan.CompletionPath, StrictUtf8).TrimStart('\ufeff');
-            var newline = status.IndexOf('\n');
-            var state = (newline < 0 ? status : status[..newline]).TrimEnd('\r');
+            var (state, detail) = ReadStatus(plan.CompletionPath, "The visual export status file is empty or too large.");
             if (state != "SUCCEEDED")
             {
                 error = state switch
                 {
                     "PENDING" => "Visual export is pending. Run export-frames.jsfl in Animate 2020 or later.",
                     "RUNNING" => "Visual export started but did not finish. Check Adobe's dialogs and Output panel.",
-                    "FAILED" => "Adobe visual export failed: " + (newline < 0 ? "No details." : status[(newline + 1)..].Trim()),
+                    "FAILED" => "Adobe visual export failed: " + (detail ?? "No details."),
                     _ => "Adobe reported an unrecognized visual export status."
                 };
                 return false;
@@ -303,7 +303,7 @@ internal static class FlashVisualConversionBridge
                 || frame.GetProperty("width").GetDouble() != width || frame.GetProperty("height").GetDouble() != height)
                 throw new InvalidDataException("Visual frame metadata does not match the full-stage bake.");
             var svgPath = Path.Combine(directory, relative.Replace('/', Path.DirectorySeparatorChar));
-            SafePath(svgPath);
+            EnsureSafePath(svgPath, ReparseError);
             if (!File.Exists(svgPath)) throw new FileNotFoundException("A baked SVG frame is missing.", svgPath);
             var bytes = new FileInfo(svgPath).Length;
             if (bytes is <= 0 or > MaximumSvgBytes || (totalBytes += bytes) > MaximumFlaBytes)
@@ -341,26 +341,5 @@ internal static class FlashVisualConversionBridge
         var fullPath = Path.GetFullPath(path);
         if (fullPath.Length > 1024) throw new ArgumentException("The normalized visual bridge path is too long.", nameof(path));
         return fullPath;
-    }
-
-    private static void SafePath(string path)
-    {
-        string? current = path;
-        while (!string.IsNullOrEmpty(current))
-        {
-            if ((File.Exists(current) || Directory.Exists(current))
-                && (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
-                throw new InvalidDataException("Visual bridge paths cannot contain symbolic links or reparse points.");
-            var parent = Path.GetDirectoryName(current);
-            if (string.Equals(parent, current, StringComparison.OrdinalIgnoreCase)) break;
-            current = parent;
-        }
-    }
-
-    private static void WriteNew(string path, string value)
-    {
-        using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-        stream.Write(StrictUtf8.GetBytes(value));
-        stream.Flush(true);
     }
 }
