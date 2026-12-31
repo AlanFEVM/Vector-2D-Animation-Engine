@@ -41,6 +41,40 @@ internal static partial class FlashDocumentImporter
 
     private sealed partial class Q0Reader
     {
+        private sealed record MorphInput(string Key, JsonElement Vectors)
+        {
+            internal readonly List<FlashImportDiagnostic> Notes = [];
+            internal DrawingObjectDefinition? Result;
+            internal Exception? Error;
+        }
+
+        private void FlushMorphs(List<MorphInput> batch)
+        {
+            using var trace = NavigationTrace.Measure();
+            // Borrow only this layer's bounded JSON record. Each worker owns
+            // its SVG renderer, drawing and notes. Join before disposing the
+            // record and publish in wire order, including the first error.
+            ParallelBatch.For(batch.Count, 2, (_, start, end) =>
+            {
+                for (int i = start; i < end; i++)
+                {
+                    if (token.IsCancellationRequested) return;
+                    var item = batch[i];
+                    try { item.Result = Vector(item.Vectors.EnumerateArray(), default, item.Notes); }
+                    catch (Exception error) { item.Error = error; return; }
+                }
+            }, ParallelBatch.MaximumWorkerCountFor(4));
+            token.ThrowIfCancellationRequested();
+            foreach (var item in batch)
+            {
+                if (item.Error is { } error)
+                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error).Throw();
+                _assets.Add(item.Key, item.Result!);
+                _notes.AddRange(item.Notes);
+            }
+            batch.Clear();
+        }
+
         private sealed record VectorInput(string Key, JsonElement Asset, byte[] Geometry)
         {
             internal List<FlashImportDiagnostic> Notes { get; } = [];

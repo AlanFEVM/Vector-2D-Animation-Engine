@@ -1125,7 +1125,18 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
         }
 
         LastFreehandGeometryBuilds++;
-        var geometry = _factory!.CreatePathGeometry();
+        var geometry = CreateFreehandGeometry(_factory!, localPoints, exactNodes);
+        if (Full()) return new(geometry, true);
+        _freehandGeometryCache[key] = new CachedFreehandGeometry(localPoints, geometry, exactNodes)
+            { LastUsedFrame = _freehandFrame };
+        _freehandGeometryCachePointCount += localPoints.Length;
+        return new(geometry, false);
+    }
+
+    private static ID2D1PathGeometry CreateFreehandGeometry(ID2D1Factory factory, GdiPointF[] localPoints,
+        PathBezierNode[]? exactNodes)
+    {
+        var geometry = factory.CreatePathGeometry();
         try
         {
             using var sink = geometry.Open();
@@ -1154,29 +1165,22 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
             throw;
         }
 
-        if (Full()) return new(geometry, true);
-        _freehandGeometryCache[key] = new CachedFreehandGeometry(localPoints, geometry, exactNodes)
-            { LastUsedFrame = _freehandFrame };
-        _freehandGeometryCachePointCount += localPoints.Length;
-        return new(geometry, false);
+        return geometry;
     }
 
-    private ID2D1StrokeStyle RoundStrokeStyle()
+    private ID2D1StrokeStyle RoundStrokeStyle() =>
+        _roundStrokeStyle ??= _factory!.CreateStrokeStyle(RoundStrokeProperties(), Array.Empty<float>());
+
+    private static StrokeStyleProperties RoundStrokeProperties() => new()
     {
-        if (_roundStrokeStyle is not null) return _roundStrokeStyle;
-        var properties = new StrokeStyleProperties
-        {
-            StartCap = CapStyle.Round,
-            EndCap = CapStyle.Round,
-            DashCap = CapStyle.Round,
-            LineJoin = LineJoin.Round,
-            MiterLimit = 1,
-            DashStyle = DashStyle.Solid,
-            DashOffset = 0
-        };
-        _roundStrokeStyle = _factory!.CreateStrokeStyle(properties, Array.Empty<float>());
-        return _roundStrokeStyle;
-    }
+        StartCap = CapStyle.Round,
+        EndCap = CapStyle.Round,
+        DashCap = CapStyle.Round,
+        LineJoin = LineJoin.Round,
+        MiterLimit = 1,
+        DashStyle = DashStyle.Solid,
+        DashOffset = 0
+    };
 
     private ID2D1StrokeStyle PreviewBoundsStrokeStyle()
     {
@@ -1218,16 +1222,20 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
     {
         if (scene.GetSvgStrokeStyle(index) is not { } key) return RoundStrokeStyle();
         if (_svgStrokeStyles.TryGetValue(key, out var style)) return style;
+        style = _factory!.CreateStrokeStyle(SvgStrokeProperties(key), Array.Empty<float>());
+        _svgStrokeStyles.Add(key, style);
+        return style;
+    }
+
+    private static StrokeStyleProperties SvgStrokeProperties(SvgNativeStrokeStyle key)
+    {
         var cap = key.Cap switch { SvgNativeCap.Round => CapStyle.Round, SvgNativeCap.Square => CapStyle.Square, _ => CapStyle.Flat };
-        var properties = new StrokeStyleProperties
+        return new StrokeStyleProperties
         {
             StartCap = cap, EndCap = cap, DashCap = cap,
             LineJoin = key.Join switch { SvgNativeJoin.Round => LineJoin.Round, SvgNativeJoin.Bevel => LineJoin.Bevel, _ => LineJoin.Miter },
             MiterLimit = key.MiterLimit, DashStyle = DashStyle.Solid
         };
-        style = _factory!.CreateStrokeStyle(properties, Array.Empty<float>());
-        _svgStrokeStyles.Add(key, style);
-        return style;
     }
 
     private void DisposeLineStrokeStyles()

@@ -461,9 +461,13 @@ At startup, the editor prepares common pan, zoom and symbol transform code in th
 
 During continuous zoom, **Fast navigation preview** refreshes vector artwork as magnification increases relative to the cached image. Masked or filtered groups may look softer while zooming. The stage redraws at the current scale when the view settles.
 
-开启**快速导航预览**后，部分含颜色变换或混合模式的密集矢量场景（包括导入的 FLA）可在 GPU 上复用已合成的图稿。画布未旋转、倍率和内容不变时，整像素平移只需重绘新露出的区域和边缘。重叠区保留原来的抗锯齿像素，停稳后按新位置完整重绘。编辑、切帧或移动不足一个像素时，舞台会重新绘制。播放和导出不使用这项预览。
+开启**快速导航预览**后，部分含颜色变换或混合模式的密集矢量场景（包括导入的 FLA）可在 GPU 上复用已合成的图稿。画布未旋转、倍率和内容不变时，整像素平移只需重绘新露出的区域和边缘。重叠区保留原来的抗锯齿像素，停稳后按新位置完整重绘。编辑、切帧或移动不足一个像素时，舞台会停止复用平移区域。播放和导出不使用这项预览。
 
-With **Fast navigation preview** enabled, the GPU can reuse composited artwork in dense vector scenes with color transforms or blend modes, including imported FLA files. At a fixed zoom on an unrotated canvas, whole-pixel pans redraw the exposed strips and edges. The overlap keeps its original antialiasing until the view settles and the stage redraws at the new position. Edits, frame changes and fractional-pixel pans trigger a redraw. Playback and export are unaffected.
+With **Fast navigation preview** enabled, the GPU can reuse composited artwork in dense vector scenes with color transforms or blend modes, including imported FLA files. At a fixed zoom on an unrotated canvas, whole-pixel pans redraw the exposed strips and edges. The overlap keeps its original antialiasing until the view settles and the stage redraws at the new position. Edits, frame changes and fractional-pixel pans end this reuse. Playback and export are unaffected.
+
+在二维正面视图编辑密集矢量场景时，**快速导航预览**还会为符合条件的短时间轴（2 至 8 帧）在空闲时准备其他帧。视图停稳后，拖动播放头或用逗号、句号逐帧查看时，可以直接显示已准备的画面。元件和笔画仍可编辑。首次访问未准备的帧、修改内容或改变视图后，可能需要重新绘制。
+
+In the 2D front view, **Fast navigation preview** can also prepare other frames while the editor is idle on eligible dense vector timelines of 2 to 8 frames. Once the view settles, drag the playhead or step with the comma and period keys to see prepared frames. Symbols and strokes remain editable. Visiting an unprepared frame, editing the artwork or changing the view may require a redraw.
 
 在支持 GPU 加速的二维场景中，移动或旋转元件时，如果只有一个独立的滤镜组，且组内只有一个普通绘制层，舞台可以复用该组的合成结果。修改组内图形或滤镜会更新预览。滤镜组受遮罩影响或需要与下方图层混合时，舞台仍使用完整合成。操作停稳后按当前画面完整重绘。
 

@@ -22,6 +22,8 @@ internal sealed partial class Direct2DStageRenderer
     private MeshData _mesh = new();
     private MeshKey? _meshKey;
     private MeshKey? _rejectedMesh;
+    private readonly record struct OversizedMesh(object Binding, DrawingRevision Content, int Frame, float Precision, bool Isolated);
+    private readonly List<OversizedMesh> _oversizedMeshes = [];
     private bool _meshFrame;
     private bool _isolatedMeshFrame;
     private int _meshPadding;
@@ -35,23 +37,24 @@ internal sealed partial class Direct2DStageRenderer
     internal long MeshVertices { get; private set; }
     internal string? MeshFailure { get; private set; }
 
-    // Every stream uses the same fixed vertex and pixel shader sources.
-    private readonly Dictionary<(string Source, string Target), byte[]> _meshShaders = [];
+    // The four fixed shader programs are identical on the preparation STA
+    // and the editor. Share only compiled bytes, never devices or COM objects.
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string Source, string Target), byte[]>
+        MeshShaders = new();
 
-    private byte[] CompileMeshShader(string source, string target)
-    {
-        if (!_meshShaders.TryGetValue((source, target), out var code))
-            _meshShaders[(source, target)] = code = StageGpuOpticalShader.CompileComputeShader(source, target);
-        return code;
-    }
+    private static byte[] CompileMeshShader(string source, string target) =>
+        MeshShaders.GetOrAdd((source, target), static key =>
+            StageGpuOpticalShader.CompileComputeShader(key.Source, key.Target));
 
     private void ClearMesh()
     {
+        ClearDrawingFrames();
         ClearHostMesh();
         ClearMeshPanSurfaces();
         _mesh.Stream?.Dispose();
         _mesh = new();
         _meshKey = _rejectedMesh = null;
+        _oversizedMeshes.Clear();
         _triangleCache.Clear();
         _localShapeWords.Clear();
         _localShapeWords.TrimExcess();
@@ -59,7 +62,6 @@ internal sealed partial class Direct2DStageRenderer
         _meshHistory.Clear();
         _meshDescription.Clear();
         _meshDescription.TrimExcess();
-        _meshShaders.Clear();
         _meshFilters.Clear();
         _meshChanges.Clear();
         _poseChanged = [];
@@ -84,6 +86,15 @@ internal sealed partial class Direct2DStageRenderer
         var key = new MeshKey(scene, stage.Frame, scene.GeometryRevision, scene.ActiveContentRevision,
             scene.SummaryRevision, scene.LayerPresentationRevision, stage.PlanarContentRevision, zoom, plan, ranges);
         if (_rejectedMesh == key) return false;
+        // A geometry eviction followed by a pixel hit may bind a new
+        // VectorScene for the same immutable drawing. Do not retry an
+        // over-budget tessellation on its first subsequent pan. Only record
+        // the deterministic builder limit, never device or allocation errors.
+        OversizedMesh? admission = stage.CachedDrawingFrame is ({ } binding, var frame) && frame == stage.Frame
+            && ReferenceEquals(stage.UnderlayScene, scene) && ReferenceEquals(stage.SceneCompositionResultScene, scene)
+            && !stage.VectorTransformPreviewActive && !stage.PlaybackActive
+            ? new(binding, new(scene), frame, zoom, isolatedEffects) : null;
+        if (admission is { } candidate && _oversizedMeshes.Contains(candidate)) return false;
         var required = Math.Max(Math.Max(padding.Left, padding.Top), Math.Max(padding.Right, padding.Bottom));
         _meshPadding = (required + 63) & ~63;
         if ((stage.Width + _meshPadding * 2L) * (stage.Height + _meshPadding * 2L) > 5000000) return false;
@@ -132,7 +143,9 @@ internal sealed partial class Direct2DStageRenderer
                     for (int i = 0; i < scene.ObjectCount; ++i)
                         _mesh.BasePose[i] = new(scene.X[i], scene.Y[i], scene.Angle[i]);
                     _mesh.CurrentPose = (Vector3[])_mesh.BasePose.Clone();
-                    using var builder = new TriangleBuilder(_triangleCache);
+                    _mesh.Stream = new(_gpuDevice.Device, _gpuDevice.ImmediateContext, _gpuDevice.Context,
+                        CompileMeshShader);
+                    using var builder = new TriangleBuilder(_triangleCache, _mesh.Stream);
                     using var masks = plan is null ? null : new CompositionMaskGeometries(this, stage, scene, plan);
                     if (masks != null)
                         foreach (var (mask, sources) in plan!.ContentsByMaskLayer)
@@ -148,11 +161,11 @@ internal sealed partial class Direct2DStageRenderer
                                 foreach (int child in tree[layer]) IncludeSubtree(child);
                             }
                         }
+                    float tolerance = .15f / (VectorUnits.PixelsPerUnit * zoom);
+                    var shapes = PrepareMeshShapes(scene, order, tree, masks, tolerance);
                     foreach (var range in ranges.Values)
                         _mesh.Runs[range] = CompileMeshRange(stage, scene, order, tree, masks, range, builder,
-                            .15f / (VectorUnits.PixelsPerUnit * zoom));
-                    _mesh.Stream = new(_gpuDevice.Device, _gpuDevice.ImmediateContext, _gpuDevice.Context,
-                        CompileMeshShader);
+                            tolerance, shapes: shapes);
                     builder.Upload(_mesh.Stream);
                     MeshVertices = _mesh.Vertices = builder.VertexCount;
                     MeshUploads++;
@@ -167,6 +180,11 @@ internal sealed partial class Direct2DStageRenderer
                 _meshKey = null;
                 MeshFailure = ex.Message;
                 _rejectedMesh = key;
+                if (ex is TriangleBuilder.MeshBudgetExceededException && admission is { } rejected)
+                {
+                    if (_oversizedMeshes.Count == 8) _oversizedMeshes.RemoveAt(0);
+                    _oversizedMeshes.Add(rejected);
+                }
                 AppLog.Warn("Vector mesh preparation declined: " + ex.Message);
                 return false;
             }
@@ -264,7 +282,8 @@ internal sealed partial class Direct2DStageRenderer
 
     private List<MeshRun> CompileMeshRange(StageControl stage, VectorScene scene, SceneRenderOrderBuffer order,
         IReadOnlyList<int>[] tree, CompositionMaskGeometries? masks, (int Start, int Count) range,
-        TriangleBuilder builder, float tolerance, bool host = false)
+        TriangleBuilder builder, float tolerance, bool host = false,
+        Dictionary<TriangleCache.Key, MeshShape>? shapes = null)
     {
         var output = new List<MeshRun>();
         var groups = new List<MeshGroup>();
@@ -444,6 +463,22 @@ internal sealed partial class Direct2DStageRenderer
                 && LocalShapeKey.Describe(_localShapeWords, scene, i, stroke, tolerance, stroke ? 0 : FillEdgeCoverageWidthPixels)
                 && builder.TryPlace(CollectionsMarshal.AsSpan(_localShapeWords), transform, ink, paint, out missing))
                 return;
+            if (missing is not null && shapes is not null
+                && shapes.Remove(missing, out var prepared) && prepared.Triangles is { } triangles)
+            {
+                if (stroke && prepared is MeshStroke)
+                {
+                    builder.Stroke(triangles, transform, ink, paint, missing);
+                    PreparedStrokeCount++;
+                    return;
+                }
+                if (!stroke && prepared is MeshFill { Edges: { } edges })
+                {
+                    builder.Fill(edges, triangles, transform, ink, paint, FillEdgeCoverageWidthPixels, missing);
+                    PreparedFillCount++;
+                    return;
+                }
+            }
 
             using ID2D1Geometry? dotPath = dot ? Dot(ToVector(points![0]), scene.Stroke[i] * .5f,
                 scene.GetSvgStrokeStyle(i) is { Cap: SvgNativeCap.Square }) : null;
@@ -460,11 +495,8 @@ internal sealed partial class Direct2DStageRenderer
             using var outline = stroke && !dot ? _factory!.CreatePathGeometry() : null;
             if (outline is not null)
             {
-                using var sink = outline.Open();
                 var style = free || scene.GetSvgStrokeStyle(i) != null ? SvgStrokeStyle(scene, i) : null;
-                if (style is null) path.Widen(scene.Stroke[i], tolerance, sink);
-                else path.Widen(scene.Stroke[i], style, tolerance, sink);
-                sink.Close();
+                TriangleBuilder.Widen(path, outline, tolerance, scene.Stroke[i], style);
                 path = outline;
             }
             using var world = mask is null ? null : _factory!.CreateTransformedGeometry(path, transform);

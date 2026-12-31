@@ -2847,6 +2847,12 @@ internal sealed partial class MainForm : Form, IMessageFilter
             m.Result = IntPtr.Zero;
             return;
         }
+        if (m.Msg == WmDrawingCapture)
+        {
+            ContinueDrawingCapture(m.WParam);
+            m.Result = IntPtr.Zero;
+            return;
+        }
         if (m.Msg == WmShotPreviewTick)
         {
             if (_shotPreviewDisplayClock is { } preview && m.WParam == (IntPtr)preview.Generation)
@@ -3690,6 +3696,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         bool reuseCachedComposition,
         bool preserveWorkspaceFrameCache)
     {
+        using var navigationTrace = NavigationTrace.Measure();
         if (!IsSceneBuildingContext()) return;
         _stage.HeldBlockScrubFrame = null;
         RestoreEditableCompositionScene();
@@ -3716,6 +3723,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
                 && SceneCompositionSourcesMatch(sceneDefinition);
         if (!_lastSceneCompositionReused)
         {
+            using var buildTrace = NavigationTrace.Measure("BuildSceneFrame");
             var destination = _sceneEditStage;
             if (!_playing && sceneDefinition is { BlockGrid: null } && IsSceneDrawingContext())
                 destination.CompositionCurves = _editorCurves;
@@ -3731,19 +3739,29 @@ internal sealed partial class MainForm : Form, IMessageFilter
                     compositeWithHostLayers: IsSceneDrawingContext());
             }
             finally { destination.CompositionCurves = null; }
+            // Build materializes all derived geometry at local frame zero.
+            // Restore the editor's frame just as on a cached scene binding.
+            if (ReferenceEquals(_scene, destination)) destination.EditFrame = _frame;
             CaptureSceneCompositionCache(sceneDefinition);
             StoreSceneFrameCompositionCache(sceneDefinition);
         }
+        var cachedSeek = _syncingFrame && frameCompositionCached && preserveWorkspaceFrameCache
+            && IsSceneDrawingContext() && _stage.Frame != _frame;
+        var active = _sceneFrameCompositions.Count > 0 ? _sceneFrameCompositions[^1] : null;
         _stage.SetSceneCompositionResult(
             _sceneCompositionResult,
             _sceneEditStage,
-            preserveWorkspaceFrameCache: _playing || preserveWorkspaceFrameCache);
-        _stage.SetSceneCompositionMaskClips(
-            BuildSceneCompositionMaskClips(sceneDefinition),
-            preserveWorkspaceFrameCache: _playing || preserveWorkspaceFrameCache);
+            preserveWorkspaceFrameCache: _playing || preserveWorkspaceFrameCache,
+            requestPaint: !cachedSeek,
+            projectedFrame: !_playing && active is not null && active.Frame == _frame
+                && ReferenceEquals(active.Scene, _scene) && ReferenceEquals(active.Composition, _sceneCompositionResult)
+                ? (active.ImageKey, _frame) : default);
+        var clips = BuildSceneCompositionMaskClips(sceneDefinition);
+        if (!cachedSeek || clips.Count != 0 || _stage.SceneCompositionMaskClips.Count != 0)
+            _stage.SetSceneCompositionMaskClips(clips, preserveWorkspaceFrameCache: _playing || preserveWorkspaceFrameCache);
         if (IsSceneDrawingContext())
         {
-            _stage.BindUnderlayScene(_sceneEditStage, _sceneCompositionResult.HostLayerRanges);
+            BindSceneDrawingUnderlay(requestPaint: !cachedSeek);
         }
         else if (IsSceneMaskEditing())
         {
@@ -3758,12 +3776,15 @@ internal sealed partial class MainForm : Form, IMessageFilter
         RebuildOnionSkinPreview();
         if (!_playing && refreshScenePanels)
         {
+            using var hierarchyTrace = NavigationTrace.Measure("BindSceneHierarchy");
             _hierarchyPanel.BindScene(_scene);
         }
 
         UpdateSceneInstanceSelectionOverlay();
         UpdateTransformOverlay();
         RefreshStageLayerContentHighlight();
+        // The new binding and Stage.Frame already request presentation on a seek.
+        if (cachedSeek) return;
         if (preserveWorkspaceFrameCache) _stage.InvalidatePreservingWorkspaceFrameCache();
         else _stage.Invalidate();
     }
@@ -3771,6 +3792,22 @@ internal sealed partial class MainForm : Form, IMessageFilter
     private bool SceneCompositionSourcesMatch(SceneDefinition? sceneDefinition, bool allowDrawingUnderlay = false)
     {
         if (!allowDrawingUnderlay && IsSceneDrawingContext()) return false;
+        if (!SceneCompositionHostMatches(sceneDefinition)) return false;
+        var symbols = _drawingObjects;
+        for (var index = 0; index < symbols.Count; index++)
+        {
+            var source = symbols[index].Scene;
+            ref readonly var cached = ref _sceneCompositionSourceRevisions[index];
+            if (!ReferenceEquals(cached.Scene, source)
+                || cached.GeometryRevision != source.GeometryRevision
+                || cached.SummaryRevision != source.SummaryRevision)
+                return false;
+        }
+        return true;
+    }
+
+    private bool SceneCompositionHostMatches(SceneDefinition? sceneDefinition)
+    {
         if (!_sceneCompositionCacheValid
             || _sceneInstancePreviewDirty
             || !ReferenceEquals(_sceneCompositionCacheScene, sceneDefinition)
@@ -3779,18 +3816,6 @@ internal sealed partial class MainForm : Form, IMessageFilter
             || _sceneCompositionSourceRevisions.Length != _drawingObjects.Count)
         {
             return false;
-        }
-
-        for (var index = 0; index < _drawingObjects.Count; index++)
-        {
-            var source = _drawingObjects[index].Scene;
-            var cached = _sceneCompositionSourceRevisions[index];
-            if (!ReferenceEquals(cached.Scene, source)
-                || cached.GeometryRevision != source.GeometryRevision
-                || cached.SummaryRevision != source.SummaryRevision)
-            {
-                return false;
-            }
         }
 
         var maskIndex = 0;
@@ -3847,7 +3872,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
     private void InvalidateCachedSceneFrames()
     {
         ClearPreparedWorkspaceFrames();
-        _sceneFrameCompositions.Clear();
+        ClearSceneFrameCompositions();
         _lastSceneCompositionReused = false;
     }
 
@@ -3891,7 +3916,6 @@ internal sealed partial class MainForm : Form, IMessageFilter
 
     private void RebuildOnionSkinPreview()
     {
-        RefreshMotionTrackToggle();
         RebuildOnionSkinPreviewCore();
         // The track samples the same pointer range the onion skin just resolved, so it is rebuilt
         // after every onion-skin refresh, including the paths that clear the preview.

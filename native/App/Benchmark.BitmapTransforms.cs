@@ -354,6 +354,15 @@ internal static partial class Benchmark
         stage.ClearDistortPreview();
         scene.SetObjectDistortions(0, [changed]);
         PaintStage(stage);
+        // A stream of synchronous navigation paints need not dispatch a
+        // timer tick. Wait for the worker only in this test, then paint.
+        var queued = pending.GetValue(stage)!;
+        var job = (Task)queued.GetType().GetProperty("Task",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(queued)!;
+        AssertTimeline(job.Wait(TimeSpan.FromSeconds(15)), "The native bake failed to complete.");
+        PaintStage(stage);
+        AssertTimeline(!ReferenceEquals(queued, pending.GetValue(stage)),
+            "Navigation left a completed distortion waiting on WM_TIMER.");
         WaitForBake();
         PaintStage(stage);
         WaitForBake();
@@ -361,10 +370,69 @@ internal static partial class Benchmark
             "A stale background result was published after editing the image.");
         var cached = cache[(scene, 0)]!;
         var actual = (BitmapDistortRaster)cached.GetType().GetProperty("Result")!.GetValue(cached)!;
-        var expected = BitmapDistortRasterizer.Rasterize(raster, scene, 0, [changed], BitmapSampling.Linear, 64L * 1024 * 1024);
+        BitmapDistortRaster? expected;
+        using (ParallelBatch.PushWorkerLimit(1))
+            expected = BitmapDistortRasterizer.Rasterize(raster, scene, 0, [changed], BitmapSampling.Linear, 64L * 1024 * 1024);
         AssertTimeline(expected is not null && actual.WorldBounds == expected.WorldBounds
             && actual.Raster.Pixels.AsSpan().SequenceEqual(expected.Raster.Pixels),
             "Background distortion changed final pixel precision or published the old geometry.");
+        var patterned = new BitmapImageRaster(new BitmapImageRasterKey("warp-strip-boundaries", 513, 319));
+        for (var index = 0; index < patterned.Pixels.Length; index += 4)
+        {
+            var alpha = (byte)((index / 4 % 3) * 127 + 1);
+            patterned.Pixels[index] = (byte)((index / 4) % (alpha + 1));
+            patterned.Pixels[index + 1] = (byte)(alpha / 2);
+            patterned.Pixels[index + 3] = alpha;
+        }
+        foreach (var mode in new[] { BitmapSampling.Linear, BitmapSampling.Point })
+        {
+            BitmapDistortRaster? RenderStrips() =>
+                BitmapDistortRasterizer.Rasterize(patterned, scene, 0, [changed], mode, 64L * 1024 * 1024);
+            BitmapDistortRaster? serial;
+            // The default warp maps a point to itself. A second entry in the
+            // stack exercises the independent scalar map, without axis sharing.
+            using (ParallelBatch.PushWorkerLimit(1))
+                serial = BitmapDistortRasterizer.Rasterize(patterned, scene, 0,
+                    [changed, default], mode, 64L * 1024 * 1024);
+            var parallel = RenderStrips();
+            AssertTimeline(serial is not null && parallel is not null && serial.WorldBounds == parallel.WorldBounds
+                && serial.Raster.Pixels.AsSpan().SequenceEqual(parallel.Raster.Pixels),
+                $"Independent distortion strips changed {mode} coverage or sampling.");
+        }
+        var emptyHost = new VectorScene();
+        emptyHost.CreateEmpty();
+        using (var otherStage = new StageControl(emptyHost) { BitmapImageResolver = _ => raster })
+        {
+            var composition = new SceneCompositionResult
+            {
+                HostLayerRanges = new Dictionary<int, (int Start, int Count)> { [0] = (0, 1) }
+            };
+            BitmapDistortRaster RenderWarp(DistortWarp transform, PointF[][]? clip = null)
+            {
+                var art = new VectorScene();
+                art.CreateEmpty();
+                art.AddBitmapObject(0, PointF.Empty, new BitmapObjectData
+                {
+                    ImageAssetId = "background-warp", PlacedSize = new SizeF(12000, 8000), VisibleContours = clip
+                });
+                art.SetObjectDistortions(0, [transform]);
+                otherStage.BindCachedDrawingUnderlay(art, composition, new object(), 0, requestPaint: false);
+                AssertTimeline(otherStage.TryGetCommittedBitmapDistortion(art, 0, [transform], out var output, out _),
+                    "Could not render a committed bitmap in a rebuilt drawing.");
+                return output;
+            }
+            var first = RenderWarp(changed);
+            AssertTimeline(ReferenceEquals(first.Raster, RenderWarp(changed).Raster)
+                && otherStage.DistortResultBakeAttemptCount == 1, "Rebuilding the same drawing rebaked an identical warp.");
+            AssertTimeline(!ReferenceEquals(first.Raster, RenderWarp(warp).Raster),
+                "A different envelope borrowed the old warp.");
+            var clipped = RenderWarp(changed, [[new(0, 0), new(.5f, 0), new(.5f, 1), new(0, 1)]]);
+            AssertTimeline(!first.Raster.Pixels.AsSpan().SequenceEqual(clipped.Raster.Pixels),
+                "The committed warp ignored a new bitmap clip.");
+            otherStage.BitmapImageSamplingProvider = _ => BitmapSampling.Point;
+            AssertTimeline(!ReferenceEquals(first.Raster, RenderWarp(changed).Raster)
+                && otherStage.DistortResultBakeAttemptCount == 4, "A sampling change borrowed the old warp.");
+        }
         scene.SetObjectDistortions(0, [warp]);
         PaintStage(stage);
         AssertTimeline(pending.GetValue(stage) is not null, "Scene lifecycle fixture did not queue a new bake.");

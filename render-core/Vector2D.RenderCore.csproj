@@ -13,7 +13,7 @@
   </ItemGroup>
   <!-- The portable renderer remains usable on machines without MSVC. Put
        the optional x64 accelerator next to the assembly, including publish. -->
-  <Target Name="CompilePixelKernels" Inputs="kernels\blur.c;kernels\build.cmd"
+  <Target Name="CompilePixelKernels" Inputs="kernels\blur.c;kernels\tessellate.cpp;kernels\build.cmd"
           Outputs="$(IntermediateOutputPath)kernels\Vector2D.Kernels.dll">
     <MakeDir Directories="$(IntermediateOutputPath)kernels" />
     <Delete Files="$(IntermediateOutputPath)kernels\Vector2D.Kernels.dll" />

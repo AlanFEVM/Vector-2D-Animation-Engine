@@ -6,6 +6,14 @@ namespace VectorAnimationEngine;
 internal sealed partial class StageControl
 {
     private Point _reference3DGdiViewportOffset;
+    private (VectorScene Scene, float Scale, SymbolFilterPadding Padding)? _projectedPadding;
+
+    // Batches in one synchronous projection share a scene and filter scale.
+    // Do not retain the result across paints or carry it into another scene.
+    private SymbolFilterPadding ProjectedFilterPadding() =>
+        _projectedPadding is { } current && ReferenceEquals(current.Scene, Scene)
+            && current.Scale == ActiveViewZoom
+            ? current.Padding : LayerFilterBounds.GetPadding(Scene, ActiveViewZoom);
     // GDI+ has no opacity layer, so translucent physical items are composed here first.
     private sealed class Reference3DGdiOpacitySurface(Size size) : IDisposable
     {
@@ -136,6 +144,7 @@ internal sealed partial class StageControl
 
     private RenderStats DrawReference3DCurrentScene(Graphics graphics)
     {
+        using var trace = NavigationTrace.Measure();
         var visible = 0;
         var drawn = 0;
         long atoms = 0;
@@ -160,10 +169,12 @@ internal sealed partial class StageControl
         using var compositionMasks = compositionPlan is null ? null : new SceneCompositionMaskRegions(
             Scene, compositionPlan, Frame, CreateProjectedCompositionMaskObjectPaths);
         graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        var savedPadding = _projectedPadding;
         try
         {
             if (Scene.RequiresIsolatedLayerCompositing)
             {
+                _projectedPadding = (Scene, ActiveViewZoom, ProjectedFilterPadding());
                 var maskPaths = new Dictionary<int, GraphicsPath?>();
                 var drawnObjects = new HashSet<int>();
                 try
@@ -176,6 +187,7 @@ internal sealed partial class StageControl
                             || !IsCompositionMaskArtworkHidden(Scene, compositionPlan, layer)),
                         (layerGraphics, layers) =>
                         {
+                            using var batchTrace = NavigationTrace.Measure("DrawProjectedBatch");
                             var previousOffset = _reference3DGdiViewportOffset;
                             _reference3DGdiViewportOffset = new Point(compositor.Padding.Left, compositor.Padding.Top);
                             try
@@ -227,6 +239,7 @@ internal sealed partial class StageControl
         }
         finally
         {
+            _projectedPadding = savedPadding;
             graphics.SmoothingMode = previousSmoothing;
         }
 
@@ -241,6 +254,7 @@ internal sealed partial class StageControl
         SceneCompositionMaskRegions? compositionMasks = null,
         bool deferCompositionMasksToLayerBoundary = false)
     {
+        using var trace = NavigationTrace.Measure();
         if ((uint)item.ObjectIndex >= Scene.ObjectCount
             || IsObjectHiddenForRendering(Scene, item.ObjectIndex))
         {
@@ -1206,6 +1220,7 @@ internal sealed partial class StageControl
         SceneRenderPass pass,
         float materialOpacity)
     {
+        using var trace = NavigationTrace.Measure();
         var objectIndex = item.ObjectIndex;
         var gradientPass = pass == SceneRenderPass.Fill && shape != ShapeKind.Line
             || pass == SceneRenderPass.Stroke && shape == ShapeKind.Line;
@@ -1690,6 +1705,7 @@ internal sealed partial class StageControl
         int objectIndex,
         IReadOnlyList<GradientStop> stops)
     {
+        using var trace = NavigationTrace.Measure();
         var center = Scene.GetGradientStart(objectIndex);
         var radius = Math.Max(0.001f, Reference3DScreenDistance(center, Scene.GetGradientEnd(objectIndex)));
         using var outer = new SolidBrush(Color.FromArgb(stops[^1].Argb));
@@ -1699,10 +1715,14 @@ internal sealed partial class StageControl
         {
             graphics.SetClip(path, CombineMode.Intersect);
             const int rings = 64;
+            var sourceOver = graphics.CompositingMode == CompositingMode.SourceOver;
+            using var fill = new SolidBrush(Color.Transparent);
             for (var ring = rings - 1; ring >= 0; ring--)
             {
                 var position = ring / (float)(rings - 1);
-                using var fill = new SolidBrush(GradientColorAt(stops, position));
+                var color = GradientColorAt(stops, position);
+                if (sourceOver && color.A == 0) continue;
+                fill.Color = color;
                 var ringRadius = Math.Max(0.001f, radius * position);
                 graphics.FillEllipse(
                     fill,
@@ -2000,6 +2020,7 @@ internal sealed partial class StageControl
         int objectIndex,
         float materialOpacity)
     {
+        using var trace = NavigationTrace.Measure();
         if (!Scene.TryGetBitmapObjectData(objectIndex, out var data)) return;
         if (!TryDecodeBitmapImage(data, out var raster)) return;
         raster = BitmapImageRasterizer.ApplyObjectClip(raster, data);

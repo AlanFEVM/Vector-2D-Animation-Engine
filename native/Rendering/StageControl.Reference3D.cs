@@ -758,8 +758,10 @@ internal sealed partial class StageControl
         SceneCompositionResult? result,
         VectorScene? targetScene = null,
         bool preserveWorkspaceFrameCache = false,
-        bool requestPaint = true)
+        bool requestPaint = true,
+        (object? Key, int Frame) projectedFrame = default)
     {
+        _projectedFrame = projectedFrame;
         var nextTarget = result is null ? null : targetScene ?? Scene;
         var nextHasSpatialPoses = result?.HasSpatialPoses == true;
         if (ReferenceEquals(_sceneCompositionResult, result)
@@ -801,6 +803,7 @@ internal sealed partial class StageControl
         // stops and editing resumes.
         Scene = scene;
         var nextHasSpatialPoses = composition.HasSpatialPoses;
+        _projectedFrame = default;
         _sceneCompositionResult = composition;
         _sceneCompositionResultScene = scene;
         _sceneCompositionHasSpatialPoses = nextHasSpatialPoses;
@@ -2415,6 +2418,10 @@ internal sealed partial class StageControl
 
     private bool HasReference3DOutlineSubstitution()
     {
+        // A projected composition can ask once per isolated batch. When no
+        // outline exists, avoid traversing every layer's parent chain each time.
+        // Read the live array so even in-place outline edits are visible.
+        if (!Scene.LayerOutline.AsSpan().Contains(true)) return false;
         for (var layer = 0; layer < Scene.LayerCount; layer++)
         {
             if (Scene.ShouldRenderLayerContent(layer)
@@ -2522,25 +2529,34 @@ internal sealed partial class StageControl
         return hash;
     }
 
-    private readonly record struct InteractiveLayerRenderStateKey(VectorScene Scene,
+    private readonly record struct InteractiveLayerRenderStateKey(long TimelineRevision,
         long GeometryRevision, long SummaryRevision, long ActiveContentRevision,
         long LayerPresentationRevision, int Frame, long NavigationContentRevision);
-    private InteractiveLayerRenderStateKey? _interactiveLayerStateKey;
-    private ulong _interactiveLayerStateHash;
+    private sealed class InteractiveLayerRenderState
+    {
+        internal InteractiveLayerRenderStateKey? Key;
+        internal ulong Hash;
+    }
+
+    // The host, underlay and onion skin are queried together several times
+    // per paint. Do not evict each other's hashes or extend a scene's lifetime.
+    private readonly ConditionalWeakTable<VectorScene, InteractiveLayerRenderState> _interactiveLayerStates = new();
 
     private ulong GetInteractiveLayerRenderState(VectorScene scene)
     {
         // Camera and idle refreshes preserve the content revision. Model
         // setters and ordinary stage invalidation notify layer-state edits; do
         // not hash thousands of layer names and exposures on each idle repaint.
-        var key = new InteractiveLayerRenderStateKey(scene, scene.GeometryRevision, scene.SummaryRevision, scene.ActiveContentRevision, scene.LayerPresentationRevision,
-            Frame, _referenceNavigationContentRevision);
-        if (_interactiveLayerStateKey != key)
+        var state = _interactiveLayerStates.GetValue(scene, static _ => new());
+        var key = new InteractiveLayerRenderStateKey(scene.Timeline.Revision, scene.GeometryRevision,
+            scene.SummaryRevision, scene.ActiveContentRevision, scene.LayerPresentationRevision, Frame,
+            _referenceNavigationContentRevision);
+        if (state.Key != key)
         {
-            _interactiveLayerStateKey = key;
-            _interactiveLayerStateHash = GetReference3DLayerRenderState(scene, Frame);
+            state.Hash = GetReference3DLayerRenderState(scene, Frame);
+            state.Key = key;
         }
-        return _interactiveLayerStateHash;
+        return state.Hash;
     }
 
     internal static ulong GetReference3DWorkspaceFrameLayerRenderState(
@@ -2728,7 +2744,7 @@ internal sealed partial class StageControl
         // Offscreen surfaces can cast visible shadows/reflections. Optical
         // projection therefore keeps the complete source set.
         if (ReferenceNavigationRecording || RequiresReference3DOffscreenOpticalSurfaces || ClientSize.Width <= 0 || ClientSize.Height <= 0) return;
-        var padding = LayerFilterBounds.GetPadding(Scene, ActiveViewZoom);
+        var padding = ProjectedFilterPadding();
         var viewport = RectangleF.FromLTRB(-padding.Left - 2, -padding.Top - 2,
             ClientSize.Width + padding.Right + 2, ClientSize.Height + padding.Bottom + 2);
         items.RemoveAll(item =>

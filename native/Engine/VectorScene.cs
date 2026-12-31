@@ -67,9 +67,23 @@ internal sealed partial class VectorScene : ITimelineContext
     public int LayerCount { get; private set; }
     public int ObjectCount { get; private set; }
     public long VirtualAtomCount { get; private set; }
-    public long GeometryRevision { get; private set; }
-    public long SummaryRevision { get; private set; }
-    internal long ActiveContentRevision { get; private set; }
+    internal CompositionWatch? CompositionObserver;
+    private long _geometryRevision, _summaryRevision, _activeContentRevision;
+    public long GeometryRevision
+    {
+        get => _geometryRevision;
+        private set { _geometryRevision = value; CompositionObserver?.Invalidate(); }
+    }
+    public long SummaryRevision
+    {
+        get => _summaryRevision;
+        private set { _summaryRevision = value; CompositionObserver?.Invalidate(); }
+    }
+    internal long ActiveContentRevision
+    {
+        get => _activeContentRevision;
+        private set { _activeContentRevision = value; CompositionObserver?.Invalidate(); }
+    }
     internal long GeometryIndexBuildCount { get; private set; }
     internal double LastFillMergePlanMilliseconds { get; private set; }
     internal double LastFillMergeSnapshotMilliseconds { get; private set; }
@@ -131,11 +145,14 @@ internal sealed partial class VectorScene : ITimelineContext
     }
     public int[] LayerStart { get; private set; } = [];
     public int[] LayerEnd { get; private set; } = [];
-    public bool HasLayerEffects => LayerKinds.Any(kind => kind != DrawingLayerKind.Drawing)
-        || LayerMaskIds.Any(id => !string.IsNullOrWhiteSpace(id))
-        || HasNonNormalLayerBlendModes;
-    public bool HasNonNormalLayerBlendModes => LayerBlendModes.Any(mode => mode != LayerBlendMode.Normal);
-    public bool HasLayerOutline => LayerOutline.Any(outline => outline);
+    // Both enums are byte-backed. Scan the live arrays, including direct
+    // presentation edits, without allocating a LINQ enumerator per paint.
+    public bool HasLayerEffects => MemoryMarshal.AsBytes(LayerKinds.AsSpan()).ContainsAnyExcept((byte)DrawingLayerKind.Drawing)
+        || HasLayerMasks || HasNonNormalLayerBlendModes;
+    private bool HasLayerMasks => Array.Exists(LayerMaskIds, static id => !string.IsNullOrWhiteSpace(id));
+    public bool HasNonNormalLayerBlendModes =>
+        MemoryMarshal.AsBytes(LayerBlendModes.AsSpan()).ContainsAnyExcept((byte)LayerBlendMode.Normal);
+    public bool HasLayerOutline => LayerOutline.AsSpan().Contains(true);
     public bool HasDisplayLayerEffects => HasLayerEffects || HasLayerOutline;
 
     /// <summary>
@@ -144,8 +161,8 @@ internal sealed partial class VectorScene : ITimelineContext
     /// scene, so a stage raster may stand in for them while the camera moves. Masks and
     /// real blend modes change the pixels themselves and must stay on the object path.
     /// </summary>
-    public bool HasCompositeLayerEffects => LayerMaskIds.Any(id => !string.IsNullOrWhiteSpace(id))
-        || LayerBlendModes.Any(mode => mode is not (LayerBlendMode.Normal or LayerBlendMode.Isolate));
+    public bool HasCompositeLayerEffects => HasLayerMasks
+        || MemoryMarshal.AsBytes(LayerBlendModes.AsSpan()).ContainsAnyExcept((byte)LayerBlendMode.Normal, (byte)LayerBlendMode.Isolate);
 
 
     public ushort[] ObjectLayer { get; private set; } = [];

@@ -88,7 +88,7 @@ internal sealed partial class Direct2DStageRenderer
 
     private static bool HasNativeGlow(VectorScene scene, bool composed = false)
     {
-        if (!scene.HasSymbolFilters) return false;
+        if (!scene.MayHaveNativeGlow) return false;
         // A single source-over symbol already has an independent cached tile.
         // Preserve it when other artwork moves. Mixed light needs the actual
         // backdrop, and multiple emitters benefit from a single GPU batch.

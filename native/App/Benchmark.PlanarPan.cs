@@ -75,6 +75,15 @@ internal static partial class Benchmark
         ComparePan(19, -7);
         ComparePan(-43, 0);
         ComparePan(0, 11);
+        // Change stored words directly, with no revision bump. Include the
+        // final partial block, a point outside the current view and a draw order.
+        art.TranslateObjectsForPreview([count - 1], 100_000, 0);
+        CheckRebuild(9, 3, "moving last stroke outside the view");
+        AssertTimeline(art.TryGetFreehandLocalPoints(count - 1, out var points), "Missing last stroke.");
+        points[^1].X += 1;
+        CheckRebuild(9, 3, "offscreen point edit in the last block");
+        art.ObjectOrder[8101] += 1L << 32;
+        CheckRebuild(9, 3, "direct object order edit");
         art.StrokeArgb[8101] = Color.Yellow.ToArgb();
         CheckRebuild(9, 3, "direct stroke edit");
         art.UpdateLayerColorTransform(0, art.GetLayerSymbolFilters(0).ColorTransform with { GreenMultiplier = .3f });

@@ -1,4 +1,4 @@
-﻿using System.Buffers;
+using System.Buffers;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.CompilerServices;
@@ -182,7 +182,6 @@ internal sealed partial class VectorScene
     {
         if (nodes.Count < 2) return [];
         var result = new List<PointF>(nodes.Count * 4);
-        var samples = new List<CurveSample>(32);
         for (var segmentIndex = 0; segmentIndex < nodes.Count - 1; segmentIndex++)
         {
             var current = nodes[segmentIndex];
@@ -191,19 +190,13 @@ internal sealed partial class VectorScene
                 || !Finite(next.IncomingControl) || !Finite(next.Anchor)) return [];
             var curve = new CubicBoundarySegment(current.Anchor, current.OutgoingControl,
                 next.IncomingControl, next.Anchor);
-            if (Distance(curve.Control1, Lerp(curve.Start, curve.End, 1f / 3f)) <= 1f
-                && Distance(curve.Control2, Lerp(curve.Start, curve.End, 2f / 3f)) <= 1f)
+            if (segmentIndex == 0) Append(curve.Start);
+            if (!(Distance(curve.Control1, Lerp(curve.Start, curve.End, 1f / 3f)) <= 1f
+                && Distance(curve.Control2, Lerp(curve.Start, curve.End, 2f / 3f)) <= 1f))
             {
-                if (segmentIndex == 0) Append(curve.Start);
-                Append(curve.End);
-                continue;
+                foreach (ref readonly var sample in InteriorSamples(current, next)) Append(sample.Point);
             }
-            samples.Clear();
-            samples.Add(new CurveSample(0, curve.Start));
-            AddAdaptiveCubicSamples(samples, curve.Start, curve.Control1, curve.Control2, curve.End, 0, 1, 0);
-            samples.Add(new CurveSample(1, curve.End));
-            for (var index = segmentIndex == 0 ? 0 : 1; index < samples.Count; index++)
-                Append(samples[index].Point);
+            Append(curve.End);
         }
         return result.ToArray();
 
@@ -380,11 +373,10 @@ internal sealed partial class VectorScene
                     VectorUnits.Quantize(node.OutgoingControl));
             }
 
-            var sampledContour = SamplePathBezierContour(contour);
-            var cleaned = RemoveDuplicatePolygonPoints(sampledContour.Select(VectorUnits.Quantize).ToList());
-            if (cleaned.Count < 3 || Math.Abs(PolygonArea(cleaned)) < 0.5f) return false;
+            var cleaned = SampleClosedContour(contour, drawingUnits: true);
+            if (cleaned.Length < 3 || Math.Abs(PolygonArea(cleaned)) < 0.5f) return false;
             exact[contourIndex] = contour;
-            sampled[contourIndex] = cleaned.ToArray();
+            sampled[contourIndex] = cleaned;
             if (!calculateBounds)
             {
                 hasBounds = true;
@@ -424,8 +416,9 @@ internal sealed partial class VectorScene
     {
         if (CompositionCurves is { } cache && cache.TryAppend(this, layer, null, nodes,
             stroke, color, color, atoms, out var reused)) return reused;
-        var index = prepared is null ? AppendFreehandBezierStroke(layer, nodes, stroke, color, atoms)
-            : AppendPreparedStroke(layer, prepared.Nodes[0], prepared.Samples[0], prepared.Bounds, stroke, color, atoms);
+        prepared ??= PrepareComposedStroke(nodes);
+        var index = prepared is null ? -1 : AppendPreparedStroke(layer, prepared.LocalNodes[0],
+            prepared.LocalSamples[0], prepared.Bounds, stroke, color, atoms, local: true);
         if (index >= 0)
         {
             CompositionCurves?.Remember(this, index, null, nodes, stroke);
@@ -451,8 +444,9 @@ internal sealed partial class VectorScene
     {
         if (CompositionCurves is { } cache && cache.TryAppend(this, layer, worldContours, null,
             stroke, color, strokeColor, atoms, out var reused)) return reused;
-        var index = prepared is null ? AppendPathBezierObjectContours(layer, worldContours, stroke, color, strokeColor, atoms)
-            : AppendPreparedPath(layer, prepared.Nodes, prepared.Samples, prepared.Bounds, stroke, color, strokeColor, atoms);
+        prepared ??= PrepareComposedPath(worldContours);
+        var index = prepared is null ? -1 : AppendPreparedPath(layer, prepared.LocalNodes,
+            prepared.LocalSamples, prepared.Bounds, stroke, color, strokeColor, atoms, local: true);
         if (index >= 0)
         {
             CompositionCurves?.Remember(this, index, worldContours, null, stroke);
@@ -491,27 +485,52 @@ internal sealed partial class VectorScene
             0, samples, worldContours, stroke, color, strokeColor, atoms);
     }
 
-    private static PointF[] SamplePathBezierContour(IReadOnlyList<PathBezierNode> contour)
+    private static PointF[] SamplePathBezierContour(IReadOnlyList<PathBezierNode> contour) =>
+        SampleClosedContour(contour, drawingUnits: false);
+
+    // Only the interior samples survive until the next segment. Subdivision
+    // is synchronous, takes no callbacks and emits at most 511 midpoints.
+    [ThreadStatic] private static List<CurveSample>? _interiorSamples;
+
+    private static ReadOnlySpan<CurveSample> InteriorSamples(in PathBezierNode current, in PathBezierNode next)
     {
-        var result = new List<PointF>(contour.Count * 4);
-        var samples = new List<CurveSample>(32);
+        var samples = _interiorSamples ??= new List<CurveSample>(32);
+        samples.Clear();
+        AddAdaptiveCubicSamples(samples, current.Anchor, current.OutgoingControl,
+            next.IncomingControl, next.Anchor, 0, 1, 0);
+        return CollectionsMarshal.AsSpan(samples);
+    }
+
+    private static PointF[] SampleClosedContour(IReadOnlyList<PathBezierNode> contour, bool drawingUnits)
+    {
+        if (contour.Count == 0) return [];
+        var result = new List<PointF>(contour.Count * 2);
+        var current = contour[0];
         for (var segmentIndex = 0; segmentIndex < contour.Count; segmentIndex++)
         {
-            var current = contour[segmentIndex];
+            // The start of each segment is the previous endpoint. The
+            // closing endpoint repeats the first finite anchor.
             var next = contour[(segmentIndex + 1) % contour.Count];
-            samples.Clear();
-            samples.Add(new CurveSample(0, current.Anchor));
-            AddAdaptiveCubicSamples(samples, current.Anchor, current.OutgoingControl,
-                next.IncomingControl, next.Anchor, 0, 1, 0);
-            samples.Add(new CurveSample(1, next.Anchor));
-            for (var sampleIndex = segmentIndex == 0 ? 0 : 1; sampleIndex < samples.Count; sampleIndex++)
-            {
-                result.Add(samples[sampleIndex].Point);
-            }
+            Append(current.Anchor);
+            foreach (ref readonly var sample in InteriorSamples(current, next)) Append(sample.Point);
+            current = next;
         }
-
-        if (result.Count > 1 && Distance(result[0], result[^1]) <= 0.001f) result.RemoveAt(result.Count - 1);
+        // Keep the legacy raw-sampling behavior for invalid diagnostic inputs.
+        if (!drawingUnits && !Finite(current.Anchor)) result.Add(current.Anchor);
+        if (drawingUnits && result.Count > 1 && result[0] == result[^1])
+            result.RemoveAt(result.Count - 1);
         return result.ToArray();
+
+        void Append(PointF point)
+        {
+            if (drawingUnits)
+            {
+                point = VectorUnits.Quantize(point);
+                // Both points are already on integer drawing units.
+                if (result.Count > 0 && result[^1] == point) return;
+            }
+            result.Add(point);
+        }
     }
 
     private static PathBezierNode[] CreateLinearBezierContour(IReadOnlyList<PointF> points)

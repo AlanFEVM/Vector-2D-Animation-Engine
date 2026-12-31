@@ -225,11 +225,9 @@ internal sealed partial class VectorScene
     }
 
     private int AppendPreparedPath(int layer, PathBezierNode[][] exactContours, PointF[][] sampledContours,
-        RectangleF bounds, float stroke, Color color, Color strokeColor, uint atoms)
+        RectangleF bounds, float stroke, Color color, Color strokeColor, uint atoms, bool local = false)
     {
-        var center = VectorUnits.Quantize(new PointF(
-            bounds.Left + bounds.Width * 0.5f,
-            bounds.Top + bounds.Height * 0.5f));
+        var center = CurveCenter(bounds);
         var index = AppendObject(
             layer,
             center,
@@ -242,7 +240,12 @@ internal sealed partial class VectorScene
             strokeColor,
             atoms,
             VectorAnimationEngine.ShapeKind.Path);
-        StorePreparedPathBezierContours(index, exactContours, sampledContours, bounds, center);
+        if (local)
+        {
+            _pathBezierLocalContours[index] = exactContours;
+            _pathLocalContours[index] = sampledContours;
+        }
+        else StorePreparedPathBezierContours(index, exactContours, sampledContours, bounds, center);
         return index;
     }
 
@@ -2152,12 +2155,10 @@ internal sealed partial class VectorScene
     }
 
     private int AppendPreparedStroke(int layer, PathBezierNode[] exactNodes, PointF[] sampledPoints,
-        RectangleF bounds, float stroke, Color color, uint atoms)
+        RectangleF bounds, float stroke, Color color, uint atoms, bool local = false)
     {
         stroke = Math.Max(VectorUnits.MinimumStrokeUnits, stroke);
-        var center = VectorUnits.Quantize(new PointF(
-            bounds.Left + bounds.Width * 0.5f,
-            bounds.Top + bounds.Height * 0.5f));
+        var center = CurveCenter(bounds);
         var transparent = Color.FromArgb(0, color);
         var index = AppendObject(
             layer,
@@ -2171,7 +2172,15 @@ internal sealed partial class VectorScene
             color,
             Math.Max(3u, atoms),
             VectorAnimationEngine.ShapeKind.Freeform);
-        StorePreparedFreehandBezierNodes(index, exactNodes, sampledPoints, bounds, center);
+        if (local)
+        {
+            Width[index] = Math.Max(stroke, VectorUnits.Quantize(bounds.Width + stroke));
+            Height[index] = Math.Max(stroke, VectorUnits.Quantize(bounds.Height + stroke));
+            _legacyFreehandBezierNodeCache.Remove(index);
+            _freehandBezierLocalNodes[index] = exactNodes;
+            _freehandLocalPoints[index] = sampledPoints;
+        }
+        else StorePreparedFreehandBezierNodes(index, exactNodes, sampledPoints, bounds, center);
         return index;
     }
 
@@ -2195,7 +2204,11 @@ internal sealed partial class VectorScene
         }
 
         points = new PointF[local.Length];
-        for (var i = 0; i < local.Length; i++) points[i] = LocalToWorld(objectIndex, local[i].X, local[i].Y);
+        var x = X[objectIndex];
+        var y = Y[objectIndex];
+        var cos = MathF.Cos(Angle[objectIndex]);
+        var sin = MathF.Sin(Angle[objectIndex]);
+        for (var i = 0; i < local.Length; i++) points[i] = LocalToWorld(local[i], x, y, cos, sin);
         return true;
     }
 
@@ -2246,13 +2259,17 @@ internal sealed partial class VectorScene
         }
 
         nodes = new PathBezierNode[localNodes.Length];
+        var x = X[objectIndex];
+        var y = Y[objectIndex];
+        var cos = MathF.Cos(Angle[objectIndex]);
+        var sin = MathF.Sin(Angle[objectIndex]);
         for (var nodeIndex = 0; nodeIndex < localNodes.Length; nodeIndex++)
         {
             var node = localNodes[nodeIndex];
             nodes[nodeIndex] = new PathBezierNode(
-                LocalToWorld(objectIndex, node.Anchor.X, node.Anchor.Y),
-                LocalToWorld(objectIndex, node.IncomingControl.X, node.IncomingControl.Y),
-                LocalToWorld(objectIndex, node.OutgoingControl.X, node.OutgoingControl.Y));
+                LocalToWorld(node.Anchor, x, y, cos, sin),
+                LocalToWorld(node.IncomingControl, x, y, cos, sin),
+                LocalToWorld(node.OutgoingControl, x, y, cos, sin));
         }
 
         return true;

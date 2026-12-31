@@ -354,6 +354,35 @@ internal static partial class Benchmark
             }
             else Console.WriteLine("symbol_blend_software_presentation=unavailable");
         }
+        stage.SetReference3DPlaybackActive(false);
+        stage.SetSceneCompositionResult(stage.SceneCompositionResult, rendered, projectedFrame: (new object(), stage.Frame));
+        stage.Invalidate();
+        int[] DrawProjected(bool reuse)
+        {
+            using var image = new Bitmap(stage.Width, stage.Height, PixelFormat.Format32bppPArgb);
+            using (var graphics = Graphics.FromImage(image)) drawFrame.Invoke(stage, [graphics]);
+            AssertTimeline(stage.LastGdiBaseFrameCacheReuses == (reuse ? 1 : 0)
+                && stage.LastGdiBaseFrameCacheBuilds == (reuse ? 0 : 1),
+                $"Unexpected software frame reuse at zoom {stage.ActiveViewZoom}, expected reuse={reuse}.");
+            var pixels = new int[stage.Width * stage.Height];
+            CopyBitmapPixels(image, pixels);
+            return pixels;
+        }
+        var original = DrawProjected(false);
+        stage.ZoomReferenceCamera(2);
+        var zoomed = DrawProjected(false);
+        AssertTimeline(!original.SequenceEqual(zoomed), "Projected zoom kept the old scene pixels.");
+        stage.ZoomReferenceCamera(.5f);
+        AssertTimeline(original.SequenceEqual(DrawProjected(true)), "Restored projection changed the layer blend.");
+        stage.ZoomReferenceCamera(2);
+        AssertTimeline(zoomed.SequenceEqual(DrawProjected(true)), "Restored zoom changed the layer blend.");
+        rendered.SetLayerSymbolFilters(0, RegressionSymbolFilters);
+        stage.InvalidatePreservingWorkspaceFrameCache();
+        stage.ZoomReferenceCamera(.5f);
+        DrawProjected(false);
+        stage.ZoomReferenceCamera(2);
+        stage.Invalidate();
+        DrawProjected(false);
         Console.WriteLine("symbol_blend_groups_stage_pixels=ok");
 
         void Build()
@@ -581,8 +610,47 @@ internal static partial class Benchmark
         }
     }
 
+    private static void AssertPlanarFilterEligibility()
+    {
+        var scene = new VectorScene();
+        scene.CreateEmpty(3);
+        using var stage = new StageControl(scene);
+        bool Eligible() => Direct2DStageRenderer.CanDrawPlanarColorGroups(stage);
+        var color = new SymbolFilters { ColorTransform = new SymbolFlashColorTransform
+            { Enabled = true, RedMultiplier = .4f, GreenMultiplier = 1, BlueMultiplier = 1 } };
+        scene.SetLayerSymbolFilters(1, color);
+        var snapshot = scene.CreateSnapshot();
+        AssertTimeline(Eligible() && scene.UpdateLayerColorTransform(1, color.ColorTransform with { GreenMultiplier = .5f })
+            && Eligible(), "Updating a pure color transform changed the compositing path.");
+        scene.SetLayerSymbolFilters(2, RegressionSymbolFilters);
+        AssertTimeline(!Eligible() && scene.MayHaveNativeGlow, "A newly added glow was treated as a pure color transform.");
+        var glowing = scene.CreateSnapshot();
+        scene.RestoreSnapshot(snapshot);
+        AssertTimeline(Eligible() && !scene.MayHaveNativeGlow, "A restored color-only stack kept a previous glow.");
+        scene.RestoreSnapshot(glowing);
+        AssertTimeline(!Eligible() && scene.MayHaveNativeGlow, "Restoring a glow lost its compositing requirement.");
+        var flash = new SymbolFilters { Glow = SymbolGlowFilter.Default with { QuantizedBlur = true } };
+        scene.SetLayerSymbolFilters(2, flash);
+        bool Local() => scene.HasLiveLayerEffect(LayerBlendCompositor.IsLocalEffect);
+        AssertTimeline(!Eligible() && !scene.MayHaveNativeGlow && Local(), "Imported glow lost its local filter route.");
+        var id = scene.LayerIds[2];
+        scene.LayerIds[2] = "removed";
+        AssertTimeline(Eligible() && !Local(), "A removed layer still contributed a cached filter.");
+        scene.LayerIds[2] = scene.LayerIds[0];
+        scene.LayerIds[0] = id;
+        AssertTimeline(Local() && !Eligible(), "A reordered glow was missed by the filter lookup.");
+        (scene.LayerIds[0], scene.LayerIds[2]) = (scene.LayerIds[2], scene.LayerIds[0]);
+        scene.SetLayerSymbolFilters(2, default);
+        AssertTimeline(Eligible(), "Removing the last spatial filter did not restore color compositing.");
+        scene.LayerKinds[2] = DrawingLayerKind.Mask;
+        AssertTimeline(!Eligible(), "A mask entered planar color compositing.");
+        scene.LayerKinds[2] = DrawingLayerKind.Drawing;
+        AssertTimeline(Eligible(), "Removing a mask did not restore planar color compositing.");
+    }
+
     private static void RunSymbolFiltersRenderRegression()
     {
+        AssertPlanarFilterEligibility();
         RunCustomFilterOrderPixelRegression();
         RunSymbolFilterQualityRegression();
         RunFlashBlurStackPixelRegression();
@@ -866,8 +934,40 @@ internal static partial class Benchmark
         Console.WriteLine("bounded_blend_modes=ok");
     }
 
+    private static void AssertActiveExposureBounds()
+    {
+        var scene = new VectorScene();
+        scene.CreateEmpty();
+        var track = scene.Timeline.FindTrackByTargetId(scene.LayerIds[0])!;
+        scene.Timeline.SetTrackDuration(track.Id, 5);
+        var order = new SceneRenderOrderBuffer();
+        int Add(int x) => scene.AddPathObject(0, [new(x, 0), new(x + 10, 0), new(x, 10)],
+            0, Color.Blue, Color.Transparent, 128);
+        var a = Add(0);
+        scene.Timeline.InsertBlankKeyframe(track.Id, 2);
+        scene.Timeline.InsertBlankKeyframe(track.Id, 3);
+        scene.EditFrame = 3;
+        var b = Add(300);
+        for (int i = 1; i < 520; i++) Add(300 + i * 20);
+        var view = new RectangleF(-20, -20, 12000, 60);
+        foreach (var workers in new[] { 1, 4 })
+        {
+            using var limit = ParallelBatch.PushWorkerLimit(workers);
+            foreach (int frame in new[] { 0, 3, 2, 4, 1 })
+            {
+                order.Collect(scene, view, frame);
+                var drawn = order.GetLayerObjects(0);
+                AssertTimeline(drawn.Count == (frame < 2 ? 1 : frame == 2 ? 0 : 520)
+                    && (drawn.Count == 0 || drawn[0] == (frame < 2 ? a : b))
+                    && drawn.All(i => order.CollectedWorldBounds(i) == scene.GetObjectWorldBounds(i)),
+                    $"A sparse, held or blank exposure used stale bounds at frame {frame}.");
+            }
+        }
+    }
+
     private static void AssertPreviewVectorInvalidation()
     {
+        AssertActiveExposureBounds();
         var scene = new VectorScene();
         scene.CreateEmpty();
         int Polygon(float x) => scene.AddPathObject(0, [new(x, 0), new(x + 150, 0), new(x, 200)],

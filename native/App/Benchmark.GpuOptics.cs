@@ -202,8 +202,9 @@ internal static partial class Benchmark
                 scene.CreateEmpty();
                 using var window = new Form
                 {
-                    StartPosition = FormStartPosition.Manual,
-                    Location = (Screen.PrimaryScreen?.WorkingArea.Location ?? Point.Empty) + new Size(32, 32),
+                    // CopyFromScreen includes floating input bars and their shadows.
+                    // Keep the sampled edges away from the top of the desktop.
+                    StartPosition = FormStartPosition.CenterScreen,
                     ClientSize = new Size(640, 600),
                     FormBorderStyle = FormBorderStyle.None,
                     ShowInTaskbar = false,

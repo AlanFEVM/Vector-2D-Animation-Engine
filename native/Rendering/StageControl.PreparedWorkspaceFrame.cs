@@ -6,6 +6,24 @@ internal sealed partial class StageControl
 {
     private bool _gdiBaseFrameBorrowed;
 
+    internal bool HasDrawingFrame => _direct2DRenderer.HasDrawingFrame(this);
+    internal bool HasPreparedDrawing(object key) => _direct2DRenderer.HasPreparedDrawing(key);
+
+    internal Direct2DStageRenderer.PreparedDrawing? PrepareDrawingFrame(Reference3DPlaybackPreparationState state,
+        VectorScene host, VectorScene underlay, SceneCompositionResult composition, int frame)
+    {
+        host.EditFrame = frame;
+        ConfigureReference3DPlaybackPreparation(host, SceneCompositionResult.Empty, frame, state);
+        PlaybackActive = false;
+        Reference3DPlaybackActive = false;
+        SetSceneCompositionResult(composition, underlay);
+        BindCachedDrawingUnderlay(underlay, composition, new object(), frame);
+        return _direct2DRenderer.ReadDrawingFrame(this);
+    }
+
+    internal bool UploadDrawingFrame(object key, int frame, VectorScene underlay, Direct2DStageRenderer.PreparedDrawing image)
+        => _direct2DRenderer.UploadDrawingFrame(this, key, frame, underlay, image);
+
     internal (Bitmap Bitmap, RenderStats Stats) PrepareWorkspaceBaseBitmap()
     {
         PlaybackActive = false;

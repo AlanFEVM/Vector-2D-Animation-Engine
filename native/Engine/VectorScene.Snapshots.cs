@@ -12,6 +12,10 @@ internal sealed partial class VectorScene
     internal VectorSceneSnapshot CreateWholeObjectTranslationSnapshot()
         => CreateSnapshot(cloneGeometry: false);
 
+    // The private Flash staging scene is finished and discarded immediately
+    // after AddScene. RestoreSnapshot still validates and copies every curve.
+    internal VectorSceneSnapshot CreateImportHandoff() => CreateSnapshot(cloneGeometry: false);
+
     private VectorSceneSnapshot CreateSnapshot(bool cloneGeometry)
     {
         return new VectorSceneSnapshot(_bitmapObjects)
@@ -310,24 +314,10 @@ internal sealed partial class VectorScene
 
         _svgStrokeStyles.Clear();
         foreach (var item in snapshot.SvgStrokeStyles) SetSvgStrokeStyle(item.Key, item.Value);
-        _pathBezierLocalContours.Clear();
-        foreach (var item in snapshot.PathBezierLocalContours)
-        {
-            if (canonicalGeometry && _pathLocalContours.ContainsKey(item.Key))
-            {
-                _pathBezierLocalContours[item.Key] = CloneBezierContours(item.Value);
-                continue;
-            }
-            if ((uint)item.Key >= ObjectCount
-                || ShapeKind[item.Key] != VectorAnimationEngine.ShapeKind.Path
-                || !TryNormalizeLocalPathBezierContours(item.Value, out var exactContours, out var sampledContours))
-            {
-                continue;
-            }
-
-            _pathBezierLocalContours[item.Key] = exactContours;
-            _pathLocalContours[item.Key] = sampledContours;
-        }
+        RestoreSnapshotCurves(snapshot.PathBezierLocalContours, _pathBezierLocalContours, _pathLocalContours,
+            canonicalGeometry, VectorAnimationEngine.ShapeKind.Path, CloneBezierContours,
+            static contours => TryNormalizeLocalPathBezierContours(contours, out var nodes, out var points)
+                ? (nodes, points) : default);
 
         _openPathObjects.Clear();
         foreach (var index in snapshot.PathOpenFlags)
@@ -354,26 +344,11 @@ internal sealed partial class VectorScene
             _freehandLocalPoints[item.Key] = item.Value.ToArray();
         }
 
-        _freehandBezierLocalNodes.Clear();
         _legacyFreehandBezierNodeCache.Clear();
-        foreach (var item in snapshot.FreehandBezierLocalNodes)
-        {
-            if (canonicalGeometry && _freehandLocalPoints.ContainsKey(item.Key))
-            {
-                _freehandBezierLocalNodes[item.Key] = item.Value.ToArray();
-                continue;
-            }
-            if ((uint)item.Key >= ObjectCount
-                || ShapeKind[item.Key] != VectorAnimationEngine.ShapeKind.Freeform
-                || !_freehandLocalPoints.ContainsKey(item.Key)
-                || !TryPrepareFreehandBezierNodes(item.Value, out var exactNodes, out var sampledPoints, out _))
-            {
-                continue;
-            }
-
-            _freehandBezierLocalNodes[item.Key] = exactNodes;
-            _freehandLocalPoints[item.Key] = sampledPoints;
-        }
+        RestoreSnapshotCurves(snapshot.FreehandBezierLocalNodes, _freehandBezierLocalNodes, _freehandLocalPoints,
+            canonicalGeometry, VectorAnimationEngine.ShapeKind.Freeform, static nodes => nodes.ToArray(),
+            static stroke => TryPrepareFreehandBezierNodes(stroke, out var nodes, out var points, out _)
+                ? (nodes, points) : default);
 
         _mixingStrokeLocalSamples.Clear();
         foreach (var item in snapshot.MixingStrokeLocalSamples)
@@ -464,6 +439,62 @@ internal sealed partial class VectorScene
 
         RebuildGeometryIndex();
         RebuildSummaries();
+    }
+
+    // Normalize independent curves in bounded batches. Only the owner writes
+    // the dictionaries, in snapshot order. Rejected curves keep their original
+    // polygon / stroke samples, exactly as they do on the serial path.
+    private void RestoreSnapshotCurves<TNodes, TPoints>(Dictionary<int, TNodes> input,
+        Dictionary<int, TNodes> exact, Dictionary<int, TPoints> samples, bool canonical,
+        ShapeKind kind, Func<TNodes, TNodes> clone, Func<TNodes, (TNodes? Nodes, TPoints? Points)> normalize)
+        where TNodes : class where TPoints : class
+    {
+        exact.Clear();
+        if (input.Count == 0) return;
+        bool Eligible(int index) => (uint)index < ObjectCount && ShapeKind[index] == kind
+            && (kind != VectorAnimationEngine.ShapeKind.Freeform || samples.ContainsKey(index));
+        var workers = ParallelBatch.MaximumWorkerCountFor(6);
+        if (canonical || input.Count < 64 || VirtualAtomCount < 100_000 || workers < 2)
+        {
+            foreach (var (index, original) in input)
+            {
+                if (canonical && samples.ContainsKey(index)) exact[index] = clone(original);
+                else if (Eligible(index) && normalize(original) is ({ } nodes, { } points))
+                {
+                    exact[index] = nodes;
+                    samples[index] = points;
+                }
+            }
+            return;
+        }
+
+        var batch = new (int Index, TNodes Nodes, TPoints? Points)[Math.Min(input.Count, 256)];
+        var count = 0;
+        foreach (var (index, original) in input)
+        {
+            if (!Eligible(index)) continue;
+            batch[count++] = (index, original, null);
+            if (count == batch.Length) Flush();
+        }
+        if (count > 0) Flush();
+
+        void Flush()
+        {
+            ParallelBatch.For(count, 16, (_, start, end) =>
+            {
+                for (int i = start; i < end; i++)
+                    if (normalize(batch[i].Nodes) is ({ } nodes, { } points))
+                        batch[i] = (batch[i].Index, nodes, points);
+            }, workers);
+            for (int i = 0; i < count; i++)
+            {
+                var (index, nodes, points) = batch[i];
+                if (points is null) continue;
+                exact[index] = nodes;
+                samples[index] = points;
+            }
+            count = 0;
+        }
     }
 
     private static void ValidateObjectDistortionSnapshotPayload(VectorSceneSnapshot snapshot)

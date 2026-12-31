@@ -98,7 +98,7 @@ internal sealed partial class MainForm
 
         // Other frames can hold the edited keyframe or sample a tween endpoint.
         // Drop the snapshots before changing the live composition in place.
-        _sceneFrameCompositions.Clear();
+        ClearSceneFrameCompositions();
         ClearPreparedWorkspaceFrames();
         var changed = false;
         foreach (var (layer, color) in updates) changed |= scene.UpdateLayerColorTransform(layer, color);

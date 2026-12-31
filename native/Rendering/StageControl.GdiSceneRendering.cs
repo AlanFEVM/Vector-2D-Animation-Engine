@@ -273,10 +273,10 @@ internal sealed partial class StageControl : Control
         return true;
     }
 
-    private LayerBlendCompositor LayerCompositor()
+    private LayerBlendCompositor LayerCompositor(int? requestedOverscan = null)
     {
         var size = new Size(Math.Max(1, ClientSize.Width), Math.Max(1, ClientSize.Height));
-        var padding = LayerFilterBounds.GetPadding(Scene, ActiveViewZoom);
+        var padding = ProjectedFilterPadding();
         if (IsUnderlayHostScene(Scene) && UnderlayScene is { } underlay)
         {
             var childPadding = LayerFilterBounds.GetPadding(underlay, ActiveViewZoom);
@@ -291,9 +291,9 @@ internal sealed partial class StageControl : Control
         // The GDI base frame keeps a pan margin around the viewport. Layer surfaces
         // must cover that margin so a reused base frame can be shifted without
         // exposing uncomposited pixels. The extra margin is transparent.
-        if (_gdiBaseFrameOverscan > 0)
+        var margin = requestedOverscan ?? _gdiBaseFrameOverscan;
+        if (margin > 0)
         {
-            var margin = _gdiBaseFrameOverscan;
             padding = new SymbolFilterPadding(
                 padding.Left + margin,
                 padding.Top + margin,

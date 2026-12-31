@@ -127,6 +127,7 @@ internal sealed partial class SceneDefinition : ITimelineContext, ICompositionDe
     public SceneCameraDefinition Camera { get; set; } = new();
     public IReadOnlyList<SceneLayerDefinition> Layers => _layerView;
     public IReadOnlyList<DrawingObjectInstanceDefinition> Instances => _instanceView;
+    internal void WatchPlacements(CompositionWatch watch) => _instanceIndex.Watch(watch);
     public IReadOnlyList<SceneLightDefinition> Lights => _lightView;
     internal bool LightingInitialized => _lightsInitialized;
     internal long LightingRevision { get; private set; }
@@ -219,7 +220,9 @@ internal sealed partial class SceneDefinition : ITimelineContext, ICompositionDe
 
     public SceneLayerDefinition? FindLayer(string layerId)
     {
-        return Layers.FirstOrDefault(layer => string.Equals(layer.Id, layerId, StringComparison.Ordinal));
+        foreach (var layer in _layers)
+            if (string.Equals(layer.Id, layerId, StringComparison.Ordinal)) return layer;
+        return null;
     }
 
     public VectorScene? FindMaskScene(string maskLayerId)

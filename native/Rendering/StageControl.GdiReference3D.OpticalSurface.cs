@@ -189,7 +189,7 @@ internal sealed partial class StageControl
         }
 
         const int antialiasPadding = 2;
-        var filterPadding = LayerFilterBounds.GetPadding(Scene, ActiveViewZoom);
+        var filterPadding = ProjectedFilterPadding();
         var viewport = Rectangle.FromLTRB(-filterPadding.Left, -filterPadding.Top,
             ClientSize.Width + filterPadding.Right, ClientSize.Height + filterPadding.Bottom);
         var requested = Rectangle.FromLTRB(

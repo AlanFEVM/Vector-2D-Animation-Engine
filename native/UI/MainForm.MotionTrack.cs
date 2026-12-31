@@ -126,7 +126,7 @@ internal sealed partial class MainForm
             // operator's selection has moved away from it. Resolving the pin against the active
             // context only means a track that left the context reports "nothing to draw" instead of
             // quietly adopting some other instance and re-seeding its frame window.
-            return ActiveEditableInstances().FirstOrDefault(instance =>
+            return EnumerateEditableInstances().FirstOrDefault(instance =>
                 string.Equals(instance.Id, pinnedId, StringComparison.Ordinal)
                 && MotionTrackSymbolFor(instance) is not null);
         }
@@ -137,13 +137,26 @@ internal sealed partial class MainForm
             return selected;
         }
 
-        return ActiveEditableInstances().FirstOrDefault(instance => MotionTrackSymbolFor(instance) is not null);
+        return EnumerateEditableInstances().FirstOrDefault(instance => MotionTrackSymbolFor(instance) is not null);
     }
+
+    private int _lastMotionTrackSymbolIndex = -1;
 
     private DrawingObjectDefinition? MotionTrackSymbolFor(DrawingObjectInstanceDefinition instance)
     {
-        return _project.DrawingObjects.FirstOrDefault(drawingObject =>
-            string.Equals(drawingObject.Id, instance.DrawingObjectId, StringComparison.Ordinal));
+        // A disabled toggle still resolves availability on every playhead step.
+        // Recheck the ID in the live collection so replace/reorder/open stay safe.
+        var symbols = _project.DrawingObjects;
+        if ((uint)_lastMotionTrackSymbolIndex < (uint)symbols.Count
+            && symbols[_lastMotionTrackSymbolIndex].Id == instance.DrawingObjectId)
+            return symbols[_lastMotionTrackSymbolIndex];
+        for (int i = 0; i < symbols.Count; i++)
+        {
+            if (symbols[i].Id != instance.DrawingObjectId) continue;
+            _lastMotionTrackSymbolIndex = i;
+            return symbols[i];
+        }
+        return null;
     }
 
     /// <summary>
@@ -156,7 +169,7 @@ internal sealed partial class MainForm
         if (IsSceneCompositionContext())
         {
             if (ActiveScene() is not { } scene) return null;
-            scene.SynchronizeTimelineTracks();
+            // SceneDefinition.Timeline synchronizes the tracks on access.
             return scene.Timeline.FindTrackByTargetId(instance.SceneLayerId);
         }
 
@@ -177,8 +190,8 @@ internal sealed partial class MainForm
         var instance = MotionTrackInstance();
         var available = instance is not null;
 
-        var symbol = instance is null ? null : MotionTrackSymbolFor(instance);
-        var track = instance is null ? null : MotionTrackTimelineTrack(instance);
+        var symbol = !_motionTrackEnabled || instance is null ? null : MotionTrackSymbolFor(instance);
+        var track = !_motionTrackEnabled || instance is null ? null : MotionTrackTimelineTrack(instance);
 
         _timeline.MotionTrackToggleAvailable = available || _motionTrackEnabled;
         _timeline.MotionTrackEnabled = _motionTrackEnabled;
@@ -393,23 +406,6 @@ internal sealed partial class MainForm
         _stage.SetMotionTrack(null);
         _stage.SetMotionTrackTransformBoxVisible(false);
         _stage.SetMotionTrackHover(-1);
-    }
-
-    /// <summary>
-    /// Keeps the Workbench toggle in sync after workspace, frame, selection or onion-skin changes.
-    /// Cheap enough to call from existing refresh paths because it resamples only when enabled.
-    /// </summary>
-    private void RefreshMotionTrackToggle()
-    {
-        // Availability only decides whether the toggle can be switched *on*; it must stay clickable
-        // while an enabled track is dormant so the operator always has a way to switch it back off.
-        // Binding the overlay belongs to RebuildMotionTrackPreview,
-        // which runs immediately after this on every refresh path that reaches here.
-        var available = MotionTrackInstance() is not null;
-        _timeline.MotionTrackToggleAvailable = available || _motionTrackEnabled;
-        _timeline.MotionTrackEnabled = _motionTrackEnabled;
-        _timeline.MotionTrackRangeVisible = _motionTrackEnabled && available;
-        _timeline.RefreshMotionTrackControls();
     }
 
     // ---- Pointer session ---------------------------------------------------------------------

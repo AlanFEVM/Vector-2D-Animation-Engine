@@ -10,7 +10,12 @@ internal sealed partial class VectorScene
     public const string CollisionTerrainLayerName = "Collision Terrain";
     private const float CollisionTerrainLayerOpacity = 0.35f;
     private static readonly Color CollisionTerrainObjectColor = Color.FromArgb(255, 236, 181, 72);
-    internal long LayerPresentationRevision { get; private set; }
+    private long _layerPresentationRevision;
+    internal long LayerPresentationRevision
+    {
+        get => _layerPresentationRevision;
+        private set { _layerPresentationRevision = value; CompositionObserver?.Invalidate(); }
+    }
 
     internal static int NormalizeCollisionTerrainObjectArgb(int colorArgb)
     {
@@ -767,6 +772,27 @@ internal sealed partial class VectorScene
         var changed = ApplyLayerOrder(remaining);
         Timeline.RefreshTabGroupLayerOrder();
         return changed;
+    }
+
+    // Import appends independent drawing rows, then places them beside their
+    // hosts before attaching masks or parents. Resolve the permutation once,
+    // so object indices, tracks and spatial summaries are rebuilt only once.
+    internal void ArrangeImportedLayers(IReadOnlyList<string> orderedIds)
+    {
+        if (orderedIds.Count != LayerCount) throw new InvalidDataException("Incomplete imported layer order.");
+        var indices = new Dictionary<string, int>(LayerCount, StringComparer.Ordinal);
+        for (var i = 0; i < LayerCount; i++) indices.Add(LayerIds[i], i);
+        var order = new int[LayerCount];
+        var changed = false;
+        for (var i = 0; i < LayerCount; i++)
+        {
+            if (!indices.Remove(orderedIds[i], out order[i]))
+                throw new InvalidDataException("Unknown or duplicate imported layer.");
+            changed |= order[i] != i;
+        }
+        if (!changed) return;
+        ApplyLayerOrder(order);
+        Timeline.RefreshTabGroupLayerOrder();
     }
 
     private bool ApplyLayerOrder(IReadOnlyList<int> remaining)

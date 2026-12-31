@@ -514,10 +514,9 @@ internal sealed partial class TimelineStrip : Control
 
     public TimelineStrip(ITimelineContext context)
     {
-        DoubleBuffered = true;
         SetStyle(
             ControlStyles.AllPaintingInWmPaint |
-            ControlStyles.OptimizedDoubleBuffer |
+            ControlStyles.Opaque |
             ControlStyles.ResizeRedraw |
             ControlStyles.UserPaint,
             true);
@@ -933,12 +932,20 @@ internal sealed partial class TimelineStrip : Control
             var previousFrame = _currentFrame;
             _currentFrame = next;
             UpdatePostCursor();
-            if (EnsureCurrentFrameVisibleCore())
+            var layout = CreateLayout();
+            if (EnsureCurrentFrameVisibleCore(layout))
             {
-                InvalidateFrameViewport();
-                InvalidateCursorTimeTransition(previousFrame, next);
+                // This scroll changes only the playhead and the first visible
+                // frame. Both are part of the retained timeline image key.
+                _invalidatingPlayhead = true;
+                try
+                {
+                    InvalidateFrameViewport();
+                    InvalidateCursorTimeTransition(layout, previousFrame, next);
+                }
+                finally { _invalidatingPlayhead = false; }
             }
-            else InvalidateFrameTransition(previousFrame, next);
+            else InvalidateFrameTransition(layout, previousFrame, next);
             if (_showAudio)
             {
                 SyncAudioWindow(CreateLayout());
@@ -1348,9 +1355,9 @@ internal sealed partial class TimelineStrip : Control
         // otherwise they would keep showing the onion-skin counts the operator just left behind.
         if (MotionTrackRangeVisible || _onionSkinRangeAbsoluteApplied) RefreshOnionSkinControls();
 
-        LayoutHeaderControls(CreateLayout(), IsOnionSkinControlsAvailable());
         if (_motionTrackPresentation != presentation)
         {
+            LayoutHeaderControls(CreateLayout(), IsOnionSkinControlsAvailable());
             _motionTrackPresentation = presentation;
             Invalidate();
         }
@@ -1378,11 +1385,12 @@ internal sealed partial class TimelineStrip : Control
         if (EnsureCurrentFrameVisibleCore()) InvalidateFrameViewport();
     }
 
-    private bool EnsureCurrentFrameVisibleCore()
+    private bool EnsureCurrentFrameVisibleCore() => EnsureCurrentFrameVisibleCore(CreateLayout());
+
+    private bool EnsureCurrentFrameVisibleCore(TimelineLayout layout)
     {
         if (!IsHandleCreated && Width <= 0) return false;
         var previousFirstVisibleFrame = _firstVisibleFrame;
-        var layout = CreateLayout();
         var capacity = VisibleFrameCapacity(layout);
         var nextFirstVisibleFrame = ResolveCurrentFrameViewportStart(
             _currentFrame,
@@ -1391,9 +1399,11 @@ internal sealed partial class TimelineStrip : Control
             StartFrame,
             MaximumFirstVisibleFrame(layout),
             _isPlaying);
-        SetFirstVisibleFrame(nextFirstVisibleFrame, invalidate: false);
-
-        return previousFirstVisibleFrame != _firstVisibleFrame;
+        if (previousFirstVisibleFrame == nextFirstVisibleFrame) return false;
+        // ResolveCurrentFrameViewportStart already clamped to this layout.
+        _firstVisibleFrame = nextFirstVisibleFrame;
+        SyncAudioWindow(layout);
+        return true;
     }
 
     internal static int ResolveCurrentFrameViewportStart(
@@ -1453,6 +1463,9 @@ internal sealed partial class TimelineStrip : Control
             _layerDragScrollTimer.Dispose();
             _editingHighlightTimer.Stop();
             _editingHighlightTimer.Dispose();
+            ClearPlayheadStrips();
+            _rulerFont.Dispose();
+            _playheadFont.Dispose();
             _headerIconCache.Dispose();
             _layerContextMenu.Dispose();
             _frameContextMenu.Dispose();
@@ -1462,13 +1475,34 @@ internal sealed partial class TimelineStrip : Control
         base.Dispose(disposing);
     }
 
+    private bool _paintingTimelineWindow;
+
     protected override void OnPaint(PaintEventArgs e)
     {
+        using var navigationTrace = NavigationTrace.Measure("PaintTimeline");
         base.OnPaint(e);
-        PaintTimeline(e.Graphics, e.ClipRectangle, ClientRectangle, preview: false);
+        var dirty = e.ClipRectangle;
+        if (!_paintingTimelineWindow || dirty.Width <= 0 || dirty.Height <= 0)
+        {
+            // Printing and off-screen capture already supply their own surface
+            // and can have a non-rectangular clipping region.
+            PaintTimeline(e.Graphics, dirty, ClientRectangle, preview: false);
+            return;
+        }
+        // PaintEventArgs exposes the WM_PAINT DC directly. Let listeners see
+        // base.OnPaint first, without forcing a GDI+ window Graphics on a hit.
+        if (TryPaintPlayheadStrip(e, e, dirty)) return;
+        using var buffer = BufferedGraphicsManager.Current.Allocate(e.Graphics, dirty);
+        buffer.Graphics.SetClip(dirty);
+        PaintTimeline(buffer.Graphics, dirty, ClientRectangle, preview: false);
+        buffer.Render();
     }
 
     private void PaintTimeline(Graphics graphics, Rectangle paintBounds, Rectangle bounds, bool preview)
+        => PaintTimelineLayers(graphics, paintBounds, bounds, preview, retainedFrame: null);
+
+    private void PaintTimelineLayers(Graphics graphics, Rectangle paintBounds, Rectangle bounds, bool preview,
+        int? retainedFrame)
     {
         using (var backgroundBrush = new SolidBrush(BackColor))
         {
@@ -1491,10 +1525,19 @@ internal sealed partial class TimelineStrip : Control
         var layout = CreateLayout(content);
         UpdateEditingHighlightAnimation();
         DrawShell(graphics, layout, clip);
-        DrawParentingTimelineContent(graphics, layout, clip);
+        if (retainedFrame is { } destination && destination != CurrentFrame)
+        {
+            // Idle preparation is limited to the unparented layout without
+            // hover, onion-skin handles or a visible time readout.
+            DrawRulerForFrame(graphics, layout, clip, destination);
+            DrawTrackRows(graphics, layout, clip);
+        }
+        else DrawParentingTimelineContent(graphics, layout, clip);
         DrawLayerFeedback(graphics, layout);
         DrawCommandFeedback(graphics, layout);
-        DrawPlayhead(graphics, layout);
+        if (retainedFrame is { } frame)
+            DrawPlayheadFrameLabel(graphics, layout, frame, PlayheadColor, PlayheadAccentColor);
+        else DrawPlayhead(graphics, layout);
         if (clip.Bottom > layout.ScrollTop) DrawHorizontalScroll(graphics, layout);
         DrawMotionParenting(graphics, layout);
         DrawGutterDivider(graphics, layout);
@@ -1508,7 +1551,8 @@ internal sealed partial class TimelineStrip : Control
     protected override void OnVisibleChanged(EventArgs e)
     {
         base.OnVisibleChanged(e);
-        if (Visible && _timeline is not null)
+        if (Disposing || IsDisposed) return;
+        if (Visible && Parent is not null && _timeline is not null)
         {
             _headerLayoutKey = null;
             LayoutHeaderControls(CreateLayout(), IsOnionSkinControlsAvailable());
@@ -1525,6 +1569,7 @@ internal sealed partial class TimelineStrip : Control
 
     protected override void OnHandleDestroyed(EventArgs e)
     {
+        ClearPlayheadStrips();
         _editingHighlightTimer.Stop();
         _editingHighlightTimestamp = 0;
         _pendingDockHeight = null;
@@ -1540,6 +1585,14 @@ internal sealed partial class TimelineStrip : Control
 
     protected override void WndProc(ref Message message)
     {
+        const int paint = 0x000F;
+        if (message.Msg == paint && !_paintingTimelineWindow)
+        {
+            _paintingTimelineWindow = true;
+            try { base.WndProc(ref message); }
+            finally { _paintingTimelineWindow = false; }
+            return;
+        }
         const int windowPositionChanging = 0x0046;
         const int noSize = 0x0001;
         const int noCopyBits = 0x0100;
@@ -5296,15 +5349,33 @@ internal sealed partial class TimelineStrip : Control
         return (first, last);
     }
 
-    private void InvalidateFrameTransition(int previousFrame, int nextFrame)
+    private void InvalidateFrameTransition(TimelineLayout layout, int previousFrame, int nextFrame)
     {
-        var layout = CreateLayout();
-        InvalidateCursorTimeTransition(previousFrame, nextFrame);
-        InvalidateRulerFrameColumn(layout, previousFrame);
-        InvalidateRulerFrameColumn(layout, nextFrame);
-        InvalidateOnionSkinRangeTransition(layout, previousFrame, nextFrame);
-        InvalidateFrameColumn(layout, previousFrame);
-        InvalidateFrameColumn(layout, nextFrame);
+        using var navigationTrace = NavigationTrace.Measure();
+        _invalidatingPlayhead = true;
+        try
+        {
+            InvalidateCursorTimeTransition(layout, previousFrame, nextFrame);
+            var previous = RulerFrameBounds(layout, previousFrame);
+            var next = RulerFrameBounds(layout, nextFrame);
+            // Adjacent steps already share one Win32 paint rectangle. Send
+            // one invalidation, keeping distant jumps as separate regions.
+            if (previous.IntersectsWith(next))
+            {
+                var strip = Rectangle.Union(previous, next);
+                strip.Height = layout.RowBottom - strip.Top;
+                Invalidate(strip);
+            }
+            else
+            {
+                if (!previous.IsEmpty) Invalidate(previous);
+                if (!next.IsEmpty) Invalidate(next);
+                InvalidateFrameColumn(layout, previousFrame);
+                InvalidateFrameColumn(layout, nextFrame);
+            }
+            InvalidateOnionSkinRangeTransition(layout, previousFrame, nextFrame);
+        }
+        finally { _invalidatingPlayhead = false; }
     }
 
     private void InvalidateFrameViewport()
@@ -5315,20 +5386,22 @@ internal sealed partial class TimelineStrip : Control
         if (bounds.Width > 0 && bounds.Height > 0) Invalidate(bounds);
     }
 
-    private void InvalidateCursorTimeTransition(int previousFrame, int nextFrame)
+    private void InvalidateCursorTimeTransition(TimelineLayout layout, int previousFrame, int nextFrame)
     {
-        var layout = CreateLayout();
-        var previousTimeBounds = CursorTimeBounds(layout, previousFrame);
-        var nextTimeBounds = CursorTimeBounds(layout, nextFrame);
-        if (!previousTimeBounds.IsEmpty) Invalidate(previousTimeBounds);
-        if (!nextTimeBounds.IsEmpty) Invalidate(nextTimeBounds);
+        var area = CursorTimeArea(layout);
+        var previous = CursorTimeBoundsInArea(area, previousFrame);
+        var next = CursorTimeBoundsInArea(area, nextFrame);
+        // Both labels are right-aligned in the same gap. The wider one also
+        // clears all of the old text when the time crosses a digit boundary.
+        var dirty = previous.Width > next.Width ? previous : next;
+        if (!dirty.IsEmpty) Invalidate(dirty);
     }
 
-    private void InvalidateRulerFrameColumn(TimelineLayout layout, int frame)
+    private Rectangle RulerFrameBounds(TimelineLayout layout, int frame)
     {
         var column = frame - _firstVisibleFrame;
         var columnCount = VisibleFrameDrawCount(layout);
-        if (column < -1 || column > columnCount) return;
+        if (column < -1 || column > columnCount) return Rectangle.Empty;
 
         var margin = Math.Max(2, ScaleTimelineMetric(5));
         var left = (int)Math.Clamp(
@@ -5340,15 +5413,14 @@ internal sealed partial class TimelineStrip : Control
             layout.TrackLeft,
             layout.TrackRight);
         var bounds = Rectangle.FromLTRB(left, HeaderHeight, right, layout.RowTop);
-        using var labelFont = Theme.UiFont(7.5f, FontStyle.Bold);
-        var labelBounds = PlayheadFrameLabelBounds(layout, frame, labelFont);
+        var labelBounds = PlayheadFrameLabelBounds(layout, frame);
         if (!labelBounds.IsEmpty)
         {
             var labelPaintBounds = Rectangle.Intersect(ClientRectangle,
                 Rectangle.Inflate(Rectangle.Ceiling(labelBounds), 2, 2));
             if (!labelPaintBounds.IsEmpty) bounds = Rectangle.Union(bounds, labelPaintBounds);
         }
-        if (bounds.Width > 0 && bounds.Height > 0) Invalidate(bounds);
+        return bounds.Width > 0 && bounds.Height > 0 ? bounds : Rectangle.Empty;
     }
 
     private void InvalidateOnionSkinRangeTransition(

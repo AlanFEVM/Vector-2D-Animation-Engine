@@ -157,7 +157,7 @@ internal sealed partial class Direct2DStageRenderer
         }
     }
 
-    private static bool ShotBitmapSourcesMatch(StageControl stage,
+    internal static bool ShotBitmapSourcesMatch(StageControl stage,
         Dictionary<string, (BitmapImageRasterKey Key, BitmapSampling Sampling)> sources)
     {
         foreach (var (asset, source) in sources)
@@ -166,7 +166,7 @@ internal sealed partial class Direct2DStageRenderer
         return true;
     }
 
-    private static Dictionary<string, (BitmapImageRasterKey, BitmapSampling)>? GetShotWorkspaceBitmapSources(StageControl stage)
+    internal static Dictionary<string, (BitmapImageRasterKey, BitmapSampling)>? GetShotWorkspaceBitmapSources(StageControl stage)
     {
         var scene = stage.Scene;
         var sources = new Dictionary<string, (BitmapImageRasterKey, BitmapSampling)>(StringComparer.Ordinal);

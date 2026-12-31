@@ -28,8 +28,17 @@ internal sealed class LayeredInstanceIndex
         return layerId is not null && _instancesByLayer!.ContainsKey(layerId);
     }
 
+    private CompositionWatch? _compositionObserver;
+
+    internal void Watch(CompositionWatch watch)
+    {
+        watch.Attach(ref _compositionObserver);
+        foreach (var instance in _instances) watch.Attach(ref instance.CompositionObserver);
+    }
+
     public void Invalidate()
     {
+        _compositionObserver?.Invalidate();
         _instancesByLayer = null;
     }
 

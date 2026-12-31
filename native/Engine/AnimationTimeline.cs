@@ -778,6 +778,7 @@ internal sealed partial class AnimationTimeline
     private int _batchUpdateDepth;
     private bool _batchChanged;
 
+    internal CompositionWatch? CompositionObserver;
     internal long Revision { get; private set; }
     public event EventHandler? Changed;
 
@@ -1121,6 +1122,7 @@ internal sealed partial class AnimationTimeline
     {
         // A batch may be observed before its single Changed notification.
         Revision++;
+        CompositionObserver?.Invalidate();
         if (_batchUpdateDepth > 0)
         {
             _batchChanged = true;

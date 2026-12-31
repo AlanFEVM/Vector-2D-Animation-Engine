@@ -20,6 +20,7 @@ internal sealed partial class MainForm
     {
         if (TickIdleVectorPlayback()) return;
         if (TickPreparedWorkspaceFrames()) return;
+        if (TickDrawingPreparation()) return;
         // Scene composition + speculative GPU rendering is synchronous on the
         // UI thread. A fast current frame does not bound the cost of the next
         // invisible frame. It must not interrupt the interactive refresh loop.

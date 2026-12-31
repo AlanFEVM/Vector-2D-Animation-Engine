@@ -1087,6 +1087,32 @@ internal sealed partial class VectorProject
         private readonly ProjectRestartSnapshot _snapshot;
 
         internal PlaybackSnapshot(VectorProject project, SceneDefinition scene)
+            : this(project.CaptureProjectSnapshot(RequiredSymbols(project, scene).Select(CaptureDrawing), [scene])) { }
+
+        private PlaybackSnapshot(ProjectRestartSnapshot snapshot) => _snapshot = snapshot;
+
+        // Idle preparation may yield between symbols. The UI validates its
+        // source revisions on every resumption and before handing off the copy.
+        internal sealed class VectorFrameCapture(VectorProject project, SceneDefinition scene)
+        {
+            private readonly DrawingObjectDefinition[] _symbols = RequiredSymbols(project, scene);
+            private readonly List<DrawingObjectRestartSnapshot> _copies = [];
+
+            internal PlaybackSnapshot? Advance()
+            {
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                while (_copies.Count < _symbols.Length)
+                {
+                    _copies.Add(CaptureDrawing(_symbols[_copies.Count]));
+                    if (System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds >= 1) return null;
+                }
+                // This worker only accepts composed vector frames. Avoid copying
+                // unrelated library images from disk on the UI thread.
+                return new PlaybackSnapshot(project.CaptureProjectSnapshot(_copies, [scene], vectorFramesOnly: true));
+            }
+        }
+
+        private static DrawingObjectDefinition[] RequiredSymbols(VectorProject project, SceneDefinition scene)
         {
             if (!project._scenes.Contains(scene)) throw new InvalidOperationException("Unknown playback scene.");
             var symbols = project._drawingObjects.ToDictionary(item => item.Id, StringComparer.Ordinal);
@@ -1124,17 +1150,39 @@ internal sealed partial class VectorProject
                     if (--incoming[child.DrawingObjectId] == 0) ready.Enqueue(child.DrawingObjectId);
             }
             if (count != required.Count) throw new InvalidOperationException("Recursive playback instance.");
-            _snapshot = project.CaptureProjectSnapshot(
-                project._drawingObjects.Where(item => required.Contains(item.Id)), [scene]);
+            return project._drawingObjects.Where(item => required.Contains(item.Id)).ToArray();
         }
 
         internal VectorProject Restore() => RestoreProjectSnapshot(_snapshot, playback: true);
     }
 
-    internal ProjectRestartSnapshot CreateRestartSnapshot() => CaptureProjectSnapshot(_drawingObjects, _scenes);
+    internal ProjectRestartSnapshot CreateRestartSnapshot() =>
+        CaptureProjectSnapshot(_drawingObjects.Select(CaptureDrawing), _scenes);
 
-    private ProjectRestartSnapshot CaptureProjectSnapshot(IEnumerable<DrawingObjectDefinition> drawings,
-        IEnumerable<SceneDefinition> scenes)
+    private static DrawingObjectRestartSnapshot CaptureDrawing(DrawingObjectDefinition drawingObject) => new()
+    {
+        Id = drawingObject.Id,
+        Name = drawingObject.Name,
+        Kind = drawingObject.Kind,
+        Detail = drawingObject.Detail,
+        AssetFolderId = drawingObject.AssetFolderId,
+        AssetTagIds = drawingObject.AssetTagIds.ToArray(),
+        AnchorX = drawingObject.Anchor.X,
+        AnchorY = drawingObject.Anchor.Y,
+        SnapPoints = drawingObject.SnapPoints.Select(point => new DrawingObjectSnapPointRestartSnapshot
+        {
+            Id = point.Id,
+            X = point.X,
+            Y = point.Y,
+            Z = point.Z
+        }).ToArray(),
+        CreatedAt = drawingObject.CreatedAt,
+        Scene = drawingObject.Scene.CreateSnapshot(),
+        Instances = drawingObject.Instances.Select(CreateInstanceRestartSnapshot).ToArray()
+    };
+
+    private ProjectRestartSnapshot CaptureProjectSnapshot(IEnumerable<DrawingObjectRestartSnapshot> drawings,
+        IEnumerable<SceneDefinition> scenes, bool vectorFramesOnly = false)
     {
         return new ProjectRestartSnapshot
         {
@@ -1161,31 +1209,9 @@ internal sealed partial class VectorProject
                     CreatedAt = folder.CreatedAt
                 })
                 .ToArray(),
-            ExternalSvgAssets = CreateExternalSvgAssetRestartSnapshots(),
-            ImageAssets = CreateImageAssetRestartSnapshots(),
-            DrawingObjects = drawings
-                .Select(drawingObject => new DrawingObjectRestartSnapshot
-                {
-                    Id = drawingObject.Id,
-                    Name = drawingObject.Name,
-                    Kind = drawingObject.Kind,
-                    Detail = drawingObject.Detail,
-                    AssetFolderId = drawingObject.AssetFolderId,
-                    AssetTagIds = drawingObject.AssetTagIds.ToArray(),
-                    AnchorX = drawingObject.Anchor.X,
-                    AnchorY = drawingObject.Anchor.Y,
-                    SnapPoints = drawingObject.SnapPoints.Select(point => new DrawingObjectSnapPointRestartSnapshot
-                    {
-                        Id = point.Id,
-                        X = point.X,
-                        Y = point.Y,
-                        Z = point.Z
-                    }).ToArray(),
-                    CreatedAt = drawingObject.CreatedAt,
-                    Scene = drawingObject.Scene.CreateSnapshot(),
-                    Instances = drawingObject.Instances.Select(CreateInstanceRestartSnapshot).ToArray()
-                })
-                .ToArray(),
+            ExternalSvgAssets = vectorFramesOnly ? [] : CreateExternalSvgAssetRestartSnapshots(),
+            ImageAssets = vectorFramesOnly ? [] : CreateImageAssetRestartSnapshots(),
+            DrawingObjects = drawings.ToArray(),
             Scenes = scenes
                 .Select(scene => new SceneRestartSnapshot
                 {
@@ -1261,7 +1287,9 @@ internal sealed partial class VectorProject
 
         foreach (var item in drawingSnapshots)
         {
-            var drawingObject = new DrawingObjectDefinition
+            // Playback composes the symbol paths into a separate scene. Its
+            // source grids can be built on first query, just like FLA symbols.
+            var drawingObject = new DrawingObjectDefinition(deferSpatialData: playback)
             {
                 Id = item.Id,
                 Name = item.Name,

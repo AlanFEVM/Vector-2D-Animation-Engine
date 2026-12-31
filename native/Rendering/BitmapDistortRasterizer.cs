@@ -35,6 +35,13 @@ internal static class BitmapDistortRasterizer
         new(0.875f, 0.125f), new(0.875f, 0.375f), new(0.875f, 0.625f), new(0.875f, 0.875f)
     ];
 
+    // Keep every tolerance test, but evaluate each distinct cubic parameter
+    // only once per row/column. The 23 sample pairs use nine values per axis.
+    private static readonly int[] FirstX = Array.ConvertAll(ErrorSamples,
+        sample => Array.FindIndex(ErrorSamples, other => other.X == sample.X));
+    private static readonly int[] FirstY = Array.ConvertAll(ErrorSamples,
+        sample => Array.FindIndex(ErrorSamples, other => other.Y == sample.Y));
+
     internal static BitmapDistortRaster? Rasterize(
         BitmapImageRaster source,
         VectorScene scene,
@@ -71,8 +78,11 @@ internal static class BitmapDistortRasterizer
         {
             var placement = new Placement(centerX, centerY, width, height,
                 Math.Cos(angle), Math.Sin(angle), distortions);
+            // A software bake can use the same separable Coons evaluation
+            // as the GPU grid. Its scratch belongs only to this call.
+            var scratch = TryGetSeparableWarp(placement, out _) ? new PreviewMeshScratch() : null;
             var mesh = BuildMesh(placement, density, viewportDensity.HasValue ? 256 : source.PixelWidth,
-                viewportDensity.HasValue ? 256 : source.PixelHeight, maximumBytes, cancellationToken);
+                viewportDensity.HasValue ? 256 : source.PixelHeight, maximumBytes, cancellationToken, scratch);
             if (mesh is null) return null;
 
             // Two native pixels protect curved-edge coverage and later image filtering.
@@ -138,54 +148,81 @@ internal static class BitmapDistortRasterizer
                     $"{source.Key.ContentSha256}:distort-native-v1:{Guid.NewGuid():N}", pixelWidth, pixelHeight));
             var stripStride = checked(pixelWidth * CoverageScale * 4);
             var stripLength = checked(stripStride * Math.Min(pixelHeight, StripRows) * CoverageScale);
-            var stripPixels = viewportDensity.HasValue ? System.Buffers.ArrayPool<byte>.Shared.Rent(stripLength) : new byte[stripLength];
-            try
+            // Strips own disjoint output rows. Keep the existing source order
+            // within each strip (including folds), and share only read-only
+            // geometry and source pixels. Bound pooled coverage scratch to
+            // 8 MiB for parallel runs. Very wide images use one buffer.
+            int workers = 1;
+            if (bins.Length >= 4 && resultBytes >= 4 * 65536)
             {
-                for (var strip = 0; strip < bins.Length; strip++)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    var firstRow = strip * StripRows;
-                    var rows = Math.Min(StripRows, pixelHeight - firstRow);
-                    Array.Clear(stripPixels, 0, stripLength);
-                    foreach (var cell in bins[strip])
-                    {
-                        var row = cell / mesh.Columns;
-                        var column = cell % mesh.Columns;
-                        var topLeft = row * (mesh.Columns + 1) + column;
-                        var bottomLeft = topLeft + mesh.Columns + 1;
-                        var x0 = column * (double)source.PixelWidth / mesh.Columns;
-                        var x1 = (column + 1) * (double)source.PixelWidth / mesh.Columns;
-                        var y0 = row * (double)source.PixelHeight / mesh.Rows;
-                        var y1 = (row + 1) * (double)source.PixelHeight / mesh.Rows;
-                        DrawTriangle(source, sampling, stripPixels, stripStride, pixelWidth,
-                            firstRow, rows, vertices[topLeft], vertices[topLeft + 1], vertices[bottomLeft],
-                            new TexturePoint(x0, y0), new TexturePoint(x1, y0), new TexturePoint(x0, y1));
-                        DrawTriangle(source, sampling, stripPixels, stripStride, pixelWidth,
-                            firstRow, rows, vertices[topLeft + 1], vertices[bottomLeft + 1], vertices[bottomLeft],
-                            new TexturePoint(x1, y0), new TexturePoint(x1, y1), new TexturePoint(x0, y1));
-                    }
+                int bufferSize = (int)BitOperations.RoundUpToPowerOf2((uint)stripLength);
+                int limit = Math.Min(ParallelBatch.MaximumWorkerCountFor(4), 8 * 1024 * 1024 / bufferSize);
+                workers = Math.Min(bins.Length, ParallelBatch.WorkerCount((int)(resultBytes / 4), 65536, limit));
+            }
+            if (workers == 1) DrawRange(0);
+            else
+            {
+                var options = new ParallelOptions { CancellationToken = cancellationToken, MaxDegreeOfParallelism = workers };
+                Parallel.For(0, workers, options, DrawRange);
+            }
+            return new BitmapDistortRaster(raster, worldBounds);
 
-                    for (var row = 0; row < rows; row++)
+            void DrawRange(int worker)
+            {
+                var stripPixels = System.Buffers.ArrayPool<byte>.Shared.Rent(stripLength);
+                try
+                {
+                    var end = (worker + 1) * bins.Length / workers;
+                    for (int strip = worker * bins.Length / workers; strip < end; strip++)
+                        DrawStrip(strip, stripPixels);
+                }
+                finally { System.Buffers.ArrayPool<byte>.Shared.Return(stripPixels); }
+            }
+
+            void DrawStrip(int strip, byte[] stripPixels)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var firstRow = strip * StripRows;
+                var rows = Math.Min(StripRows, pixelHeight - firstRow);
+                Array.Clear(stripPixels, 0, stripLength);
+                foreach (var cell in bins[strip])
+                {
+                    var row = cell / mesh.Columns;
+                    var column = cell % mesh.Columns;
+                    var topLeft = row * (mesh.Columns + 1) + column;
+                    var bottomLeft = topLeft + mesh.Columns + 1;
+                    var x0 = column * (double)source.PixelWidth / mesh.Columns;
+                    var x1 = (column + 1) * (double)source.PixelWidth / mesh.Columns;
+                    var y0 = row * (double)source.PixelHeight / mesh.Rows;
+                    var y1 = (row + 1) * (double)source.PixelHeight / mesh.Rows;
+                    DrawTriangle(source, sampling, stripPixels, stripStride, pixelWidth,
+                        firstRow, rows, vertices[topLeft], vertices[topLeft + 1], vertices[bottomLeft],
+                        new TexturePoint(x0, y0), new TexturePoint(x1, y0), new TexturePoint(x0, y1));
+                    DrawTriangle(source, sampling, stripPixels, stripStride, pixelWidth,
+                        firstRow, rows, vertices[topLeft + 1], vertices[bottomLeft + 1], vertices[bottomLeft],
+                        new TexturePoint(x1, y0), new TexturePoint(x1, y1), new TexturePoint(x0, y1));
+                }
+
+                for (var row = 0; row < rows; row++)
+                {
+                    for (var column = 0; column < pixelWidth; column++)
                     {
-                        for (var column = 0; column < pixelWidth; column++)
-                        {
-                            var input = row * CoverageScale * stripStride + column * CoverageScale * 4;
-                            var output = (firstRow + row) * raster.Stride + column * 4;
-                            for (var channel = 0; channel < 4; channel++)
-                                raster.Pixels[output + channel] = (byte)((stripPixels[input + channel]
-                                    + stripPixels[input + 4 + channel]
-                                    + stripPixels[input + stripStride + channel]
-                                    + stripPixels[input + stripStride + 4 + channel] + 2) / 4);
-                        }
+                        var input = row * CoverageScale * stripStride + column * CoverageScale * 4;
+                        var output = (firstRow + row) * raster.Stride + column * 4;
+                        for (var channel = 0; channel < 4; channel++)
+                            raster.Pixels[output + channel] = (byte)((stripPixels[input + channel]
+                                + stripPixels[input + 4 + channel]
+                                + stripPixels[input + stripStride + channel]
+                                + stripPixels[input + stripStride + 4 + channel] + 2) / 4);
                     }
                 }
             }
-            finally
-            {
-                if (viewportDensity.HasValue) System.Buffers.ArrayPool<byte>.Shared.Return(stripPixels);
-            }
-
-            return new BitmapDistortRaster(raster, worldBounds);
+        }
+        catch (AggregateException exception) when (exception.Flatten().InnerExceptions.All(
+            error => error is ArithmeticException or OutOfMemoryException or OperationCanceledException))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return null;
         }
         catch (Exception exception) when (exception is ArithmeticException or OutOfMemoryException)
         {
@@ -204,10 +241,13 @@ internal static class BitmapDistortRasterizer
         var share = scratch is not null && TryGetSeparableWarp(placement, out warp);
         while (true)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var vertexCount = checked((long)(columns + 1) * (rows + 1));
             if (vertexCount > MaximumMeshVertices || vertexCount * 8 > maximumBytes)
                 return null;
             var count = checked((int)vertexCount);
+            // Limit auxiliary boundary storage for extremely long thin images.
+            if (columns + rows > 4096) { scratch = null; share = false; }
             var points = scratch is null ? new PointF[count] : scratch.GetPoints(count);
             if (share && TryBuildSharedMesh(placement, warp, scratch!, columns, rows, points, density, cancellationToken, out var shared))
             {
@@ -263,13 +303,16 @@ internal static class BitmapDistortRasterizer
         var min = new Vector2(float.PositiveInfinity);
         var max = new Vector2(float.NegativeInfinity);
         for (var y = 0; y <= rows; y++)
-        for (var x = 0; x <= columns; x++)
         {
-            var point = BlendBoundary(horizontal[x], vertical[y], corners);
-            if (!float.IsFinite(point.X) || !float.IsFinite(point.Y)) return false;
-            points[y * (columns + 1) + x] = new PointF(point.X, point.Y);
-            min = Vector2.Min(min, point);
-            max = Vector2.Max(max, point);
+            cancellationToken.ThrowIfCancellationRequested();
+            for (var x = 0; x <= columns; x++)
+            {
+                var point = BlendBoundary(horizontal[x], vertical[y], corners);
+                if (!float.IsFinite(point.X) || !float.IsFinite(point.Y)) return false;
+                points[y * (columns + 1) + x] = new PointF(point.X, point.Y);
+                min = Vector2.Min(min, point);
+                max = Vector2.Max(max, point);
+            }
         }
         var mesh = new Mesh(points, columns, rows, min.X, min.Y, max.X, max.Y);
         if (MeshMeetsTolerance(mesh, placement, density, cancellationToken, scratch)) result = mesh;
@@ -322,20 +365,27 @@ internal static class BitmapDistortRasterizer
             for (var column = 0; column < mesh.Columns; column++)
             for (var i = 0; i < count; i++)
             {
-                share &= TrySampleBoundary(placement, warp, (column + (double)ErrorSamples[i].X) / mesh.Columns,
-                    true, out horizontal[column * count + i]);
+                int start = column * count;
+                if (FirstX[i] != i) horizontal[start + i] = horizontal[start + FirstX[i]];
+                else share &= TrySampleBoundary(placement, warp, (column + (double)ErrorSamples[i].X) / mesh.Columns,
+                    true, out horizontal[start + i]);
             }
             for (var row = 0; row < mesh.Rows; row++)
             for (var i = 0; i < count; i++)
             {
-                share &= TrySampleBoundary(placement, warp, (row + (double)ErrorSamples[i].Y) / mesh.Rows,
-                    false, out vertical[row * count + i]);
+                int start = row * count;
+                if (FirstY[i] != i) vertical[start + i] = vertical[start + FirstY[i]];
+                else share &= TrySampleBoundary(placement, warp, (row + (double)ErrorSamples[i].Y) / mesh.Rows,
+                    false, out vertical[start + i]);
             }
         }
-        if (scratch is not null && mesh.Rows >= 32 && PreviewMeshWorkers.MaxDegreeOfParallelism > 1)
+        if (scratch is not null && mesh.Rows >= 32 && ParallelBatch.MaximumWorkerCountFor(6) is > 1 and var workers)
         {
             if (!CheckRow(0)) return false;
-            var result = Parallel.For(1, mesh.Rows, PreviewMeshWorkers, (row, state) =>
+            var options = !cancellationToken.CanBeCanceled && workers == PreviewMeshWorkers.MaxDegreeOfParallelism
+                ? PreviewMeshWorkers
+                : new ParallelOptions { CancellationToken = cancellationToken, MaxDegreeOfParallelism = workers };
+            var result = Parallel.For(1, mesh.Rows, options, (row, state) =>
             {
                 if (!state.IsStopped && !CheckRow(row)) state.Stop();
             });
@@ -503,6 +553,7 @@ internal static class BitmapDistortRasterizer
         var p10 = ReadPixel(source, x1, y0);
         var p01 = ReadPixel(source, x0, y1);
         var p11 = ReadPixel(source, x1, y1);
+        if (p00 == p10 && p00 == p01 && p00 == p11) return p00;
         uint result = 0;
         for (var channel = 0; channel < 4; channel++)
         {
@@ -525,6 +576,11 @@ internal static class BitmapDistortRasterizer
     {
         var alpha = (int)(value >> 24);
         if (alpha == 0) return;
+        if (alpha == 255)
+        {
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(pixels.AsSpan(offset), value);
+            return;
+        }
         var inverseAlpha = 255 - alpha;
         for (var channel = 0; channel < 4; channel++)
             pixels[offset + channel] = (byte)Math.Min(255,

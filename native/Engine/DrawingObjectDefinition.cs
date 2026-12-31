@@ -12,10 +12,13 @@ internal sealed class DrawingObjectDefinition : ICompositionDefinition, IEditabl
     private readonly IReadOnlyList<DrawingObjectSnapPointDefinition> _snapPointView;
     private readonly LayeredInstanceIndex _instanceIndex;
 
-    public DrawingObjectDefinition() : this(new VectorScene()) { }
+    public DrawingObjectDefinition() : this(deferSpatialData: false) { }
+
+    internal DrawingObjectDefinition(bool deferSpatialData)
+        : this(deferSpatialData ? VectorScene.CreateForImport() : new VectorScene()) { }
 
     internal static DrawingObjectDefinition CreateForImport(string name) =>
-        new(VectorScene.CreateForImport()) { Name = name };
+        new(deferSpatialData: true) { Name = name };
 
     private DrawingObjectDefinition(VectorScene scene)
     {
@@ -51,6 +54,14 @@ internal sealed class DrawingObjectDefinition : ICompositionDefinition, IEditabl
     internal void SetAnchor(PointF anchor)
     {
         Anchor = VectorUnits.Quantize(anchor);
+        Scene.CompositionObserver?.Invalidate();
+    }
+
+    internal void WatchComposition(CompositionWatch watch)
+    {
+        watch.Attach(ref Scene.CompositionObserver);
+        watch.Attach(ref Timeline.CompositionObserver);
+        _instanceIndex.Watch(watch);
     }
 
     internal void ReplaceAssetTagIds(IEnumerable<string> tagIds)

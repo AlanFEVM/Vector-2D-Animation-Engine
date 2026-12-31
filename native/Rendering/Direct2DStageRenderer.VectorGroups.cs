@@ -183,6 +183,13 @@ internal sealed partial class Direct2DStageRenderer
         return true;
     }
 
+    private ID2D1DeviceContext VectorRecorder(ID2D1DeviceContext context)
+    {
+        if (_vectorRecorder is not null) return _vectorRecorder;
+        using var device = context.Device;
+        return _vectorRecorder = device.CreateDeviceContext(DeviceContextOptions.None);
+    }
+
     private bool DrawVectorGroup(StageControl stage, VectorScene scene, ID2D1DeviceContext context,
         PointF origin, int high, int low, bool prepareOnly = false, Action? record = null)
     {
@@ -205,12 +212,7 @@ internal sealed partial class Direct2DStageRenderer
             group.Pixels.Dispose();
         }
         if (_vectorGroups.Count >= 128) return false;
-        if (_vectorRecorder == null)
-        {
-            using var device = context.Device;
-            _vectorRecorder = device.CreateDeviceContext(DeviceContextOptions.None);
-        }
-        var recorder = _vectorRecorder;
+        var recorder = VectorRecorder(context);
         using var commands = recorder.CreateCommandList();
         try
         {
@@ -238,12 +240,14 @@ internal sealed partial class Direct2DStageRenderer
 
         // Use unclipped command bounds, including strokes outside the viewport.
         // A pan can reveal those edges without changing the visible object list.
+        using var buildTrace = NavigationTrace.Measure("BuildGroupPixels");
         var bounds = recorder.GetImageLocalBounds(commands);
         var area = Rectangle.FromLTRB((int)MathF.Floor(bounds.Left) - 2, (int)MathF.Floor(bounds.Top) - 2,
             (int)MathF.Ceiling(bounds.Right) + 2, (int)MathF.Ceiling(bounds.Bottom) + 2);
         var bytes = ((long)area.Width * area.Height + _vectorKey.Count) * 4;
         if (area.Width is <= 0 or > 4096 || area.Height is <= 0 or > 4096 || bytes > 48 * 1024 * 1024 - _vectorBytes)
         {
+            using var overflowTrace = NavigationTrace.Measure("DrawUncachedGroup");
             if (!prepareOnly) context.DrawImage(commands);
             return true;
         }
@@ -252,6 +256,7 @@ internal sealed partial class Direct2DStageRenderer
                 Vortice.DCommon.AlphaMode.Premultiplied), 96, 96, BitmapOptions.Target));
         try
         {
+            using var replayTrace = NavigationTrace.Measure("RasterizeGroupCommands");
             recorder.Target = pixels;
             recorder.Transform = Matrix3x2.CreateTranslation(-area.Left, -area.Top);
             recorder.BeginDraw();

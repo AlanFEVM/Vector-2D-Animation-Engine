@@ -79,7 +79,7 @@ internal sealed partial class MainForm
         _stage.SetShotFramingPresentation(_applicationSettings.SimpleCameraStyleEnabled, _tool == ToolMode.Transform);
         var activeScene = ActiveScene();
         var alignmentLayerId = activeScene?.FindShot(_activeShotId)?.FramingAlignmentLayerId ?? "";
-        _stage.SetShotFramingAlignmentLayer(activeScene?.FindLayer(alignmentLayerId) is
+        _stage.SetShotFramingAlignmentLayer(alignmentLayerId.Length != 0 && activeScene?.FindLayer(alignmentLayerId) is
             { Kind: SceneLayerKind.Content, ParallaxEnabled: true } ? alignmentLayerId : "");
         ClearShotFramingFeedback();
         if (!IsSceneWorkspaceSelected

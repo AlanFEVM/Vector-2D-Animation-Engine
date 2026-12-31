@@ -122,6 +122,7 @@ internal static partial class FlashDocumentImporter
             var layerId = data.GetProperty("id").GetUInt16();
             indices.Add(layerId, index);
             var previousEnd = 0;
+            List<MorphInput>? morphs = null;
             foreach (var frame in data.GetProperty("frames").EnumerateArray())
             {
                 int start = frame.GetProperty("start").GetUInt16(), end = frame.GetProperty("end").GetUInt16();
@@ -138,7 +139,9 @@ internal static partial class FlashDocumentImporter
                     if (item.GetProperty("morph") is { ValueKind: JsonValueKind.Array } morph)
                     {
                         key = "m" + ++_morphs;
-                        _assets.Add(key, Vector(morph.EnumerateArray(), default, _notes));
+                        morphs ??= new(16);
+                        morphs.Add(new(key, morph));
+                        if (morphs.Count == 16) FlushMorphs(morphs);
                     }
                     var m = item.GetProperty("matrix");
                     var placement = new XElement(symbol ? "DOMSymbolInstance" : "DOMBitmapInstance",
@@ -156,13 +159,19 @@ internal static partial class FlashDocumentImporter
                             placement.AddAnnotation(new Q0Playback(local));
                         }
                     }
-                    Appearance(placement, item.GetProperty("fx"),
-                        symbol && item.TryGetProperty("glowSource", out var origin)
-                            ? glows.Resolve(owner, layerId, start, item.GetProperty("id").GetUInt16(), origin) : null);
+                    Q0SourceFilters? source = null;
+                    if (symbol && item.TryGetProperty("glowSource", out var origin))
+                    {
+                        // Keep morph warnings ahead of any subsequent filter diagnostics.
+                        if (morphs is { Count: > 0 }) FlushMorphs(morphs);
+                        source = glows.Resolve(owner, layerId, start, item.GetProperty("id").GetUInt16(), origin);
+                    }
+                    Appearance(placement, item.GetProperty("fx"), source);
                     elements.Add(placement);
                 }
                 frames.Add(new XElement("DOMFrame", new XAttribute("index", start), new XAttribute("duration", end - start), elements));
             }
+            if (morphs is { Count: > 0 }) FlushMorphs(morphs);
             return layer;
         }
 

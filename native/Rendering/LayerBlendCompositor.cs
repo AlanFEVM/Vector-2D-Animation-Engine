@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
@@ -11,8 +12,6 @@ internal sealed partial class LayerBlendCompositor : IDisposable
     private int _height;
     private readonly Stack<Bitmap> _availableSurfaces = new();
     private readonly List<Bitmap> _surfaces = [];
-    private int[]? _destinationPixels;
-    private int[]? _sourcePixels;
     private readonly SymbolFilterGpuRasterizer _filterAccelerator;
     private readonly Dictionary<Bitmap, Rectangle> _filterBounds = new();
     private readonly VectorLayerCache _vectors = new();
@@ -666,12 +665,14 @@ internal sealed partial class LayerBlendCompositor : IDisposable
     private void ApplyFilters(Bitmap surface, SymbolFilters filters, Rectangle? scan = null)
     {
         if (!FiltersEnabled) return;
+        using var trace = NavigationTrace.Measure();
         var bounds = SymbolFilterRasterizer.Apply(surface, filters, FilterPixelScale, _filterAccelerator, scan);
         if (bounds.HasValue) _filterBounds[surface] = bounds.Value;
     }
 
     private Bitmap RentSurface(Rectangle? region = null)
     {
+        using var trace = NavigationTrace.Measure();
         var surface = _availableSurfaces.Count > 0
             ? _availableSurfaces.Pop()
             : CreateSurface();
@@ -752,6 +753,7 @@ internal sealed partial class LayerBlendCompositor : IDisposable
         uint dissolveSeed, Rectangle bounds, Point origin)
     {
         if (opacity <= 0 || bounds.Width <= 0 || bounds.Height <= 0) return;
+        using var trace = NavigationTrace.Measure();
         var read = new Rectangle(origin, bounds.Size);
         if ((mode is LayerBlendMode.Normal or LayerBlendMode.Isolate) && opacity == 1f)
         {
@@ -766,46 +768,41 @@ internal sealed partial class LayerBlendCompositor : IDisposable
 
         var width = bounds.Width;
         var height = bounds.Height;
-        var count = checked(width * height);
-        if (_destinationPixels is null || _destinationPixels.Length < count)
-        {
-            _destinationPixels = new int[count];
-            _sourcePixels = new int[count];
-        }
-        var destinationPixels = _destinationPixels;
-        var sourcePixels = _sourcePixels!;
         var destinationData = destination.LockBits(bounds, ImageLockMode.ReadWrite, PixelFormat.Format32bppPArgb);
         try
         {
             var sourceData = source.LockBits(read, ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
             try
             {
-                // LockBits may return the full surface stride for a subrectangle.
-                // Pack rows explicitly and keep absolute coordinates for Dissolve.
-                void BlendRow(int y)
+                // Work in disjoint bands. Imported effect groups often occupy a
+                // tiny part of the viewport. Transparent rows do not even read
+                // the backdrop, and each worker needs just two rows of storage.
+                ParallelBatch.For(height, Math.Max(1, 16384 / width), (_, begin, end) =>
                 {
-                    var row = y * width;
-                    var target = destinationData.Scan0 + y * destinationData.Stride;
-                    Marshal.Copy(target, destinationPixels, row, width);
-                    Marshal.Copy(sourceData.Scan0 + y * sourceData.Stride, sourcePixels, row, width);
-                    for (var x = 0; x < width; x++)
+                    var row = ArrayPool<int>.Shared.Rent(checked(width * 2));
+                    try
                     {
-                        var sourceArgb = sourcePixels[row + x];
-                        if ((sourceArgb >>> 24) == 0) continue;
-                        destinationPixels[row + x] = CompositePixel(
-                            destinationPixels[row + x],
-                            sourceArgb,
-                            mode,
-                            opacity,
-                            dissolveSeed,
-                            bounds.X + x,
-                            bounds.Y + y);
+                        var input = row.AsSpan(0, width);
+                        for (var y = begin; y < end; y++)
+                        {
+                            Marshal.Copy(sourceData.Scan0 + y * sourceData.Stride, row, 0, width);
+                            int left = input.IndexOfAnyExcept(0);
+                            if (left < 0) continue;
+                            int right = input.LastIndexOfAnyExcept(0) + 1;
+                            var target = destinationData.Scan0 + y * destinationData.Stride + left * 4;
+                            Marshal.Copy(target, row, width + left, right - left);
+                            for (var x = left; x < right; x++)
+                            {
+                                int pixel = input[x];
+                                if ((pixel >>> 24) == 0) continue;
+                                row[width + x] = CompositePixel(row[width + x], pixel, mode, opacity,
+                                    dissolveSeed, bounds.X + x, bounds.Y + y);
+                            }
+                            Marshal.Copy(row, width + left, target, right - left);
+                        }
                     }
-                    Marshal.Copy(destinationPixels, row, target, width);
-                }
-                if (count < 16384)
-                    for (var y = 0; y < height; y++) BlendRow(y);
-                else Parallel.For(0, height, BlendRow);
+                    finally { ArrayPool<int>.Shared.Return(row); }
+                });
             }
             finally
             {
@@ -1099,7 +1096,6 @@ internal sealed partial class LayerBlendCompositor : IDisposable
     {
         _vectors.Clear();
         Gradients.Clear();
-        _destinationPixels = _sourcePixels = null;
         _filterBounds.Clear();
         foreach (var surface in _surfaces) surface.Dispose();
         _surfaces.Clear();

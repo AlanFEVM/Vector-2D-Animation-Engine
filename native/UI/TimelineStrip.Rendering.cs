@@ -33,7 +33,9 @@ internal sealed partial class TimelineStrip : Control
 
     private static Color PlayheadAccentColor => SystemInformation.HighContrast
         ? SystemColors.HighlightText
-        : ThemeNeutral(Theme.Mix(Theme.Accent, Theme.Text, 0.22f), Theme.AccentLabel);
+        : NormalPlayheadAccent;
+
+    private static Color NormalPlayheadAccent => ThemeNeutral(Theme.Mix(Theme.Accent, Theme.Text, 0.22f), Theme.AccentLabel);
 
     private float EditingHighlightPulse => _editingHighlightTimer.Enabled
         ? 0.5f - 0.5f * MathF.Cos(_editingHighlightPhase * MathF.Tau)
@@ -79,7 +81,9 @@ internal sealed partial class TimelineStrip : Control
         var margin = ScaleTimelineMetric(8);
         var left = Math.Max(layout.TrackLeft, layout.TrackLeft + column * _frameCellWidth - margin);
         var right = Math.Min(layout.TrackRight, layout.TrackLeft + (column + 1) * _frameCellWidth + margin);
-        Invalidate(Rectangle.FromLTRB(left, HeaderHeight, right, layout.RowBottom));
+        _invalidatingPlayhead = true;
+        try { Invalidate(Rectangle.FromLTRB(left, HeaderHeight, right, layout.RowBottom)); }
+        finally { _invalidatingPlayhead = false; }
     }
 
     private void DrawHeaderDividers(Graphics graphics)
@@ -109,7 +113,8 @@ internal sealed partial class TimelineStrip : Control
         }
         graphics.DrawLine(softPen, 0, layout.RowTop - 1, Width, layout.RowTop - 1);
 
-        if (graphics.IsVisible(new Rectangle(0, ToolbarTop, Width, ToolbarHeaderHeight)))
+        var toolbar = new Rectangle(0, ToolbarTop, Width, ToolbarHeaderHeight);
+        if (clipBounds.IntersectsWith(toolbar) && graphics.IsVisible(toolbar))
             DrawToolbarHeader(graphics, layout);
         var tabGroupBounds = TabGroupBarBounds();
         if (graphics.IsVisible(tabGroupBounds))
@@ -123,13 +128,13 @@ internal sealed partial class TimelineStrip : Control
 
     private void DrawToolbarHeader(Graphics graphics, TimelineLayout layout)
     {
-        using var titleFont = Theme.UiFont(10, FontStyle.Bold);
         var allBounds = AllButtonBounds(layout);
         var soloBounds = SoloButtonBounds(layout);
         var addLayerBounds = AddLayerButtonBounds(layout);
         var addFolderLayerBounds = AddFolderLayerButtonBounds(layout);
         if (_shotFilterActive)
         {
+            using var titleFont = Theme.UiFont(10, FontStyle.Bold);
             var titleRight = Math.Max(42, addFolderLayerBounds.Left - 6);
             var titleBounds = Rectangle.FromLTRB(DockContentBounds.Left + 10, ToolbarTop + 1, titleRight, HeaderHeight - 1);
             if (graphics.IsVisible(titleBounds))
@@ -170,10 +175,10 @@ internal sealed partial class TimelineStrip : Control
         }
 
         DrawToolbarGroupSeparators(graphics, layout);
-        var timeText = FormatCursorTimeSeconds(CurrentFrame, PlaybackFps);
         var timeBounds = CursorTimeBounds(layout, CurrentFrame);
         if (!timeBounds.IsEmpty && graphics.IsVisible(timeBounds))
         {
+            var timeText = FormatCursorTimeSeconds(CurrentFrame, PlaybackFps);
             TextRenderer.DrawText(
                 graphics,
                 timeText,
@@ -184,26 +189,56 @@ internal sealed partial class TimelineStrip : Control
         }
     }
 
-    private Rectangle CursorTimeBounds(TimelineLayout layout, int frame)
+    private readonly Font _rulerFont = Theme.UiFont(7.5f);
+    private readonly Font _playheadFont = Theme.UiFont(7.5f, FontStyle.Bold);
+    private readonly Dictionary<(string Text, int Dpi), int> _playheadLabelWidths = [];
+    private readonly Dictionary<(int Frame, decimal Fps, int Dpi), int> _cursorTimeWidths = [];
+    private Font? _cursorTimeFont;
+
+    private Rectangle CursorTimeBounds(TimelineLayout layout, int frame) =>
+        CursorTimeBoundsInArea(CursorTimeArea(layout), frame);
+
+    private Rectangle CursorTimeBoundsInArea(Rectangle area, int frame)
     {
-        var timeText = FormatCursorTimeSeconds(frame, PlaybackFps);
-        var timeWidth = TextRenderer.MeasureText(
-                timeText,
-                Font,
-                Size.Empty,
-                TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width
-            + ScaleTimelineMetric(8);
-        var timeRight = layout.TrackRight - ScaleTimelineMetric(8);
-        if (IsHeaderControlDrawn(_frameWidthLabel)) timeRight = Math.Min(timeRight, _frameWidthLabel.Left - ScaleTimelineMetric(8));
-        if (IsHeaderControlDrawn(_frameHeightLabel)) timeRight = Math.Min(timeRight, _frameHeightLabel.Left - ScaleTimelineMetric(8));
-        var animationRight = Controls.Cast<Control>()
-            .Where(control => IsHeaderControlDrawn(control) && (ReferenceEquals(control, _autoKeyframeToggle)
-                || ReferenceEquals(control, _motionTrackToggle) || ReferenceEquals(control, _onionSkinToggle)
-                || ReferenceEquals(control, _onionNextFrames) || ReferenceEquals(control, _playbackButton)))
-            .Select(control => control.Right).DefaultIfEmpty(HeaderControlsLeft()).Max();
-        return timeRight - animationRight >= timeWidth + ScaleTimelineMetric(24)
-            ? Rectangle.FromLTRB(timeRight - timeWidth, ToolbarTop + 1, timeRight, HeaderHeight - 1)
+        var padding = ScaleTimelineMetric(8);
+        var clearance = ScaleTimelineMetric(24);
+        if (area.Width <= padding + clearance) return Rectangle.Empty;
+        if (!ReferenceEquals(_cursorTimeFont, Font))
+        {
+            _cursorTimeWidths.Clear();
+            _cursorTimeFont = Font;
+        }
+        var key = (frame, PlaybackFps, DeviceDpi);
+        if (!_cursorTimeWidths.TryGetValue(key, out var timeWidth))
+        {
+            timeWidth = TextRenderer.MeasureText(FormatCursorTimeSeconds(frame, PlaybackFps), Font, Size.Empty,
+                TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width + padding;
+            if (_cursorTimeWidths.Count >= 128) _cursorTimeWidths.Clear();
+            _cursorTimeWidths.Add(key, timeWidth);
+        }
+        return area.Width >= timeWidth + clearance
+            ? Rectangle.FromLTRB(area.Right - timeWidth, area.Top, area.Right, area.Bottom)
             : Rectangle.Empty;
+    }
+
+    private Rectangle CursorTimeArea(TimelineLayout layout)
+    {
+        var right = layout.TrackRight;
+        if (IsHeaderControlDrawn(_frameWidthLabel)) right = Math.Min(right, _frameWidthLabel.Left);
+        if (IsHeaderControlDrawn(_frameHeightLabel)) right = Math.Min(right, _frameHeightLabel.Left);
+        var left = int.MinValue;
+        Include(_autoKeyframeToggle);
+        Include(_motionTrackToggle);
+        Include(_onionSkinToggle);
+        Include(_onionNextFrames);
+        Include(_playbackButton);
+        if (left == int.MinValue) left = HeaderControlsLeft();
+        return Rectangle.FromLTRB(left, ToolbarTop + 1, right - ScaleTimelineMetric(8), HeaderHeight - 1);
+
+        void Include(Control control)
+        {
+            if (control.Parent == this && IsHeaderControlDrawn(control)) left = Math.Max(left, control.Right);
+        }
     }
 
     private void DrawToolbarGroupSeparators(Graphics graphics, TimelineLayout layout)
@@ -272,6 +307,9 @@ internal sealed partial class TimelineStrip : Control
     }
 
     private void DrawRuler(Graphics graphics, TimelineLayout layout, Rectangle clipBounds)
+        => DrawRulerForFrame(graphics, layout, clipBounds, CurrentFrame);
+
+    private void DrawRulerForFrame(Graphics graphics, TimelineLayout layout, Rectangle clipBounds, int currentFrame)
     {
         if (!graphics.IsVisible(new Rectangle(0, HeaderHeight, Width, layout.RowTop - HeaderHeight))) return;
         using var rulerBrush = new SolidBrush(SystemInformation.HighContrast ? SystemColors.Control : Theme.App);
@@ -280,7 +318,7 @@ internal sealed partial class TimelineStrip : Control
         using var hoverBrush = new SolidBrush(Color.FromArgb(34, Theme.Accent));
         using var gridPen = new Pen(Theme.Mix(Theme.Top, Theme.Text, 0.22f));
         using var minorPen = new Pen(Theme.Mix(Theme.Top, Theme.Text, 0.09f));
-        using var rulerFont = Theme.UiFont(7.5f);
+        var rulerFont = _rulerFont;
 
         var rulerPaintBounds = Rectangle.Intersect(layout.RulerBounds, clipBounds);
         if (rulerPaintBounds.Width > 0 && rulerPaintBounds.Height > 0)
@@ -370,14 +408,14 @@ internal sealed partial class TimelineStrip : Control
             var textBackground = Theme.Top;
             if (inTimelineRange && major) graphics.FillRectangle(majorBrush, bounds);
             if (inTimelineRange && major) textBackground = Theme.PanelStrong;
-            if (inSelectableRange && frame == _hoverFrame && frame != CurrentFrame) graphics.FillRectangle(hoverBrush, bounds);
-            if (inSelectableRange && frame == _hoverFrame && frame != CurrentFrame)
+            if (inSelectableRange && frame == _hoverFrame && frame != currentFrame)
             {
+                graphics.FillRectangle(hoverBrush, bounds);
                 textBackground = Theme.Mix(textBackground, Theme.Accent, 34f / 255f);
             }
-            if (inTimelineRange && frame == CurrentFrame) graphics.FillRectangle(selectedBrush, bounds);
-            if (inTimelineRange && frame == CurrentFrame)
+            if (inTimelineRange && frame == currentFrame)
             {
+                graphics.FillRectangle(selectedBrush, bounds);
                 textBackground = Theme.Mix(Theme.Top, EditingHighlightColor, 90f / 255f);
             }
 
@@ -388,7 +426,7 @@ internal sealed partial class TimelineStrip : Control
                 frame.ToString(),
                 rulerFont,
                 new Rectangle(x + ScaleTimelineMetric(3), frameRulerTop, _frameCellWidth * 2 - 2, RulerBandHeight - 1),
-                inTimelineRange && frame == CurrentFrame
+                inTimelineRange && frame == currentFrame
                     ? Theme.ReadableText(textBackground, EditingHighlightEdgeColor)
                     : inTimelineRange
                         ? Theme.ReadableText(textBackground, Theme.Muted)
@@ -1926,6 +1964,9 @@ internal sealed partial class TimelineStrip : Control
     }
 
     private void DrawPlayhead(Graphics graphics, TimelineLayout layout)
+        => DrawPlayheadMarker(graphics, layout, drawLabel: true);
+
+    private void DrawPlayheadMarker(Graphics graphics, TimelineLayout layout, bool drawLabel)
     {
         if (CurrentFrame < _firstVisibleFrame) return;
         if (!graphics.IsVisible(Rectangle.Inflate(Rectangle.Union(layout.RulerBounds, layout.GridBounds),
@@ -1937,13 +1978,16 @@ internal sealed partial class TimelineStrip : Control
         if (centerX < layout.TrackLeft || centerX >= layout.TrackRight) return;
 
         var pulse = EditingHighlightPulse;
-        var playhead = PlayheadColor;
-        var accent = PlayheadAccentColor;
-        using var glowPen = new Pen(Color.FromArgb((int)Math.Round(30 + pulse * 48), playhead), 5f + pulse * 3f);
+        var highContrast = SystemInformation.HighContrast;
+        var playhead = highContrast ? SystemColors.Highlight : Theme.Accent;
+        var accent = highContrast ? SystemColors.HighlightText : NormalPlayheadAccent;
         using var playheadPen = new Pen(playhead, 1.5f + pulse * 0.35f);
         var rulerTop = layout.RulerBounds.Top;
-        if (Enabled && !SimpleSelectionHighlightEnabled && !SystemInformation.HighContrast)
+        if (Enabled && !SimpleSelectionHighlightEnabled && !highContrast)
+        {
+            using var glowPen = new Pen(Color.FromArgb((int)Math.Round(30 + pulse * 48), playhead), 5f + pulse * 3f);
             graphics.DrawLine(glowPen, centerX, rulerTop, centerX, layout.RowBottom);
+        }
         graphics.DrawLine(playheadPen, centerX, rulerTop, centerX, layout.RowBottom);
 
         var tab = new RectangleF(centerX - ScaleTimelineMetric(5), rulerTop, ScaleTimelineMetric(10), ScaleTimelineMetric(8));
@@ -1961,10 +2005,10 @@ internal sealed partial class TimelineStrip : Control
         }
         graphics.SmoothingMode = smoothingMode;
 
-        DrawPlayheadFrameLabel(graphics, layout, playhead, accent);
+        if (drawLabel) DrawPlayheadFrameLabel(graphics, layout, CurrentFrame, playhead, accent);
     }
 
-    private RectangleF PlayheadFrameLabelBounds(TimelineLayout layout, int frame, Font font)
+    private RectangleF PlayheadFrameLabelBounds(TimelineLayout layout, int frame)
     {
         if (frame == 0) return RectangleF.Empty;
         if (layout.TrackRight - layout.TrackLeft < ScaleTimelineMetric(64)) return RectangleF.Empty;
@@ -1973,16 +2017,19 @@ internal sealed partial class TimelineStrip : Control
         var centerX = layout.TrackLeft + column * _frameCellWidth + _frameCellWidth / 2f;
         if (centerX < layout.TrackLeft || centerX >= layout.TrackRight) return RectangleF.Empty;
 
-        var textSize = TextRenderer.MeasureText(
-            frame.ToString(CultureInfo.CurrentCulture),
-            font,
-            new Size(int.MaxValue, int.MaxValue),
-            TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
+        var label = (frame.ToString(CultureInfo.CurrentCulture), DeviceDpi);
+        if (!_playheadLabelWidths.TryGetValue(label, out var textWidth))
+        {
+            textWidth = TextRenderer.MeasureText(label.Item1, _playheadFont, new Size(int.MaxValue, int.MaxValue),
+                TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width;
+            if (_playheadLabelWidths.Count >= 128) _playheadLabelWidths.Clear();
+            _playheadLabelWidths.Add(label, textWidth);
+        }
         var height = ScaleTimelineMetric(15);
         var bullet = ScaleTimelineMetric(4);
         var gap = ScaleTimelineMetric(4);
         var padding = ScaleTimelineMetric(4);
-        var width = padding + bullet + gap + textSize.Width + padding;
+        var width = padding + bullet + gap + textWidth + padding;
         var top = layout.RulerBounds.Top;
 
         // Prefer the slot after the handle; flip to the left of the line when the label would leave the
@@ -1994,12 +2041,11 @@ internal sealed partial class TimelineStrip : Control
         return new RectangleF(left, top, width, height);
     }
 
-    private void DrawPlayheadFrameLabel(Graphics graphics, TimelineLayout layout, Color playhead, Color accent)
+    private void DrawPlayheadFrameLabel(Graphics graphics, TimelineLayout layout, int frame, Color playhead, Color accent)
     {
-        using var font = Theme.UiFont(7.5f, FontStyle.Bold);
-        var bounds = PlayheadFrameLabelBounds(layout, CurrentFrame, font);
+        var bounds = PlayheadFrameLabelBounds(layout, frame);
         if (bounds.IsEmpty || !graphics.IsVisible(bounds)) return;
-        var label = CurrentFrame.ToString(CultureInfo.CurrentCulture);
+        var label = frame.ToString(CultureInfo.CurrentCulture);
         var bullet = ScaleTimelineMetric(4);
         var gap = ScaleTimelineMetric(4);
         var padding = ScaleTimelineMetric(4);
@@ -2031,7 +2077,7 @@ internal sealed partial class TimelineStrip : Control
         TextRenderer.DrawText(
             graphics,
             label,
-            font,
+            _playheadFont,
             textBounds,
             Theme.ReadableText(playhead, accent),
             TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.PreserveGraphicsClipping | TextFormatFlags.PreserveGraphicsTranslateTransform);

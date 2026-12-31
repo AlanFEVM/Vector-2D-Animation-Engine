@@ -76,6 +76,15 @@ public sealed class TriangleCache : IDisposable
     public long Builds { get; internal set; }
     public long GeometryBytesUploaded { get; private set; }
 
+    // A speculative CPU job must not touch the page LRU or count as a placement.
+    internal bool Contains(ReadOnlySpan<int> words)
+    {
+        if (_lookup.TryGetValue(Key.Hash(words), out var matches))
+            foreach (var entry in matches)
+                if (entry.Key.Matches(words)) return true;
+        return false;
+    }
+
     internal LocalMesh? Find(int hash, ReadOnlySpan<int> words)
     {
         if (_lookup.TryGetValue(hash, out var matches))

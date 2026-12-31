@@ -5,10 +5,14 @@ namespace Vector2D.RenderCore;
 /// <summary>Optional synchronous CPU kernels. All buffer ownership stays with the caller.</summary>
 internal static class FilterKernels
 {
-    private static readonly nint Axis = LoadAxis();
+    private static readonly nint Module = LoadModule();
+    private static readonly nint Axis = Export("v2d_blur_axis_v1");
     public static bool Available => Axis != 0;
 
-    private static nint LoadAxis()
+    internal static nint Export(string name) =>
+        Module != 0 && NativeLibrary.TryGetExport(Module, name, out var address) ? address : 0;
+
+    private static nint LoadModule()
     {
         if (!OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture != Architecture.X64
             || Environment.GetEnvironmentVariable("VECTOR_DISABLE_NATIVE_KERNELS") == "1") return 0;
@@ -17,9 +21,7 @@ internal static class FilterKernels
         var directory = Path.GetDirectoryName(typeof(FilterKernels).Assembly.Location);
         if (string.IsNullOrEmpty(directory)
             || !NativeLibrary.TryLoad(Path.Combine(directory, "Vector2D.Kernels.dll"), out var module)) return 0;
-        if (NativeLibrary.TryGetExport(module, "v2d_blur_axis_v1", out var axis)) return axis;
-        NativeLibrary.Free(module);
-        return 0;
+        return module;
     }
 
     public static bool TryBlur(ReadOnlySpan<float> input, Span<float> output, int width, int height,

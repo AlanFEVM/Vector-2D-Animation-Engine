@@ -1587,12 +1587,16 @@ internal sealed partial class StageControl : Control
     // Validate before drawing so FrameRendered can still invalidate again.
     public new void Update()
     {
-        if (_basePresentationInvalidationPending && LastFrameUsedDirect2D
-            && LastDirect2DSceneDrawPath is "gpu-glow" or "isolated-mesh" && _direct2DRenderer.ExplicitGpuDeviceActive
+        // A mixed timeline can alternate between software effects and GPU
+        // images on the same flip chain. The previous frame's renderer does
+        // not decide which path PaintStageFrame will use for this exposure.
+        if (_basePresentationInvalidationPending && _direct2DRenderer.ExplicitGpuDeviceActive
+            && (LastFrameUsedDirect2D && LastDirect2DSceneDrawPath is "gpu-glow" or "isolated-mesh" or "drawing-frame"
+                || CachedDrawingFrame.Key is not null && CachedDrawingFrame.Frame == Frame && !RendersReferenceProjection)
             && !_paintInProgress && !_offscreenCaptureInProgress && !_disposingResources
             && !PlaybackActive && !_gdiBaseFrameBorrowed && !DeferResizePaint && !DeferStagePaintForShotPreview
             && IsHandleCreated && !InvokeRequired && Visible && Width > 0 && Height > 0
-            && GetUpdateRect(Handle, IntPtr.Zero, false) && ValidateRect(Handle, IntPtr.Zero))
+            && GetUpdateRect(Handle, IntPtr.Zero, 0) != 0 && ValidateRect(Handle, IntPtr.Zero) != 0)
         {
             PaintStageFrame(null);
             return;
@@ -1640,6 +1644,7 @@ internal sealed partial class StageControl : Control
             unchecked
             {
                 _reference3DWorkspaceFrameCacheRevision++;
+                if (!editorNavigationOnly) ClearProjectedHistory();
             }
         }
         if (basePresentationChanged && !_basePresentationInvalidationPending)
@@ -1856,6 +1861,9 @@ internal sealed partial class StageControl : Control
         SetSymbolEditingReference(null);
         _direct2DRenderer.ClearVectorGroups();
         UnderlayScene = null;
+        CachedDrawingFrame = default;
+        _emptyExposure = default;
+        _projectedFrame = default;
         _underlayHostScene = null;
         _underlayHostLayerRanges = null;
         _underlayCompositionResult = null;
@@ -1896,12 +1904,31 @@ internal sealed partial class StageControl : Control
     internal void BindUnderlayComposition(VectorScene scene, SceneCompositionResult composition)
         => BindUnderlaySceneCore(scene, composition.HostLayerRanges, composition);
 
+    internal (object? Key, int Frame) CachedDrawingFrame { get; private set; }
+
+    // The logical source of an empty exposure is still needed for revision
+    // checks. Keep it separate from the render and hit-test underlay.
+    private (VectorScene? Host, VectorScene? Source, SceneCompositionResult? Composition) _emptyExposure;
+    internal bool IsBoundEmptyExposure => UnderlayScene is null && _emptyExposure.Host == Scene
+        && _emptyExposure.Source is { ObjectCount: 0 } source && source == SceneCompositionResultScene
+        && _emptyExposure.Composition is not null && _emptyExposure.Composition == SceneCompositionResult;
+
+    internal void BindCachedDrawingUnderlay(VectorScene scene, SceneCompositionResult composition, object key, int frame,
+        bool requestPaint = true)
+        => BindUnderlaySceneCore(scene, composition.HostLayerRanges, scene.ObjectCount == 0 ? composition : null,
+            (key, frame), requestPaint);
+
     private void BindUnderlaySceneCore(VectorScene? scene,
         IReadOnlyDictionary<int, (int Start, int Count)>? hostLayerRanges,
-        SceneCompositionResult? composition)
+        SceneCompositionResult? composition, (object? Key, int Frame) cachedFrame = default, bool requestPaint = true)
     {
         var next = scene is { ObjectCount: > 0 } ? scene : null;
         var nextComposition = next is null ? null : composition;
+        // An empty exposure still belongs to the validated source set.
+        // Leave the actual underlay unbound but retain the seek token so
+        // this gap does not evict other exposures from the image history.
+        CachedDrawingFrame = cachedFrame;
+        _emptyExposure = cachedFrame.Key is not null && next is null ? (Scene, scene, composition) : default;
         if (ReferenceEquals(UnderlayScene, next)
             && ReferenceEquals(_underlayHostLayerRanges, hostLayerRanges)
             && ReferenceEquals(_underlayCompositionResult, nextComposition)) return;
@@ -1910,7 +1937,10 @@ internal sealed partial class StageControl : Control
         _underlayHostScene = next is not null && hostLayerRanges is { Count: > 0 } ? Scene : null;
         _underlayHostLayerRanges = next is not null ? hostLayerRanges : null;
         _underlayCompositionResult = nextComposition;
-        RequestStageFrame(basePresentationChanged: true);
+        // During a cached seek the subsequent Frame assignment issues the
+        // invalidation with the new underlay and host frame already in sync.
+        if (requestPaint) RequestStageFrame(basePresentationChanged: true,
+            preserveReference3DWorkspaceFrameCache: cachedFrame.Key is not null);
     }
 
     internal bool HasLayeredUnderlay => UnderlayScene is not null && _underlayHostScene is not null;
@@ -2011,9 +2041,9 @@ internal sealed partial class StageControl : Control
         _distortPreviewEditingStrokes = editingStrokes;
         _distortPreviewScene = next.Count > 0 ? scene : null;
         _distortPreviewOverrides = next;
-        if (_pendingDistortBake is { } pending && ReferenceEquals(pending.Key.Scene, scene)
-            && next.ContainsKey(pending.Key.ObjectIndex))
-            pending.Cancellation.Cancel();
+        for (var pending = _pendingDistortBake; pending is not null; pending = pending.Next)
+            if (pending.IsScene(scene) && next.ContainsKey(pending.ObjectIndex))
+                pending.Cancellation.Cancel();
         RequestStageFrame(basePresentationChanged: true);
     }
 
@@ -2056,9 +2086,9 @@ internal sealed partial class StageControl : Control
         ClearDistortSourceRasters();
     }
 
-    private void ClearDistortRasterCache()
+    private void ClearDistortRasterCache(bool retainFinishedBakes = false)
     {
-        ClearDistortResultCache();
+        ClearDistortResultCache(retainFinishedBakes);
         ClearDistortSourceRasters();
     }
 
@@ -2399,6 +2429,7 @@ internal sealed partial class StageControl : Control
     {
         CancelReferenceCameraTransitionForStateReplacement();
         CancelSmoothZoom();
+        _zoomAnchor = default;
         _pendingVisibleWorldWidth = null;
         EndZoomLodPreview(invalidate: false);
         CameraX = Math.Clamp(state.CameraX, -5_000_000, 5_000_000);
@@ -2498,6 +2529,7 @@ internal sealed partial class StageControl : Control
         using var navigationTrace = NavigationTrace.Measure();
         // 零位移或异常增量不产生视图变化，跳过整帧失效与 ViewChanged 通知。
         if (!float.IsFinite(dx) || !float.IsFinite(dy) || (dx == 0 && dy == 0)) return;
+        _zoomAnchor = default;
         if (SymbolEditingReference is not null) CancelSmoothZoom();
         CompleteReferenceCameraTransitionForDirectInput();
         var cos = MathF.Cos(CanvasRotation);
@@ -2528,18 +2560,30 @@ internal sealed partial class StageControl : Control
         ApplyZoomAt(screen, (float)((double)Zoom * factor), interactivePreview);
     }
 
+    private readonly record struct ZoomAnchor(PointF Pointer, Size Viewport, PointF Start, float StartZoom,
+        PointF Last, float LastZoom);
+    private ZoomAnchor _zoomAnchor;
+
     private PointF CameraForZoomAt(Point screen, float zoom)
     {
         var unrotated = UnrotateCanvasScreenPoint(screen);
+        // Keep the original anchor through successive wheel ticks. Feeding
+        // rounded camera floats into the next step introduces drift even when
+        // returning to the exact original zoom. Never round a cache key.
+        var current = new PointF(CameraX, CameraY);
+        var anchor = _zoomAnchor;
+        if (anchor.LastZoom != Zoom || anchor.Last != current || anchor.Pointer != unrotated
+            || anchor.Viewport != ClientSize)
+            anchor = new(unrotated, ClientSize, current, Zoom, current, Zoom);
         var offsetX = (double)unrotated.X - Width * 0.5;
         var offsetY = (double)unrotated.Y - Height * 0.5;
-        // 先把光标下的世界坐标锚点算成 double，再由锚点直接反推相机位置。
-        // 旧实现用「新相机偏移」的两次 float 结果相减，放大坐标或极端缩放下会丢失精度，
-        // 表现为缩放时画面轻微漂移。
-        var anchorX = (double)CameraX + offsetX / Zoom * VectorUnits.UnitsPerPixel;
-        var anchorY = (double)CameraY + offsetY / Zoom * VectorUnits.UnitsPerPixel;
-        return new((float)(anchorX - offsetX / zoom * VectorUnits.UnitsPerPixel),
+        var anchorX = (double)anchor.Start.X + offsetX / anchor.StartZoom * VectorUnits.UnitsPerPixel;
+        var anchorY = (double)anchor.Start.Y + offsetY / anchor.StartZoom * VectorUnits.UnitsPerPixel;
+        var next = zoom == anchor.StartZoom ? anchor.Start : new PointF(
+            (float)(anchorX - offsetX / zoom * VectorUnits.UnitsPerPixel),
             (float)(anchorY - offsetY / zoom * VectorUnits.UnitsPerPixel));
+        _zoomAnchor = anchor with { Last = next, LastZoom = zoom };
+        return next;
     }
 
     private void ApplyZoomAt(Point screen, float requestedZoom, bool interactivePreview)
@@ -2835,7 +2879,7 @@ internal sealed partial class StageControl : Control
         _transformOverlayFlatToScene = nextReferenceTransform;
         if (toolChanged)
         {
-            if (distortMode) _pendingDistortBake?.Cancellation.Cancel();
+            if (distortMode) CancelPendingDistortions();
             RequestStageFrame(basePresentationChanged: true);
         }
         InvalidateSelectionState();
@@ -3443,13 +3487,13 @@ internal sealed partial class StageControl : Control
         public int TiltY;
     }
 
+    // Win32 BOOL is a 32-bit integer. Keep these hot presentation calls
+    // blittable so the first seek does not generate two marshaling stubs.
     [DllImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool ValidateRect(IntPtr window, IntPtr rectangle);
+    private static extern int ValidateRect(IntPtr window, IntPtr rectangle);
 
     [DllImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool GetUpdateRect(IntPtr window, IntPtr rectangle, [MarshalAs(UnmanagedType.Bool)] bool erase);
+    private static extern int GetUpdateRect(IntPtr window, IntPtr rectangle, int erase);
 
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -3539,6 +3583,9 @@ internal sealed partial class StageControl : Control
         _highlightOcclusionPrepared = false;
         try
         {
+            // Synchronous navigation can keep WM_TIMER waiting for many
+            // paints. Publish only already finished work on the UI thread.
+            if (_pendingDistortBake is not null) PollBitmapDistortion();
             // Direct window painting is hidden behind a flip-model swap chain.
             // Submit the complete playback image, including its live overlays.
             if (Reference3DPlaybackActive && RendersReferenceProjection
@@ -3560,8 +3607,10 @@ internal sealed partial class StageControl : Control
             {
                 if (!HasSoftwareDistortionForCurrentFrame())
                 {
-                    ClearGdiBaseFrameCache();
-                    ClearDistortRasterCache();
+                    ReleaseSoftwareFrameAfterDirectDraw();
+                    ClearDistortRasterCache(retainFinishedBakes: CachedDrawingFrame.Key is not null
+                        && CachedDrawingFrame.Frame == Frame && !PlaybackActive && !HasDistortPreview
+                        && !VectorTransformPreviewActive && !UsesReferenceProjection && !RendersReferenceProjection);
                 }
                 LastStats = stats;
                 LastFrameUsedDirect2D = true;
@@ -3570,7 +3619,7 @@ internal sealed partial class StageControl : Control
             else
             {
                 if (!TryPresentGdiRasterZoomPreview()
-                    && !_direct2DRenderer.TryPresentSoftwareFrame(this, DrawGdiFrame))
+                    && !_direct2DRenderer.TryPresentSoftwareFrame(this))
                     DrawBufferedGdi(WindowGraphics());
                 LastFrameUsedDirect2D = false;
                 _paintFailureLogged = false;
@@ -3687,7 +3736,9 @@ internal sealed partial class StageControl : Control
         buffer.Render(target);
     }
 
-    private void DrawGdiFrame(Graphics graphics)
+    private void DrawGdiFrame(Graphics graphics) => DrawSoftwareScene(graphics, null);
+
+    internal void DrawSoftwareScene(Graphics graphics, Direct2DStageRenderer.SoftwareOutput? output)
     {
         using var navigationTrace = NavigationTrace.Measure();
         if (ShotWorkspacePreviewActive)
@@ -3701,10 +3752,11 @@ internal sealed partial class StageControl : Control
         {
             try
             {
-                DrawCachedGdi2D(graphics);
+                DrawCachedGdi2D(graphics, output);
             }
             catch (Exception ex) when (ex is ArgumentException or ExternalException or OutOfMemoryException)
             {
+                output?.Cancel();
                 ClearGdiBaseFrameCache();
                 DrawGdi(graphics);
             }
@@ -3897,14 +3949,28 @@ internal sealed partial class StageControl : Control
         ReplayGdiBaseScenePassOrder();
     }
 
-    private void DrawCachedGdi2D(Graphics graphics)
+    private void DrawCachedGdi2D(Graphics graphics, Direct2DStageRenderer.SoftwareOutput? output)
     {
         using var navigationTrace = NavigationTrace.Measure();
         if (_gdiRasterZoomPreviewActive && TryDrawGdiRasterZoomPreview(graphics)) return;
 
         var overscan = 0;
         if (CanCacheGdiBaseFrameWithOverscan()) overscan = ComputeGdiBaseFrameOverscan();
-        if (!CanReuseGdiBaseFrame(overscan, out var sourceOffset))
+        var reuse = CanReuseGdiBaseFrame(overscan, out var sourceOffset);
+        var projected = !reuse || _currentProjection is not null && overscan == 0 ? GetProjectedView(overscan) : null;
+        // Panning inside the existing margin is already checked by
+        // CanReuseGdiBaseFrame. The history itself always requires an exact view.
+        if (reuse && _currentProjection is { } current && ((overscan == 0
+                ? current.View != projected : current.View.Key != CachedDrawingFrame.Key)
+            || !FrameClipsMatch(current.Clips)
+            || current.Sources is { } sources && !Direct2DStageRenderer.ShotBitmapSourcesMatch(this, sources)))
+        {
+            reuse = false;
+            sourceOffset = Point.Empty;
+            _currentProjection = null;
+            projected ??= GetProjectedView(overscan);
+        }
+        if (!reuse && !SwitchProjectedFrame(projected))
         {
             EnsureGdiBaseFrameBitmap(overscan);
             var previousOverscan = _gdiBaseFrameOverscan;
@@ -3913,10 +3979,13 @@ internal sealed partial class StageControl : Control
             {
                 using var baseGraphics = Graphics.FromImage(_gdiBaseFrameBitmap!);
                 if (overscan > 0) baseGraphics.TranslateTransform(overscan, overscan);
+                var deferredBefore = _deferredDistortDraws;
                 var editableStats = RendersReferenceProjection
                     ? DrawGdiReferenceBase(baseGraphics)
                     : DrawGdiBase2D(baseGraphics);
                 StoreGdiBaseFrame(editableStats);
+                if (projected is { } view && deferredBefore == _deferredDistortDraws)
+                    StoreProjectedFrame(view, editableStats);
             }
             finally
             {
@@ -3931,6 +4000,15 @@ internal sealed partial class StageControl : Control
             LastStats = _gdiBaseFrameStats;
             LastGdiBaseFrameCacheReuses = 1;
         }
+
+        // Only the swap-chain path can consume an upload instead of pixels.
+        // Never skip the copy to an export, print or independent GDI target.
+        if (output is not null && sourceOffset.IsEmpty && !VectorPreviewActive && !PlaybackActive
+            && !RendersReferenceProjection && !UsesReferenceProjection && !SmoothZoomActive
+            && _currentProjection is { View.Underlay: not null } image
+            && image.View.Frame == Frame && image.View.View == CaptureViewState()
+            && image.View == (projected ?? GetProjectedView(overscan))
+            && output.TryReuse(this, image.UploadKey)) return;
 
         var copyStarted = Stopwatch.GetTimestamp();
         var copyState = graphics.Save();
@@ -4057,7 +4135,7 @@ internal sealed partial class StageControl : Control
             return;
         }
 
-        ClearGdiBaseFrameCache();
+        if (_gdiBaseFrameBitmap is not null) ClearGdiBaseFrameCache();
         _gdiBaseFrameBitmap = new Bitmap(
             ClientSize.Width + overscan * 2,
             ClientSize.Height + overscan * 2,
@@ -4091,6 +4169,12 @@ internal sealed partial class StageControl : Control
     }
 
     private void ClearGdiBaseFrameCache()
+    {
+        ClearProjectedHistory();
+        ResetGdiBaseFrame();
+    }
+
+    private void ResetGdiBaseFrame()
     {
         if (!_gdiBaseFrameBorrowed) _gdiBaseFrameBitmap?.Dispose();
         _gdiBaseFrameBorrowed = false;

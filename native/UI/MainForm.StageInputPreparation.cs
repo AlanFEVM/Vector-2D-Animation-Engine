@@ -61,7 +61,15 @@ internal sealed partial class MainForm
             StageInputPreparation.Compile(typeof(VectorScene), nameof(VectorScene.MaterializeMarqueeSelectionParts),
                 nameof(VectorScene.QuerySelectableDrawingObjects), nameof(VectorScene.ContoursIntersectPolygon),
                 nameof(VectorScene.BeginTransformSession));
-            StageInputPreparation.Compile(typeof(TimelineStrip), nameof(TimelineStrip.SelectSingleLayerTarget));
+            StageInputPreparation.Compile(typeof(TimelineStrip), nameof(TimelineStrip.SelectSingleLayerTarget),
+                "set_" + nameof(TimelineStrip.CurrentFrame), "InvalidateFrameTransition", "TryPaintPlayheadStrip");
+            // Compile the first seek and shortcut branches on this worker.
+            // Never send a synthetic edit or advance the real playhead.
+            StageInputPreparation.Compile(typeof(MainForm), nameof(HandleTimelineShortcut), nameof(SetFrame),
+                nameof(StopPlayback), nameof(UpdateTimelineFrameStatus), nameof(PrepareSceneFrameCompositionCache),
+                nameof(BindDerivedSceneFrame), nameof(BindSceneDrawingUnderlay), nameof(SceneCompositionHostMatches));
+            StageInputPreparation.Compile(typeof(UnderlaySources), nameof(UnderlaySources.Matches),
+                nameof(UnderlaySources.ImageKeyFor));
             StageInputPreparation.Compile(typeof(VectorScene), "HitTestElementCore", "CollectHitCandidates",
                 "ObjectMayContainHitPoint", "HitElement", "CollectTopologyCandidates", "HitStrokeElement",
                 "FillContainsRawPoint", "PointInCompoundPolygonOrOnBoundary", "CurveSamplesHit",

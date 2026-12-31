@@ -5,8 +5,10 @@ namespace VectorAnimationEngine;
 internal sealed partial class StageControl
 {
     internal float CanvasRotation { get; private set; }
-    internal float PlanarCanvasRotation => _renderingCanvasOutput || RendersReferenceProjection
-        && ReferenceDimension == SceneDimension.ThreeD ? 0 : CanvasRotation;
+    // A 3D view always uses reference projection. The common unrotated
+    // case need not inspect the projection or composition on every vertex.
+    internal float PlanarCanvasRotation => CanvasRotation == 0 || _renderingCanvasOutput
+        || ReferenceDimension == SceneDimension.ThreeD ? 0 : CanvasRotation;
 
     internal PointF RotateCanvasScreenPoint(PointF point) => TransformCanvasScreenPoint(point, PlanarCanvasRotation);
     internal PointF UnrotateCanvasScreenPoint(PointF point) => TransformCanvasScreenPoint(point, -PlanarCanvasRotation);

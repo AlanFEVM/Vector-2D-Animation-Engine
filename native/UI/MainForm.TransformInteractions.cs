@@ -3896,6 +3896,7 @@ internal sealed partial class MainForm : Form
         }
         // Render FPS measures completed presentations, including repeated playback frames.
         _rendersThisSample++;
+        ArmDrawingPreparation();
         PostArmedFillEdgeBezierPreparation();
         PostPendingFrameCoalescedWork();
         PostDeferredPresentationRefresh();

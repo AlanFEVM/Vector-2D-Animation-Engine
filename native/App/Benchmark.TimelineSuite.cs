@@ -298,6 +298,7 @@ internal static partial class Benchmark
         RunPlaybackFrameHandoffRegression();
         RunScenePlaybackLoopRegression();
         RunTimelinePaintClippingRegression();
+        RunTimelinePlayheadStripRegression();
         RunTimelineNativeResizeRegression();
         RunTimelineBottomEdgeRegression();
         RunDenseTimelinePlaybackUiRegression();
@@ -999,6 +1000,147 @@ internal static partial class Benchmark
             RequireMethod(typeof(MainForm), "StopPlayback").Invoke(form, null);
         }
         Console.WriteLine("timeline_scene_loop_playhead=ok");
+    }
+
+    private static void RunTimelinePlayheadStripRegression()
+    {
+        var scene = new VectorScene();
+        scene.CreateEmpty(7, 120);
+        using var host = new Form
+        {
+            ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+            Location = new Point(-32000, -32000), ClientSize = new Size(960, 240)
+        };
+        using var strip = new TimelineStrip(scene) { Dock = DockStyle.Fill };
+        host.Controls.Add(strip);
+        host.Show();
+        Application.DoEvents();
+        var layout = RequireMethod(typeof(TimelineStrip), "CreateLayout", Type.EmptyTypes).Invoke(strip, null)!;
+        var grid = (Rectangle)layout.GetType().GetProperty("GridBounds")!.GetValue(layout)!;
+        var ruler = (Rectangle)layout.GetType().GetProperty("RulerBounds")!.GetValue(layout)!;
+        var dirty = Rectangle.FromLTRB(grid.Left, ruler.Top - 2, Math.Min(grid.Right, grid.Left + 150), grid.Bottom);
+        var paint = RequireMethod(typeof(TimelineStrip), "PaintTimeline");
+        var cached = RequireMethod(typeof(TimelineStrip), "TryPaintPlayheadStrip");
+        var phase = RequireField(typeof(TimelineStrip), "_editingHighlightPhase");
+        var pixels = new int[strip.Width * strip.Height];
+        using var window = strip.CreateGraphics();
+        int[] Paint(bool retain, bool expectHitPath = true)
+        {
+            using var image = new Bitmap(strip.Width, strip.Height);
+            using (var graphics = Graphics.FromImage(image))
+            {
+                var retained = retain && (bool)cached.Invoke(strip, [window, graphics, dirty])!;
+                if (retain) AssertTimeline(retained == expectHitPath, "Unexpected timeline strip rendering path.");
+                if (!retained)
+                {
+                    using var buffer = BufferedGraphicsManager.Current.Allocate(window, dirty);
+                    buffer.Graphics.SetClip(dirty);
+                    paint.Invoke(strip, [buffer.Graphics, dirty, strip.ClientRectangle, false]);
+                    buffer.Render(graphics);
+                }
+            }
+            CopyBitmapPixels(image, pixels);
+            return (int[])pixels.Clone();
+        }
+
+        if (SystemInformation.HighContrast)
+        {
+            AssertTimeline(Paint(true, false).SequenceEqual(Paint(false)), "High contrast timeline fallback changed pixels.");
+            return;
+        }
+        var seekBounds = dirty;
+        foreach (float pulse in new[] { 0f, .45f })
+        foreach (int frame in new[] { 0, 1, 2, 3, 5 })
+        {
+            strip.CurrentFrame = frame;
+            phase.SetValue(strip, pulse);
+            dirty = seekBounds;
+            var actual = Paint(true);
+            var expected = Paint(false);
+            AssertTimeline(actual.SequenceEqual(expected), $"Timeline strip pixels changed at frame {frame}.");
+            var left = grid.Left + frame * strip.FrameWidth;
+            dirty = Rectangle.FromLTRB(left, ruler.Top, Math.Min(grid.Right, left + 24), grid.Bottom);
+            AssertTimeline(Paint(true).SequenceEqual(Paint(false)), $"Playhead pulse changed pixels at frame {frame}.");
+        }
+        dirty = seekBounds;
+        AssertTimeline(strip.PlayheadStripHits >= 10, "Playhead pulses evicted the ruler and track pixels.");
+        AssertTimeline(Paint(true).SequenceEqual(Paint(false)), "Repeating the same pulse changed the playhead pixels.");
+        dirty = Rectangle.FromLTRB(grid.Left, ruler.Top - 2, Math.Min(grid.Right, grid.Left + 451), grid.Bottom);
+        AssertTimeline(Paint(true).SequenceEqual(Paint(false)), "A wide playhead jump changed the grid.");
+        var hits = strip.PlayheadStripHits;
+        phase.SetValue(strip, .9f);
+        AssertTimeline(Paint(true).SequenceEqual(Paint(false)) && strip.PlayheadStripHits == hits + 1,
+            "The wide seek did not retain the exact ruler or repaint its pulse.");
+        dirty = seekBounds;
+        hits = strip.PlayheadStripHits;
+        strip.Invalidate(grid);
+        AssertTimeline(Paint(true).SequenceEqual(Paint(false)) && strip.PlayheadStripHits == hits,
+            "A grid edit reused stale playhead pixels.");
+        strip.CurrentFrame = 119;
+        AssertTimeline(Paint(true).SequenceEqual(Paint(false)) && strip.PlayheadStripHits == hits,
+            "A viewport change reused stale ruler pixels.");
+        dirty = Rectangle.FromLTRB(grid.Left, ruler.Top, strip.Width, strip.Height);
+        foreach (float pulse in new[] { .12f, .73f })
+        foreach (int frame in new[] { 0, 119 })
+        {
+            strip.CurrentFrame = frame;
+            phase.SetValue(strip, pulse);
+            AssertTimeline(Paint(true).SequenceEqual(Paint(false)),
+                $"Horizontal timeline jump changed the grid, pulse or scrollbar at {frame}.");
+        }
+        AssertTimeline(strip.PlayheadStripHits == hits + 2, "Repeated horizontal seeks repainted their entire grid.");
+        var pixelCount = RequireField(typeof(TimelineStrip), "_playheadStripPixels");
+        // Exercise both optional pulse eviction and static background eviction.
+        foreach (var frame in new[] { 0, 119, 90, 75, 58, 42, 24, 0, 119, 90, 75, 58 })
+        {
+            strip.CurrentFrame = frame;
+            phase.SetValue(strip, frame / 120f);
+            AssertTimeline(Paint(true).SequenceEqual(Paint(false))
+                && (int)pixelCount.GetValue(strip)! is > 0 and <= 1024 * 1024,
+                $"Revisiting frame {frame} changed pixels or exceeded the timeline budget.");
+        }
+        hits = strip.PlayheadStripHits;
+        strip.Invalidate(grid);
+        AssertTimeline(Paint(true).SequenceEqual(Paint(false)) && strip.PlayheadStripHits == hits,
+            "The scrolled viewport survived a timeline edit.");
+        dirty = seekBounds;
+        strip.SelectFrameCells([new(scene.Timeline.Tracks[0].Id, 119)]);
+        AssertTimeline(Paint(true, false).SequenceEqual(Paint(false)) && strip.PlayheadStripHits == hits,
+            "An animated selection used a cached playhead strip.");
+
+        var shortScene = new VectorScene();
+        shortScene.CreateEmpty(7, 5);
+        strip.BindScene(shortScene);
+        strip.CurrentFrame = 1;
+        strip.Update();
+        layout = RequireMethod(typeof(TimelineStrip), "CreateLayout", Type.EmptyTypes).Invoke(strip, null)!;
+        grid = (Rectangle)layout.GetType().GetProperty("GridBounds")!.GetValue(layout)!;
+        ruler = (Rectangle)layout.GetType().GetProperty("RulerBounds")!.GetValue(layout)!;
+        var bounds = RequireMethod(typeof(TimelineStrip), "RulerFrameBounds");
+        Rectangle Column(int frame) => (Rectangle)bounds.Invoke(strip, [layout, frame])!;
+        dirty = Rectangle.FromLTRB(grid.Left, ruler.Top, grid.Left + 24, grid.Bottom);
+        using (var pulse = new PaintEventArgs(window, dirty))
+        using (var scratch = new Bitmap(strip.Width, strip.Height))
+        using (var target = Graphics.FromImage(scratch))
+        {
+            for (int i = 0; i < 13; i++)
+                AssertTimeline((bool)cached.Invoke(strip, [pulse, target, dirty])! && strip.CurrentFrame == 1,
+                    "Preparing the short timeline moved the playhead.");
+        }
+        bool prepared = (int)RequireField(typeof(TimelineStrip), "_nextPreparedTransition").GetValue(strip)! > 0;
+        foreach (int frame in new[] { 2, 3, 4, 0, 1, 0, 4, 3, 2, 1 })
+        {
+            var from = Column(strip.CurrentFrame);
+            var to = Column(frame);
+            dirty = Rectangle.Union(from, to);
+            dirty.Height = grid.Bottom - dirty.Top;
+            hits = strip.PlayheadStripHits;
+            strip.CurrentFrame = frame;
+            AssertTimeline(Paint(true).SequenceEqual(Paint(false)),
+                $"Short timeline pixels changed at frame {frame}.");
+            if (prepared && from.IntersectsWith(to))
+                AssertTimeline(strip.PlayheadStripHits > hits, $"Missing prepared strip at frame {frame}.");
+        }
     }
 
     private static void RunTimelinePaintClippingRegression()
@@ -7421,8 +7563,9 @@ internal static partial class Benchmark
 
         // A busy playback queue may deliver another capture before a deferred WM_PAINT.
         // Submit consecutive frames without pumping messages between them.
-        using (var monitorHost = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
-            Location = new Point(-30000, -30000) })
+        // An entirely off-screen PictureBox can receive WM_PAINT with an empty
+        // visible region. Give Update a real surface for all three samples.
+        using (var monitorHost = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.CenterScreen })
         {
             monitorHost.Controls.Add(overlay);
             overlay.Visible = true;

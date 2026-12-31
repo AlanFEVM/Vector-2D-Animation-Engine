@@ -268,9 +268,10 @@ internal sealed class StageGpuGlow(StageGpuDevice host) : IDisposable
         c.CSSetShaderResource(2, _atlas!.View!);
         if (_width != 0)
         {
-            Dispatch(_blurX!, _horizontal!, (_width + 127) / 128, _lines, Groups.Count);
+            // Each group convolves four parallel lines with the same weights.
+            Dispatch(_blurX!, _horizontal!, (_width + 127) / 128, (_lines + 3) / 4, Groups.Count);
             c.CSSetShaderResource(3, _horizontal!.View!);
-            Dispatch(_blurY!, _mask!, (_height + 127) / 128, _width, Groups.Count);
+            Dispatch(_blurY!, _mask!, (_height + 127) / 128, (_width + 3) / 4, Groups.Count);
         }
         c.CSSetShaderResource(3, _mask!.View!);
         c.CSSetShaderResource(4, _backdrop!.View!);

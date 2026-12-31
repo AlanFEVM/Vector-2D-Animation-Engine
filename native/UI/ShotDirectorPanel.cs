@@ -408,6 +408,8 @@ internal sealed partial class ShotDirectorPanel : UserControl
         if (_state.CurrentFrame == frame) return;
         var previousFrame = _state.CurrentFrame;
         _state = _state with { CurrentFrame = frame };
+        // Bind already cleared the tooltips when the last camera went away.
+        if (_state.Shots.Length == 0) return;
         UpdateFrameInfo();
         for (var index = 0; index < _cameraList.Items.Count; index++)
         {

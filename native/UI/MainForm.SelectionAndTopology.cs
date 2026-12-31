@@ -1147,20 +1147,27 @@ internal sealed partial class MainForm : Form
             .ToArray();
     }
 
-    private IReadOnlyList<DrawingObjectInstanceDefinition> ActiveEditableInstances()
+    private IReadOnlyList<DrawingObjectInstanceDefinition> ActiveEditableInstances() =>
+        EnumerateEditableInstances().ToArray();
+
+    private IEnumerable<DrawingObjectInstanceDefinition> EnumerateEditableInstances()
     {
-        if (IsSceneMaskEditing()) return [];
-        var sceneDefinition = ActiveScene();
-        IReadOnlyList<DrawingObjectInstanceDefinition> instances = IsSceneCompositionContext()
+        if (IsSceneMaskEditing()) yield break;
+        var composition = IsSceneCompositionContext();
+        var sceneDefinition = composition ? ActiveScene() : null;
+        IReadOnlyList<DrawingObjectInstanceDefinition> instances = composition
             ? sceneDefinition?.Instances ?? []
             : ActiveDrawingObject()?.Instances ?? [];
-        return instances.Where(instance =>
+        foreach (var instance in instances)
         {
-            if (instance.EditorHidden || instance.EditorLocked) return false;
-            if (!IsSceneCompositionContext() || sceneDefinition is null) return true;
-            var layer = Array.IndexOf(sceneDefinition.DrawingScene.LayerIds, instance.SceneLayerId);
-            return layer >= 0 && !sceneDefinition.DrawingScene.IsLayerEffectivelyLocked(layer);
-        }).ToArray();
+            if (instance.EditorHidden || instance.EditorLocked) continue;
+            if (sceneDefinition is not null)
+            {
+                var layer = Array.IndexOf(sceneDefinition.DrawingScene.LayerIds, instance.SceneLayerId);
+                if (layer < 0 || sceneDefinition.DrawingScene.IsLayerEffectivelyLocked(layer)) continue;
+            }
+            yield return instance;
+        }
     }
 
     private void RestoreTimelineInstanceSelection(

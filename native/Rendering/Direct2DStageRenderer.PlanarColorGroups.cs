@@ -33,12 +33,10 @@ internal sealed partial class Direct2DStageRenderer
         {
             if (stage.CompositionMasksFor(scene) is not null || stage.HasSceneCompositionMaskClips(scene)
                 || stage.RequiresObjectRendererForDragPreview(scene)) return false;
-            for (var layer = 0; layer < scene.LayerCount; layer++)
-            {
-                if (scene.GetLayerKind(layer) == DrawingLayerKind.Mask || scene.TryGetMaskLayerIndex(layer, out _)
-                    || (scene.GetLayerSymbolFilters(layer) with { ColorTransform = default }).HasEnabled) return false;
-            }
-            return true;
+            // TryGetMaskLayerIndex can only succeed if a Mask is present.
+            // Inspect the live array, including direct edits to the layer kind.
+            if (Array.IndexOf(scene.LayerKinds, DrawingLayerKind.Mask) >= 0) return false;
+            return !scene.HasLiveLayerEffect(static filters => filters.HasEffectsBeyondColorTransform);
         }
 
     }

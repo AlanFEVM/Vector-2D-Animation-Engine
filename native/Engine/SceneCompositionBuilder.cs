@@ -58,9 +58,29 @@ internal sealed class SceneCompositionResult
     internal IReadOnlyDictionary<int, CompositeBitmap> CompositeBitmaps { get; set; } = new Dictionary<int, CompositeBitmap>();
     internal VectorScene? CompositeScene { get; init; }
     internal (long Geometry, long Active, long Summary) CompositeRevisions { get; set; }
-    internal bool HasSpatialPoses => CompositeScene is not null
-        ? LayerObjectRanges.Any(range => _poses[range.Start].FlatToScene != Matrix4x4.Identity)
-        : _poses.Any(pose => pose.FlatToScene != Matrix4x4.Identity);
+    // The builder owns its packed arrays. Override lists and composite ranges
+    // can change independently and must still be inspected on each binding.
+    internal bool OwnsPackedPoses { private get; init; }
+    private bool? _hasSpatialPoses;
+    internal bool HasSpatialPoses
+    {
+        get
+        {
+            if (CompositeScene is not null)
+                return LayerObjectRanges.Any(range => _poses[range.Start].FlatToScene != Matrix4x4.Identity);
+            if (!OwnsPackedPoses || _poses is not SceneCompositionObjectPose[] poses)
+                return _poses.Any(pose => pose.FlatToScene != Matrix4x4.Identity);
+            if (_hasSpatialPoses is { } known) return known;
+            foreach (ref readonly var pose in poses.AsSpan())
+            {
+                if (pose.FlatToScene == Matrix4x4.Identity) continue;
+                _hasSpatialPoses = true;
+                return true;
+            }
+            _hasSpatialPoses = false;
+            return false;
+        }
+    }
     public IReadOnlyDictionary<int, (int Start, int Count)> HostLayerRanges { get; internal set; }
         = new Dictionary<int, (int Start, int Count)>();
     public SceneCompositionMaskPlan LayerMasks { get; internal set; } = SceneCompositionMaskPlan.Empty;
@@ -1097,7 +1117,7 @@ internal static partial class SceneCompositionBuilder
         return result;
     }
 
-    private static DistortWarp[] PrepareCompositionDistortions(CompositionWorkItem workItem)
+    private static DistortWarp[] PrepareCompositionDistortions(in CompositionWorkItem workItem)
     {
         workItem.Source.TryGetObjectDistortions(workItem.SourceObject, out var objectDistortions);
         var inheritedCount = workItem.Distortions?.Length ?? 0;
@@ -1291,39 +1311,26 @@ internal static partial class SceneCompositionBuilder
         var setupMilliseconds = Stopwatch.GetElapsedTime(phaseStarted).TotalMilliseconds;
 
         phaseStarted = Stopwatch.GetTimestamp();
-        var packedBatch = false;
-        SceneCompositionObjectOwner[]? packedOwners = null;
-        SceneCompositionObjectPose[]? packedPoses = null;
-        SpatialOpticalMaterial[]? packedMaterials = null;
-        List<SceneCompositionObjectOwner>? owners = null;
-        List<SceneCompositionObjectPose>? poses = null;
-        List<SpatialOpticalMaterial>? materials = null;
+        CompositionMetadata? metadata = null;
         SceneCompositionResult? composite = null;
         destination.BeginDeferredAppend(expectedObjectCount, populatedDestinationLayers);
         try
         {
-            packedBatch = expectedObjectCount >= 8192 && CanUsePackedBatch(layers, sourceObjectsByLayer);
+            var packedBatch = expectedObjectCount >= 8192 && CanUsePackedBatch(layers, sourceObjectsByLayer);
             if (!packedBatch && expectedObjectCount >= CompositeBitmap.MinimumCount)
                 composite = TryAppendCompositeBitmaps(destination, layers, sourceObjectsByLayer);
             if (packedBatch)
             {
                 var workItems = BuildWorkItems(layers, sourceObjectsByLayer, expectedObjectCount);
                 var packedObjects = new PackedSceneObject[workItems.Length];
-                var ownersForBuild = new SceneCompositionObjectOwner[workItems.Length];
-                var posesForBuild = new SceneCompositionObjectPose[workItems.Length];
-                var materialsForBuild = new SpatialOpticalMaterial[workItems.Length];
-                packedOwners = ownersForBuild;
-                packedPoses = posesForBuild;
-                packedMaterials = materialsForBuild;
+                metadata = new CompositionMetadata(workItems.Length, packed: true);
                 ParallelBatch.For(workItems.Length, 4096, (_, start, end) =>
                 {
                     for (var index = start; index < end; index++)
                     {
-                        var workItem = workItems[index];
+                        ref readonly var workItem = ref workItems[index];
                         packedObjects[index] = PreparePackedObject(workItem);
-                        ownersForBuild[index] = workItem.Owner;
-                        posesForBuild[index] = workItem.Pose;
-                        materialsForBuild[index] = workItem.OpticalMaterial;
+                        metadata.Write(index, workItem);
                     }
                 });
 
@@ -1336,61 +1343,38 @@ internal static partial class SceneCompositionBuilder
             }
             else if (composite is null)
             {
-                var ownersForBuild = new List<SceneCompositionObjectOwner>(expectedObjectCount);
-                var posesForBuild = new List<SceneCompositionObjectPose>(expectedObjectCount);
-                var materialsForBuild = new List<SpatialOpticalMaterial>(expectedObjectCount);
-                owners = ownersForBuild;
-                poses = posesForBuild;
-                materials = materialsForBuild;
-                if (expectedObjectCount >= 8192)
+                metadata = new CompositionMetadata(expectedObjectCount, packed: false);
+                var parallel = expectedObjectCount >= 8192 || HasDenseCurves(layers, sourceObjectsByLayer, expectedObjectCount);
+                var capacity = parallel ? Math.Min(PreparedChunkSize, expectedObjectCount) : 0;
+                // Keep only the active chunk of transforms and preparation results.
+                // The packed path above needs its entire array for a single upload.
+                CompositionWorkItem[] work = parallel ? new CompositionWorkItem[capacity] : [];
+                PreparedCompositionObject[] prepared = parallel ? new PreparedCompositionObject[capacity] : [];
+                int pending = 0;
+                for (var destinationLayer = 0; destinationLayer < layers.Count; destinationLayer++)
                 {
-                    var workItems = BuildWorkItems(layers, sourceObjectsByLayer, expectedObjectCount);
-                    AppendPreparedChunks(
-                        destination,
-                        workItems,
-                        ownersForBuild,
-                        posesForBuild,
-                        materialsForBuild);
-                }
-                else
-                {
-                    for (var destinationLayer = 0; destinationLayer < layers.Count; destinationLayer++)
+                    var layer = layers[destinationLayer];
+                    var pose = CreateObjectPose(layer.Transform, layer.SpatialTransform, layer.SpatialIsPlanar, layer.ExtrusionVector);
+                    foreach (var sourceObject in SourceObjects(layer, sourceObjectsByLayer))
                     {
-                        var layer = layers[destinationLayer];
-                        var pose = CreateObjectPose(
-                            layer.Transform,
-                            layer.SpatialTransform,
-                            layer.SpatialIsPlanar,
-                            layer.ExtrusionVector);
-                        var sourceObjects = SourceObjects(layer, sourceObjectsByLayer);
-                        foreach (var sourceObject in sourceObjects)
+                        var item = new CompositionWorkItem(layer.Source, sourceObject, destinationLayer,
+                            layer.Transform, pose, layer.Alpha, layer.TintArgb, layer.OpticalMaterial,
+                            layer.Owner, layer.Distortions);
+                        if (parallel)
                         {
-                            var item = new CompositionWorkItem(
-                                layer.Source,
-                                sourceObject,
-                                destinationLayer,
-                                layer.Transform,
-                                pose,
-                                layer.Alpha,
-                                layer.TintArgb,
-                                layer.OpticalMaterial,
-                                layer.Owner,
-                                layer.Distortions);
-                            var destinationObject = AppendPreparedObject(destination, PrepareObject(item));
-                            if (destinationObject >= 0)
+                            work[pending++] = item;
+                            if (pending == capacity)
                             {
-                                AppendCompositionMetadata(
-                                    ownersForBuild,
-                                    posesForBuild,
-                                    materialsForBuild,
-                                    destinationObject,
-                                    layer.Owner,
-                                    pose,
-                                    layer.OpticalMaterial);
+                                AppendPreparedChunk(destination, work, prepared, pending, metadata);
+                                pending = 0;
                             }
+                            continue;
                         }
+                        var destinationObject = AppendPreparedObject(destination, PrepareObject(item));
+                        if (destinationObject >= 0) metadata.Append(destinationObject, item);
                     }
                 }
+                if (pending > 0) AppendPreparedChunk(destination, work, prepared, pending, metadata);
             }
         }
         finally
@@ -1401,27 +1385,7 @@ internal static partial class SceneCompositionBuilder
 
         phaseStarted = Stopwatch.GetTimestamp();
         destination.CompleteDeferredBuild();
-        if (packedBatch)
-        {
-            if (packedOwners is null
-                || packedPoses is null
-                || packedMaterials is null
-                || packedOwners.Length != destination.ObjectCount
-                || packedPoses.Length != destination.ObjectCount
-                || packedMaterials.Length != destination.ObjectCount)
-            {
-                throw new InvalidOperationException("Composition metadata does not align with destination objects.");
-            }
-        }
-        else if (composite is null && (owners is null
-            || poses is null
-            || materials is null
-            || owners.Count != destination.ObjectCount
-            || poses.Count != destination.ObjectCount
-            || materials.Count != destination.ObjectCount))
-        {
-            throw new InvalidOperationException("Composition metadata does not align with destination objects.");
-        }
+        var result = composite ?? metadata!.Complete(destination.ObjectCount);
         var maskPlan = BuildLayerMaskPlan(layers);
         var finalizeMilliseconds = Stopwatch.GetElapsedTime(phaseStarted).TotalMilliseconds;
         LastBuildMetrics = new SceneCompositionBuildMetrics(
@@ -1429,9 +1393,6 @@ internal static partial class SceneCompositionBuilder
             setupMilliseconds,
             appendMilliseconds,
             finalizeMilliseconds);
-        var result = composite ?? (packedBatch
-            ? new SceneCompositionResult(packedOwners!, packedPoses!, packedMaterials!)
-            : new SceneCompositionResult(owners!.ToArray(), poses!.ToArray(), materials!.ToArray()));
         if (composite is not null)
             result.CompositeRevisions = (destination.GeometryRevision, destination.ActiveContentRevision, destination.SummaryRevision);
         if (composite is null && destination.ObjectCount > 0)
@@ -1452,72 +1413,106 @@ internal static partial class SceneCompositionBuilder
         return result;
     }
 
-    private static void AppendPreparedChunks(
-        VectorScene destination,
-        CompositionWorkItem[] workItems,
-        List<SceneCompositionObjectOwner> owners,
-        List<SceneCompositionObjectPose> poses,
-        List<SpatialOpticalMaterial> materials)
+    // Imported sheets often contain only hundreds of paths, each with
+    // thousands of points. Count the exposed paths, not the entire symbol.
+    private static bool HasDenseCurves(IReadOnlyList<CompositionLayer> layers,
+        IReadOnlyDictionary<SourceFrameKey, int[][]> buckets, int count)
     {
-        var preparedObjects = new PreparedCompositionObject[Math.Min(PreparedChunkSize, workItems.Length)];
-        for (var offset = 0; offset < workItems.Length; offset += preparedObjects.Length)
+        if (count < 64 || ParallelBatch.MaximumWorkerCount == 1) return false;
+        long atoms = 0;
+        int curves = 0;
+        foreach (var layer in layers)
         {
-            var count = Math.Min(preparedObjects.Length, workItems.Length - offset);
-            var first = destination.ObjectCount;
-            ParallelBatch.For(count, 256, (_, start, end) =>
+            var source = layer.Source;
+            foreach (var index in SourceObjects(layer, buckets))
             {
-                for (var index = start; index < end; index++)
-                {
-                    var item = PrepareObject(workItems[offset + index]);
-                    if (!item.UseSourceLocalPathGeometry && (item.PathBezierContours.Length > 0 || item.FreehandBezierNodes.Length >= 2)
-                        && destination.CompositionCurves?.HasCandidate(first + index) != true)
-                    {
-                        var curve = item.PathBezierContours.Length > 0
-                            ? VectorScene.PrepareComposedPath(item.PathBezierContours)
-                            : VectorScene.PrepareComposedStroke(item.FreehandBezierNodes);
-                        item = item with { Curve = curve };
-                    }
-                    preparedObjects[index] = item;
-                }
-            });
-
-            for (var index = 0; index < count; index++)
-            {
-                var destinationObject = AppendPreparedObject(destination, preparedObjects[index]);
-                if (destinationObject >= 0)
-                {
-                    var workItem = workItems[offset + index];
-                    AppendCompositionMetadata(
-                        owners,
-                        poses,
-                        materials,
-                        destinationObject,
-                        workItem.Owner,
-                        workItem.Pose,
-                        workItem.OpticalMaterial);
-                }
+                if (source.ShapeKind[index] is not (ShapeKind.Path or ShapeKind.Freeform)) continue;
+                atoms += source.AtomCount[index];
+                curves++;
+                if (atoms >= 100_000 || curves >= PreparedChunkSize) return true;
             }
-
-            Array.Clear(preparedObjects, 0, count);
         }
+        return false;
     }
 
-    private static void AppendCompositionMetadata(
-        List<SceneCompositionObjectOwner> owners,
-        List<SceneCompositionObjectPose> poses,
-        List<SpatialOpticalMaterial> materials,
-        int objectIndex,
-        SceneCompositionObjectOwner owner,
-        SceneCompositionObjectPose pose,
-        SpatialOpticalMaterial material)
+    private static void AppendPreparedChunk(
+        VectorScene destination,
+        CompositionWorkItem[] workItems,
+        PreparedCompositionObject[] preparedObjects,
+        int count,
+        CompositionMetadata metadata)
     {
-        if (objectIndex != owners.Count || objectIndex != poses.Count || objectIndex != materials.Count)
+        var first = destination.ObjectCount;
+        // Legacy strokes can populate a shared dictionary when read.
+        // Materialize these, and non-vector payloads, on the owner thread.
+        for (var index = 0; index < count; index++)
         {
-            throw new InvalidOperationException("Composition metadata lost object-index alignment.");
+            ref readonly var work = ref workItems[index];
+            var kind = work.Source.ShapeKind[work.SourceObject];
+            if (kind == ShapeKind.Path || kind == ShapeKind.Freeform
+                && work.Source.TryGetStoredFreehandNodes(work.SourceObject, out _)) continue;
+            preparedObjects[index] = PrepareObject(work);
         }
-        owners.Add(owner);
-        poses.Add(pose);
-        materials.Add(material);
+        int batchSize = count < PreparedChunkSize ? 32 : 256;
+        // Equal object counts can hide very different numbers of cubic
+        // segments. Let idle workers take another range, keeping every
+        // result at its source index and all scene mutations below.
+        var options = new ParallelOptions { MaxDegreeOfParallelism = ParallelBatch.WorkerCount(count, batchSize) };
+        Parallel.For(0, count, options, index =>
+        {
+            var item = preparedObjects[index];
+            if (item.Points is null) item = PrepareObject(workItems[index]);
+            var path = item.PathBezierContours.Length > 0;
+            if (!item.UseSourceLocalPathGeometry && (path || item.FreehandBezierNodes.Length >= 2)
+                && destination.CompositionCurves?.HasCandidate(first + index, path ? item.PathBezierContours : null,
+                    path ? null : item.FreehandBezierNodes, item.Stroke) != true)
+            {
+                var curve = path
+                    ? VectorScene.PrepareComposedPath(item.PathBezierContours)
+                    : VectorScene.PrepareComposedStroke(item.FreehandBezierNodes);
+                item = item with { Curve = curve };
+            }
+            preparedObjects[index] = item;
+        });
+
+        for (var index = 0; index < count; index++)
+        {
+            var destinationObject = AppendPreparedObject(destination, preparedObjects[index]);
+            if (destinationObject >= 0) metadata.Append(destinationObject, workItems[index]);
+        }
+        Array.Clear(preparedObjects, 0, count);
+    }
+
+    // Packed workers own disjoint indices. Editable paths are appended in
+    // order and can collapse, so only that case needs a shorter result.
+    private sealed class CompositionMetadata(int capacity, bool packed)
+    {
+        private readonly SceneCompositionObjectOwner[] _owners = new SceneCompositionObjectOwner[capacity];
+        private readonly SceneCompositionObjectPose[] _poses = new SceneCompositionObjectPose[capacity];
+        private readonly SpatialOpticalMaterial[] _materials = new SpatialOpticalMaterial[capacity];
+        private int _count = packed ? capacity : 0;
+
+        public void Write(int index, in CompositionWorkItem item)
+        {
+            _owners[index] = item.Owner;
+            _poses[index] = item.Pose;
+            _materials[index] = item.OpticalMaterial;
+        }
+
+        public void Append(int index, in CompositionWorkItem item)
+        {
+            if (index != _count) throw new InvalidOperationException("Composition metadata lost object-index alignment.");
+            Write(index, item);
+            _count++;
+        }
+
+        public SceneCompositionResult Complete(int count)
+        {
+            if (count != _count) throw new InvalidOperationException("Composition metadata does not align with destination objects.");
+            return new SceneCompositionResult(Used(_owners), Used(_poses), Used(_materials)) { OwnsPackedPoses = true };
+
+            T[] Used<T>(T[] items) => items.Length == count ? items : items[..count];
+        }
     }
 
     private static bool CanUsePackedBatch(
@@ -1691,7 +1686,7 @@ internal static partial class SceneCompositionBuilder
         return comparison != 0 ? comparison : a.CompareTo(b);
     }
 
-    private static PreparedCompositionObject PrepareObject(CompositionWorkItem workItem)
+    private static PreparedCompositionObject PrepareObject(in CompositionWorkItem workItem)
     {
         var source = workItem.Source;
         var sourceObject = workItem.SourceObject;
@@ -1715,11 +1710,12 @@ internal static partial class SceneCompositionBuilder
 
             if (textObjectData.ColorRanges is { } colors && (workItem.TintArgb & 0xFFFFFF) != 0xFFFFFF)
             {
+                var tint = workItem.TintArgb;
                 textObjectData = textObjectData with
                 {
                     ColorRanges = colors.ConvertAll(range => range with
                     {
-                        Rgb = ApplyInstanceAppearance(range.Rgb, 1f, workItem.TintArgb) & 0xFFFFFF
+                        Rgb = ApplyInstanceAppearance(range.Rgb, 1f, tint) & 0xFFFFFF
                     })
                 };
             }
@@ -1908,10 +1904,11 @@ internal static partial class SceneCompositionBuilder
                 else
                 {
                     source.TryGetObjectDistortions(sourceObject, out var sourceDistortions);
+                    var bitmapTransform = transform;
                     distortions = VectorScene.TransformBitmapDistortions(
                         source.GetRawObjectWorldBounds(sourceObject),
                         sourceDistortions,
-                        point => TransformPoint(point, transform, identityTransform: false));
+                        point => TransformPoint(point, bitmapTransform, identityTransform: false));
                     if (workItem.Distortions is { Length: > 0 } inheritedDistortions)
                     {
                         distortions = distortions.Concat(inheritedDistortions).ToArray();
@@ -2495,7 +2492,7 @@ internal static partial class SceneCompositionBuilder
             VectorUnits.Quantize(new SizeF(outputWidth, outputHeight)));
     }
 
-    private static PackedSceneObject PreparePackedObject(CompositionWorkItem workItem)
+    private static PackedSceneObject PreparePackedObject(in CompositionWorkItem workItem)
     {
         var item = PrepareObject(workItem);
         if (item.Kind is PreparedCompositionKind.Path
@@ -2533,7 +2530,7 @@ internal static partial class SceneCompositionBuilder
             item.QuadraticLineEditing);
     }
 
-    private static int AppendPreparedObject(VectorScene destination, PreparedCompositionObject item)
+    private static int AppendPreparedObject(VectorScene destination, in PreparedCompositionObject item)
     {
         var index = item.Kind switch
         {
@@ -2702,6 +2699,14 @@ internal static partial class SceneCompositionBuilder
             QuadraticLineEditing = source.IsQuadraticLine(sourceObject)
         };
         if (!source.HasGradient(sourceObject)) return item;
+        return TransformGradient(item, source, sourceObject, transform, identityTransform, alpha, tintArgb, preserveSourceGeometry);
+    }
+
+    // Only gradient objects need a closure over the transform and the tint.
+    private static PreparedCompositionObject TransformGradient(in PreparedCompositionObject item,
+        VectorScene source, int sourceObject, Matrix3x2 transform, bool identityTransform,
+        float alpha, int tintArgb, bool preserveSourceGeometry)
+    {
         return item with
         {
             LinearGradientEnabled = true,

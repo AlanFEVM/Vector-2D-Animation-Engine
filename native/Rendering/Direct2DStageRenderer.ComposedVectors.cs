@@ -86,8 +86,7 @@ internal sealed partial class Direct2DStageRenderer
         _filterTileBytes = 0;
     }
 
-    private static bool SpatialFilter(SymbolFilters filters) => filters.HasEnabled
-        && (filters with { ColorTransform = default }).HasEnabled;
+    private static bool SpatialFilter(in SymbolFilters filters) => filters.HasEffectsBeyondColorTransform;
 
     // Validate the entire stack before BeginDraw. Never split a mask, blend or
     // filtered subtree across independent host ranges or change its painter order.
@@ -422,12 +421,7 @@ internal sealed partial class Direct2DStageRenderer
         // D2D can then restrict the effect to the covered command bounds.
         void DrawBlendRoot(int root)
         {
-            if (_vectorRecorder is null)
-            {
-                using var device = context.Device;
-                _vectorRecorder = device.CreateDeviceContext(DeviceContextOptions.None);
-            }
-            var recorder = _vectorRecorder;
+            var recorder = VectorRecorder(context);
             var children = tree[root];
             ID2D1Image? result = null;
             try

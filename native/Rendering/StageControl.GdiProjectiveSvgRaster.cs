@@ -248,7 +248,7 @@ internal sealed partial class StageControl
         var clientWidth = ClientSize.Width;
         var clientHeight = ClientSize.Height;
         if (clientWidth <= 0 || clientHeight <= 0) return false;
-        var filterPadding = LayerFilterBounds.GetPadding(Scene, ActiveViewZoom);
+        var filterPadding = ProjectedFilterPadding();
         var viewport = Rectangle.FromLTRB(-filterPadding.Left, -filterPadding.Top,
             clientWidth + filterPadding.Right, clientHeight + filterPadding.Bottom);
 

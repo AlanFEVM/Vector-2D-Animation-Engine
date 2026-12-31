@@ -14,6 +14,7 @@ internal sealed partial class MainForm
 
     private void ClearPreparedWorkspaceFrames()
     {
+        CancelDrawingPreparation();
         ClearIdleVectorPlayback();
         _stage.ReleasePreparedWorkspaceBaseBitmap();
         _workspacePreparation?.Cancel();

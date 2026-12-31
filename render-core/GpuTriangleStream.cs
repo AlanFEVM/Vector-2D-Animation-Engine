@@ -50,6 +50,7 @@ public sealed class GpuTriangleStream : IDisposable
     private ID3D11RenderTargetView? _groupSurface;
     private ID3D11ShaderResourceView? _groupView;
     private GeometryPage[] _pages = [];
+    private readonly List<GeometryPage> _stagedPages = [];
     private Placement[] _placements = [];
     private ID3D11Buffer? _slots;
     private readonly ID3D11InputLayout _layout;
@@ -123,6 +124,34 @@ public sealed class GpuTriangleStream : IDisposable
         catch { Dispose(); throw; }
     }
 
+    // Keep an independent lease until the validated placement list takes over.
+    // If tessellation or creation of a later resource fails, Dispose releases
+    // the partial build without publishing any page into the shared cache.
+    internal void StagePage(GeometryPage page, ReadOnlySpan<MeshVertex> vertices, ReadOnlySpan<uint> indices)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_placements.Length != 0) throw new InvalidOperationException("Mesh already published.");
+        if (indices.IsEmpty) return;
+        if (indices.Length % 3 != 0) throw new ArgumentException("Incomplete triangle.", nameof(indices));
+        _stagedPages.Add(page);
+        page.Retain();
+        UploadPage(page, vertices, indices);
+    }
+
+    private void UploadPage(GeometryPage page, ReadOnlySpan<MeshVertex> vertices, ReadOnlySpan<uint> indices)
+    {
+        page.Indices = _device.CreateBuffer(indices, BindFlags.IndexBuffer, ResourceUsage.Immutable,
+            CpuAccessFlags.None, ResourceOptionFlags.None, 0, 0);
+        page.Vertices = CreateView(vertices);
+        page.Bytes = (long)vertices.Length * Marshal.SizeOf<MeshVertex>() + (long)indices.Length * sizeof(uint);
+    }
+
+    private void ReleaseStagedPages()
+    {
+        foreach (var page in _stagedPages) page.Release();
+        _stagedPages.Clear();
+    }
+
     // Immutable after publication except for the separate pose stream.
     internal void UploadIndexed(List<PageUpload> uploads, Placement[] placements,
         ReadOnlySpan<MeshVertex> vertices, ReadOnlySpan<uint> indices,
@@ -171,12 +200,9 @@ public sealed class GpuTriangleStream : IDisposable
         {
             foreach (var upload in uploads)
             {
-                if (upload.IndexCount == 0) continue;
-                var page = upload.Page;
-                page.Indices = _device.CreateBuffer(indices.Slice(upload.IndexStart, upload.IndexCount),
-                    BindFlags.IndexBuffer, ResourceUsage.Immutable, CpuAccessFlags.None, ResourceOptionFlags.None, 0, 0);
-                page.Vertices = CreateView(vertices.Slice(upload.VertexStart, upload.VertexCount));
-                page.Bytes = (long)upload.VertexCount * Marshal.SizeOf<MeshVertex>() + (long)upload.IndexCount * sizeof(uint);
+                if (upload.IndexCount == 0 || upload.Page.Indices is not null) continue;
+                UploadPage(upload.Page, vertices.Slice(upload.VertexStart, upload.VertexCount),
+                    indices.Slice(upload.IndexStart, upload.IndexCount));
             }
             if (deltas.Length != 0) slots = _device.CreateBuffer<uint>(deltas, BindFlags.VertexBuffer,
                 ResourceUsage.Immutable, CpuAccessFlags.None, ResourceOptionFlags.None, 0, 0);
@@ -193,6 +219,7 @@ public sealed class GpuTriangleStream : IDisposable
             throw;
         }
         _pages = pages;
+        ReleaseStagedPages();
         _placements = placements;
         _slots = slots;
         _styles = styleView;
@@ -471,6 +498,7 @@ public sealed class GpuTriangleStream : IDisposable
         ReleaseOutputs();
         UploadedBytes = 0;
         _poseBytes = 0;
+        ReleaseStagedPages();
         foreach (var page in _pages) page.Release();
         _pages = [];
         _placements = [];

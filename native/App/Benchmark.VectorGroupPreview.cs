@@ -67,10 +67,12 @@ internal static partial class Benchmark
         RunDenseOutlineRegression();
         RunInstanceClickRegression();
         RunDrawingUnderlayFrameRegression();
+        RunDrawingFramePresentationRegression();
         RunFilteredVectorTransformRegression();
         RunMaskedVectorGroupRegression();
         RunNestedFlashEffectRegression();
         RunIsolatedFlashZoomRegression();
+        RunParallelMeshStrokeRegression();
         RunRetainedMeshRegression();
         RunDarkenMeshReleaseRegression();
         RunVectorLoopCacheRegression();
@@ -609,15 +611,750 @@ internal static partial class Benchmark
             "Seeking back did not reuse the immutable underlay.");
         Seek(0);
         scene.Instances.Single().X += 600;
-        var moved = Seek(1);
-        AssertTimeline(!(bool)reused.GetValue(form)! && moved.X[0] != originalX,
+        var movedX = Seek(1).X[0];
+        AssertTimeline(!(bool)reused.GetValue(form)! && movedX != originalX,
             "An instance edit reused stale underlay geometry.");
         Seek(0);
         var source = art.Timeline.Tracks.First();
         art.Timeline.SetTrackDuration(source.Id, source.Duration + 1);
         Seek(1);
         AssertTimeline(!(bool)reused.GetValue(form)!, "A symbol timeline edit reused the old underlay.");
+        var instance = scene.Instances.Single();
+        Seek(0);
+        instance.SetPositionAtFrame(1, new PointF(1200, 0));
+        var keyed = Seek(1).X[0];
+        Seek(0);
+        instance.SetPositionAtFrame(1, new PointF(1800, 0));
+        AssertTimeline(Seek(1).X[0] != keyed && !(bool)reused.GetValue(form)!,
+            "Replacing a placement key without changing the key count must discard stale frames.");
+        Seek(0);
+        instance.RemoveStateKeyframe(1);
+        AssertTimeline(Seek(1).X[0] == movedX && !(bool)reused.GetValue(form)!,
+            "Removing a placement key should restore the held pose.");
+        var child = project.AddDrawingObject("Nested source");
+        child.Scene.AddObject(0, PointF.Empty, new SizeF(80, 60), 0, 0,
+            Color.White, Color.Transparent, 4, ShapeKind.Rectangle);
+        AssertTimeline(project.TryAddDrawingObjectInstance(art.Id, child.Id, PointF.Empty, out var nested),
+            "Could not create nested placement.");
+        Seek(0);
+        Seek(1);
+        Seek(0);
+        AssertTimeline((bool)reused.GetValue(form)!, "Nested underlay was not reusable.");
+        nested!.X += 50;
+        Seek(1);
+        AssertTimeline(!(bool)reused.GetValue(form)!, "Nested placement edit reused stale content.");
+        Seek(0);
+        child.SetAnchor(new PointF(10, 0));
+        Seek(1);
+        AssertTimeline(!(bool)reused.GetValue(form)!, "Changing a nested anchor reused stale content.");
+        Seek(0);
+        child.Scene.AddObject(0, PointF.Empty, new SizeF(100, 60), 0, 0,
+            Color.Gold, Color.Transparent, 4, ShapeKind.Rectangle);
+        Seek(1);
+        AssertTimeline(!(bool)reused.GetValue(form)!, "Changing nested geometry reused stale content.");
+        Seek(0);
+        art.RestoreInstanceSnapshot(art.CreateInstanceSnapshot());
+        Seek(1);
+        AssertTimeline(!(bool)reused.GetValue(form)!, "Replacement placements must be watched even at equal count.");
+        // Two equally heavy exposures exceed the shared one-million-atom
+        // budget. The transient frame must still bind its own live geometry.
+        art.Scene.AddObject(0, PointF.Empty, new SizeF(80, 60), 0, 0,
+            Color.White, Color.Transparent, 515_751, ShapeKind.Rectangle);
+        var retained = Seek(0);
+        var overflow = Seek(1);
+        AssertTimeline(retained.VirtualAtomCount > 500_000 && retained.VirtualAtomCount == overflow.VirtualAtomCount
+            && !ReferenceEquals(retained, overflow) && !(bool)reused.GetValue(form)!,
+            "The equal-weight fixture did not exercise a distinct over-budget exposure.");
+        AssertTimeline(ReferenceEquals(retained, Seek(0)) && (bool)reused.GetValue(form)!,
+            "An equal-weight exposure evicted the cached composition.");
+        AssertTimeline(!ReferenceEquals(overflow, Seek(1)) && !(bool)reused.GetValue(form)!,
+            "The frame history retained both over-budget compositions.");
+        instance.X += 100;
+        AssertTimeline(!ReferenceEquals(retained, Seek(0)) && !(bool)reused.GetValue(form)!,
+            "An over-budget exposure kept a stale neighboring composition after editing.");
         Console.WriteLine("drawing_underlay_frame_reuse=ok");
+    }
+
+    private static void RunDrawingFramePresentationRegression()
+    {
+        using var form = CreateOffscreenSnapPointForm();
+        var type = typeof(MainForm);
+        var project = (VectorProject)RequireField(type, "_project").GetValue(form)!;
+        var stage = (StageControl)RequireField(type, "_stage").GetValue(form)!;
+        var renderer = (Direct2DStageRenderer)RequireField(typeof(StageControl), "_direct2DRenderer").GetValue(stage)!;
+        var scene = project.Scenes[0];
+        scene.Dimension = SceneDimension.TwoD;
+        var host = scene.DrawingScene;
+        host.AddFreehandStroke(0, [new(-800, -900), new(800, -900)], 120, Color.Lime, false, 3);
+        var symbol = project.DrawingObjects[0];
+        symbol.Scene.CreateEmpty();
+        for (int i = 0; i < 512; i++)
+        {
+            int x = (i % 32 - 16) * 80, y = (i / 32 - 8) * 80;
+            symbol.Scene.AddPathObject(0, [new(x, y), new(x + 60, y), new(x, y + 60)],
+                0, Color.Coral, Color.Transparent, 3);
+        }
+        AssertTimeline(project.TryAddSceneInstance(scene.Id, symbol.Id, PointF.Empty, 0, out _),
+            "Could not add the drawing frame fixture.");
+        var instance = scene.Instances.Single();
+        instance.SetPositionAtFrame(1, new PointF(480, 0));
+        foreach (var track in scene.Timeline.Tracks.ToArray()) scene.Timeline.SetTrackDuration(track.Id, 2);
+        ((WorkspaceTabs)RequireField(type, "_workspaceTabs").GetValue(form)!).SelectedView = WorkspaceView.SceneEditor;
+        form.Show();
+        Application.DoEvents();
+        RequireMethod(type, "BindSceneEditStage", [typeof(bool)]).Invoke(form, [true]);
+        var set = RequireMethod(type, "SetFrame");
+        void Seek(int frame) => set.Invoke(form, [frame, true, true, false]);
+        Seek(0);
+        stage.RestoreViewState(stage.CaptureViewState() with { Zoom = 1, CameraX = 64, CameraY = 0 });
+        PaintStage(stage);
+        stage.RestoreViewState(stage.CaptureViewState() with { Zoom = 1, CameraX = 0, CameraY = 0 });
+        PaintStage(stage);
+        var first = CaptureStageGpuPixels(stage);
+        AssertTimeline(stage.HasDrawingFrame && stage.LastStats.DrawnObjects >= 512,
+            "The dense drawing did not produce an editable GPU frame. " + renderer.MeshFailure);
+        var tick = RequireMethod(type, "TickDrawingPreparation");
+        var worker = RequireField(type, "_drawingWorker");
+        var frames = (System.Collections.IList)RequireField(type, "_sceneFrameCompositions").GetValue(form)!;
+        bool IsPrepared(int frame)
+        {
+            foreach (object entry in frames)
+                if ((int)entry.GetType().GetProperty("Frame")!.GetValue(entry)! == frame
+                    && stage.HasPreparedDrawing(RequireField(entry.GetType(), "ImageKey").GetValue(entry)!))
+                    return true;
+            return false;
+        }
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        do
+        {
+            tick.Invoke(form, null);
+            Thread.Sleep(16);
+            Application.DoEvents();
+        // An earlier job for the pre-resize camera may already have exited.
+        // Wait for this view's published frame under the original time limit.
+        } while (!IsPrepared(1) && timer.ElapsedMilliseconds < 10000);
+        tick.Invoke(form, null);
+        var images = (System.Collections.IList)RequireField(typeof(Direct2DStageRenderer), "_drawingFrames").GetValue(renderer)!;
+        AssertTimeline(IsPrepared(0) && IsPrepared(1) && images.Count == 2,
+            "The prepared camera did not retain both exposures or left an older camera in the prefetch budget.");
+        var hits = renderer.DrawingFrameHits;
+        var direct = renderer.DrawingFrameDirectPresents;
+        var uploads = renderer.MeshUploads;
+        byte[] CaptureSeek(int frame)
+        {
+            var gpu = (StageGpuDevice)RequireField(typeof(Direct2DStageRenderer), "_gpuDevice").GetValue(renderer)!;
+            var before = stage.RenderedFrameCount;
+            byte[]? pixels = null;
+            gpu.CaptureBeforePresent = context => pixels = ReadStageGpuPixels(context, stage.ClientSize);
+            try { Seek(frame); }
+            finally { gpu.CaptureBeforePresent = null; }
+            AssertTimeline(stage.RenderedFrameCount == before + 1 && stage.LastFrameUsedDirect2D && pixels is not null,
+                $"Cached seek failed: renders={stage.RenderedFrameCount - before}, D2D={stage.LastFrameUsedDirect2D}, " +
+                $"captured={pixels is not null}, hits={renderer.DrawingFrameHits - hits}, prepared={stage.HasDrawingFrame}, " +
+                $"worker={worker.GetValue(form) is Thread { IsAlive: true }}, elapsed={timer.ElapsedMilliseconds}ms.");
+            return pixels!;
+        }
+        var second = CaptureSeek(1);
+        AssertTimeline(renderer.DrawingFrameHits == hits + 1 && renderer.MeshUploads == uploads
+            && !first.AsSpan().SequenceEqual(second) && ReferenceEquals(stage.Scene, host)
+            && stage.Frame == 1 && host.EditFrame == 1 && stage.LastStats.DrawnObjects >= 512,
+            "The prepared frame did not switch pixels and editable content together.");
+        AssertTimeline(first.AsSpan().SequenceEqual(CaptureSeek(0)) && renderer.DrawingFrameHits == hits + 2,
+            "Returning to the first drawing frame changed its pixels.");
+        AssertTimeline(stage.LayerContentHighlightVisible && renderer.DrawingFrameDirectPresents == direct,
+            "The live layer highlight must be rendered on top of both cached frames.");
+        RequireMethod(type, "DismissStageLayerContentHighlight").Invoke(form, null);
+        var clean = CaptureStageGpuPixels(stage);
+        AssertTimeline(!first.AsSpan().SequenceEqual(clean), "Dismissing the highlight did not change the pixels.");
+        direct = renderer.DrawingFrameDirectPresents;
+        hits = renderer.DrawingFrameHits;
+        second = CaptureSeek(1);
+        AssertTimeline(!clean.AsSpan().SequenceEqual(second) && clean.AsSpan().SequenceEqual(CaptureSeek(0))
+            && renderer.DrawingFrameDirectPresents == direct + 2,
+            "The clean frames did not round-trip through direct presentation.");
+        stage.SetPenAnchorGuides(PointF.Empty, true, true, false, false);
+        var overlaid = CaptureStageGpuPixels(stage);
+        AssertTimeline(!clean.AsSpan().SequenceEqual(overlaid) && renderer.DrawingFrameDirectPresents == direct + 2
+            && renderer.DrawingFrameHits > hits + 2,
+            "A direct present concealed the active guide.");
+        stage.ClearPenAnchorGuides();
+        AssertTimeline(clean.AsSpan().SequenceEqual(CaptureStageGpuPixels(stage)),
+            "Removing the guide did not restore the clean frame.");
+        hits = renderer.DrawingFrameHits;
+        instance.SetPositionAtFrame(1, new PointF(-640, 0));
+        Seek(1);
+        var edited = CaptureStageGpuPixels(stage);
+        AssertTimeline(!second.AsSpan().SequenceEqual(edited) && renderer.DrawingFrameHits == hits,
+            "A placement edit reused stale GPU pixels.");
+        stage.Pan(9, 0);
+        AssertTimeline(!edited.AsSpan().SequenceEqual(CaptureStageGpuPixels(stage)),
+            "Changing the camera reused stale GPU pixels.");
+        var cursor = new Point(stage.Width / 2 + 23, stage.Height / 2 - 51);
+        stage.RestoreViewState(stage.CaptureViewState() with { Zoom = 1.0036058f, CameraX = 0, CameraY = 0 });
+        var initial = stage.CaptureViewState();
+        stage.ZoomAt(cursor, 1.25f);
+        stage.ZoomAt(cursor, .8f);
+        AssertTimeline(stage.CaptureViewState() == initial, "Round-trip zoom accumulated camera rounding error.");
+        stage.ZoomAt(cursor, 1.25f);
+        stage.Pan(7, -9);
+        var anchored = stage.ScreenToWorld(cursor);
+        stage.ZoomAt(cursor, .8f);
+        var afterPan = stage.ScreenToWorld(cursor);
+        AssertTimeline(stage.CaptureViewState() != initial && Math.Abs(anchored.X - afterPan.X) < .01f
+            && Math.Abs(anchored.Y - afterPan.Y) < .01f, "Zoom restored an anchor from before a pan.");
+        Console.WriteLine("drawing_frame_background_pixels_and_edits=ok");
+        RunMixedDrawingHistoryRegression();
+        RunDrawingPanRegression();
+        RunDensePathFrameRegression();
+    }
+
+    private static void RunDensePathFrameRegression()
+    {
+        var host = new VectorScene();
+        host.CreateEmpty();
+        var art = new VectorScene();
+        art.CreateEmpty();
+        void AddRing(int i)
+        {
+            var points = new PointF[1024];
+            for (int j = 0; j < points.Length; j++)
+            {
+                var angle = j * MathF.Tau / points.Length;
+                points[j] = new PointF((i % 3 - 1) * 2400 + 840 * MathF.Cos(angle),
+                    (i / 3 - 1) * 2400 + 840 * MathF.Sin(angle));
+            }
+            art.AddPathObject(0, points, 0, Color.Teal, Color.Transparent, (uint)points.Length);
+        }
+        AddRing(0);
+        var composition = new SceneCompositionResult
+        {
+            HostLayerRanges = new Dictionary<int, (int Start, int Count)> { [0] = (0, 1) }
+        };
+        using var form = new Form { ClientSize = new Size(480, 320), ShowInTaskbar = false,
+            StartPosition = FormStartPosition.Manual, Location = new Point(-3000, -3000) };
+        using var stage = new StageControl(host) { Dock = DockStyle.Fill, WorldGridOpacity = 0 };
+        form.Controls.Add(stage);
+        form.Show();
+        Application.DoEvents();
+        stage.RestoreViewState(stage.CaptureViewState() with { Zoom = 1, CameraX = 0, CameraY = 0 });
+        stage.SetSceneCompositionResult(composition, art, preserveWorkspaceFrameCache: true);
+        stage.BindCachedDrawingUnderlay(art, composition, composition, 0);
+        var renderer = (Direct2DStageRenderer)RequireField(typeof(StageControl), "_direct2DRenderer").GetValue(stage)!;
+        PaintStage(stage); // Ensure the swap chain exists even when Show did not paint.
+        var small = CaptureStageGpuPixels(stage);
+        AssertTimeline(!stage.HasDrawingFrame, "A small path unnecessarily occupied a drawing frame.");
+        for (int i = 1; i < 8; i++) AddRing(i);
+        var dense = CaptureStageGpuPixels(stage);
+        var hits = renderer.DrawingFrameHits;
+        AssertTimeline(stage.HasDrawingFrame && stage.LastStats.DrawnObjects == 8
+            && !small.AsSpan().SequenceEqual(dense) && dense.AsSpan().SequenceEqual(CaptureStageGpuPixels(stage))
+            && renderer.DrawingFrameHits == hits + 1, "Dense path replay changed pixels or missed its frame.");
+        AddRing(8);
+        var edited = CaptureStageGpuPixels(stage);
+        AssertTimeline(!dense.AsSpan().SequenceEqual(edited) && stage.LastStats.DrawnObjects == 9
+            && renderer.DrawingFrameHits == hits + 1, "Adding a path reused stale pixels.");
+        // A gap in the nested placements can still expose a complex editable
+        // host. No empty scene should be bound into the picking or paint tree.
+        stage.BindScene(art);
+        stage.RestoreViewState(stage.CaptureViewState() with { Zoom = 1, CameraX = 0, CameraY = 0 });
+        var gap = new SceneCompositionResult();
+        stage.SetSceneCompositionResult(gap, host, preserveWorkspaceFrameCache: true);
+        stage.BindCachedDrawingUnderlay(host, gap, gap, 0);
+        var original = CaptureStageGpuPixels(stage);
+        hits = renderer.DrawingFrameHits;
+        AssertTimeline(stage.UnderlayScene is null && !stage.HasLayeredUnderlay
+            && stage.HasDrawingFrame && stage.LastStats.DrawnObjects == 9
+            && original.AsSpan().SequenceEqual(CaptureStageGpuPixels(stage)) && renderer.DrawingFrameHits == hits + 1,
+            "An empty exposure failed to replay its editable vector host.");
+        art.TranslateObjectsForPreview([0], 500, 0);
+        AssertTimeline(!original.AsSpan().SequenceEqual(CaptureStageGpuPixels(stage))
+            && renderer.DrawingFrameHits == hits + 1, "A host edit left stale empty-exposure pixels.");
+        stage.SetSceneCompositionResult(new SceneCompositionResult(), host, preserveWorkspaceFrameCache: true);
+        AssertTimeline(!stage.HasDrawingFrame, "A different composition reused a previous exposure.");
+        stage.SetSceneCompositionResult(gap, host, preserveWorkspaceFrameCache: true);
+        // Keep pure red and blue exclusive to the bitmap checked below.
+        host.AddPathObject(0, [new(0, 0), new(100, 0), new(100, 200)], 0, Color.Purple, Color.Transparent, 3);
+        AssertTimeline(!stage.HasDrawingFrame, "An empty exposure survived newly added artwork.");
+        stage.BindScene(host);
+        AssertTimeline(!stage.IsBoundEmptyExposure && !stage.HasDrawingFrame, "A scene switch retained an empty exposure.");
+
+        // Even a small collection of expensive paths can include a bitmap.
+        // Require the same asset proof and sampling checks as the larger case.
+        var bitmap = new BitmapImageRaster(new BitmapImageRasterKey("dense-red", 8, 8));
+        for (int i = 0; i < bitmap.Pixels.Length; i += 4)
+            bitmap.Pixels[i + 2] = bitmap.Pixels[i + 3] = 255;
+        stage.BitmapImageResolver = _ => bitmap;
+        stage.BitmapImageKeyResolver = _ => bitmap.Key;
+        // The middle ring is opaque. Leave the bitmap visible beside it.
+        var bitmapIndex = host.AddBitmapObject(0, new PointF(4400, 0), new BitmapObjectData
+            { ImageAssetId = "dense", PlacedSize = new SizeF(1000, 1000) });
+        stage.SetSceneCompositionResult(composition, art, preserveWorkspaceFrameCache: true);
+        stage.BindCachedDrawingUnderlay(art, composition, new object(), 0);
+        var red = CaptureStageGpuPixels(stage);
+        static bool ContainsPixel(byte[] pixels, uint argb) =>
+            System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(pixels).Contains(argb);
+        AssertTimeline(ContainsPixel(red, 0xFFFF0000), "Missing red bitmap.");
+        AssertTimeline(stage.HasDrawingFrame && red.AsSpan().SequenceEqual(CaptureStageGpuPixels(stage)),
+            "A dense path mixed with an image failed to replay.");
+        bitmap = new BitmapImageRaster(new BitmapImageRasterKey("dense-blue", 8, 8));
+        for (int i = 0; i < bitmap.Pixels.Length; i += 4)
+            bitmap.Pixels[i] = bitmap.Pixels[i + 3] = 255;
+        AssertTimeline(!stage.HasDrawingFrame, "A dense path retained a stale bitmap key.");
+        var blue = CaptureStageGpuPixels(stage);
+        AssertTimeline(!red.AsSpan().SequenceEqual(blue) && ContainsPixel(blue, 0xFF0000FF),
+            "A dense path retained the previous bitmap after an asset change.");
+
+        // Mask membership is independent of the host and artwork revisions.
+        // Use the same image key throughout, including after a clip disappears.
+        var mask = new VectorScene();
+        mask.CreateEmpty();
+        mask.AddPathObject(0, [new(-6000, -5000), new(0, -5000), new(0, 5000), new(-6000, 5000)],
+            0, Color.White, Color.Transparent, 4);
+        void SetClips(int ring, int frame = 0) => stage.SetSceneCompositionMaskClips(
+            [new(art, mask, frame, new HashSet<int> { ring }), new(host, mask, 0, new HashSet<int> { bitmapIndex })],
+            preserveWorkspaceFrameCache: true);
+        SetClips(4);
+        AssertTimeline(!stage.HasDrawingFrame, "A new scene mask was ignored.");
+        var clipped = CaptureStageGpuPixels(stage);
+        hits = renderer.DrawingFrameHits;
+        SetClips(4);
+        AssertTimeline(stage.HasDrawingFrame,
+            $"Clipped scene not retained. Path {renderer.LastSceneDrawPath}, stats {stage.LastStats}.");
+        AssertTimeline(!blue.AsSpan().SequenceEqual(clipped) && !ContainsPixel(clipped, 0xFF0000FF),
+            $"The host clip did not hide the bitmap. Unchanged {blue.AsSpan().SequenceEqual(clipped)}.");
+        AssertTimeline(clipped.AsSpan().SequenceEqual(CaptureStageGpuPixels(stage)) && renderer.DrawingFrameHits == hits + 1,
+            "An unchanged pair of external masks failed to replay its clipped pixels.");
+        SetClips(3);
+        AssertTimeline(!stage.HasDrawingFrame && !clipped.AsSpan().SequenceEqual(CaptureStageGpuPixels(stage)),
+            "A reassigned mask retained the old target pixels.");
+        SetClips(3, -1);
+        AssertTimeline(!stage.HasDrawingFrame, "A blank mask exposure reused a visible clip.");
+        var hidden = CaptureStageGpuPixels(stage);
+        mask.TranslateObjectsForPreview([0], 6000, 0);
+        AssertTimeline(!stage.HasDrawingFrame && !hidden.AsSpan().SequenceEqual(CaptureStageGpuPixels(stage)),
+            "An external mask edit retained the old bitmap pixels.");
+        stage.SetSceneCompositionMaskClips([], preserveWorkspaceFrameCache: true);
+        AssertTimeline(!stage.HasDrawingFrame && blue.AsSpan().SequenceEqual(CaptureStageGpuPixels(stage)),
+            "Removing the last external clip did not restore the full drawing.");
+
+        // One shared mask and individual equivalent masks must produce the
+        // same pixels, including unmasked objects between the targets.
+        int[] rings = [0, 1, 3, 4, 5, 7, 8];
+        stage.SetSceneCompositionMaskClips([new(art, mask, 0, rings.ToHashSet())],
+            preserveWorkspaceFrameCache: true);
+        var shared = CaptureStageGpuPixels(stage);
+        stage.SetSceneCompositionMaskClips(rings.Select(i =>
+            new SceneCompositionMaskClip(art, mask, 0, new HashSet<int> { i })), preserveWorkspaceFrameCache: true);
+        AssertTimeline(!stage.HasDrawingFrame && !shared.AsSpan().SequenceEqual(blue)
+            && shared.AsSpan().SequenceEqual(CaptureStageGpuPixels(stage)),
+            "A shared scene mask changed per-object coverage or painter order.");
+        Console.WriteLine("dense_path_frame_pixels_and_edits=ok");
+    }
+
+    private static void RunDrawingPanRegression()
+    {
+        CheckDrawingPan(false);
+        CheckDrawingPan(true);
+    }
+
+    private static void CheckDrawingPan(bool masked)
+    {
+        var host = new VectorScene();
+        host.CreateEmpty();
+        var art = new VectorScene();
+        art.CreateEmpty(masked ? 2 : 1);
+        // Freehand-only artwork exercises the D2D object fallback without
+        // relying on machine-specific triangle or video-memory exhaustion.
+        for (int i = 0; i < 640; i++)
+        {
+            float x = VectorUnits.FromPixels(i % 40 * 13 - 260);
+            float y = VectorUnits.FromPixels(i / 40 * 20 - 156);
+            art.AddFreehandStroke(0, [new(x, y), new(x + 140, y + 50), new(x + 290, y)],
+                40, Color.FromArgb(180, i % 2 == 0 ? Color.Coral : Color.Lime), false, 3);
+        }
+        var composition = new SceneCompositionResult
+        {
+            HostLayerRanges = new Dictionary<int, (int Start, int Count)> { [0] = (0, art.LayerCount) }
+        };
+        if (masked)
+        {
+            art.LayerKinds[1] = DrawingLayerKind.Mask;
+            art.LayerLocked[1] = true;
+            art.AddFreehandStroke(1, [new(-6500, -1800), new(0, 0), new(6500, 1800)], 2300, Color.White, false, 3);
+            composition.LayerMasks = new(new() { [0] = new[] { 1 } }, new() { [1] = new[] { 1 } }, new());
+        }
+        using var form = new Form { ClientSize = new Size(480, 320), ShowInTaskbar = false,
+            StartPosition = FormStartPosition.Manual, Location = new Point(-3000, -3000) };
+        using var stage = new StageControl(host) { Dock = DockStyle.Fill, WorldGridOpacity = .5f };
+        form.Controls.Add(stage);
+        form.Show();
+        Application.DoEvents();
+        stage.RestoreViewState(stage.CaptureViewState() with { Zoom = 1, CameraX = 0, CameraY = 0 });
+        stage.SetSceneCompositionResult(composition, art, preserveWorkspaceFrameCache: true);
+        stage.BindCachedDrawingUnderlay(art, composition, composition, 0);
+        var renderer = (Direct2DStageRenderer)RequireField(typeof(StageControl), "_direct2DRenderer").GetValue(stage)!;
+        PaintStage(stage);
+        var before = CaptureStageGpuPixels(stage);
+        var builds = renderer.DrawingFrameBuilds;
+        stage.Pan(19, -7);
+        var actual = CaptureStageGpuPixels(stage);
+        var reused = renderer.LastPlanarPanReusedObjects;
+        AssertTimeline(stage.LastFrameUsedDirect2D && reused > 0 && reused < stage.LastStats.DrawnObjects
+            && stage.LastStats.DrawnObjects == stage.LastStats.VisibleObjects && renderer.DrawingFrameBuilds == builds,
+            $"Drawing pan retained an incomplete preview or failed to reuse the interior: {reused}/{stage.LastStats.DrawnObjects}.");
+        RequireMethod(typeof(StageControl), "EndZoomLodPreview").Invoke(stage, [true]);
+        var expected = CaptureStageGpuPixels(stage);
+        AssertTimeline(renderer.LastPlanarPanReusedObjects == 0 && renderer.DrawingFrameBuilds > builds,
+            "The moving frame entered the settled drawing cache.");
+        var copy = Rectangle.Intersect(stage.ClientRectangle, new Rectangle(19, -7, stage.Width, stage.Height));
+        copy.Inflate(-6, -6);
+        for (int row = copy.Top; row < copy.Bottom; row++)
+            before.AsSpan(((row + 7) * stage.Width + copy.Left - 19) * 4, copy.Width * 4)
+                .CopyTo(expected.AsSpan((row * stage.Width + copy.Left) * 4));
+        AssertTimeline(actual.AsSpan().SequenceEqual(expected), "Incorrect drawing pan interior or exposed edge.");
+        stage.Pan(.5f, 0);
+        PaintStage(stage);
+        AssertTimeline(renderer.LastPlanarPanReusedObjects == 0, "A fractional pan borrowed unaligned drawing pixels.");
+        stage.Pan(-.5f, 0);
+        art.TranslateObjectsForPreview([330], 50, 180);
+        stage.Pan(4, 0);
+        PaintStage(stage);
+        AssertTimeline(renderer.LastPlanarPanReusedObjects == 0, "A drawing pan retained edited geometry.");
+        Console.WriteLine($"drawing_pan_edges_and_edits=ok,masked={masked},reused={reused}");
+    }
+
+    private static void RunMixedDrawingHistoryRegression()
+    {
+        var host = new VectorScene();
+        host.CreateEmpty();
+        host.AddFreehandStroke(0, [new(-500, -800), new(500, -800)], 50, Color.Coral, false, 3);
+        foreach (var track in host.Timeline.Tracks.ToArray()) host.Timeline.SetTrackDuration(track.Id, 2);
+        var mixed = new VectorScene();
+        mixed.CreateEmpty();
+        mixed.AddBitmapObject(0, PointF.Empty, new BitmapObjectData
+        {
+            ImageAssetId = "frame-test", PlacedSize = new SizeF(1000, 1000)
+        });
+        var vectors = MakeVectors(mixed);
+        static VectorScene MakeVectors(VectorScene? mixed = null)
+        {
+            var art = new VectorScene();
+            art.CreateEmpty();
+            for (int i = 0; i < 512; i++)
+            {
+                int x = (i % 32 - 16) * 55, y = (i / 32 - 8) * 55;
+                if (i < 127) mixed?.AddFreehandStroke(0, [new(x, y), new(x + 40, y)], 24, Color.Lime, false, 3);
+                art.AddPathObject(0, [new(x, y), new(x + 40, y), new(x, y + 40)],
+                    0, Color.Blue, Color.Transparent, 3);
+            }
+            return art;
+        }
+        var image = MakeImage(0);
+        var sampling = BitmapSampling.Linear;
+        using var form = new Form { ClientSize = new Size(480, 320), ShowInTaskbar = false,
+            StartPosition = FormStartPosition.Manual, Location = new Point(-3000, -3000) };
+        using var stage = new StageControl(host)
+        {
+            Dock = DockStyle.Fill, WorldGridOpacity = 0, BitmapImageResolver = _ => image,
+            BitmapImageKeyResolver = _ => image.Key, BitmapImageSamplingProvider = _ => sampling
+        };
+        form.Controls.Add(stage);
+        form.Show();
+        Application.DoEvents();
+        stage.RestoreViewState(stage.CaptureViewState() with { Zoom = 1, CameraX = 0, CameraY = 0 });
+        var draw = RequireMethod(typeof(StageControl), "DrawGdiFrame");
+        var compositions = new[] { MakeComposition(), MakeComposition() };
+        VectorScene? externalMask = null;
+        var targets = Enumerable.Range(0, vectors.ObjectCount).ToHashSet();
+        void Bind(int frame)
+        {
+            var art = frame == 0 ? mixed : vectors;
+            var result = compositions[frame];
+            stage.SetSceneCompositionResult(result, art, preserveWorkspaceFrameCache: true);
+            stage.BindCachedDrawingUnderlay(art, result, result, frame);
+            if (externalMask is not null)
+                stage.SetSceneCompositionMaskClips(frame == 1
+                    ? [new SceneCompositionMaskClip(art, externalMask, 0, targets)] : [],
+                    preserveWorkspaceFrameCache: true);
+            host.EditFrame = stage.Frame = frame;
+        }
+        Bind(0);
+        bool decoded = false;
+        stage.BitmapImageResolver = _ => { decoded = true; return image; };
+        stage.BitmapImageKeyResolver = _ => decoded ? image.Key : null;
+        AssertTimeline(Direct2DStageRenderer.TryCaptureDrawingSources(stage, out var verified)
+            && verified is { Count: 1 } && verified["frame-test"] == (image.Key, sampling),
+            "The first decode did not establish the bitmap's source key.");
+        stage.BitmapImageKeyResolver = _ => null;
+        AssertTimeline(!Direct2DStageRenderer.TryCaptureDrawingSources(stage, out _),
+            "A decoded bitmap without a source proof entered the history.");
+        var staleKey = MakeImage(2).Key;
+        stage.BitmapImageKeyResolver = _ => staleKey;
+        AssertTimeline(!Direct2DStageRenderer.TryCaptureDrawingSources(stage, out _),
+            "An inconsistent bitmap source entered the history.");
+        stage.BitmapImageResolver = _ => image;
+        stage.BitmapImageKeyResolver = _ => image.Key;
+        PaintStage(stage);
+        var blue = CaptureStageGpuPixels(stage);
+        AssertTimeline(stage.HasDrawingFrame && stage.LastStats.DrawnObjects > 1, "The ordinary bitmap frame was not retained.");
+        Bind(1);
+        var other = CaptureStageGpuPixels(stage);
+        Bind(0);
+        AssertTimeline(!blue.SequenceEqual(other) && blue.SequenceEqual(CaptureStageGpuPixels(stage)),
+            "The GPU changed the mixed drawing on a round trip.");
+        image = MakeImage(2);
+        AssertTimeline(!stage.HasDrawingFrame && !blue.SequenceEqual(CaptureStageGpuPixels(stage)),
+            "The GPU retained the previous bitmap after its source changed.");
+        mixed.SetLayerSymbolFilters(0, RegressionSymbolFilters);
+        int[] Draw(int frame, bool reuse)
+        {
+            Bind(frame);
+            using var target = new Bitmap(stage.Width, stage.Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+            using (var graphics = Graphics.FromImage(target)) draw.Invoke(stage, [graphics]);
+            AssertTimeline(stage.LastGdiBaseFrameCacheReuses == (reuse ? 1 : 0)
+                && stage.LastGdiBaseFrameCacheBuilds == (reuse ? 0 : 1) && stage.LastStats.DrawnObjects > 1,
+                $"Mixed software frame {frame} expected reuse={reuse}, drawn={stage.LastStats.DrawnObjects}.");
+            var pixels = new int[target.Width * target.Height];
+            CopyBitmapPixels(target, pixels);
+            return pixels;
+        }
+        var renderer = (Direct2DStageRenderer)RequireField(typeof(StageControl), "_direct2DRenderer").GetValue(stage)!;
+        var gpu = (StageGpuDevice)RequireField(typeof(Direct2DStageRenderer), "_gpuDevice").GetValue(renderer)!;
+        byte[] PresentSoftware()
+        {
+            byte[]? pixels = null;
+            gpu.CaptureBeforePresent = context => pixels = ReadStageGpuPixels(context, stage.ClientSize);
+            try
+            {
+                AssertTimeline(renderer.TryPresentSoftwareFrame(stage, preparedFrame: true) && pixels is not null,
+                    "The complete software frame was not presented.");
+                return pixels!;
+            }
+            finally { gpu.CaptureBeforePresent = null; }
+        }
+        var red = Draw(0, false);
+        var uploaded = PresentSoftware();
+        var uploadHits = renderer.SoftwareUploadHits;
+        AssertTimeline(uploaded.SequenceEqual(PresentSoftware()) && renderer.SoftwareUploadHits == uploadHits + 1,
+            "An unchanged full-resolution software upload could not be replayed.");
+        stage.SetMarquee(new Point(18, 12), new Point(140, 110));
+        var marquee = PresentSoftware();
+        AssertTimeline((stage.MarqueeOverlayActive || !uploaded.SequenceEqual(marquee))
+            && renderer.SoftwareUploadHits == uploadHits + 1, "A cached upload hid the live marquee.");
+        stage.ClearMarquee();
+        stage.SetPenAnchorGuides(PointF.Empty, true, true, false, false);
+        AssertTimeline(!uploaded.SequenceEqual(PresentSoftware()) && renderer.SoftwareUploadHits == uploadHits + 1,
+            "The live drawing guides were absent from the software upload.");
+        stage.ClearPenAnchorGuides();
+        AssertTimeline(uploaded.SequenceEqual(PresentSoftware()) && renderer.SoftwareUploadHits == uploadHits + 2
+            && red.SequenceEqual(Draw(0, true)), "A transient overlay contaminated the upload or GDI output.");
+        var margin = stage.ComputeGdiBaseFrameOverscan();
+        Bind(1);
+        PaintStage(stage);
+        AssertTimeline(stage.LastFrameUsedDirect2D && red.SequenceEqual(Draw(0, true)),
+            "A GPU frame discarded or changed the neighboring software image.");
+        var filled = vectors;
+        vectors = new VectorScene();
+        vectors.CreateEmpty();
+        Bind(1);
+        PaintStage(stage);
+        AssertTimeline(stage.UnderlayScene is null && stage.LastStats.DrawnObjects <= host.ObjectCount
+            && red.SequenceEqual(Draw(0, true)), "An empty drawing exposure replayed or evicted its neighbor.");
+        vectors = filled;
+        vectors.SetLayerSymbolFilters(0, RegressionSymbolFilters);
+        var plain = Draw(1, false);
+        AssertTimeline(margin != stage.ComputeGdiBaseFrameOverscan() && !red.SequenceEqual(plain)
+            && red.SequenceEqual(Draw(0, true)) && plain.SequenceEqual(Draw(1, true)),
+            "Different panning margins changed the retained software frames.");
+        Draw(0, true);
+        vectors = MakeVectors();
+        vectors.SetLayerSymbolFilters(0, RegressionSymbolFilters);
+        compositions[1].LayerMasks = new([], [], []);
+        AssertTimeline(plain.SequenceEqual(Draw(1, true)), "Rebuilt layer IDs prevented exact software reuse.");
+        Draw(0, true);
+        vectors = MakeVectors();
+        vectors.SetLayerSymbolFilters(0, RegressionSymbolFilters);
+        vectors.LayerOpacity[0] = 0.25f;
+        compositions[1].LayerMasks = new([], [], []);
+        AssertTimeline(!plain.SequenceEqual(Draw(1, false)), "Changed layer opacity reused an earlier projection.");
+        sampling = BitmapSampling.Point;
+        Draw(0, false);
+        image = MakeImage(0);
+        AssertTimeline(!red.SequenceEqual(Draw(0, false)), "The software frame retained a replaced bitmap.");
+        uploadHits = renderer.SoftwareUploadHits;
+        AssertTimeline(!uploaded.SequenceEqual(PresentSoftware()) && renderer.SoftwareUploadHits == uploadHits,
+            "The GPU retained the previous software upload after an asset edit.");
+        externalMask = new VectorScene();
+        externalMask.CreateEmpty();
+        externalMask.AddPathObject(0, [new(-900, -450), new(0, -450), new(0, 450), new(-900, 450)],
+            0, Color.White, Color.Transparent, 4);
+        var clipped = Draw(1, false);
+        Draw(0, true);
+        AssertTimeline(clipped.SequenceEqual(Draw(1, true)), "Restored external mask pixels changed.");
+        Draw(0, true);
+        externalMask.AddPathObject(0, [new(0, -450), new(900, -450), new(900, 450), new(0, 450)],
+            0, Color.White, Color.Transparent, 4);
+        AssertTimeline(!clipped.SequenceEqual(Draw(1, false)), "Changed mask geometry reused stale pixels.");
+        Draw(0, true);
+        targets.Remove(0);
+        Draw(1, false);
+        // A pending warp on frame zero must never publish provisional
+        // pixels or discard the independent completed frame next to it.
+        externalMask = null;
+        stage.SetSceneCompositionMaskClips([], preserveWorkspaceFrameCache: true);
+        image = new BitmapImageRaster(new BitmapImageRasterKey("frame-warp", 512, 512));
+        for (var i = 0; i < image.Pixels.Length; i += 4)
+            image.Pixels[i + 1] = image.Pixels[i + 3] = 255;
+        var source = mixed.GetRawObjectWorldBounds(0);
+        mixed.SetObjectDistortions(0, [new DistortWarp(TransformOverlayFrame.FromBounds(source), new DistortEnvelope(
+            new PointF(source.Left - 50, source.Top), new PointF(source.Right, source.Top + 35),
+            new PointF(source.Right + 150, source.Bottom), new PointF(source.Left, source.Bottom)))]);
+        Bind(0);
+        PaintStage(stage);
+        var pending = RequireField(typeof(StageControl), "_pendingDistortBake").GetValue(stage);
+        AssertTimeline(pending is not null && RequireField(typeof(StageControl), "_currentProjection").GetValue(stage) is null,
+            "The frame history accepted an unfinished background warp.");
+        vectors.LayerOpacity[0] = 0.6f;
+        var neighbor = Draw(1, false);
+        var task = (Task)pending!.GetType().GetProperty("Task",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(pending)!;
+        AssertTimeline(task.Wait(TimeSpan.FromSeconds(15)), "The adjacent frame warp did not finish.");
+        RequireMethod(typeof(StageControl), "PollBitmapDistortion").Invoke(stage, null);
+        var final = Draw(0, false);
+        AssertTimeline(stage.DistortResultBakeCompletedCount == 1 && stage.LastGdiDistortResultReuses > 0
+            && neighbor.SequenceEqual(Draw(1, true)) && final.SequenceEqual(Draw(0, true)),
+            "Completing an adjacent warp discarded a finished frame or changed its pixels.");
+        vectors = MakeVectors();
+        compositions[1] = MakeComposition();
+        Bind(1);
+        PaintStage(stage);
+        AssertTimeline(stage.LastFrameUsedDirect2D, "The neighboring vector frame did not use Direct2D.");
+        mixed.LayerOpacity[0] = 0.6f;
+        Draw(0, false);
+        AssertTimeline(stage.DistortResultBakeAttemptCount == 1 && stage.LastGdiDistortResultReuses > 0,
+            "An intervening GPU frame forced the same image to bake again.");
+        stage.BindScene(host);
+        AssertTimeline((long)RequireField(typeof(StageControl), "_distortResultCacheBytes").GetValue(stage)! == 0,
+            "Rebinding a scene retained detached native images.");
+        // The whole batch must be submitted by one paint. Do not pump a
+        // timer or issue another draw to start each subsequent object.
+        for (int i = 1; i < 5; i++)
+        {
+            var id = mixed.AddBitmapObject(0, new PointF(i * 35, i * -30), new BitmapObjectData
+                { ImageAssetId = "frame-test", PlacedSize = new SizeF(1000, 1000) });
+            var rect = mixed.GetRawObjectWorldBounds(id);
+            mixed.SetObjectDistortions(id, [new DistortWarp(TransformOverlayFrame.FromBounds(rect), new DistortEnvelope(
+                new PointF(rect.Left - 15, rect.Top), new PointF(rect.Right, rect.Top + i * 5),
+                new PointF(rect.Right + 40, rect.Bottom), new PointF(rect.Left, rect.Bottom)))]);
+        }
+        var attempts = stage.DistortResultBakeAttemptCount;
+        var completed = stage.DistortResultBakeCompletedCount;
+        Bind(0);
+        PaintStage(stage);
+        var head = RequireField(typeof(StageControl), "_pendingDistortBake");
+        AssertTimeline(stage.DistortResultBakeAttemptCount == attempts + 5 && head.GetValue(stage) is not null
+            && RequireField(typeof(StageControl), "_currentProjection").GetValue(stage) is null,
+            "The first paint failed to enqueue the composed warps or published a provisional frame.");
+        Bind(1);
+        PaintStage(stage);
+        AssertTimeline(stage.LastFrameUsedDirect2D, "The queued warps blocked the adjacent GPU exposure.");
+        while (head.GetValue(stage) is { } queued)
+        {
+            var job = (Task)queued.GetType().GetProperty("Task",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(queued)!;
+            AssertTimeline(job.Wait(TimeSpan.FromSeconds(15)), "A composed warp did not finish.");
+            RequireMethod(typeof(StageControl), "PollBitmapDistortion").Invoke(stage, null);
+        }
+        AssertTimeline(stage.DistortResultBakeCompletedCount == completed + 5,
+            "The adjacent GPU exposure cancelled or lost an unfinished warp.");
+        AssertTimeline(((System.Collections.IDictionary)RequireField(typeof(StageControl), "_distortResultCache")
+            .GetValue(stage)!).Count == 0, "A detached result retained its old scene.");
+        var batched = Draw(0, false);
+        AssertTimeline(stage.LastGdiDistortResultReuses >= 5 && batched.SequenceEqual(Draw(0, true)),
+            "Composed warps did not reuse the completed pixels.");
+        stage.BindScene(host);
+        var synchronous = Draw(0, false);
+        AssertTimeline(batched.Length == synchronous.Length, "Background warp dimensions changed on redraw.");
+        if (!batched.SequenceEqual(synchronous))
+        {
+            var changes = Enumerable.Range(0, batched.Length).Where(i => batched[i] != synchronous[i]);
+            var first = changes.First();
+            throw new InvalidOperationException($"Background warps differ from a synchronous redraw. "
+                + $"Pixels={changes.Count()}, first=({first % stage.Width},{first / stage.Width}), "
+                + $"background={batched[first]:X8}, synchronous={synchronous[first]:X8}.");
+        }
+        Console.WriteLine("mixed_drawing_gpu_software_frames_and_sources=ok");
+
+        static SceneCompositionResult MakeComposition() => new()
+        {
+            HostLayerRanges = new Dictionary<int, (int Start, int Count)> { [0] = (0, 1) }
+        };
+        static BitmapImageRaster MakeImage(int channel)
+        {
+            var raster = new BitmapImageRaster(new BitmapImageRasterKey($"frame-image-{channel}", 8, 8));
+            for (int i = 0; i < raster.Pixels.Length; i += 4)
+                raster.Pixels[i + channel] = raster.Pixels[i + 3] = 255;
+            return raster;
+        }
+    }
+
+    private static void RunParallelMeshStrokeRegression()
+    {
+        var host = new VectorScene();
+        host.CreateEmpty();
+        var art = new VectorScene();
+        art.CreateEmpty();
+        art.AddPathObject(0, [new(-1700, -900), new(1700, -900), new(0, 900)],
+            0, Color.Navy, Color.Transparent, 3);
+        art.AddPathObjectContours(0,
+            [[new(-900, -450), new(900, -450), new(900, 450), new(-900, 450)],
+             [new(-500, -250), new(500, -250), new(500, 250), new(-500, 250)]],
+            0, Color.FromArgb(160, Color.Coral), Color.Transparent, 8);
+        var curve = CreateNavigationBrushContour(new PointF(500, 60), 140);
+        AssertTimeline(art.AppendPathBezierObjectContours(0, [curve], 0, Color.Purple,
+            Color.Transparent, (uint)curve.Length) >= 0, "Missing curved fill.");
+        art.CompleteDeferredBuild();
+        for (int i = 0; i < 512; i++)
+        {
+            float x = (i % 32 - 16) * 90, y = (i / 32 - 8) * 100;
+            var stroke = art.AddFreehandStroke(0,
+                [new(x, y), new(x + 60, y - 45), new(x + 120, y + 20), new(x + 140, y - 30)],
+                16 + i / 32f, Color.FromArgb(190, i % 2 == 0 ? Color.Gold : Color.Coral), false, 4);
+            if (i % 3 != 0)
+                art.SetSvgStrokeStyle(stroke, new(SvgNativeCap.Square, SvgNativeJoin.Bevel, 3));
+        }
+        var composition = new SceneCompositionResult
+        {
+            HostLayerRanges = new Dictionary<int, (int Start, int Count)> { [0] = (0, 1) }
+        };
+        using var form = new Form { ClientSize = new Size(640, 420), ShowInTaskbar = false,
+            StartPosition = FormStartPosition.Manual, Location = new Point(-3000, -3000) };
+        using var stage = new StageControl(host) { Dock = DockStyle.Fill, WorldGridOpacity = 0 };
+        stage.SetSceneCompositionResult(composition, art);
+        stage.BindUnderlayComposition(art, composition);
+        var renderer = (Direct2DStageRenderer)RequireField(typeof(StageControl), "_direct2DRenderer").GetValue(stage)!;
+        byte[] serial;
+        using (ParallelBatch.PushWorkerLimit(1))
+        {
+            form.Controls.Add(stage);
+            form.Show();
+            Application.DoEvents();
+            stage.RestoreViewState(stage.CaptureViewState() with { Zoom = 1, CameraX = 0, CameraY = 0 });
+            PaintStage(stage);
+            serial = CaptureStageGpuPixels(stage);
+            AssertTimeline(renderer.PreparedStrokeCount == 0 && renderer.PreparedFillCount == 0 && renderer.MeshVertices > 0
+                && stage.LastStats.DrawnObjects >= 512, "The serial stroke fixture was not drawn. " + renderer.MeshFailure);
+        }
+        var vertices = renderer.MeshVertices;
+        var uploads = renderer.MeshUploads;
+        renderer.ReleaseTarget();
+        PaintStage(stage);
+        var parallel = CaptureStageGpuPixels(stage);
+        AssertTimeline(serial.AsSpan().SequenceEqual(parallel) && renderer.MeshVertices == vertices
+            && renderer.MeshUploads == uploads + 1
+            && (ParallelBatch.MaximumWorkerCount == 1 || renderer.PreparedStrokeCount == 512 && renderer.PreparedFillCount == 3),
+            $"Batching changed pixels, vertex count or draw order. Strokes={renderer.PreparedStrokeCount} fills={renderer.PreparedFillCount}. {renderer.MeshFailure}");
+        Console.WriteLine($"parallel_mesh_strokes=ok prepared={renderer.PreparedStrokeCount} fills={renderer.PreparedFillCount} vertices={vertices}");
     }
 
     private static void RunRetainedMeshRegression()

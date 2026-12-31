@@ -146,6 +146,7 @@ internal sealed partial class TimelineStrip
 
     protected override void OnInvalidated(InvalidateEventArgs e)
     {
+        if (!_invalidatingPlayhead) ClearPlayheadStrips();
         // ResizeRedraw invalidates the entire hidden control on every SetBounds. Only
         // independent changes (playhead, selection, edits, etc.) affect retained pixels.
         if (!_applyingDockBounds && _resizePreview is { } preview)

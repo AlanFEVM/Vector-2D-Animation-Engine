@@ -1,11 +1,71 @@
 using Vector2D.RenderCore;
+using Vortice.Direct2D1;
 
 namespace VectorAnimationEngine;
 
 internal static partial class Benchmark
 {
+    private sealed class TriangleRecorder : SharpGen.Runtime.CallbackBase, ID2D1TessellationSink
+    {
+        internal readonly List<Triangle> Items = [];
+        internal int Calls;
+        public void AddTriangles(Triangle[] triangles)
+        {
+            Calls++;
+            Items.AddRange(triangles);
+        }
+        public void Close() { }
+    }
+
+    private static void RunTessellationBatchRegression()
+    {
+        using var factory = D2D1.D2D1CreateFactory<ID2D1Factory1>();
+        using var path = factory.CreatePathGeometry();
+        // More than two full native batches, followed by a partial tail.
+        AddTriangles(path, 521);
+        static void AddTriangles(ID2D1PathGeometry geometry, int count)
+        {
+            using var sink = geometry.Open();
+            for (int i = 0; i < count; i++)
+            {
+                sink.BeginFigure(new System.Numerics.Vector2(i * 3, 0), FigureBegin.Filled);
+                sink.AddLine(new System.Numerics.Vector2(i * 3 + 1, 2));
+                sink.AddLine(new System.Numerics.Vector2(i * 3 + 2, 0));
+                sink.EndFigure(FigureEnd.Closed);
+            }
+            sink.Close();
+        }
+        using var reference = new TriangleRecorder();
+        using var actual = new TriangleRecorder();
+        path.Tessellate(System.Numerics.Matrix3x2.Identity, .01f, reference);
+        TriangleBuilder.Tessellate(path, .01f, actual);
+        AssertTimeline(reference.Items.Count >= 521 && reference.Items.SequenceEqual(actual.Items),
+            "The native tessellation callback changed triangle positions or order.");
+        if (FilterKernels.Export("v2d_tessellate_v1") != 0)
+            AssertTimeline(actual.Calls == (actual.Items.Count + 255) / 256, "The final triangle batch was lost.");
+        using var indexed = new TriangleBuilder.IndexSink();
+        AssertTimeline(indexed.Collect(path, .01f), "Missing indexed tessellation.");
+        var mesh = indexed.Copy();
+        AssertTimeline(mesh.Indices.Length == reference.Items.Count * 3, "Incorrect indexed tessellation size.");
+        for (int i = 0; i < reference.Items.Count; i++)
+        {
+            var t = reference.Items[i];
+            AssertTimeline(mesh.Points[mesh.Indices[3 * i]] == t.Point1
+                && mesh.Points[mesh.Indices[3 * i + 1]] == t.Point2
+                && mesh.Points[mesh.Indices[3 * i + 2]] == t.Point3, "Tessellation order changed.");
+        }
+        using var oversized = factory.CreatePathGeometry();
+        AddTriangles(oversized, 8193);
+        AssertTimeline(!indexed.Collect(oversized, .01f), "Oversized tessellation returned a partial worker mesh.");
+        indexed.AddTriangles(new Triangle[8193]);
+        AssertTimeline(indexed.Collect(path, .01f) && mesh.Indices.SequenceEqual(indexed.Copy().Indices),
+            "Oversized tessellation contaminated the next shape.");
+        Console.WriteLine($"mesh_tessellation=ok triangles={actual.Items.Count} direct={reference.Calls} batched={actual.Calls} oversized=ok");
+    }
+
     private static void RunIndependentRenderCoreRegression()
     {
+        RunTessellationBatchRegression();
         var list = new DisplayList();
         Vertex[] points = [new(default, default, default), new(new(1, 2), default, default)];
         var id = list.Define(new Figure(points, false, false));

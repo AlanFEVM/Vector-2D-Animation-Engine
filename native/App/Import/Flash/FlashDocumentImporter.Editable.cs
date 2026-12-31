@@ -82,6 +82,7 @@ internal static partial class FlashDocumentImporter
 
         private void FinishEditableLayers(DrawingObjectDefinition target)
         {
+            using var trace = NavigationTrace.Measure();
             var scene = target.Scene;
             var slots = _editableSplitHosts.Where(pair => pair.Key.Target == target.Id)
                 .SelectMany(pair => pair.Value.Layers.OrderBy(slot => slot.Key.Rank)
@@ -92,19 +93,16 @@ internal static partial class FlashDocumentImporter
             var childIds = slots.Select(slot => slot.Child).ToHashSet(StringComparer.Ordinal);
             var desired = scene.LayerIds.Where(id => !childIds.Contains(id))
                 .SelectMany(id => children[id].Prepend(id)).ToArray();
-            // Move before assigning parents, so moving a source row cannot drag
-            // an incomplete block and change the painter order.
-            for (var index = 0; index < desired.Length; index++)
-            {
-                var from = Array.IndexOf(scene.LayerIds, desired[index]);
-                if (from != index) scene.MoveLayer(from, index);
-            }
+            // These are newly appended drawing rows. Existing folders and
+            // mask consumers keep their relative order throughout the move.
+            scene.ArrangeImportedLayers(desired);
+            var positions = new Dictionary<string, int>(scene.LayerCount, StringComparer.Ordinal);
+            for (int i = 0; i < scene.LayerCount; i++) positions.Add(scene.LayerIds[i], i);
             foreach (var (hostId, childId) in slots)
             {
-                var host = Array.IndexOf(scene.LayerIds, hostId);
-                var child = Array.IndexOf(scene.LayerIds, childId);
-                // Link only after sorting. MoveLayer moves every consumer of
-                // a shared mask together, which would reorder adjacent rows.
+                var host = positions[hostId];
+                var child = positions[childId];
+                // Link only after the final painter order has been established.
                 if (scene.TryGetMaskLayerIndex(host, out var mask))
                 {
                     scene.SetSharedLayerMask(child, mask);
@@ -285,8 +283,9 @@ internal static partial class FlashDocumentImporter
         }
         drawing.CompleteDeferredBuild();
         var placements = staging.Instances.Where(item => ids.Contains(item.SceneLayerId)).ToArray();
-        commands.AddScene(sceneName, new() { Layers = rows.ToArray(), DrawingScene = drawing.CreateSnapshot(),
-            ActiveLayerId = rows[0].Id }, placements, importedTimeline, canvas);
+        using (NavigationTrace.Measure("AddScene"))
+            commands.AddScene(sceneName, new() { Layers = rows.ToArray(), DrawingScene = drawing.CreateImportHandoff(),
+                ActiveLayerId = rows[0].Id }, placements, importedTimeline, canvas);
         VectorSceneSnapshot CopyMask(int layer)
         {
             var mask = new VectorScene(); mask.CreateEmpty(frameCount: staging.FrameCount);

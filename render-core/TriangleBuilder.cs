@@ -9,6 +9,9 @@ namespace Vector2D.RenderCore;
 // immutable pages and may be referenced by many different placements.
 public sealed class TriangleBuilder : CallbackBase, ID2D1TessellationSink
 {
+    public sealed class MeshBudgetExceededException()
+        : NotSupportedException("Vector mesh memory budget exceeded.") { }
+
     private readonly List<MeshVertex> _vertices = [];
     private readonly List<uint> _indices = [];
     private readonly Dictionary<Vector2, uint> _shared = [];
@@ -18,6 +21,8 @@ public sealed class TriangleBuilder : CallbackBase, ID2D1TessellationSink
     private readonly List<Placement> _placements = [];
     private readonly Dictionary<TriangleCache.Key, LocalMesh> _pending = [];
     private readonly TriangleCache? _cache;
+    private readonly GpuTriangleStream? _stream;
+    private long _stagedBytes;
     private readonly List<PageUpload> _uploads = [];
     private PageUpload? _page;
     private bool _published;
@@ -27,17 +32,20 @@ public sealed class TriangleBuilder : CallbackBase, ID2D1TessellationSink
         _cache = cache;
         cache.BeginBuild();
     }
+    public TriangleBuilder(TriangleCache cache, GpuTriangleStream stream) : this(cache) => _stream = stream;
     public int ObjectId { get; set; }
     public int Count { get; private set; }
     public int VertexCount { get; private set; }
     private uint PageVertex => (uint)(_vertices.Count - _page!.VertexStart);
     private bool _overflow;
-    private long Available => 6_000_000 * 24 - 20L * _vertices.Count - 4L * _indices.Count
+    private long Available => 6_000_000 * 24 - _stagedBytes - 20L * _vertices.Count - 4L * _indices.Count
         - 64L * _styles.Count - 32L * _gradients.Count - 8L * _stops.Count;
 
     public void Upload(GpuTriangleStream stream)
     {
         if (_published) throw new InvalidOperationException("Mesh already published.");
+        if (_stream is not null && !ReferenceEquals(_stream, stream))
+            throw new InvalidOperationException("Staged geometry belongs to another stream.");
         _published = true;
         stream.UploadIndexed(_uploads, _placements.ToArray(), CollectionsMarshal.AsSpan(_vertices),
             CollectionsMarshal.AsSpan(_indices), CollectionsMarshal.AsSpan(_styles),
@@ -106,43 +114,145 @@ public sealed class TriangleBuilder : CallbackBase, ID2D1TessellationSink
     }
 
     public void Fill(ID2D1Geometry path, Matrix3x2 transform, uint ink, int paint,
-        float tolerance, float edgePixels, TriangleCache.Key? key = null) =>
-        Emit(path, transform, ink, paint, tolerance, edgePixels, key, null, 0, null);
-
-    public void Stroke(ID2D1Factory factory, ID2D1Geometry path, Matrix3x2 transform,
-        uint ink, int paint, float tolerance, float width, ID2D1StrokeStyle? style, TriangleCache.Key? key = null) =>
-        Emit(path, transform, ink, paint, tolerance, 0, key, factory, width, style);
-
-    private void Emit(ID2D1Geometry path, Matrix3x2 transform, uint ink, int paint,
-        float tolerance, float edgePixels, TriangleCache.Key? key, ID2D1Factory? factory, float width, ID2D1StrokeStyle? style)
+        float tolerance, float edgePixels, TriangleCache.Key? key = null)
     {
-        if (_published) throw new InvalidOperationException("Mesh already published.");
-        int firstVertex = _vertices.Count, firstIndex = _indices.Count;
-        if (_page is null || _page.VertexCount * 20L + _page.IndexCount * 4L >= 2 * 1024 * 1024
-            || _page.Keys.Count >= 1024)
-        {
-            _page = new(new GeometryPage(), firstVertex, firstIndex);
-            _uploads.Add(_page);
-        }
-        if (_cache != null) _cache.Builds++;
-        using var widened = factory?.CreatePathGeometry();
-        if (widened is not null)
-        {
-            using var sink = widened.Open();
-            if (style is null) path.Widen(width, tolerance, sink);
-            else path.Widen(width, style, tolerance, sink);
-            sink.Close();
-            path = widened;
-        }
-        _shared.Clear();
+        BeginShape();
         if (edgePixels > 0)
         {
             using var outline = new EdgeSink(this, edgePixels * .5f);
-            path.Simplify(GeometrySimplificationOption.Lines, Matrix3x2.Identity, tolerance, outline);
-            if (outline.Invalid) throw new InvalidDataException("Unsupported curve output.");
+            if (!outline.Simplify(path, tolerance)) throw new InvalidDataException("Unsupported curve output.");
         }
-        path.Tessellate(Matrix3x2.Identity, tolerance, this);
-        if (_overflow) throw new NotSupportedException("Vector mesh memory budget exceeded.");
+        Tessellate(path, tolerance, this);
+        EndShape(transform, ink, paint, key);
+    }
+
+    internal void Fill(EdgeContour[] edges, IndexedTriangles triangles, Matrix3x2 transform, uint ink, int paint,
+        float edgePixels, TriangleCache.Key key)
+    {
+        BeginShape();
+        foreach (ref readonly var edge in edges.AsSpan())
+            EdgeSink.Append(this, edgePixels * .5f, edge.Points, edge.Closed);
+        AddTriangles(triangles);
+        EndShape(transform, ink, paint, key);
+    }
+
+    public void Stroke(ID2D1Factory factory, ID2D1Geometry path, Matrix3x2 transform,
+        uint ink, int paint, float tolerance, float width, ID2D1StrokeStyle? style, TriangleCache.Key? key = null)
+    {
+        BeginShape();
+        using var widened = factory.CreatePathGeometry();
+        Widen(path, widened, tolerance, width, style);
+        Tessellate(widened, tolerance, this);
+        EndShape(transform, ink, paint, key);
+    }
+
+    internal void Stroke(IndexedTriangles triangles, Matrix3x2 transform, uint ink, int paint, TriangleCache.Key key)
+    {
+        BeginShape();
+        AddTriangles(triangles);
+        EndShape(transform, ink, paint, key);
+    }
+
+    // Resolve shared vertices on the tessellating worker. Only page offsets
+    // and style indices depend on the submission order on the render thread.
+    internal readonly record struct IndexedTriangles(Vector2[] Points, ushort[] Indices, int LastVertexStart);
+
+    internal sealed class IndexSink : CallbackBase, ID2D1TessellationSink
+    {
+        private readonly Dictionary<Vector2, ushort> _shared = [];
+        private readonly List<Vector2> _points = [];
+        private readonly List<ushort> _indices = [];
+        private int _lastVertexStart;
+        private bool _overflow;
+        internal int CapturedBytes => 48 + _points.Count * 8 + _indices.Count * 2;
+
+        internal bool Collect(ID2D1Geometry path, float tolerance)
+        {
+            _shared.Clear();
+            _points.Clear();
+            _indices.Clear();
+            _overflow = false;
+            Tessellate(path, tolerance, this);
+            return !_overflow && _indices.Count != 0;
+        }
+
+        internal IndexedTriangles Copy() => new(_points.ToArray(), _indices.ToArray(), _lastVertexStart);
+
+        public void AddTriangles(Triangle[] triangles)
+        {
+            // At most 24,576 distinct vertices. Leave larger paths to the
+            // original render-thread sink, which uses full 32-bit indices.
+            if (_overflow || triangles.Length > 8192 - _indices.Count / 3)
+            {
+                _overflow = true;
+                return;
+            }
+            foreach (ref readonly var t in triangles.AsSpan())
+            {
+                _lastVertexStart = _points.Count;
+                Add(t.Point1); Add(t.Point2); Add(t.Point3);
+            }
+        }
+
+        private void Add(Vector2 p)
+        {
+            ref ushort index = ref CollectionsMarshal.GetValueRefOrAddDefault(_shared, p, out bool exists);
+            if (!exists)
+            {
+                index = (ushort)_points.Count;
+                _points.Add(p);
+            }
+            _indices.Add(index);
+        }
+
+        public void Close() { }
+    }
+
+    private void AddTriangles(IndexedTriangles triangles)
+    {
+        // The serial sink requires room for three new vertices before each
+        // triangle. Its tightest check is just before the last triangle.
+        if (_overflow || Available < 20L * triangles.LastVertexStart + 4L * (triangles.Indices.Length - 3) + 72)
+        {
+            _overflow = true;
+            return;
+        }
+        var first = PageVertex;
+        var style = _styles.Count;
+        var vertices = AppendSpace(_vertices, triangles.Points.Length);
+        for (int i = 0; i < vertices.Length; i++)
+            vertices[i] = new(triangles.Points[i], default, style);
+        var indices = AppendSpace(_indices, triangles.Indices.Length);
+        for (int i = 0; i < indices.Length; i++) indices[i] = first + triangles.Indices[i];
+    }
+
+    private void BeginShape()
+    {
+        if (_published) throw new InvalidOperationException("Mesh already published.");
+        if (_page is null || _page.VertexCount * 20L + _page.IndexCount * 4L >= 2 * 1024 * 1024
+            || _page.Keys.Count >= 1024)
+        {
+            // Page indices are already local. Flush completed pages before
+            // growing another large managed array, keeping the full mesh budget.
+            if (_stream is not null && _page is not null)
+            {
+                _stream.StagePage(_page.Page, CollectionsMarshal.AsSpan(_vertices), CollectionsMarshal.AsSpan(_indices));
+                _stagedBytes += 20L * _vertices.Count + 4L * _indices.Count;
+                _vertices.Clear();
+                _indices.Clear();
+            }
+            _page = new(new GeometryPage(), _vertices.Count, _indices.Count);
+            _uploads.Add(_page);
+        }
+        if (_cache != null) _cache.Builds++;
+        _shared.Clear();
+    }
+
+    private void EndShape(Matrix3x2 transform, uint ink, int paint, TriangleCache.Key? key)
+    {
+        if (_overflow) throw new MeshBudgetExceededException();
+        int firstVertex = _page!.VertexStart + _page.VertexCount;
+        int firstIndex = _page.IndexStart + _page.IndexCount;
         var lo = new Vector2(float.PositiveInfinity);
         var hi = new Vector2(float.NegativeInfinity);
         for (int i = firstVertex; i < _vertices.Count; i++)
@@ -162,6 +272,31 @@ public sealed class TriangleBuilder : CallbackBase, ID2D1TessellationSink
         Place(shape, transform, ink, paint);
     }
 
+    private static readonly nint BatchTessellate = FilterKernels.Export("v2d_tessellate_v1");
+
+    internal static unsafe void Tessellate(ID2D1Geometry path, float tolerance, ID2D1TessellationSink sink)
+    {
+        if (BatchTessellate == 0)
+        {
+            path.Tessellate(Matrix3x2.Identity, tolerance, sink);
+            return;
+        }
+        var call = (delegate* unmanaged[Cdecl]<nint, float, nint, int>)BatchTessellate;
+        var hr = call(path.NativePointer, tolerance, MarshallingHelpers.ToCallbackPtr<ID2D1TessellationSink>(sink));
+        GC.KeepAlive(path);
+        GC.KeepAlive(sink);
+        new Result(hr).CheckError();
+    }
+
+    internal static void Widen(ID2D1Geometry path, ID2D1PathGeometry target, float tolerance,
+        float width, ID2D1StrokeStyle? style)
+    {
+        using var sink = target.Open();
+        if (style is null) path.Widen(width, tolerance, sink);
+        else path.Widen(width, style, tolerance, sink);
+        sink.Close();
+    }
+
     private static Span<T> AppendSpace<T>(List<T> list, int count)
     {
         int first = list.Count;
@@ -171,9 +306,13 @@ public sealed class TriangleBuilder : CallbackBase, ID2D1TessellationSink
 
     public void AddTriangles(Triangle[] triangles)
     {
-        if (_overflow || triangles.Length > Available / 72) { _overflow = true; return; }
+        if (_overflow) return;
+        // D2D can submit one triangle at a time. Near the budget, use the
+        // same checks for a batch, accounting for shared vertices as we go.
+        bool nearLimit = triangles.Length > Available / 72;
         foreach (ref readonly var t in triangles.AsSpan())
         {
+            if (nearLimit && Available < 72) { _overflow = true; return; }
             Add(t.Point1); Add(t.Point2); Add(t.Point3);
         }
         void Add(Vector2 p)
@@ -190,43 +329,74 @@ public sealed class TriangleBuilder : CallbackBase, ID2D1TessellationSink
 
     public void Close() { }
 
-    private sealed class EdgeSink(TriangleBuilder owner, float half) : CallbackBase, ID2D1SimplifiedGeometrySink
+    internal readonly record struct EdgeContour(Vector2[] Points, bool Closed);
+
+    // Worker sinks retain only simplified contours. Emit fringe vertices on
+    // the render thread with the same page, style and budget as a serial fill.
+    internal sealed class EdgeSink(TriangleBuilder? owner = null, float half = 0) : CallbackBase, ID2D1SimplifiedGeometrySink
     {
         private readonly List<Vector2> _line = [];
-        public bool Invalid { get; private set; }
+        private readonly List<EdgeContour>? _capture = owner is null ? [] : null;
+        private bool _invalid;
+        internal int CapturedBytes { get; private set; }
+        internal EdgeContour[] TakeContours() => _capture!.ToArray();
+
+        internal bool Simplify(ID2D1Geometry path, float tolerance)
+        {
+            _capture?.Clear();
+            CapturedBytes = 24;
+            _invalid = false;
+            path.Simplify(GeometrySimplificationOption.Lines, Matrix3x2.Identity, tolerance, this);
+            return !_invalid;
+        }
+
         public void BeginFigure(Vector2 start, FigureBegin begin) { _line.Clear(); _line.Add(start); }
         public void AddLines(Vector2[] points)
         {
+            if (_invalid || owner is null && points.Length > 8192 - _line.Count) { _invalid = true; return; }
             foreach (var p in points)
                 if (p != _line[^1]) _line.Add(p);
         }
         public void EndFigure(FigureEnd end)
         {
+            if (_invalid) return;
             bool closed = end == FigureEnd.Closed;
             if (closed && _line.Count > 1 && _line[0] == _line[^1]) _line.RemoveAt(_line.Count - 1);
-            int n = _line.Count;
-            if (n < 2) return;
-            if (owner._overflow || n > owner.Available / 64) { owner._overflow = true; return; }
-            Vector2 Normal(int from, int to)
+            if (_line.Count < 2) return;
+            if (owner is null)
             {
-                var d = Vector2.Normalize(_line[to] - _line[from]);
+                CapturedBytes += 40 + _line.Count * 8;
+                if (CapturedBytes > 64 * 1024) { _invalid = true; return; }
+                _capture!.Add(new(_line.ToArray(), closed));
+                return;
+            }
+            Append(owner, half, CollectionsMarshal.AsSpan(_line), closed);
+        }
+
+        internal static void Append(TriangleBuilder owner, float half, ReadOnlySpan<Vector2> line, bool closed)
+        {
+            int n = line.Length;
+            if (owner._overflow || n > owner.Available / 64) { owner._overflow = true; return; }
+            static Vector2 Normal(Vector2 from, Vector2 to)
+            {
+                var d = Vector2.Normalize(to - from);
                 return new(-d.Y, d.X);
             }
             var first = owner.PageVertex;
             var style = owner._styles.Count;
             var vertices = AppendSpace(owner._vertices, 2 * n);
             var indices = AppendSpace(owner._indices, 6 * (closed ? n : n - 1));
-            var closing = closed ? Normal(n - 1, 0) : default;
+            var closing = closed ? Normal(line[n - 1], line[0]) : default;
             var previous = closing;
             for (int i = 0; i < n; ++i)
             {
-                var next = i + 1 < n ? Normal(i, i + 1) : closing;
+                var next = i + 1 < n ? Normal(line[i], line[i + 1]) : closing;
                 var d = !closed && i == 0 ? half * next
                     : !closed && i == n - 1 ? half * previous
                     : (previous + next) * (half / Math.Max(.08f, 1 + Vector2.Dot(previous, next)));
                 previous = next;
-                vertices[i * 2] = new(_line[i], d, style);
-                vertices[i * 2 + 1] = new(_line[i], -d, style);
+                vertices[i * 2] = new(line[i], d, style);
+                vertices[i * 2 + 1] = new(line[i], -d, style);
                 if (!closed && i == n - 1) break;
                 uint a = first + (uint)i * 2, b = i + 1 < n ? a + 2 : first;
                 int k = i * 6;
@@ -236,7 +406,7 @@ public sealed class TriangleBuilder : CallbackBase, ID2D1TessellationSink
         }
         public void SetFillMode(FillMode mode) { }
         public void SetSegmentFlags(PathSegment flags) { }
-        public void AddBeziers(BezierSegment[] segments) => Invalid = true;
+        public void AddBeziers(BezierSegment[] segments) => _invalid = true;
         public void Close() { }
     }
 }

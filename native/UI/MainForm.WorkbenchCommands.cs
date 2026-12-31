@@ -2821,9 +2821,11 @@ internal sealed partial class MainForm : Form
             UpdateShotFrameDisplays(scene);
     }
 
+    private readonly bool _tracePlayback = Environment.GetEnvironmentVariable("VECTOR_BENCH_PLAYBACK_TRACE") == "1";
+
     private void TracePlaybackDiagnostic(string message)
     {
-        if (Environment.GetEnvironmentVariable("VECTOR_BENCH_PLAYBACK_TRACE") != "1") return;
+        if (!_tracePlayback) return;
         var sequence = Interlocked.Increment(ref _playbackDiagnosticTickCount);
         if (sequence > 500) return;
         Console.WriteLine($"playback_trace seq={sequence} {message}");
@@ -3028,8 +3030,8 @@ internal sealed partial class MainForm : Form
     private void QueuePlayheadScrubPaint()
     {
         if (_playheadScrubPaintQueued || !IsHandleCreated || Disposing) return;
-        // Apply the frame for each pointer position, but let the message loop
-        // coalesce paints. A slow paint inside MouseMove starves the next move.
+        // Expensive redraws stay out of MouseMove. A prepared drawing can
+        // already be on screen by the time the ruler's paint is dispatched.
         _playheadScrubPaintQueued = true;
         BeginInvoke((Action)(() =>
         {
@@ -3049,11 +3051,18 @@ internal sealed partial class MainForm : Form
         bool refreshScenePanels = true,
         bool reuseCachedSceneComposition = false)
     {
+        using var navigationTrace = NavigationTrace.Measure();
         var timelineLastFrame = Math.Max(0, _timeline.Context.FrameCount - 1);
         var post = _postWorkspace ? _timeline.Context as SceneDefinition : null;
         var output = Math.Clamp(frame, 0, post == null ? timelineLastFrame : _timeline.EndFrame);
         var next = post == null ? output : post.SourceFrame(output) ?? 0;
         var frameChanged = next != _frame;
+        // The worker may have finished between the last idle tick and input.
+        // Publish while the old host binding is still intact, with all normal
+        // camera and dependency checks, before deciding to rebuild this frame.
+        if (frameChanged && !_playing && _drawingPreparation is { } preparation
+            && preparation.Ready.TryPeek(out var ready) && ready.Frame == next)
+            TickDrawingPreparation();
         if (frameChanged)
         {
             if (!_playing)
@@ -3102,12 +3111,12 @@ internal sealed partial class MainForm : Form
             _shotDirectorPanel.SetPlayhead(next);
             PushShotDirectorFraming();
             if (!_playing) UpdateShotFramingGizmo();
-            TracePlaybackDiagnostic(
+            if (_tracePlayback) TracePlaybackDiagnostic(
                 $"set_frame_apply next={next} changed={frameChanged} scene_building={IsSceneBuildingContext()}");
             if (IsSceneBuildingContext())
             {
                 if (IsSceneMaskEditing() || IsSceneDrawingContext()) _scene.EditFrame = next;
-                TracePlaybackDiagnostic(
+                if (_tracePlayback) TracePlaybackDiagnostic(
                     $"set_frame_composition applied={playbackCompositionApplied} frame={next}");
                 if (playbackCompositionApplied)
                 {
@@ -3144,8 +3153,9 @@ internal sealed partial class MainForm : Form
                 _scene.EditFrame = next;
                 RebuildDrawingObjectUnderlay();
             }
-            _timeline.CurrentFrame = post == null || playbackCompositionApplied ? next : output;
-            TracePlaybackDiagnostic($"set_frame_timeline frame={next}");
+            using (NavigationTrace.Measure("SyncPlayhead"))
+                _timeline.CurrentFrame = post == null || playbackCompositionApplied ? next : output;
+            if (_tracePlayback) TracePlaybackDiagnostic($"set_frame_timeline frame={next}");
             if (playbackCompositionApplied && _stage.Reference3DPlaybackActive
                 && _playbackCompositionPreloader?.LayersUnderHost != true)
             {
@@ -3163,7 +3173,7 @@ internal sealed partial class MainForm : Form
             {
                 _stage.Frame = next;
             }
-            TracePlaybackDiagnostic($"set_frame_stage frame={next}");
+            if (_tracePlayback) TracePlaybackDiagnostic($"set_frame_stage frame={next}");
             if (_inspectorCategory == InspectorCategory.Environment) RefreshNativeEnvironmentInspector();
             RefreshShotPreview();
             if (_playing && frameChanged && _playbackCompositionPreloader is { HeldCompositionOnly: true } held)
@@ -3202,12 +3212,18 @@ internal sealed partial class MainForm : Form
             {
                 // Stage.Frame already requested a paint. On a held terrain exposure its
                 // invalidation preserves the render plan for the unchanged scene artwork.
-                if (_stage.HeldBlockScrubFrame is null) _stage.InvalidatePreservingWorkspaceFrameCache();
+                if (_stage.HeldBlockScrubFrame is null && _stage.CachedDrawingFrame.Key is null)
+                    _stage.InvalidatePreservingWorkspaceFrameCache();
             }
             else _stage.Invalidate();
         }
         if (!_playing && IsSceneCompositionContext()) ApplyPreparedWorkspaceBitmap();
         if (post != null) ShowPostFrame(post, _timeline.CurrentFrame);
+        // A validated GPU image requires no composition or mesh build. Present
+        // it before waiting for WM_PAINT on the timeline and other panels.
+        if (invalidate && frameChanged && !_playing && post is null && _lastSceneCompositionReused
+            && !_stage.DeferStagePaintForShotPreview && _stage.HasDrawingFrame)
+            _stage.PresentPendingInteractiveFrame(force: true);
         return true;
     }
 

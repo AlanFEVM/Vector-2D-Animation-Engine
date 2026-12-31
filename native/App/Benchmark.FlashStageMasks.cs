@@ -35,13 +35,29 @@ internal static partial class Benchmark
             AssertTimeline(stage.TryProjectScenePoint(source, new PointF(sourceX, 0), out var projectedSource, out _),
                 "Could not project the filter source fixture.");
             var sourcePoint = Point.Round(projectedSource);
-            var shadowPoint = new Point(sourcePoint.X - (mode == 3 ? 160 : 80), sourcePoint.Y);
+            // Filter distances are in stage pixels at 100%. The front camera's
+            // reference zoom is not the stage's pixel scale. Project a point
+            // inside the left half of the 40-unit source, since in mode 3 the
+            // shadow centre lies exactly on the outer mask boundary.
+            var shadowX = sourceX - VectorUnits.FromPixels(mode == 3 ? 20 : 10);
+            Point ProjectShadow(float offset)
+            {
+                AssertTimeline(stage.TryProjectScenePoint(source, new PointF(shadowX + offset, 0), out var p, out _),
+                    "Could not project the shadow fixture.");
+                return Point.Round(p);
+            }
+            var shadowPoint = ProjectShadow(-10);
             var shadow = bitmap.GetPixel(shadowPoint.X, shadowPoint.Y);
             AssertTimeline((shadow.A > 250) == (mode != 1)
                 && (mode == 3 ? sourcePoint.X >= bitmap.Width : bitmap.GetPixel(sourcePoint.X, sourcePoint.Y).A == 0),
                 $"Projected filter masks lost parent input, inner clipping, or the final group boundary: mode={mode}, shadow={shadow}.");
             AssertTimeline(bitmap.GetPixel(95, sourcePoint.Y).A == 0,
                 "Projected filter output leaked outside the completed group's mask.");
+            var left = ProjectShadow(-35);
+            var right = ProjectShadow(10);
+            AssertTimeline(bitmap.GetPixel(left.X, left.Y).A == 0
+                && (bitmap.GetPixel(right.X, right.Y).A > 250) == (mode is 0 or 2),
+                $"Projected shadow extent or outer mask clipping changed in mode {mode}.");
             var requiresSoftware = RequireMethod(typeof(Direct2DStageRenderer), "RequiresSoftwareLayerCompositing",
                 [typeof(StageControl), typeof(SceneShotSettings?)],
                 System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);

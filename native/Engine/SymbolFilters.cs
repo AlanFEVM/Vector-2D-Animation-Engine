@@ -20,7 +20,9 @@ internal readonly record struct SymbolFilters
     internal bool UsesAdditiveGlow => Glow is { Enabled: true, Additive: true, Inner: false, Knockout: false,
         Strength: > 0, Opacity: > 0 } && (Glow.ColorArgb >>> 24) != 0;
     public bool HasEdgeEffects => Bevel.Enabled || GradientBevel.Enabled || GradientGlow.Enabled;
-    public bool HasEnabled => ColorTransform.Enabled || Blur.Enabled || AdditionalBlurs?.HasEnabled == true || FlashFilters?.HasEnabled == true || Glow.Enabled || Shadow.Enabled || HasEdgeEffects;
+    internal bool HasEffectsBeyondColorTransform => Blur.Enabled || AdditionalBlurs?.HasEnabled == true
+        || FlashFilters?.HasEnabled == true || Glow.Enabled || Shadow.Enabled || HasEdgeEffects;
+    public bool HasEnabled => ColorTransform.Enabled || HasEffectsBeyondColorTransform;
     public bool IsValid => ColorTransform.IsValid && Blur.IsValid && Glow.IsValid && Shadow.IsValid
         && (AdditionalBlurs?.IsValid ?? true)
         && (FlashFilters?.IsValid ?? true)

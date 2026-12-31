@@ -35,15 +35,8 @@ internal sealed partial class Direct2DStageRenderer
     private static bool IsLiveBlend(LayerBlendMode mode) =>
         mode is LayerBlendMode.LinearDodge or LayerBlendMode.Darken;
 
-    private static bool HasLocalEffect(VectorScene scene)
-    {
-        for (int i = 0; i < scene.LayerCount; i++)
-        {
-            var f = scene.GetLayerSymbolFilters(i);
-            if (LayerBlendCompositor.IsLocalEffect(f)) return true;
-        }
-        return false;
-    }
+    private static bool HasLocalEffect(VectorScene scene) =>
+        scene.HasLiveLayerEffect(LayerBlendCompositor.IsLocalEffect);
 
     // Only split a complete host range. A filter spanning other artwork, a
     // backdrop-dependent blend or a mask crossing this boundary needs the full compositor.

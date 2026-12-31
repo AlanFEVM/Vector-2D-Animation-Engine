@@ -94,11 +94,11 @@ internal static class SceneRenderOrder
         DrawObjectPasses(scene, objects, start, deferredFillObjects, new DelegateSink(drawFill, drawStroke));
     }
 
-    // Both renderers use a value-type sink. Keep the three passes together so
-    // the deferred front fill still includes objects before the draw limit.
+    // Keep the three passes together so deferred front fills still include
+    // objects before the draw limit. The regular sinks remain unboxed.
     internal static void DrawObjectPasses<TSink>(
         VectorScene scene, IReadOnlyList<int> objects, int start,
-        IReadOnlySet<int>? deferredFillObjects, TSink sink) where TSink : struct, IObjectPassSink
+        IReadOnlySet<int>? deferredFillObjects, TSink sink) where TSink : IObjectPassSink
     {
         start = Math.Clamp(start, 0, objects.Count);
         for (var index = start; index < objects.Count; index++)
@@ -153,6 +153,7 @@ internal sealed class SceneRenderOrderBuffer
     private long _worldBoundsContentRevision = -1;
     private int _worldBoundsFrame = int.MinValue;
     private int _worldBoundsObjectCount = -1;
+    private bool _allBoundsPopulated;
     private RectangleF _allObjectBounds;
     private (VectorScene? Scene, long Geometry, long Content, long Summary, long Presentation, int Frame, int Count) _completeCollectionKey;
     private bool _hasCompleteCollection;
@@ -220,7 +221,9 @@ internal sealed class SceneRenderOrderBuffer
         phaseStarted = Stopwatch.GetTimestamp();
         if (VisibleCount != 0) SortLayers(scene, workers);
         DiagnosticSortPhaseMs = Stopwatch.GetElapsedTime(phaseStarted).TotalMilliseconds;
-        if (scene.ObjectCount > 0 && bounds.Contains(_allObjectBounds))
+        // A visible-only union says nothing about hidden objects or other
+        // Cels. Retain the whole-scene fast path only for a complete union.
+        if (_allBoundsPopulated && scene.ObjectCount > 0 && bounds.Contains(_allObjectBounds))
         {
             _completeCollectionKey = collectionKey;
             _hasCompleteCollection = true;
@@ -253,15 +256,15 @@ internal sealed class SceneRenderOrderBuffer
     private void EnsureWorldBounds(VectorScene scene, int frame)
     {
         using var navigationTrace = NavigationTrace.Measure();
-        // World bounds depend only on the geometry revision, the materialized
-        // active-content revision and the frame, never on the camera. Camera
-        // panning therefore keeps the cached boxes for the whole frame.
+        // A complete set also covers any other exposure of unchanged
+        // geometry. Collect still evaluates membership for the target frame.
         if (ReferenceEquals(_worldBoundsScene, scene)
             && _worldBoundsGeometryRevision == scene.GeometryRevision
             && _worldBoundsContentRevision == scene.ActiveContentRevision
-            && _worldBoundsFrame == frame
+            && (_worldBoundsFrame == frame || _allBoundsPopulated)
             && _worldBoundsObjectCount == scene.ObjectCount)
         {
+            _worldBoundsFrame = frame;
             return;
         }
 
@@ -274,16 +277,36 @@ internal sealed class SceneRenderOrderBuffer
             Array.Resize(ref _worldBoundsBottom, count);
         }
 
-        var changed = ReferenceEquals(_worldBoundsScene, scene) && _worldBoundsFrame == frame
+        var changed = _allBoundsPopulated && ReferenceEquals(_worldBoundsScene, scene) && _worldBoundsFrame == frame
             && _worldBoundsObjectCount == count && _worldBoundsContentRevision == scene.ActiveContentRevision
             ? scene.PreviewBoundsChangesSince(_worldBoundsGeometryRevision) : default;
         _allObjectBounds = RectangleF.Empty;
         if (changed.IsEmpty)
         {
-            for (var index = 0; index < count; index++)
+            // Both the packed and spatial collectors discard inactive Cels
+            // before reading a box. A long FLA can have millions of curve
+            // segments on other frames. Only resolve this exposure's boxes.
+            var active = scene.GetActiveObjectMemory(frame);
+            _allBoundsPopulated = active.Length == count;
+            var workers = scene.VirtualAtomCount >= 65536 && !scene.HasObjectDistortions
+                ? ParallelBatch.WorkerCount(active.Length, 256, ParallelBatch.MaximumWorkerCountFor(6))
+                : 1;
+            if (workers > 1)
             {
-                var bounds = UpdateBounds(index);
-                _allObjectBounds = index == 0 ? bounds : RectangleF.Union(_allObjectBounds, bounds);
+                // Warps populate a mutable cache and stay on the owner thread.
+                // Ordinary path bounds read packed geometry only. Dynamically
+                // partition uneven paths, then reduce in a stable order.
+                Parallel.For(0, (active.Length + 63) / 64, new ParallelOptions { MaxDegreeOfParallelism = workers }, block =>
+                {
+                    int end = Math.Min(active.Length, (block + 1) * 64);
+                    for (int i = block * 64; i < end; i++) UpdateBounds(active.Span[i]);
+                });
+            }
+            for (var i = 0; i < active.Length; i++)
+            {
+                var index = _allBoundsPopulated ? i : active.Span[i];
+                var bounds = workers == 1 ? UpdateBounds(index) : CachedWorldBounds(index);
+                _allObjectBounds = i == 0 ? bounds : RectangleF.Union(_allObjectBounds, bounds);
             }
         }
         else

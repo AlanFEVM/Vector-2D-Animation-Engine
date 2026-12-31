@@ -45,6 +45,8 @@ internal sealed partial class StageControl
     }
     internal List<RulerGuide> CurrentRulerGuides => _referenceSceneDefinition?.RulerGuides ?? Scene.RulerGuides;
 
+    internal bool HasRulerGuides => _rulerGuidePreview is not null || CurrentRulerGuides.Count != 0;
+
     internal IEnumerable<(PointF Start, PointF End, RulerGuide Guide)> RulerGuideSegments()
     {
         foreach (var guide in CurrentRulerGuides.Concat(_rulerGuidePreview is { } preview ? new[] { preview } : Array.Empty<RulerGuide>()))

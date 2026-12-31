@@ -40,7 +40,7 @@ internal static partial class FlashDocumentImporter
             var reader = new Q0Reader(input, commands, files, progress, token);
             try
             {
-                reader.Read(path);
+                using (NavigationTrace.Measure("ReadDocument")) reader.Read(path);
                 if (input.BaseStream.ReadByte() != -1) throw new InvalidDataException("Unexpected q0fla data.");
             }
             catch (EndOfStreamException error)
@@ -118,7 +118,7 @@ internal static partial class FlashDocumentImporter
             string Folder(JsonElement item) => item.GetProperty("folder").GetString() is { Length: > 0 } path
                 ? folders[path] : "";
 
-            ReadAssets(count, Folder);
+            using (NavigationTrace.Measure("ReadAssets")) ReadAssets(count, Folder);
             var roots = new Dictionary<ushort, TimelineSpec>();
             using var glows = new Q0GlowSource(path, sceneIds, timelines, _notes, token);
             foreach (var entry in timelines.EnumerateArray().OrderBy(t => sceneIds.Contains(t.GetProperty("id").GetUInt16())))
@@ -155,14 +155,15 @@ internal static partial class FlashDocumentImporter
         {
             var builder = new ImportBuilder(commands, _library, _symbols, _assets, _fps, _notes,
                 true, true, false, progress, token, false);
-            builder.BuildLibrary(false);
+            using (NavigationTrace.Measure("BuildLibrary")) builder.BuildLibrary(false);
             var offset = _canvas is null ? Vector2.Zero : new Vector2(-VectorUnits.FromPixels(_width / 2f), -VectorUnits.FromPixels(_height / 2f));
             foreach (var scene in _scenes)
             {
                 progress?.Report(new("Converting Flash scenes", Item: scene.Name));
                 var staging = new DrawingObjectDefinition { Name = scene.Name };
-                builder.Build(staging, scene, offset);
-                RestoreEditableNativeScene(commands, scene.Name, staging, _fps, _canvas, _notes);
+                using (NavigationTrace.Measure("BuildScene")) builder.Build(staging, scene, offset);
+                using (NavigationTrace.Measure("RestoreScene"))
+                    RestoreEditableNativeScene(commands, scene.Name, staging, _fps, _canvas, _notes);
             }
             token.ThrowIfCancellationRequested();
             int frames = _scenes.Max(s => s.Duration);

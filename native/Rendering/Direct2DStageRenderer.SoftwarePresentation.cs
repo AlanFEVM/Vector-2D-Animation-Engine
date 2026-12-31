@@ -196,21 +196,67 @@ internal sealed partial class Direct2DStageRenderer
         _rasterZoomRevision = -1;
     }
 
+    internal long SoftwareUploadHits { get; private set; }
+
+    // Lives only for one upload. Reuse the ordinary drawing LRU, including
+    // its memory budget, device lifetime and presentation invalidation.
+    internal sealed class SoftwareOutput(Direct2DStageRenderer renderer)
+    {
+        private object? _key;
+        internal ID2D1Bitmap? Cached { get; private set; }
+
+        internal bool TryReuse(StageControl stage, object key)
+        {
+            if (NeedsDrawingOverlays(stage) || stage.DragPreviewScene is not null
+                || stage.BackColor.A != 255 || renderer._capturingShotPreview) return false;
+            renderer.UpdateDrawingView(stage);
+            _key = key;
+            var frames = renderer._drawingFrames;
+            for (int i = frames.Count - 1; i >= 0; i--)
+            {
+                var frame = frames[i];
+                if (frame.Key != key || frame.Camera != renderer._drawingView.Camera) continue;
+                if (i != frames.Count - 1)
+                {
+                    frames.RemoveAt(i);
+                    frames.Add(frame);
+                }
+                Cached = frame.Image;
+                return true;
+            }
+            return false;
+        }
+
+        internal void Cancel() => _key = null;
+
+        internal void Complete(StageControl stage)
+        {
+            if (Cached is not null) renderer.SoftwareUploadHits++;
+            else if (_key is not null && renderer._softwareFrameBitmap is { } bitmap)
+            {
+                renderer.MakeDrawingFrameRoom(stage.ClientSize);
+                renderer._drawingFrames.Add(new(_key, renderer._drawingView.Camera, default, default,
+                    bitmap, default, default));
+                renderer._softwareFrameBitmap = null;
+            }
+        }
+    }
+
     // Flip-model HWNDs retain their last presented frame over subsequent GDI
     // window painting, even after releasing the swap chain. Keep software
     // composition at full resolution and upload only its final presentation.
-    internal bool TryPresentSoftwareFrame(StageControl stage, Action<Graphics> drawFrame, bool preparedFrame = false)
+    internal bool TryPresentSoftwareFrame(StageControl stage, Action<Graphics>? drawFrame = null, bool preparedFrame = false)
     {
         if (!preparedFrame && !stage.ShotWorkspacePreviewActive && !RequiresSoftwareLayerCompositing(stage)
             && !RequiresSoftwareDistortion(stage, allowGpuBitmaps: false)) return false;
-        return TryUploadSoftwareFrame(stage, graphics =>
+        return TryUploadSoftwareFrame(stage, drawFrame is null ? null : graphics =>
         {
             drawFrame(graphics);
             return true;
         });
     }
 
-    internal bool TryUploadSoftwareFrame(StageControl stage, Func<Graphics, bool> tryDrawFrame)
+    internal bool TryUploadSoftwareFrame(StageControl stage, Func<Graphics, bool>? tryDrawFrame)
     {
         if (_disabled || stage.Width <= 0 || stage.Height <= 0) return false;
         var drawing = false;
@@ -227,31 +273,42 @@ internal sealed partial class Direct2DStageRenderer
             var commandStarted = Stopwatch.GetTimestamp();
             // A rejected or stale playback frame must fall through to normal
             // rendering without uploading the previous surface contents.
+            var output = tryDrawFrame is null && _gpuDevice is not null && _target == _gpuDevice.Context
+                ? new SoftwareOutput(this) : null;
             using (var graphics = Graphics.FromImage(_softwareFrameSurface))
-                if (!tryDrawFrame(graphics)) return false;
-            var data = _softwareFrameSurface.LockBits(stage.ClientRectangle, ImageLockMode.ReadOnly,
-                System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
-            try
             {
-                var pitch = checked((uint)data.Stride);
-                if (_softwareFrameBitmap is null)
-                    _softwareFrameBitmap = _target.CreateBitmap(new SizeI(stage.Width, stage.Height),
-                        data.Scan0, pitch, new BitmapProperties(
-                            new D2DPixelFormat(Format.B8G8R8A8_UNorm, D2DAlphaMode.Premultiplied), 96, 96));
-                else if (_softwareFrameBitmap.CopyFromMemory(data.Scan0, pitch).Failure)
-                    throw new InvalidOperationException("Software frame upload failed.");
+                if (tryDrawFrame is null) stage.DrawSoftwareScene(graphics, output);
+                else if (!tryDrawFrame(graphics)) return false;
             }
-            finally { _softwareFrameSurface.UnlockBits(data); }
+            var image = output?.Cached;
+            if (image is null)
+            {
+                var data = _softwareFrameSurface.LockBits(stage.ClientRectangle, ImageLockMode.ReadOnly,
+                    System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+                try
+                {
+                    var pitch = checked((uint)data.Stride);
+                    if (_softwareFrameBitmap is null)
+                        _softwareFrameBitmap = _target.CreateBitmap(new SizeI(stage.Width, stage.Height),
+                            data.Scan0, pitch, new BitmapProperties(
+                                new D2DPixelFormat(Format.B8G8R8A8_UNorm, D2DAlphaMode.Premultiplied), 96, 96));
+                    else if (_softwareFrameBitmap.CopyFromMemory(data.Scan0, pitch).Failure)
+                        throw new InvalidOperationException("Software frame upload failed.");
+                    image = _softwareFrameBitmap;
+                }
+                finally { _softwareFrameSurface.UnlockBits(data); }
+            }
             _target.BeginDraw();
             drawing = true;
             _target.Transform = Matrix3x2.Identity;
-            _target.DrawBitmap(_softwareFrameBitmap, 1f, BitmapInterpolationMode.NearestNeighbor);
+            _target.DrawBitmap(image, 1f, BitmapInterpolationMode.NearestNeighbor);
             LastCommandMilliseconds = Stopwatch.GetElapsedTime(commandStarted).TotalMilliseconds;
             var presentStarted = Stopwatch.GetTimestamp();
             var result = _target.EndDraw();
             drawing = false;
             if (result.Failure) throw new InvalidOperationException("Software frame presentation failed.");
             _gpuDevice?.Present();
+            output?.Complete(stage);
             LastPresentMilliseconds = Stopwatch.GetElapsedTime(presentStarted).TotalMilliseconds;
             _consecutiveFailures = 0;
             return true;

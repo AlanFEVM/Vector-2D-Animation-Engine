@@ -12,6 +12,10 @@ internal sealed partial class StageControl
     private const long DistortBoundaryCacheBudgetBytes = 16L * 1024 * 1024;
     private readonly Dictionary<(VectorScene Scene, int ObjectIndex), DistortResultCacheEntry> _distortResultCache = new();
     private readonly Dictionary<(VectorScene Scene, int ObjectIndex), DistortBoundaryCacheEntry> _distortBoundaryCache = new();
+    // A neighboring GPU frame can discard all scene references while
+    // retaining a few independent native images within the same byte limit.
+    private const int SharedBakeLimit = 64;
+    private readonly List<DistortResultCacheEntry> _detachedBakes = [];
     private long _distortResultCacheBytes;
     private long _distortResultCacheSequence;
     private long _distortBoundaryCacheBytes;
@@ -20,11 +24,19 @@ internal sealed partial class StageControl
     private PendingDistortBake? _pendingDistortBake;
     private System.Windows.Forms.Timer? _distortBakeTimer;
     private long _distortBakeGeneration;
+    // A worker can belong to a different exposure. Count actual requests
+    // that had to draw a provisional image, including a busy queue.
+    private long _deferredDistortDraws;
 
-    private sealed record PendingDistortBake((VectorScene Scene, int ObjectIndex) Key,
-        DistortResultState State, long Generation, CancellationTokenSource Cancellation)
+    private sealed record PendingDistortBake(WeakReference<VectorScene> Scene, int ObjectIndex,
+        DistortResultState State, long Generation, CancellationTokenSource Cancellation, bool Composed)
     {
+        internal bool IsScene(VectorScene? scene) => Scene.TryGetTarget(out var owner) && ReferenceEquals(owner, scene);
+        internal bool Detached { get; set; }
         internal Task<(BitmapDistortRaster? Result, bool Completed)>? Task { get; set; }
+        internal PendingDistortBake? Next { get; set; }
+        internal long SourceBytes { get; init; }
+        internal long RemainingBytes { get; set; }
     }
 
     internal int LastGdiDistortResultBuilds { get; private set; }
@@ -152,6 +164,32 @@ internal sealed partial class StageControl
         return true;
     }
 
+    // Rebuilding an editable exposure assigns new object and warp-array
+    // identities. A native bake depends only on the decoded pixels, sampling,
+    // clipping and the actual transform. Borrow an existing result without
+    // another cache entry or retaining the new scene. Bound the work on misses.
+    private DistortResultCacheEntry? FindEquivalentBake(DistortResultState state)
+    {
+        if (state.Geometry.BitmapData is not { VisibleContours: null } data
+            || _distortResultCache.Count > SharedBakeLimit || state.Geometry.Distortions.Count > 64) return null;
+        foreach (var entry in _distortResultCache.Values)
+            if (Matches(entry)) return entry;
+        foreach (var entry in _detachedBakes)
+            if (Matches(entry)) return entry;
+        return null;
+
+        bool Matches(DistortResultCacheEntry entry)
+        {
+            var other = entry.State;
+            return other.Image == state.Image && other.Sampling == state.Sampling && entry.Result is not null
+                && other.Geometry.BitmapData is { VisibleContours: null } previous
+                && previous.ImageAssetId == data.ImageAssetId
+                && other.Geometry.Distortions.Count == state.Geometry.Distortions.Count
+                && other.Geometry with { BitmapData = data, Distortions = state.Geometry.Distortions } == state.Geometry
+                && other.Geometry.Distortions.SequenceEqual(state.Geometry.Distortions);
+        }
+    }
+
     internal bool TryGetCommittedBitmapDistortion(VectorScene scene, int objectIndex,
         IReadOnlyList<DistortWarp> distortions, out BitmapDistortRaster result, out BitmapSampling sampling)
     {
@@ -171,6 +209,15 @@ internal sealed partial class StageControl
             raster = cached.Result;
             if (raster is null) return false;
             LastGdiDistortResultReuses++;
+        }
+        else if (!Capture && !PlaybackActive && !VectorTransformPreviewActive
+            && ReferenceEquals(scene, UnderlayScene) && CachedDrawingFrame.Key is not null
+            && FindEquivalentBake(state) is { Result: { } borrowed } equivalent)
+        {
+            equivalent.LastUse = ++_distortResultCacheSequence;
+            LastGdiDistortResultReuses++;
+            result = borrowed;
+            return true;
         }
         else if (VectorTransformPreviewActive && !PlaybackActive && ReferenceEquals(scene, UnderlayScene)
             && TryTranslateDistortion(cached, state, out var moved))
@@ -196,6 +243,7 @@ internal sealed partial class StageControl
             if (_paintInProgress && !_renderingCanvasOutput && !PlaybackActive && IsHandleCreated && Parent is not null
                 && (long)source.PixelWidth * source.PixelHeight >= 256 * 256)
             {
+                _deferredDistortDraws++;
                 QueueBitmapDistortion(key, state, source, data);
                 return false;
             }
@@ -226,16 +274,48 @@ internal sealed partial class StageControl
     private void QueueBitmapDistortion((VectorScene Scene, int ObjectIndex) key,
         DistortResultState state, BitmapImageRaster source, BitmapObjectData data)
     {
-        if (_pendingDistortBake is { } pending)
+        // A composed frame can contain several expensive warps. Schedule a
+        // bounded chain while painting it. Only one rasterizer runs at a time
+        // (its rows already run in parallel). Do not require another paint
+        // between objects, or publish a frame with provisional pixels.
+        bool composed = CachedDrawingFrame.Key is not null && ReferenceEquals(key.Scene, UnderlayScene);
+        while (composed && _pendingDistortBake is { Task.IsCompleted: true } previous
+            && (previous.ObjectIndex != key.ObjectIndex || !previous.IsScene(key.Scene)))
+            CollectCompletedDistortion(previous);
+        PendingDistortBake? tail = null;
+        int count = 0;
+        long sourceBytes = source.Pixels.LongLength;
+        for (var pending = _pendingDistortBake; pending is not null; pending = pending.Next)
         {
-            if (pending.Key == key && pending.State != state) pending.Cancellation.Cancel();
-            return;
+            if (pending.ObjectIndex == key.ObjectIndex && pending.IsScene(key.Scene))
+            {
+                if (pending.State != state) pending.Cancellation.Cancel();
+                return;
+            }
+            if (!composed || !pending.IsScene(key.Scene) || pending.Generation != _distortBakeGeneration) return;
+            sourceBytes += pending.SourceBytes;
+            if (++count >= 8 || sourceBytes > DistortResultCacheBudgetBytes) return;
+            tail = pending;
         }
-        var work = new PendingDistortBake(key, state, _distortBakeGeneration, new CancellationTokenSource());
-        _pendingDistortBake = work;
+        var work = new PendingDistortBake(new(key.Scene), key.ObjectIndex, state, _distortBakeGeneration,
+            new CancellationTokenSource(), composed) { SourceBytes = source.Pixels.LongLength };
         DistortResultBakeAttemptCount++;
-        work.Task = Task.Run(() =>
+        if (tail is null)
         {
+            work.Task = Task.Run(() => Bake(DistortResultCacheBudgetBytes));
+            _pendingDistortBake = work;
+        }
+        else
+        {
+            work.Task = tail.Task!.ContinueWith(prior => prior.IsCompletedSuccessfully
+                ? Bake(tail.RemainingBytes) : (null, false), TaskScheduler.Default);
+            tail.Next = work;
+        }
+
+        (BitmapDistortRaster? Result, bool Completed) Bake(long available)
+        {
+            work.RemainingBytes = available;
+            if (available <= 0) return (null, false);
             BitmapDistortRaster? result = null;
             var completed = false;
             try
@@ -245,23 +325,29 @@ internal sealed partial class StageControl
                 var clipped = BitmapImageRasterizer.ApplyObjectClip(source, data);
                 result = BitmapDistortRasterizer.Rasterize(clipped, geometry.Width, geometry.Height,
                     geometry.X, geometry.Y, geometry.Angle, geometry.Distortions, state.Sampling,
-                    DistortResultCacheBudgetBytes, work.Cancellation.Token);
-                completed = !work.Cancellation.IsCancellationRequested;
+                    available, work.Cancellation.Token);
+                // A failed fit in the tail is not a permanent rejection.
+                // Retry with the full budget when this batch has drained.
+                if (result is not null) work.RemainingBytes -= result.Raster.Pixels.LongLength;
+                completed = result is not null || available == DistortResultCacheBudgetBytes;
             }
             catch (OperationCanceledException) { }
             catch (Exception error) when (error is ArgumentException or OutOfMemoryException or ExternalException)
             {
                 AppLog.Info($"Background bitmap distortion could not allocate its result: {error.Message}");
-                completed = !work.Cancellation.IsCancellationRequested;
+                completed = available == DistortResultCacheBudgetBytes;
             }
             return (result, completed);
-        });
+        }
         // Poll completion through the UI message loop: no worker depends on a
         // mutable SynchronizationContext or the Stage's recreatable HWND.
         if (_distortBakeTimer is null)
         {
             _distortBakeTimer = new System.Windows.Forms.Timer { Interval = 15 };
-            _distortBakeTimer.Tick += (_, _) => PollBitmapDistortion();
+            _distortBakeTimer.Tick += (_, _) =>
+            {
+                if (!_paintInProgress && !_offscreenCaptureInProgress) PollBitmapDistortion();
+            };
         }
         _distortBakeTimer.Start();
     }
@@ -269,8 +355,26 @@ internal sealed partial class StageControl
     private void PollBitmapDistortion()
     {
         if (_pendingDistortBake is not { Task.IsCompleted: true } work) return;
-        _distortBakeTimer?.Stop();
-        if (work.Task.IsCompletedSuccessfully)
+        CollectCompletedDistortion(work);
+        while (_pendingDistortBake is { Task.IsCompleted: true } next) CollectCompletedDistortion(next);
+        if (!_disposingResources && !IsDisposed)
+        {
+            // Completion invalidates the provisional base. Other finished
+            // exposures do not depend on this bake and retain their own
+            // geometry, clip, sampling and image-source checks.
+            var preserve = CachedDrawingFrame.Key is not null && CachedDrawingFrame.Frame == Frame
+                && !UsesReferenceProjection && !RendersReferenceProjection && !PlaybackActive;
+            RequestStageFrame(basePresentationChanged: true, preserveReference3DWorkspaceFrameCache: preserve,
+                requestPaint: !_paintInProgress);
+        }
+    }
+
+    // When refilling the queue inside a paint, only commit the result.
+    // The timer or the next paint invalidates once for the completed batch.
+    private void CollectCompletedDistortion(PendingDistortBake work)
+    {
+        if (work.Next is null) _distortBakeTimer?.Stop();
+        if (work.Task!.IsCompletedSuccessfully)
         {
             var result = work.Task.Result;
             CompleteBitmapDistortion(work, result.Result, result.Completed);
@@ -285,25 +389,27 @@ internal sealed partial class StageControl
     private void CompleteBitmapDistortion(PendingDistortBake work, BitmapDistortRaster? result, bool completed)
     {
         if (!ReferenceEquals(_pendingDistortBake, work)) { work.Cancellation.Dispose(); return; }
-        _pendingDistortBake = null;
+        _pendingDistortBake = work.Next;
+        work.Next = null;
         var current = completed && !work.Cancellation.IsCancellationRequested && !_disposingResources
             && work.Generation == _distortBakeGeneration;
         work.Cancellation.Dispose();
-        var (scene, index) = work.Key;
-        if (current && scene.TryGetObjectDistortionsView(index, out var distortions)
+        var index = work.ObjectIndex;
+        if (current && work.Scene.TryGetTarget(out var scene)
+            && scene.TryGetObjectDistortionsView(index, out var distortions)
             && GetDistortObjectGeometryState(scene, index, distortions) == work.State.Geometry
             && scene.TryGetBitmapObjectData(index, out var data)
             && TryDecodeBitmapImage(data, out var source) && source.Key == work.State.Image
             && BitmapImageSampling(data.ImageAssetId) == work.State.Sampling)
         {
-            StoreDistortResult(work.Key, work.State, result);
+            if (work.Detached && (result is null || _distortResultCache.Count >= SharedBakeLimit)) return;
+            StoreDistortResultCore((scene, index), work.State, result, work.Detached);
             if (result is not null)
             {
                 DistortMeshBuildCount++;
                 DistortResultBakeCompletedCount++;
             }
         }
-        if (!_disposingResources && !IsDisposed) RequestStageFrame(basePresentationChanged: true);
     }
 
     private void DrawBitmapDistortResult(Graphics target, BitmapDistortRaster result, BitmapSampling sampling, float opacity)
@@ -332,10 +438,22 @@ internal sealed partial class StageControl
 
     private void StoreDistortResult(
         (VectorScene Scene, int ObjectIndex) key, DistortResultState state, BitmapDistortRaster? result)
+        => StoreDistortResultCore(key, state, result, detached: false);
+
+    private void StoreDistortResultCore(
+        (VectorScene Scene, int ObjectIndex) key, DistortResultState state, BitmapDistortRaster? result,
+        bool detached)
     {
         var bytes = result?.Raster.Pixels.LongLength ?? 0;
         if (bytes > DistortResultCacheBudgetBytes) throw new ArgumentException("Distort result exceeds its cache budget.");
         if (_distortResultCache.Remove(key, out var previous)) _distortResultCacheBytes -= previous.Result?.Raster.Pixels.LongLength ?? 0;
+        while (_detachedBakes.Count > 0 && (_distortResultCacheBytes + bytes > DistortResultCacheBudgetBytes
+            || _distortResultCache.Count + _detachedBakes.Count >= SharedBakeLimit))
+        {
+            var oldest = _detachedBakes.MinBy(entry => entry.LastUse)!;
+            _detachedBakes.Remove(oldest);
+            _distortResultCacheBytes -= oldest.Result!.Raster.Pixels.LongLength;
+        }
         while (_distortResultCache.Count > 0
             && (_distortResultCacheBytes + bytes > DistortResultCacheBudgetBytes
                 || _distortResultCache.Count >= DistortResultCacheMaximumEntries))
@@ -344,21 +462,47 @@ internal sealed partial class StageControl
             _distortResultCache.Remove(oldest.Key);
             _distortResultCacheBytes -= oldest.Value.Result?.Raster.Pixels.LongLength ?? 0;
         }
-        _distortResultCache[key] = new DistortResultCacheEntry(state, result) { LastUse = ++_distortResultCacheSequence };
+        var entry = new DistortResultCacheEntry(state, result) { LastUse = ++_distortResultCacheSequence };
+        if (detached) _detachedBakes.Add(entry);
+        else _distortResultCache[key] = entry;
         _distortResultCacheBytes += bytes;
     }
 
-    private void ClearDistortResultCache()
+    private static bool CanDetachBake(DistortResultState state) =>
+        state.Geometry.BitmapData is { VisibleContours: null } && state.Geometry.Distortions.Count <= 64;
+
+    private void CancelPendingDistortions()
     {
-        _distortBakeGeneration++;
-        _pendingDistortBake?.Cancellation.Cancel();
+        for (var work = _pendingDistortBake; work is not null; work = work.Next) work.Cancellation.Cancel();
+    }
+
+    private void ClearDistortResultCache(bool retainFinishedBakes)
+    {
+        // Transitioning to an adjacent GPU exposure must not restart the
+        // same unfinished group of warps on every loop. Only the original
+        // immutable inputs survive, with a weak owner for final validation.
+        bool retain = retainFinishedBakes && !_disposingResources && _distortResultCache.Count <= SharedBakeLimit;
+        if (retain)
+        {
+            for (var work = _pendingDistortBake; work is not null; work = work.Next)
+            {
+                if (work.Composed && CanDetachBake(work.State)) work.Detached = true;
+                else work.Cancellation.Cancel();
+            }
+        }
+        else
+        {
+            _distortBakeGeneration++;
+            CancelPendingDistortions();
+        }
         if (_disposingResources)
         {
             _distortBakeTimer?.Dispose();
             _distortBakeTimer = null;
-            if (_pendingDistortBake is { } retired)
+            while (_pendingDistortBake is { } retired)
             {
-                _pendingDistortBake = null;
+                _pendingDistortBake = retired.Next;
+                retired.Next = null;
                 _ = retired.Task!.ContinueWith(task =>
                 {
                     _ = task.Exception;
@@ -366,8 +510,22 @@ internal sealed partial class StageControl
                 }, TaskScheduler.Default);
             }
         }
+        if (!retain)
+        {
+            _detachedBakes.Clear();
+            _distortResultCacheBytes = 0;
+        }
+        else
+        {
+            foreach (var entry in _distortResultCache.Values)
+            {
+                if (entry.Result is null) continue;
+                if (CanDetachBake(entry.State))
+                    _detachedBakes.Add(entry);
+                else _distortResultCacheBytes -= entry.Result.Raster.Pixels.LongLength;
+            }
+        }
         _distortResultCache.Clear();
-        _distortResultCacheBytes = 0;
         _distortBoundaryCache.Clear();
         _distortBoundaryCacheBytes = 0;
         _bitmapPreviewRasters.Clear();

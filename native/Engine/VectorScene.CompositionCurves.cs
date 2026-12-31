@@ -8,15 +8,35 @@ internal sealed partial class VectorScene
 
     // Quantization and adaptive sampling depend only on this object's world
     // coordinates. The ordered append still decides cache hits and ownership.
-    internal sealed record PreparedCurve(PathBezierNode[][] Nodes, PointF[][] Samples, RectangleF Bounds);
+    internal sealed record PreparedCurve(PathBezierNode[][] LocalNodes, PointF[][] LocalSamples, RectangleF Bounds);
+
+    // Both preparation routines allocated fresh arrays. Localize those arrays
+    // on their worker before transferring ownership to the ordered append.
+    // The source controls stay in world space for the exact cache comparison.
+    private static PreparedCurve LocalizeCurve(PathBezierNode[][] nodes, PointF[][] samples, RectangleF bounds)
+    {
+        var center = CurveCenter(bounds);
+        for (int i = 0; i < nodes.Length; i++)
+        {
+            foreach (ref var node in nodes[i].AsSpan())
+                node = new(Local(node.Anchor), Local(node.IncomingControl), Local(node.OutgoingControl));
+            foreach (ref var point in samples[i].AsSpan()) point = Local(point);
+        }
+        return new(nodes, samples, bounds);
+
+        PointF Local(PointF point) => VectorUnits.Quantize(new PointF(point.X - center.X, point.Y - center.Y));
+    }
+
+    private static PointF CurveCenter(RectangleF bounds) => VectorUnits.Quantize(new PointF(
+        bounds.Left + bounds.Width * 0.5f, bounds.Top + bounds.Height * 0.5f));
 
     internal static PreparedCurve? PrepareComposedPath(PathBezierNode[][] contours) =>
         TryPreparePathBezierContours(contours, out var nodes, out var samples, out var bounds)
-            ? new(nodes, samples, bounds) : null;
+            ? LocalizeCurve(nodes, samples, bounds) : null;
 
     internal static PreparedCurve? PrepareComposedStroke(PathBezierNode[] line) =>
         TryPrepareFreehandBezierNodes(line, out var nodes, out var samples, out var bounds)
-            ? new([nodes], [samples], bounds) : null;
+            ? LocalizeCurve([nodes], [samples], bounds) : null;
 
     internal sealed class CompositionCurveCache
     {
@@ -30,16 +50,24 @@ internal sealed partial class VectorScene
 
         // During parallel preparation this is a hint only. Earlier objects
         // can collapse, so TryAppend must check the actual index and geometry.
-        internal bool HasCandidate(int index) => _entries.ContainsKey(index);
+        internal bool HasCandidate(int index, PathBezierNode[][]? contours, PathBezierNode[]? line, float stroke) =>
+            _entries.TryGetValue(index, out var item) && Matches(item, contours, line, stroke);
+
+        private static bool Matches(Entry item, PathBezierNode[][]? contours, PathBezierNode[]? line, float stroke)
+        {
+            if (item.Open != (line != null) || item.Stroke != stroke || item.World.Length != (contours?.Length ?? 1))
+                return false;
+            for (var i = 0; i < item.World.Length; i++)
+                if (!item.World[i].AsSpan().SequenceEqual(line ?? contours![i])) return false;
+            return true;
+        }
 
         internal bool TryAppend(VectorScene scene, int layer, PathBezierNode[][]? contours, PathBezierNode[]? line,
             float stroke, Color fill, Color outline, uint atoms, out int index)
         {
             index = -1;
-            if (!_entries.TryGetValue(scene.ObjectCount, out var item) || item.Open != (line != null)
-                || item.Stroke != stroke || item.World.Length != (contours?.Length ?? 1)) return false;
-            for (var i = 0; i < item.World.Length; i++)
-                if (!item.World[i].AsSpan().SequenceEqual(line ?? contours![i])) return false;
+            if (!_entries.TryGetValue(scene.ObjectCount, out var item) || !Matches(item, contours, line, stroke))
+                return false;
 
             // Keep the normal append path for layer, exposure, paint, order and
             // atom accounting. Editing the result must never mutate this cache.

@@ -61,6 +61,133 @@ internal static partial class Benchmark
             && changed.TryGetPathBezierLocalContours(0, out var edited)
             && edited[1][0].OutgoingControl != edited[1][0].Anchor,
             "A changed hole or stroke width incorrectly reused the old composition.");
+        AssertDenseCurveComposition(path, line);
+        AssertCurveChunkBoundary(path, line);
+    }
+
+    private static void AssertCurveChunkBoundary(PathBezierNode[][] path, PathBezierNode[] line)
+    {
+        var project = VectorProject.CreateEmpty();
+        var symbol = project.DrawingObjects[0];
+        var scene = project.Scenes[0];
+        var source = symbol.Scene;
+        source.CreateEmpty();
+        // Reuse a slot that held a primitive for a stroke in the partial chunk.
+        source.AppendObject(0, PointF.Empty, new SizeF(16, 24), 0, 0, Color.Blue, Color.Black, 4, ShapeKind.Rectangle);
+        for (int i = 0; i < 2047; i++)
+            source.AppendComposedPathBezierObjectContours(0, path, 0, Color.Teal, Color.Black, 8);
+        source.AppendComposedFreehandBezierStroke(0, line, [], 20.25f, Color.Red, 4);
+        source.AppendComposedPathBezierObjectContours(0, path, 0, Color.Gold, Color.Black, 8);
+        source.CompleteDeferredBuild();
+        AssertTimeline(project.TryAddSceneInstance(scene.Id, symbol.Id, new PointF(35, 12), 0, out var placement),
+            "Missing curve chunk boundary instance.");
+        placement!.RotationZ = 17;
+
+        (VectorScene Scene, SceneCompositionResult Result) Compose(int workers)
+        {
+            using var limit = ParallelBatch.PushWorkerLimit(workers);
+            var output = new VectorScene();
+            return (output, SceneCompositionBuilder.Build(output, scene, project.DrawingObjects, 0));
+        }
+
+        var (serial, expected) = Compose(1);
+        var (parallel, actual) = Compose(4);
+        AssertTimeline(serial.ObjectCount == 2050 && parallel.ObjectCount == serial.ObjectCount
+            && serial.VirtualAtomCount < 100_000 && serial.VirtualAtomCount == parallel.VirtualAtomCount
+            && serial.CellObjects.SequenceEqual(parallel.CellObjects) && serial.CellStart.SequenceEqual(parallel.CellStart)
+            && expected.ObjectOwners.SequenceEqual(actual.ObjectOwners) && expected.ObjectPoses.SequenceEqual(actual.ObjectPoses)
+            && expected.ObjectMaterials.SequenceEqual(actual.ObjectMaterials), "Partial chunk metadata or order changed.");
+        for (int i = 0; i < serial.ObjectCount; i++)
+        {
+            var same = serial.ShapeKind[i] == parallel.ShapeKind[i] && serial.Argb[i] == parallel.Argb[i]
+                && serial.GetObjectWorldBounds(i) == parallel.GetObjectWorldBounds(i);
+            if (serial.TryGetPathLocalContours(i, out var pathSamples))
+                same &= parallel.TryGetPathLocalContours(i, out var other) && pathSamples.Length == other.Length
+                    && pathSamples.Zip(other).All(pair => pair.First.SequenceEqual(pair.Second));
+            if (serial.TryGetFreehandLocalPoints(i, out var points))
+                same &= parallel.TryGetFreehandLocalPoints(i, out var stroke) && points.SequenceEqual(stroke);
+            AssertTimeline(same, $"Curve chunk mismatch at object {i}.");
+        }
+    }
+
+    private static void AssertDenseCurveComposition(PathBezierNode[][] path, PathBezierNode[] line)
+    {
+        var project = VectorProject.CreateEmpty();
+        var symbol = project.DrawingObjects[0];
+        var scene = project.Scenes[0];
+        symbol.Scene.CreateEmpty();
+        symbol.Scene.AppendComposedPathBezierObjectContours(0, path, 0, Color.Blue, Color.Black, 1024);
+        symbol.Scene.AppendComposedFreehandBezierStroke(0, line, [], 20.25f, Color.Red, 1024);
+        symbol.Scene.CompleteDeferredBuild();
+        for (int i = 0; i < 64; i++)
+        {
+            AssertTimeline(project.TryAddSceneInstance(scene.Id, symbol.Id, new PointF(i * 35, i * 12), 0,
+                out var placement), "Missing dense curve instance.");
+            placement!.RotationZ = 15 + i;
+        }
+        var cache = new VectorScene.CompositionCurveCache();
+        VectorScene Compose(int workers)
+        {
+            using var limit = ParallelBatch.PushWorkerLimit(workers);
+            var output = new VectorScene { CompositionCurves = workers == 1 ? null : cache };
+            SceneCompositionBuilder.Build(output, scene, project.DrawingObjects, 0);
+            return output;
+        }
+        for (int pass = 0; pass < 2; pass++)
+        {
+            if (pass == 1) scene.Instances[0].RotationZ += 5;
+            var serial = Compose(1);
+            var parallel = Compose(4);
+            AssertTimeline(serial.ObjectCount == 128 && parallel.ObjectCount == serial.ObjectCount
+                && serial.VirtualAtomCount >= 100_000 && serial.VirtualAtomCount == parallel.VirtualAtomCount
+                && serial.CellObjects.SequenceEqual(parallel.CellObjects) && serial.CellStart.SequenceEqual(parallel.CellStart)
+                && cache.Hits == (pass == 0 ? 0 : 126), "Dense curve ordering or cache invalidation changed.");
+            if (pass == 0) AssertDenseSnapshotRestore(serial);
+            for (int i = 0; i < serial.ObjectCount; i++)
+            {
+                var equal = serial.TryGetPathBezierWorldContours(i, out var contours)
+                    ? parallel.TryGetPathBezierWorldContours(i, out var other) && contours.Length == other.Length
+                        && contours.Zip(other).All(pair => pair.First.SequenceEqual(pair.Second))
+                    : serial.TryGetFreehandBezierWorldNodes(i, out var stroke)
+                        && parallel.TryGetFreehandBezierWorldNodes(i, out var second) && stroke.SequenceEqual(second);
+                AssertTimeline(equal && serial.GetObjectWorldBounds(i) == parallel.GetObjectWorldBounds(i),
+                    $"Parallel composition changed object {i} on pass {pass}.");
+            }
+        }
+    }
+
+    private static void AssertDenseSnapshotRestore(VectorScene staging)
+    {
+        var source = staging.CreateSnapshot();
+        var path = source.PathBezierLocalContours.Keys.First();
+        var stroke = source.FreehandBezierLocalNodes.Keys.First();
+        source.PathBezierLocalContours[path] = [];
+        source.FreehandBezierLocalNodes[stroke] = [];
+        VectorScene Restore(int workers)
+        {
+            using var limit = ParallelBatch.PushWorkerLimit(workers);
+            var result = new VectorScene();
+            result.RestoreSnapshot(source);
+            return result;
+        }
+        var serial = Restore(1);
+        var parallel = Restore(4);
+        var a = serial.CreateSnapshot();
+        var b = parallel.CreateSnapshot();
+        AssertTimeline(a.PathLocalContours.Count == 64 && a.FreehandLocalPoints.Count == 64
+            && a.PathBezierLocalContours.Count == 63 && a.FreehandBezierLocalNodes.Count == 63
+            && a.PathBezierLocalContours.Keys.SequenceEqual(b.PathBezierLocalContours.Keys)
+            && a.FreehandBezierLocalNodes.Keys.SequenceEqual(b.FreehandBezierLocalNodes.Keys)
+            && a.PathLocalContours.All(p => Equal(p.Value, b.PathLocalContours[p.Key]))
+            && a.PathBezierLocalContours.All(p => Equal(p.Value, b.PathBezierLocalContours[p.Key]))
+            && a.FreehandLocalPoints.All(p => p.Value.SequenceEqual(b.FreehandLocalPoints[p.Key]))
+            && a.FreehandBezierLocalNodes.All(p => p.Value.SequenceEqual(b.FreehandBezierLocalNodes[p.Key]))
+            && serial.MaxHalfExtent == parallel.MaxHalfExtent
+            && serial.CellObjects.SequenceEqual(parallel.CellObjects) && serial.CellStart.SequenceEqual(parallel.CellStart),
+            "Parallel snapshot restore changed curve normalization, sampling, fallback or spatial order.");
+
+        static bool Equal<T>(T[][] x, T[][] y) => x.Length == y.Length
+            && x.Zip(y).All(pair => pair.First.SequenceEqual(pair.Second));
     }
 
     private static void RunProjectDocumentStructureRegression()
@@ -117,6 +244,8 @@ internal static partial class Benchmark
         var unused = scaleZDefaultsProject.AddDrawingObject("Unused");
         scaleZDefaultsProject.AddScene("Inactive");
         scaleZChild.Scene.AddFreehandStroke(0, [new(0, 0), new(200, 300)], 20, Color.Red, false, 3);
+        var eager = new VectorScene();
+        eager.RestorePlaybackGeometry(scaleZChild.Scene.CreateSnapshot());
         var playback = new VectorProject.PlaybackSnapshot(scaleZDefaultsProject, scaleZDefaultsProject.Scenes[0]);
         scaleZChild.Scene.TranslateObjectsForPreview([0], 300, 0);
         var playing = playback.Restore();
@@ -126,6 +255,25 @@ internal static partial class Benchmark
             && playing.DrawingObjects[1].Scene.X[0] != scaleZChild.Scene.X[0]
             && playing.Scenes[0].Instances.Single().ScaleZ == 2.75f,
             "Playback snapshot lost nested content, retained unused roots or shared editable geometry.");
+        var restoredChild = playing.DrawingObjects[1].Scene;
+        var revisions = (restoredChild.GeometryRevision, restoredChild.SummaryRevision);
+        AssertTimeline(RequireField(typeof(VectorScene), "_summaries").GetValue(restoredChild) is null
+            && RequireField(typeof(VectorScene), "_cells").GetValue(restoredChild) is null,
+            "The playback copy eagerly allocated unused source grids.");
+        Parallel.For(0, 4, _ =>
+        {
+            AssertTimeline(restoredChild.CellStart.SequenceEqual(eager.CellStart)
+                && restoredChild.CellObjects.SequenceEqual(eager.CellObjects)
+                && restoredChild.TileCount.SequenceEqual(eager.TileCount)
+                && restoredChild.TileAtoms.SequenceEqual(eager.TileAtoms)
+                && restoredChild.TileArgb.SequenceEqual(eager.TileArgb)
+                && restoredChild.OverviewCount.SequenceEqual(eager.OverviewCount)
+                && restoredChild.OverviewAtoms.SequenceEqual(eager.OverviewAtoms)
+                && restoredChild.OverviewArgb.SequenceEqual(eager.OverviewArgb),
+                "A concurrent playback query observed incomplete spatial grids.");
+        });
+        AssertTimeline(revisions == (restoredChild.GeometryRevision, restoredChild.SummaryRevision),
+            "Reading a deferred grid changed the playback scene revisions.");
         var restoredScaleZDefaults = VectorProject.RestoreRestartSnapshot(
             scaleZDefaultsProject.CreateRestartSnapshot());
         AssertTimeline(

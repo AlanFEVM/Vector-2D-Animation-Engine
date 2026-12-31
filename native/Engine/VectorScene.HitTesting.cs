@@ -1309,7 +1309,8 @@ internal sealed partial class VectorScene
         const int maxDepth = 9;
         const float flatnessUnits = 0.35f;
         if (depth >= maxDepth
-            || Math.Max(DistanceToSegment(control1, start, end), DistanceToSegment(control2, start, end)) <= flatnessUnits)
+            || DistanceToSegment(control1, start, end) <= flatnessUnits
+                && DistanceToSegment(control2, start, end) <= flatnessUnits)
         {
             return;
         }
@@ -1936,16 +1937,21 @@ internal sealed partial class VectorScene
 
     private static float PolygonArea(IReadOnlyList<PointF> polygon)
     {
-        if (polygon.Count < 3) return 0;
+        var count = polygon.Count;
+        if (count < 3) return 0;
         var origin = polygon[0];
+        var previous = polygon[1];
+        var ax = (double)previous.X - origin.X;
+        var ay = (double)previous.Y - origin.Y;
         var area = 0d;
-        for (var i = 1; i < polygon.Count - 1; i++)
+        for (var i = 2; i < count; i++)
         {
-            var ax = (double)polygon[i].X - origin.X;
-            var ay = (double)polygon[i].Y - origin.Y;
-            var bx = (double)polygon[i + 1].X - origin.X;
-            var by = (double)polygon[i + 1].Y - origin.Y;
+            var point = polygon[i];
+            var bx = (double)point.X - origin.X;
+            var by = (double)point.Y - origin.Y;
             area += ax * by - bx * ay;
+            ax = bx;
+            ay = by;
         }
 
         return (float)(area * 0.5d);

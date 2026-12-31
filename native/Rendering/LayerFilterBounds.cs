@@ -2,13 +2,11 @@ namespace VectorAnimationEngine;
 
 internal static class LayerFilterBounds
 {
-    // Memory budget for one isolated GDI compositing surface. A surface keeps a
-    // 32bpp PArgb bitmap (4 bytes/pixel) plus two managed int copies used by the
-    // non-Normal blend modes (8 bytes/pixel), about 12 bytes/pixel together.
-    // 10,000,000 pixels caps a surface near 120 MB and also bounds the filter
-    // scratch arrays (about 16 bytes/pixel, transient). Without the cap, a 30 px
-    // blur at 32x already asks for ~54 million pixels (~650 MB) and at 64x for
-    // ~182 million (~2 GB). The value also keeps a plain 4K viewport (8.3 million
+    // Preserve the original surface budget. Non-Normal blending now needs
+    // just two rows per worker, but the filter scratch arrays can still cost
+    // about 16 bytes/pixel. Without the cap, a 30 px blur at 32x already asks
+    // for ~54 million pixels and at 64x for ~182 million pixels.
+    // The value also keeps a plain 4K viewport (8.3 million
     // pixels) inside the budget so 1x rendering on a 4K display is untouched.
     // Keep this near MaximumReference3DOpticalSurfacePixels so both raster paths
     // share one scale.
@@ -97,8 +95,18 @@ internal static class LayerFilterBounds
     internal static SymbolFilterPadding GetPadding(VectorScene scene, float pixelScale)
     {
         if (!scene.HasSymbolFilters) return default;
+        if (!float.IsFinite(pixelScale) || pixelScale <= 0) throw new ArgumentOutOfRangeException(nameof(pixelScale));
         var values = new SymbolFilterPadding[scene.LayerCount];
         var resolved = new byte[scene.LayerCount];
+        // Match Array.IndexOf in GetLayerParentIndex, including first-match
+        // semantics for duplicate ids. Avoid a full scan for every child.
+        Dictionary<string, int>? parents = null;
+        if (scene.LayerCount >= 64)
+        {
+            parents = new(scene.LayerCount, StringComparer.Ordinal);
+            for (int i = 0; i < scene.LayerIds.Length; i++)
+                if (!string.IsNullOrWhiteSpace(scene.LayerIds[i])) parents.TryAdd(scene.LayerIds[i], i);
+        }
         var result = default(SymbolFilterPadding);
         for (var layer = 0; layer < scene.LayerCount; layer++)
         {
@@ -117,8 +125,15 @@ internal static class LayerFilterBounds
             if (resolved[layer] == 2) return values[layer];
             if (resolved[layer] == 1) throw new InvalidDataException("Cyclic symbol filter groups.");
             resolved[layer] = 1;
-            var own = SymbolFilterRasterizer.GetPadding(scene.GetLayerSymbolFilters(layer), pixelScale);
-            var parent = scene.GetLayerParentIndex(layer);
+            // Color transforms affect the pixels but add no halo. Still visit
+            // every parent so nested padding and cycle detection are unchanged.
+            var filters = scene.GetLayerSymbolFilters(layer);
+            var own = filters.HasEffectsBeyondColorTransform
+                ? SymbolFilterRasterizer.GetPadding(filters, pixelScale) : default;
+            int parent = parents is null ? scene.GetLayerParentIndex(layer)
+                : layer < scene.LayerParentIds.Length && scene.LayerParentIds[layer] is { } id
+                    && parents.TryGetValue(id, out int index) && scene.GetLayerKind(index) == DrawingLayerKind.Folder
+                    ? index : -1;
             var inherited = parent >= 0 ? Resolve(parent) : default;
             values[layer] = new(checked(own.Left + inherited.Left), checked(own.Top + inherited.Top),
                 checked(own.Right + inherited.Right), checked(own.Bottom + inherited.Bottom));

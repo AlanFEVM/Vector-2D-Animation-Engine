@@ -1485,7 +1485,14 @@ internal sealed partial class VectorScene
 
     private void RefreshGeometryExtents()
     {
-        var workers = ParallelBatch.WorkerCount(ObjectCount, 8192);
+        // Imported paths can have millions of curve segments in only a few
+        // hundred objects. Keep the existing grain for simple objects and
+        // leave lazy distortion-cache writes on the owner thread.
+        var dense = VirtualAtomCount >= 100_000
+            && _pathBezierLocalContours.Count + _freehandBezierLocalNodes.Count >= 64;
+        var grain = dense ? 64 : 8192;
+        var workers = HasObjectDistortions ? 1 : ParallelBatch.WorkerCount(ObjectCount, grain,
+            dense ? ParallelBatch.MaximumWorkerCountFor(6) : ParallelBatch.MaximumWorkerCount);
         if (workers == 1)
         {
             MaxHalfExtent = 128;
@@ -1494,7 +1501,7 @@ internal sealed partial class VectorScene
         else
         {
             var maxima = new float[workers];
-            ParallelBatch.For(ObjectCount, 8192, (worker, start, end) =>
+            ParallelBatch.For(ObjectCount, grain, (worker, start, end) =>
             {
                 var maximum = 128f;
                 for (var i = start; i < end; i++) maximum = Math.Max(maximum, ObjectHalfExtent(i));

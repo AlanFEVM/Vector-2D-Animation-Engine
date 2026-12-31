@@ -731,7 +731,6 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
             ClearBaseFrameCache();
             return false;
         }
-        ClearSoftwareFramePresentation();
         ClearTransientGradientBrushes();
         ClearTransientReference3DMaterialBitmaps();
         ClearTransientShapeGradientBitmaps();
@@ -743,12 +742,16 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
         {
             EnsureTarget(stage);
             if (_target is null) return false;
-            if (!needsLayerCompositing && stage.NavigationPreviewEnabled
+            // The composited route maintains its own moving surface, including
+            // full paint validation when an editor mutates packed colors.
+            var drawingKey = DrawingFrameKey(stage, allowPan: !needsLayerCompositing);
+            var drawingFrame = drawingKey is null ? null : FindDrawingFrame(stage, drawingKey);
+            if (drawingFrame is null && !needsLayerCompositing && stage.NavigationPreviewEnabled
                 && stage.UnderlayScene is { HasSymbolFilters: false, ObjectCount: >= 128 } artwork
                 && Array.IndexOf(artwork.ShapeKind, ShapeKind.Path, 0, artwork.ObjectCount) >= 0)
                 PrepareFilteredRange(stage, meshOnly: true);
-            var glow = tryGlow && PreparePlanarGlow(stage);
-            if (needsFilterPreview && !glow && !PrepareFilteredRange(stage))
+            var glow = drawingFrame is null && tryGlow && PreparePlanarGlow(stage);
+            if (drawingFrame is null && needsFilterPreview && !glow && !PrepareFilteredRange(stage))
             {
                 ClearBaseFrameCache();
                 stage.Reference3DGpuOpticsEnabled = false;
@@ -760,6 +763,9 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
                 && RequiresSoftwareDistortion(stage, planarShot: stage.ShotWorkspacePreviewActive || stage.UsesSpatialFrontProjection))
                 return false;
             if (stage.ShotWorkspacePreviewActive && _target is not ID2D1DeviceContext) return false;
+            // Keep the reusable upload surface until all software fallback
+            // checks have passed, including mask and warp eligibility.
+            ClearSoftwareFramePresentation();
             try
             {
                 // The retained front-view terrain pass has no optical surfaces. Switching the
@@ -806,7 +812,7 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
             var cacheMaintenanceStarted = Stopwatch.GetTimestamp();
             if (blockTiles is null && (!fastPlayback || cacheLoop) && !stage.ShotWorkspacePreviewActive)
                 PrepareReference3DWorkspaceFrameCache(stage);
-            if (!fastPlayback)
+            if (!fastPlayback && drawingFrame is null)
             {
                 PrepareFreehandGeometryCache(
                     editableScene,
@@ -814,7 +820,7 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
                     stage.OnionSkinScene,
                     stage.DragPreviewScene);
             }
-            if (!fastPlayback && CacheMembershipChanged(
+            if (!fastPlayback && drawingFrame is null && CacheMembershipChanged(
                     editableScene,
                     stage.UnderlayScene,
                     stage.OnionSkinScene,
@@ -847,6 +853,33 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
             }
 
             var liveSymbolReference = PrepareSymbolReferenceForDraw(stage, out var useSymbolReferenceMesh, out var mirroredSymbolReference);
+            // Same device, format and pixel grid. Restore the complete opaque
+            // canvas before BeginDraw, leaving every editor overlay live. A
+            // device which cannot copy directly still uses DrawBitmap below.
+            var restoreStarted = Stopwatch.GetTimestamp();
+            bool restoredDrawing = drawingFrame is not null && _gpuDevice?.TargetBitmap is { } backBuffer
+                && backBuffer.CopyFromBitmap(Point.Empty, drawingFrame.Image, stage.ClientRectangle).Success;
+            if (restoredDrawing && !NeedsDrawingOverlays(stage))
+            {
+                stage.BeginScenePassOrder();
+                stats = ReplayDrawingFrame(stage, drawingFrame!);
+                ClearCollisionTerrainOverlayGeometry();
+                ClearLayerContentHighlightCommands();
+                ClearSelectionCommands();
+                ClearSelectionElementGeometry();
+                _mergedSelectionActive = false;
+                _mergedSelectionObjects.Clear();
+                ClearPressureInkGeometry();
+                DiagnosticSelectionMilliseconds = DiagnosticLodDetailMilliseconds = DiagnosticEndDrawMilliseconds = 0;
+                LastCommandMilliseconds = Stopwatch.GetElapsedTime(restoreStarted).TotalMilliseconds;
+                var started = Stopwatch.GetTimestamp();
+                using (NavigationTrace.Measure("Present")) _gpuDevice!.Present();
+                LastPresentMilliseconds = DiagnosticSwapChainPresentMilliseconds =
+                    Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                DrawingFrameDirectPresents++;
+                _consecutiveFailures = 0;
+                return true;
+            }
             _target.BeginDraw();
             drawingStarted = true;
             var commandStarted = Stopwatch.GetTimestamp();
@@ -981,7 +1014,19 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
 
             var objectDrawLimit = ObjectDrawLimit(stage.Zoom);
             RenderStats editableStats;
-            if (glow)
+            DrawingFrame? drawingPan = null;
+            bool storeDrawing = false;
+            if (drawingFrame is not null)
+            {
+                if (!restoredDrawing)
+                {
+                    var bounds = Rect(0, 0, stage.Width, stage.Height);
+                    _target.DrawBitmap(drawingFrame.Image, bounds, 1, BitmapInterpolationMode.NearestNeighbor, bounds);
+                }
+                stats = ReplayDrawingFrame(stage, drawingFrame);
+                editableStats = drawingFrame.Editable;
+            }
+            else if (glow)
             {
                 ClearBaseFrameCache();
                 stats = DrawPlanarGlow(stage, out editableStats);
@@ -1050,7 +1095,13 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
                         _planarUnderlayTree = default;
                     }
                 }
-                else DrawPlanarArtwork();
+                else
+                {
+                    if (drawingKey is not null && stage.VectorPreviewActive && blockTiles is null
+                        && !needsLayerCompositing)
+                        drawingPan = FindDrawingPan(stage, drawingKey);
+                    DrawPlanarArtwork();
+                }
                 editableStats = planarStats;
 
                 void DrawPlanarArtwork()
@@ -1102,6 +1153,7 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
 
                 if (layeredUnderlay) underlayStats = underlayStats with { DrawnObjects = _underlayDrawnObjects };
                 stats = RenderStats.Combine(RenderStats.Combine(onionSkinStats, underlayStats), editableStats);
+                storeDrawing = drawingKey is not null && !stage.VectorPreviewActive && blockTiles is null;
                 if (blockTiles is not null || stage.PlaybackActive || stage.BlockChunkDragActive || stage.VectorPreviewActive || _vectorTree is not null)
                 {
                     // Playback never reuses this mutable frame. Copying the
@@ -1115,7 +1167,13 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
                 }
             }
 
-            DrawCanvasFrame(stage);
+            if (drawingFrame is null) DrawCanvasFrame(stage);
+            if (drawingPan is not null)
+            {
+                CopyDrawingPan(drawingPan);
+                _planarPanOverlap = default;
+            }
+            if (storeDrawing) StoreDrawingFrame(stage, drawingKey!, stats, editableStats);
             if (stage.DragPreviewScene is { } dragPreview)
             {
                 stage.Scene = dragPreview;
@@ -1210,6 +1268,7 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
             stage.Scene = editableScene;
             _planarGlow?.EndFrame();
             _drawPlanarColorGroups = false;
+            _planarPanOverlap = default;
             _filteredPreviewLayer = -1;
             _meshFrame = false;
             _meshWarpLayers.Clear();
@@ -1953,7 +2012,7 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
         var masks = GetCompositionMasks(stage, scene, maskPlan);
         var drawn = _vectorTree is not null && _underlayDrawingRange is { } rangeToDraw
             ? DrawComposedVectors(stage, scene, rangeToDraw, masks, maskPlan)
-            : TryDrawVectorGroups(stage, scene, drawLimit, masks, maskPlan)
+            : (_planarPanOverlap.IsEmpty ? TryDrawVectorGroups(stage, scene, drawLimit, masks, maskPlan) : null)
             ?? _renderOrder.DrawLayers(
             scene,
             drawLimit,
@@ -2166,17 +2225,7 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
         if (maskGeometry is null) return;
 
         using var targetLayer = _target!.CreateLayer();
-        var parameters = new LayerParameters
-        {
-            ContentBounds = Rect(0, 0, _targetSize.Width, _targetSize.Height),
-            GeometricMask = maskGeometry,
-            MaskAntialiasMode = AntialiasMode.PerPrimitive,
-            MaskTransform = Matrix3x2.Identity,
-            Opacity = 1f,
-            OpacityBrush = null,
-            LayerOptions = LayerOptions.None
-        };
-        _target.PushLayer(parameters, targetLayer);
+        _target.PushLayer(SceneMaskParameters(maskGeometry), targetLayer);
         try
         {
             DrawLayerContents(stage, scene, layer, objects, start);
@@ -2186,6 +2235,17 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
             _target.PopLayer();
         }
     }
+
+    private LayerParameters SceneMaskParameters(ID2D1Geometry geometry) => new()
+    {
+        ContentBounds = Rect(0, 0, _targetSize.Width, _targetSize.Height),
+        GeometricMask = geometry,
+        MaskAntialiasMode = AntialiasMode.PerPrimitive,
+        MaskTransform = Matrix3x2.Identity,
+        Opacity = 1f,
+        OpacityBrush = null,
+        LayerOptions = LayerOptions.None
+    };
 
     private void DrawLayerContents(StageControl stage, VectorScene scene, int layer, IReadOnlyList<int> objects, int start)
     {
@@ -2232,7 +2292,14 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
         }
 
         var deferredFillObjects = stage.SelectionFillDragFrontObjectsFor(scene);
-        if (_distortPreviewPaths.Count == 0 && (deferredFillObjects is null or { Count: 0 })
+        if (!_planarPanOverlap.IsEmpty && start == 0 && (deferredFillObjects is null or { Count: 0 }))
+        {
+            // Cull before the layer renderer submits a whole retained path list.
+            // Keep its complete cache entry intact for the settled repaint.
+            objects = PlanarPanEdgeObjects(scene, objects);
+            if (objects.Count == 0) return;
+        }
+        else if (_distortPreviewPaths.Count == 0 && (deferredFillObjects is null or { Count: 0 })
             && (TryDrawBitmapLayerCommands(stage, scene, layer, objects, start)
                 || TryDrawBlockMoveLayer(stage, scene, layer, objects, start)
                 || TryDrawAffineBitmapLayer(stage, scene, objects, start, allowGpuWarp: true)
@@ -2243,14 +2310,62 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
             return;
         }
 
-        if (!_planarPanOverlap.IsEmpty && start == 0 && (deferredFillObjects is null or { Count: 0 }))
+        if (stage.SceneCompositionMaskClips.Count != 0 && objects.Count > 1 && stage.HasSceneCompositionMaskClips(scene))
         {
-            objects = PlanarPanEdgeObjects(scene, objects);
-            if (objects.Count == 0) return;
+            using var masks = new PlanarMaskPass(this, stage);
+            SceneRenderOrder.DrawObjectPasses(scene, objects, start, deferredFillObjects, masks);
+            return;
         }
         var direct = !stage.SelectionMoveFeedbackActive && stage.SceneCompositionMaskClips.Count == 0;
         SceneRenderOrder.DrawObjectPasses(scene, objects, start, deferredFillObjects,
             new DirectObjectPass(this, stage, direct));
+    }
+
+    // A shared mask is often applied to every object of an imported layer.
+    // Reuse the path and the empty D2D layer only for this pass. Push and pop
+    // per object so translucent overlaps keep their original edge coverage.
+    private sealed class PlanarMaskPass(Direct2DStageRenderer renderer, StageControl stage)
+        : SceneRenderOrder.IObjectPassSink, IDisposable
+    {
+        private SceneCompositionMaskClip? _clip;
+        private ID2D1PathGeometry? _geometry;
+        private ID2D1Layer? _layer;
+
+        public void Draw(int index, SceneRenderPass pass)
+        {
+            var clips = stage.GetSceneCompositionMaskClips(index);
+            if (clips.Count > 1)
+            {
+                renderer.DrawObject(stage, index, pass);
+                return;
+            }
+
+            using var trace = NavigationTrace.Measure(nameof(DrawObject));
+            if (clips.Count == 0)
+            {
+                renderer.DrawSelectionMoveObject(stage, index, pass);
+                return;
+            }
+            if (!ReferenceEquals(_clip, clips[0]))
+            {
+                _geometry?.Dispose();
+                _geometry = null;
+                _clip = clips[0];
+                _geometry = renderer.CreateSceneCompositionMaskGeometry2D(stage, _clip);
+            }
+            if (_geometry is null) return;
+            var target = renderer._target!;
+            _layer ??= target.CreateLayer();
+            target.PushLayer(renderer.SceneMaskParameters(_geometry), _layer);
+            try { renderer.DrawSelectionMoveObject(stage, index, pass); }
+            finally { target.PopLayer(); }
+        }
+
+        public void Dispose()
+        {
+            _layer?.Dispose();
+            _geometry?.Dispose();
+        }
     }
 
     private readonly struct DirectObjectPass(Direct2DStageRenderer renderer, StageControl stage, bool direct)
@@ -4777,22 +4892,8 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
         // all geometry. Reuse one overflow slot instead of flushing all entries.
         MakeRoomForObjectPathGeometry(key);
 
-        var geometry = _factory!.CreatePathGeometry();
-        var hasContours = false;
-        using (var sink = geometry.Open())
-        {
-            sink.SetFillMode(FillMode.Alternate);
-            hasContours = pathBezierIdentity is not null
-                ? AppendBezierFigures(sink, null, pathBezierIdentity, open)
-                : AppendPolygonFigures(sink, null, pathIdentity!);
-            sink.Close();
-        }
-
-        if (!hasContours)
-        {
-            geometry.Dispose();
-            return null;
-        }
+        var geometry = CreateLocalPathGeometry(_factory!, pathIdentity, pathBezierIdentity, open);
+        if (geometry is null) return null;
 
         var created = new CachedObjectPathGeometry(
             contentKey,

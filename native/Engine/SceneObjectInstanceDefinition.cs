@@ -93,25 +93,62 @@ internal class DrawingObjectInstanceDefinition
 
     public string Id { get; init; } = Guid.NewGuid().ToString("N");
     public string DrawingObjectId { get; init; } = "";
-    public string SceneLayerId { get; set; } = "";
-    public string Name { get; set; } = "Instance";
-    public bool EditorHidden { get; set; }
-    public bool EditorLocked { get; set; }
-    public bool Visible { get; set; } = true;
-    public float X { get; set; }
-    public float Y { get; set; }
-    public float Z { get; set; }
-    public float RotationX { get; set; }
-    public float RotationY { get; set; }
-    public float RotationZ { get; set; }
-    public float SkewX { get; set; }
-    public float SkewY { get; set; }
-    public float ScaleX { get; set; } = 1;
-    public float ScaleY { get; set; } = 1;
-    public float ScaleZ { get; set; } = 1;
-    public Vector3 RotationPivot { get; set; }
-    public Vector3 ScalePivot { get; set; }
-    public DistortWarp? Distortion { get; set; }
+    // Both direct inspector assignments and timeline edits can change a placement
+    // without changing the source scene's geometry. Keep this stamp local to the
+    // live instance. It is never persisted or shared with a clone.
+    internal CompositionWatch? CompositionObserver;
+    private long _stateRevision;
+    internal long StateRevision
+    {
+        get => _stateRevision;
+        private set { _stateRevision = value; CompositionObserver?.Invalidate(); }
+    }
+    private string _sceneLayerId = "";
+    private string _name = "Instance";
+    private bool _editorHidden;
+    private bool _editorLocked;
+    private bool _visible = true;
+    private float _x;
+    private float _y;
+    private float _z;
+    private float _rotationX;
+    private float _rotationY;
+    private float _rotationZ;
+    private float _skewX;
+    private float _skewY;
+    private float _scaleX = 1;
+    private float _scaleY = 1;
+    private float _scaleZ = 1;
+    private Vector3 _rotationPivot;
+    private Vector3 _scalePivot;
+    private DistortWarp? _distortion;
+
+    private void SetStateValue<T>(ref T field, T value)
+    {
+        if (EqualityComparer<T>.Default.Equals(field, value)) return;
+        field = value;
+        StateRevision++;
+    }
+
+    public string SceneLayerId { get => _sceneLayerId; set => SetStateValue(ref _sceneLayerId, value); }
+    public string Name { get => _name; set => SetStateValue(ref _name, value); }
+    public bool EditorHidden { get => _editorHidden; set => SetStateValue(ref _editorHidden, value); }
+    public bool EditorLocked { get => _editorLocked; set => SetStateValue(ref _editorLocked, value); }
+    public bool Visible { get => _visible; set => SetStateValue(ref _visible, value); }
+    public float X { get => _x; set => SetStateValue(ref _x, value); }
+    public float Y { get => _y; set => SetStateValue(ref _y, value); }
+    public float Z { get => _z; set => SetStateValue(ref _z, value); }
+    public float RotationX { get => _rotationX; set => SetStateValue(ref _rotationX, value); }
+    public float RotationY { get => _rotationY; set => SetStateValue(ref _rotationY, value); }
+    public float RotationZ { get => _rotationZ; set => SetStateValue(ref _rotationZ, value); }
+    public float SkewX { get => _skewX; set => SetStateValue(ref _skewX, value); }
+    public float SkewY { get => _skewY; set => SetStateValue(ref _skewY, value); }
+    public float ScaleX { get => _scaleX; set => SetStateValue(ref _scaleX, value); }
+    public float ScaleY { get => _scaleY; set => SetStateValue(ref _scaleY, value); }
+    public float ScaleZ { get => _scaleZ; set => SetStateValue(ref _scaleZ, value); }
+    public Vector3 RotationPivot { get => _rotationPivot; set => SetStateValue(ref _rotationPivot, value); }
+    public Vector3 ScalePivot { get => _scalePivot; set => SetStateValue(ref _scalePivot, value); }
+    public DistortWarp? Distortion { get => _distortion; set { _distortion = value; StateRevision++; } }
     public SymbolFilters Filters
     {
         get => _filters;
@@ -119,12 +156,13 @@ internal class DrawingObjectInstanceDefinition
         {
             if (!value.IsValid) throw new ArgumentOutOfRangeException(nameof(value));
             _filters = value;
+            StateRevision++;
         }
     }
     public float Alpha
     {
         get => _alpha;
-        set => _alpha = float.IsFinite(value) ? Math.Clamp(value, 0f, 1f) : 1f;
+        set => SetStateValue(ref _alpha, float.IsFinite(value) ? Math.Clamp(value, 0f, 1f) : 1f);
     }
     public LayerBlendMode BlendMode
     {
@@ -132,13 +170,13 @@ internal class DrawingObjectInstanceDefinition
         set
         {
             if (!Enum.IsDefined(value)) throw new ArgumentOutOfRangeException(nameof(value));
-            _blendMode = value;
+            SetStateValue(ref _blendMode, value);
         }
     }
     public int TintArgb
     {
         get => _tintArgb;
-        set => _tintArgb = value | unchecked((int)0xff000000);
+        set => SetStateValue(ref _tintArgb, value | unchecked((int)0xff000000));
     }
     public SpatialOpticalMaterial? OpticalMaterialOverride
     {
@@ -146,23 +184,23 @@ internal class DrawingObjectInstanceDefinition
         set
         {
             if (value is { IsValid: false }) throw new ArgumentOutOfRangeException(nameof(value));
-            _opticalMaterialOverride = value;
+            SetStateValue(ref _opticalMaterialOverride, value);
         }
     }
     public decimal PlaybackFps
     {
         get => _playbackFps;
-        set => _playbackFps = Math.Clamp(value, 1m, 120m);
+        set => SetStateValue(ref _playbackFps, Math.Clamp(value, 1m, 120m));
     }
     public DrawingObjectPlaybackMode PlaybackMode
     {
         get => _playbackMode;
-        set => _playbackMode = Enum.IsDefined(value) ? value : DrawingObjectPlaybackMode.PlayOnce;
+        set => SetStateValue(ref _playbackMode, Enum.IsDefined(value) ? value : DrawingObjectPlaybackMode.PlayOnce);
     }
     public int HoldFrame
     {
         get => _holdFrame;
-        set => _holdFrame = Math.Max(0, value);
+        set => SetStateValue(ref _holdFrame, Math.Max(0, value));
     }
     public IReadOnlyList<InstanceStateKeyframe> StateKeyframes => _stateKeyframeView;
     public IReadOnlyList<InstancePositionKeyframe> PositionKeyframes => _stateKeyframes
@@ -260,10 +298,12 @@ internal class DrawingObjectInstanceDefinition
         {
             if (_stateKeyframes[index] == next) return false;
             _stateKeyframes[index] = next;
+            StateRevision++;
             return true;
         }
 
         _stateKeyframes.Insert(index, next);
+        StateRevision++;
         return true;
     }
 
@@ -279,6 +319,7 @@ internal class DrawingObjectInstanceDefinition
         var index = LowerBoundStateKeyframe(frame);
         if (index >= _stateKeyframes.Count || _stateKeyframes[index].Frame != frame) return false;
         _stateKeyframes.RemoveAt(index);
+        StateRevision++;
         return true;
     }
 
@@ -292,6 +333,7 @@ internal class DrawingObjectInstanceDefinition
             var keyframe = _stateKeyframes[index];
             if (keyframe.Frame <= frame) break;
             _stateKeyframes[index] = keyframe with { Frame = keyframe.Frame + count };
+            StateRevision++;
         }
     }
 
@@ -300,6 +342,7 @@ internal class DrawingObjectInstanceDefinition
     internal void RemoveStateFrames(int frame, int count)
     {
         if (frame < 0 || count <= 0 || _stateKeyframes.Count == 0) return;
+        StateRevision++;
         var removeEnd = frame + count;
         var continuationIndex = LowerBoundStateKeyframe(removeEnd + 1) - 1;
         var preserveContinuation = continuationIndex >= 0
@@ -339,6 +382,7 @@ internal class DrawingObjectInstanceDefinition
             throw new ArgumentOutOfRangeException(nameof(keyframes), "An instance state blend mode is invalid.");
         }
         _stateKeyframes.Clear();
+        StateRevision++;
         if (restored is null) return;
         foreach (var keyframe in restored
                      .Where(item => item.Frame >= 0 && TryNormalizeState(item.State, out _))
@@ -387,6 +431,7 @@ internal class DrawingObjectInstanceDefinition
         ApplyBaseState(compensation.BaseState);
         _stateKeyframes.Clear();
         _stateKeyframes.AddRange(compensation.StateKeyframes);
+        StateRevision++;
     }
 
     internal static Matrix3x2 CreateLinearTransform(InstanceFrameState state)
