@@ -343,6 +343,11 @@ textarea {
   aside {
     width: 185px;
   }
+  aside .brand {
+    font-size: 18px;
+    padding-left: 4px;
+    white-space: nowrap;
+  }
   main {
     margin-left: 185px;
   }
@@ -435,45 +440,176 @@ a {
 }
 .modules {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
-  gap: 18px;
-  margin: 28px 0 34px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  margin: 24px 0;
 }
-.usage > div {
+.modules a {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 14px;
+  align-content: center;
   background: white;
   border: 1px solid var(--line);
-  border-radius: 14px;
+  border-radius: 12px;
   padding: 18px;
+  color: #607087;
+  font-size: 13px;
+}
+.modules h3 {
+  margin: 0;
+  color: #243347;
+  font-size: 15px;
+}
+.modules svg {
+  grid-row: span 2;
+  align-self: center;
+  width: 40px;
+  height: 40px;
+  color: var(--accent);
+  padding: 10px;
+  background: #e4f6f3;
+  border-radius: 10px;
+}
+.usage {
+  container-type: inline-size;
+  margin-bottom: 28px;
+  font-size: 12px;
+  color: #5f7086;
   font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.usage header {
+  padding: 15px 20px;
+  border-bottom: 1px solid var(--line);
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.usage h3, .usage h4, .usage-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: #223248;
+}
+.usage h3 {
+  margin-right: auto;
+  font-size: 16px;
+}
+.usage h3 svg {
+  width: 21px;
+  height: 21px;
+  color: #e37821;
+}
+.usage button {
+  height: 32px;
+  gap: 6px;
+  padding: 0 11px;
+  font-size: 13px;
+  color: var(--accent);
+}
+.usage button svg, .usage-note svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+.usage-grid:not(:empty) {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  padding: 22px 0;
+  row-gap: 24px;
+}
+.usage-metric {
+  --tone: var(--accent);
+  padding: 0 clamp(16px, 2cqi, 30px);
+  border-left: 1px solid var(--line);
+}
+.usage-metric:first-child { border: none; }
+.usage-metric.pages { --tone: #6951bc; }
+.usage-metric.reads { --tone: #3266b5; }
+.usage-metric.writes { --tone: #96501f; }
+.usage-metric.warning { --tone: #a55800; }
+.usage-metric.full, .usage .usage-error { --tone: #b63730; color: var(--tone); }
+.usage h4 {
+  color: #43536a;
+  font-size: 13px;
+  font-weight: 600;
+  flex-wrap: wrap;
+}
+.usage h4 svg, .usage h4 span, .usage progress + div b {
+  color: var(--tone);
+}
+.usage h4 span {
+  margin-left: auto;
+  font-size: 12px;
+  font-weight: 600;
+}
+.usage-amount, .usage-metric .usage-error {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 12px 0;
+}
+.usage-amount b {
+  color: #1d2c40;
+  font: 650 clamp(22px, 2.45cqi, 26px)/1.2 "Segoe UI", sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+.usage-metric .usage-error {
+  font-size: 16px;
+  font-weight: 600;
 }
 .usage progress {
   display: block;
+  appearance: none;
   width: 100%;
-  margin: 10px 0;
-  accent-color: #6752bc;
+  height: 6px;
+  margin: 0 0 10px;
+  border: none;
+  border-radius: 6px;
+  background: #edf1f6;
+  overflow: hidden;
+  accent-color: var(--tone);
 }
-.usage .warning b, .usage .warning progress {
-  color: #b44219;
-  accent-color: #b44219;
+.usage progress::-webkit-progress-bar { background: transparent; }
+.usage progress::-webkit-progress-value {
+  background: var(--tone);
+  border-radius: 6px;
 }
-.modules a {
-  background: white;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  padding: 24px;
-  color: #68788a;
+.usage progress::-moz-progress-bar { background: var(--tone); }
+.usage progress + div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px;
 }
-.modules h3 {
-  margin: 18px 0 6px;
-  color: #243347;
+.usage-note {
+  padding: 12px 20px;
+  line-height: 1.65;
+  color: #5f7086;
+  border-top: 1px solid var(--line);
+  align-items: flex-start;
 }
-.modules svg {
-  width: 37px;
-  height: 37px;
-  color: var(--accent);
-  padding: 8px;
-  background: #e4f6f3;
-  border-radius: 10px;
+.usage-note svg { margin-top: 2px; }
+@container (max-width: 899px) {
+  .usage-grid:not(:empty) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .usage-metric:nth-child(odd) { border: none; }
+}
+@container (max-width: 540px) {
+  .usage header { gap: 8px; padding: 14px; }
+  .usage header span { order: 1; width: 100%; }
+  .usage-grid:not(:empty) { grid-template-columns: minmax(0, 1fr); padding: 0; gap: 0; }
+  .usage .usage-metric { border: none; padding: 16px; }
+  .usage-metric + .usage-metric { border-top: 1px solid var(--line); }
+  .usage-note { padding: 12px 16px; }
+}
+@media (max-width: 960px) {
+  .modules { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 540px) {
+  .modules { grid-template-columns: 1fr; gap: 8px; margin: 16px 0; }
+  .modules a { padding: 12px; }
 }
 .catalog {
   padding: 10px 24px;
@@ -486,6 +622,39 @@ a {
 }
 .catalog button {
   margin-bottom: 20px;
+}
+.catalog-tools, .download-total, .download-count, .catalog-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.catalog-tools {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  padding: 12px 0;
+}
+.catalog-tools input, .catalog-tools button {
+  margin: 0;
+}
+.download-total {
+  color: #43536a;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.download-total button {
+  height: 32px;
+  padding: 0 8px;
+  margin-left: 4px;
+  color: var(--accent);
+}
+.download-count {
+  gap: 6px;
+  color: #43536a;
+}
+.download-count svg {
+  width: 15px;
+  height: 15px;
+  color: var(--accent);
 }
 .catalog summary small {
   display: inline-block;
@@ -510,11 +679,19 @@ summary {
   font-weight: 550;
   overflow-wrap: anywhere;
 }
-summary span {
+summary > span {
   float: right;
   color: #718096;
   font-weight: 400;
   font-size: 13px;
+}
+.catalog-meta {
+  gap: 28px;
+  font-variant-numeric: tabular-nums;
+}
+.catalog-meta time {
+  min-width: 82px;
+  text-align: right;
 }
 pre {
   white-space: pre-wrap;
@@ -540,10 +717,19 @@ pre {
   #folders {
     gap: 0;
   }
-  summary span {
+  summary > span {
     float: none;
     display: block;
     margin-top: 6px;
+  }
+  .catalog-meta {
+    display: flex;
+    float: none;
+    margin-left: 14px;
+    gap: 18px;
+  }
+  .catalog-meta time {
+    min-width: 0;
   }
 }
 #workspace:not([hidden]):has(iframe) {

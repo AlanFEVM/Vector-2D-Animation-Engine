@@ -68,6 +68,8 @@ internal sealed record ApplicationSettings
     public const decimal MinimumBrushSizePoints = 0.1m;
     public const decimal MaximumBrushSizePoints = 128m;
     public StartupArtwork StartupScreen { get; init; }
+    public const int RecentProjectLimit = 4;
+    public string[] RecentProjectPaths { get; init; } = [];
     public UiLanguage Language { get; init; } = UiLanguage.English;
     public ToolbarPosition ToolbarPosition { get; init; } = ToolbarPosition.Bottom;
     public ApplicationColorTheme ColorTheme { get; init; } = ApplicationColorTheme.Dark;
@@ -227,6 +229,11 @@ internal static class ApplicationSettingsStore
             BrushPresets = NormalizeBrushPresets(settings),
             Language = language,
             StartupScreen = Enum.IsDefined(settings.StartupScreen) ? settings.StartupScreen : StartupArtwork.Random,
+            RecentProjectPaths = (settings.RecentProjectPaths ?? [])
+                .Where(path => !string.IsNullOrWhiteSpace(path) && Path.IsPathFullyQualified(path)
+                    && (ProjectPackageStore.IsPackagePath(path)
+                        || path.EndsWith(ProjectVaultStore.ProjectExtension, StringComparison.OrdinalIgnoreCase)))
+                .Distinct(StringComparer.OrdinalIgnoreCase).Take(ApplicationSettings.RecentProjectLimit).ToArray(),
             ToolbarPosition = ToolbarPosition.Bottom,
             ColorTheme = colorTheme,
             ThemeHueDegrees = NormalizeHueDegrees(settings.ThemeHueDegrees),

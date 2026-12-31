@@ -372,6 +372,7 @@ internal static class HotReloadModuleResolver
         if (typeName is nameof(AnimatedContextMenuStrip)
             or nameof(ImageCropDialog)
             or nameof(ModernDialogForm)
+            or nameof(HelloPage)
             or nameof(PluginManagerDialog)
             or nameof(PluginCommandDialog)
             or nameof(PluginUi)

@@ -40,6 +40,7 @@ internal sealed partial class MainForm
                 throw new InvalidOperationException("Write access is disabled. Enable Allow editor changes in Settings > Codex / MCP.");
             if (CodexEditorBusy())
                 throw new InvalidOperationException("The editor is busy with an interaction or dialog. Finish it before retrying.");
+            DismissHelloPage();
         }
         if (TryExecuteCodexDocumentTool(name, arguments, out var documentResult)) return documentResult;
         if (TryExecuteCodexSpatialTool(name, arguments, out var spatialResult)) return spatialResult;

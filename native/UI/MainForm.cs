@@ -2913,7 +2913,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         // the user draws, not this form. The message is never swallowed so Alt+F4, Alt+Tab, and
         // the system menu keep working.
         if (m.Msg is not (WmSysKeyDown or WmSysKeyUp) || (int)m.WParam != VkMenu) return false;
-        if (IsDisposed || Disposing || !Visible || !ContainsFocus) return false;
+        if (_helloPage is not null || IsDisposed || Disposing || !Visible || !ContainsFocus) return false;
 
         if (m.Msg == WmSysKeyDown) TryHoldTemporaryEyedropper();
         else ReleaseTemporaryEyedropper();

@@ -12,4 +12,7 @@
     <Product>Vector 2D Animation Engine Development Launcher</Product>
     <Description>Source development launcher with dotnet watch and module hot reload.</Description>
   </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\native\App\InstanceActivation.Client.cs" Link="InstanceActivation.Client.cs" />
+  </ItemGroup>
 </Project>

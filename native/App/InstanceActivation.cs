@@ -7,12 +7,8 @@ namespace VectorAnimationEngine;
 /// 单实例下的文件激活通道：已运行实例启动本地命名管道服务；用户再次双击 .v2d 工程
 /// （启动第二个进程且拿不到单实例锁）时，新进程把工程路径转发给已运行实例打开。
 /// </summary>
-internal static class InstanceActivation
+internal static partial class InstanceActivation
 {
-    private const string PipeName = "Vector2DAnimationEngine.Native.Activation";
-    private const int ConnectTimeoutMilliseconds = 2000;
-    private const int MaxPathBytes = 32 * 1024;
-
     internal static void StartServer(Action<string> onProjectPath, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(onProjectPath);
@@ -55,14 +51,7 @@ internal static class InstanceActivation
         if (string.IsNullOrWhiteSpace(projectPath)) return false;
         try
         {
-            using var client = new NamedPipeClientStream(".", PipeName, PipeDirection.Out);
-            client.Connect(ConnectTimeoutMilliseconds);
-            var payload = Encoding.UTF8.GetBytes(projectPath);
-            if (payload.Length > MaxPathBytes) return false;
-            var lengthBytes = BitConverter.GetBytes(payload.Length);
-            client.Write(lengthBytes, 0, lengthBytes.Length);
-            client.Write(payload, 0, payload.Length);
-            client.Flush();
+            SendProjectPath(projectPath);
             AppLog.Info($"Forwarded activation request for '{projectPath}' to the running instance.");
             return true;
         }

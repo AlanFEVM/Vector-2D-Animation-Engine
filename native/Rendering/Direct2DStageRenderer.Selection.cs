@@ -17,7 +17,7 @@ internal sealed partial class Direct2DStageRenderer
     {
         if (stage.TryGetVectorSelectionOverlay(out var boxes))
         {
-            if (stage.ShowSymbolPartStipple) DrawObjectArrowStipple(stage);
+            if (stage.ShowLooseArtworkStipple) DrawObjectArrowStipple(stage);
             var outline = BrushFor(Theme.Accent.ToArgb());
             var width = stage.SelectionArrows.OutlineWidth * stage.DeviceDpi / 96f;
             foreach (var box in boxes)

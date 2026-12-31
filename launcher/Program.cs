@@ -55,9 +55,24 @@ internal static class Program
         Environment.SetEnvironmentVariable("V2D_APPLICATION_SETTINGS_PATH", Path.Combine(
             root, "artifacts", "development-user-data", userId, "settings.json"));
 
+        var projectFile = args.FirstOrDefault(arg => !arg.StartsWith('-')
+            && (arg.EndsWith(".v2d", StringComparison.OrdinalIgnoreCase)
+                || arg.EndsWith(".v2dProject", StringComparison.OrdinalIgnoreCase))
+            && File.Exists(arg));
+        if (projectFile is not null) projectFile = Path.GetFullPath(projectFile);
         using var launcherMutex = new Mutex(initiallyOwned: true, LauncherMutexName, out var createdNew);
         if (!createdNew)
         {
+            if (projectFile is not null)
+            {
+                try { InstanceActivation.SendProjectPath(projectFile); }
+                catch (Exception ex)
+                {
+                    Log(Path.Combine(root, "logs"), $"Could not forward the project to the running editor: {ex.Message}");
+                    ShowStartupAlreadyInProgress();
+                    return;
+                }
+            }
             if (!TryActivateNativeMainWindow(root)) ShowStartupAlreadyInProgress();
             return;
         }
@@ -135,10 +150,11 @@ internal static class Program
                 var startedUtc = DateTime.UtcNow;
                 var launchToken = pendingRestartToken;
                 pendingRestartToken = null;
-                var tokenArgument = launchToken is null ? "" : $" {RestartTokenArgumentPrefix}{launchToken}";
+                var startupArgument = launchToken is not null ? $" {RestartTokenArgumentPrefix}{launchToken}"
+                    : projectFile is not null ? $" \"{projectFile}\"" : "";
                 startInfo.Arguments = launchOptions.ModuleHotReload
-                    ? $"watch --non-interactive --project \"{projectPath}\" run {runArguments}{tokenArgument}"
-                    : $"run --project \"{projectPath}\" {runArguments}{tokenArgument}";
+                    ? $"watch --non-interactive --project \"{projectPath}\" run {runArguments}{startupArgument}"
+                    : $"run --project \"{projectPath}\" {runArguments}{startupArgument}";
                 readyEvent.Reset();
                 using var watchProcess = Process.Start(startInfo);
                 if (watchProcess is null) throw new InvalidOperationException("The development watch process could not be started.");
@@ -152,6 +168,7 @@ internal static class Program
                     root,
                     logDir,
                     startupStatus);
+                if (result.MainWindowReady) projectFile = null;
                 if (result.Reason == WatchExitReason.RestartEditor)
                 {
                     pendingRestartToken = TryConsumeEditorRestartToken(logDir);

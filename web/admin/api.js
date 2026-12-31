@@ -56,7 +56,9 @@ export async function api(action, body = {}) {
     });
     result = await response.json();
   } catch {
-    throw new Error("无法确认服务器响应，请检查网络并重新同步。");
+    const error = new Error("无法确认服务器响应，请检查网络并重新同步。");
+    error.name = "NetworkError";
+    throw error;
   }
   if (action !== "logout" && token !== sessionToken())
     throw new Error("登录状态已变更");

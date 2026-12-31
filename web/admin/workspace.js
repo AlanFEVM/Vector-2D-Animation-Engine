@@ -1,4 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import {
+  createElement, Cloud, Layers, Zap, ArrowDownToLine, ArrowUpFromLine, RefreshCw, Info,
+} from "lucide";
 import { api, origin } from "./api.js";
 import { showCatalog } from "./catalog.js";
 import { setupDocumentEditor } from "./document-editor.js";
@@ -55,55 +58,84 @@ function element(parent, tag, text) {
   parent.append(node);
   return node;
 }
+function usageIcon(shape) {
+  const icon = createElement(shape);
+  icon.setAttribute("aria-hidden", "true");
+  return icon;
+}
+
+function usageMetric(grid, label, icon, metric, used, limit, unit) {
+  const monthly = metric === "pages";
+  const card = element(grid, "div");
+  card.className = "usage-metric " + metric;
+  const heading = element(card, "h4", label);
+  heading.prepend(usageIcon(icon));
+  if (!Number.isFinite(used)) {
+    const permission = monthly ? "Pages Read" : "Account Analytics Read";
+    element(card, "div", "读取失败").className = "usage-error";
+    element(card, "div", "请重试或检查 " + permission + " 权限");
+    return;
+  }
+  const ratio = used / limit;
+  const warning = ratio >= 1 ? "已达上限" : ratio >= 0.8 ? "接近上限" : "";
+  if (warning) card.classList.add(ratio >= 1 ? "full" : "warning");
+  const percent = ratio > 0 && ratio < 0.001 ? "<0.1%" : Math.floor(used * 1000 / limit) / 10 + "%";
+  element(heading, "span", percent);
+  const amount = element(card, "div");
+  amount.className = "usage-amount";
+  element(amount, "b", used.toLocaleString("zh-CN"));
+  element(amount, "span", " / " + limit.toLocaleString("zh-CN"));
+  const bar = element(card, "progress");
+  bar.setAttribute("aria-label", label);
+  bar.setAttribute("aria-valuetext", used + " / " + limit + " " + unit + "，" + percent);
+  bar.max = limit;
+  bar.value = used;
+  const left = Math.max(0, limit - used).toLocaleString("zh-CN");
+  const detail = element(card, "div", (monthly ? "预计剩余 " : "剩余 ") + left + " " + unit);
+  if (warning) element(detail, "b", warning);
+}
+
 function showUsage(root) {
-  const panel = element(root, "section");
+  const panel = element(root, "article");
+  panel.className = "usage";
   const header = element(panel, "header");
-  element(header, "h3", "Cloudflare 额度");
-  const button = element(header, "button", "刷新额度");
-  const status = element(panel, "div");
+  element(header, "h3", "Cloudflare 额度").prepend(usageIcon(Cloud));
+  const status = element(header, "span");
   status.setAttribute("role", "status");
+  const button = element(header, "button", "刷新额度");
+  button.prepend(usageIcon(RefreshCw));
   const grid = element(panel, "div");
-  grid.className = "modules usage";
+  grid.className = "usage-grid";
+  const note = element(panel, "div");
+  note.className = "usage-note";
+  note.append(usageIcon(Info));
+  const period = element(note, "span");
+  note.hidden = true;
   async function refresh() {
     button.disabled = true;
-    grid.replaceChildren();
+    grid.setAttribute("aria-busy", "true");
     status.textContent = "正在读取用量…";
+    status.classList.remove("usage-error");
     try {
       const data = await api("usage");
+      grid.replaceChildren();
+      note.hidden = true;
       if (!data.configured) {
-        status.textContent = "尚未配置统计。请在 Worker 设置 ANALYTICS_ACCOUNT_ID 和 ANALYTICS_TOKEN。";
-        return;
+        throw new Error("请在 Worker 设置 ANALYTICS_ACCOUNT_ID 和 ANALYTICS_TOKEN。");
       }
-      status.textContent = "Workers 和 D1 按账户统计，每日北京时间 08:00 重置 · 查询于 " +
-        new Date(data.end).toLocaleString("zh-CN") + "（本地时间）· 统计可能延迟";
-      for (const [label, used, limit, monthly] of [
-        ["Pages 本站部署 · " + data.end.slice(0, 7) + " UTC", data.pages, 500, true],
-        ["Workers 请求", data.requests, 100000],
-        ["D1 读取行数", data.reads, 5000000],
-        ["D1 写入行数", data.writes, 100000],
-      ]) {
-        const card = element(grid, "div");
-        element(card, "strong", label);
-        if (!Number.isFinite(used)) {
-          element(card, "div", monthly ? "读取失败，请检查 Pages Read 权限或重试" :
-            "读取失败，请检查 Account Analytics Read 权限或重试");
-          continue;
-        }
-        const ratio = used / limit;
-        const warning = ratio >= 1 ? "已达上限" : ratio >= 0.8 ? "接近上限" : "";
-        if (monthly) element(card, "div", "预计剩余 " + Math.max(0, limit - used) + " 次");
-        const bar = element(card, "progress");
-        bar.setAttribute("aria-label", label);
-        bar.max = limit;
-        bar.value = used;
-        element(card, "div", used.toLocaleString() + " / " + limit.toLocaleString());
-        element(card, "b", (Math.floor(ratio * 1000) / 10) + "% " + warning);
-        if (warning) card.className = "warning";
-        if (monthly) element(card, "small", "按部署记录估算，账户构建余额以 Cloudflare 为准");
-      }
+      status.textContent = "更新于 " + new Date(data.end).toLocaleString("zh-CN") + "（本地时间）";
+      usageMetric(grid, "Pages 部署", Layers, "pages", data.pages, 500, "次");
+      usageMetric(grid, "Workers 请求", Zap, "workers", data.requests, 100000, "次");
+      usageMetric(grid, "D1 读取", ArrowDownToLine, "reads", data.reads, 5000000, "行");
+      usageMetric(grid, "D1 写入", ArrowUpFromLine, "writes", data.writes, 100000, "行");
+      period.textContent = "Pages 按本站 " + data.end.slice(0, 7) +
+        "（UTC）部署记录估算，构建余额以 Cloudflare 为准。Workers 和 D1 按账户统计，每日北京时间 08:00 重置，数据可能延迟。";
+      note.hidden = false;
     } catch (error) {
-      status.textContent = error.message;
+      status.classList.add("usage-error");
+      status.textContent = error.message + (grid.childElementCount ? " 当前显示上次结果。" : "");
     } finally {
+      grid.setAttribute("aria-busy", "false");
       button.disabled = false;
     }
   }

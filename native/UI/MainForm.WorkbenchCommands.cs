@@ -2135,6 +2135,8 @@ internal sealed partial class MainForm : Form
             name.Equals("DOMDocument.xml", StringComparison.OrdinalIgnoreCase) ||
             name.Equals("manifest.json", StringComparison.OrdinalIgnoreCase))
         {
+            // Flash imports run in the background with progress and cancellation in the status bar.
+            DismissHelloPage();
             _ = ImportFlashProjectAsync(dialog.FileName, animationOnly: false);
             return;
         }
@@ -2198,12 +2200,14 @@ internal sealed partial class MainForm : Form
                 System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(loadError).Throw();
             if (project is null) throw new InvalidDataException("The project loader returned no document.");
 
-            if (replaceInitialTab && !_restoredSession && _projectTabs.Count == 1
+            if ((replaceInitialTab || _helloPage is not null) && !_restoredSession && _projectTabs.Count == 1
                 && !_projectDirty && string.IsNullOrEmpty(ActiveProjectCaption.Path)) FinishProjectTabInteraction();
             else AddProjectTab();
             LoadProjectDocument(project, manifestPath);
             _projectPackagePath = packagePath;
             UpdateProjectTitle();
+            RememberProject(fullPath);
+            DismissHelloPage();
             AppLog.Info($"Opened project: {fullPath}");
         }
         catch (Exception ex)
@@ -2324,6 +2328,7 @@ internal sealed partial class MainForm : Form
             SetProjectDirty(false);
             CaptureActiveSceneOpticsSaveCheckpoint();
             AppLog.Info($"Saved project asset library: {_projectManifestPath}");
+            RememberProject(_projectManifestPath);
             UpdateStatusBar();
             UpdateProjectTitle();
             return true;
@@ -2355,6 +2360,7 @@ internal sealed partial class MainForm : Form
             SetProjectDirty(false);
             CaptureActiveSceneOpticsSaveCheckpoint();
             AppLog.Info($"Saved packaged project: {fullPackagePath}");
+            RememberProject(fullPackagePath);
             UpdateStatusBar();
             UpdateProjectTitle();
             return true;
@@ -3241,6 +3247,8 @@ internal sealed partial class MainForm : Form
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
+        if (_helloPage is not null)
+            return _helloPage.HandleShortcut(keyData) || base.ProcessCmdKey(ref msg, keyData);
         if (_timeline?.HandleAudioKey(keyData) == true) return true;
         if (keyData == Keys.Escape && CancelTextDraftDrag()) return true;
         if (_textSettingsPanel.ContentFocused && HandleTextEditKey(keyData)) return true;

@@ -11,6 +11,15 @@ const query = `query Usage($account: string!, $start: Time!, $end: Time!) {
   }
 }`;
 
+// This Worker rejects redirect: "error". Never forward the bearer token to a redirect.
+const redirect = "manual";
+
+// Never log the request headers, account ID or raw Cloudflare errors.
+function reportFailure(service, reason, status, errors) {
+  const code = errors?.[0]?.code;
+  console.warn("Cloudflare usage", service, reason, status, Number.isInteger(code) ? code : null);
+}
+
 // Direct Upload deployments are a project budget, not the account's build meter.
 async function monthlyDeployments(account, token, end) {
   const month = end.slice(0, 7);
@@ -20,12 +29,14 @@ async function monthlyDeployments(account, token, end) {
     account + "/pages/projects/vector2d-animation/deployments";
   let previous = Infinity;
   for (let page = 1; page <= 30; page++) {
-    const response = await fetch(url + "?per_page=100&page=" + page, {
-      headers: { Authorization: "Bearer " + token }, signal, redirect: "error",
+    const response = await fetch(url + "?per_page=25&page=" + page, {
+      headers: { Authorization: "Bearer " + token }, signal, redirect,
     });
-    if (!response.ok) return null;
-    const { success, result, result_info: info } = await response.json();
-    if (!success || !Array.isArray(result) || info?.page !== page) return null;
+    const { success, result, result_info: info, errors } = await response.json();
+    if (!response.ok || !success || !Array.isArray(result) || info?.page !== page) {
+      reportFailure("Pages", "response", response.status, errors);
+      return null;
+    }
     // Pages returns newest deployments first. Stop at the prior UTC month.
     for (const row of result) {
       const time = Date.parse(row.created_on);
@@ -46,19 +57,25 @@ export async function cloudflareUsage(env) {
   if (!account || !token) return { configured: false };
   const end = new Date().toISOString().slice(0, 19) + "Z";
   const start = end.slice(0, 10) + "T00:00:00Z";
-  const pages = monthlyDeployments(account, token, end).catch(() => null);
+  const pages = monthlyDeployments(account, token, end).catch(() => {
+    reportFailure("Pages", "fetch-or-parse");
+    return null;
+  });
+  let status;
+  let errors;
   try {
     const response = await fetch("https://api.cloudflare.com/client/v4/graphql", {
       method: "POST",
       headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
       body: JSON.stringify({ query, variables: { account, start, end } }),
       signal: AbortSignal.timeout(10000),
-      redirect: "error",
+      redirect,
     });
-    if (!response.ok) throw new Error();
+    status = response.status;
     const result = await response.json();
+    errors = result.errors;
     const data = result.data?.viewer?.accounts?.[0];
-    if (result.errors?.length || !data) throw new Error();
+    if (!response.ok || errors?.length || !data) throw new Error();
     function count(group, field) {
       if (!Array.isArray(group)) throw new Error();
       if (!group.length) return 0;
@@ -73,6 +90,7 @@ export async function cloudflareUsage(env) {
       writes: count(data.d1, "rowsWritten"),
     };
   } catch {
+    reportFailure("Analytics", errors?.length ? "api" : "fetch-or-parse", status, errors);
     return { configured: true, end, pages: await pages, analyticsUnavailable: true };
   }
 }

@@ -172,7 +172,7 @@ internal sealed partial class StageControl
         foreach (var objectIndex in SelectedObjects)
         {
             if ((uint)objectIndex >= Scene.ObjectCount || !Scene.IsObjectActive(objectIndex, Frame)
-                || ObjectArrowUsesBounds(objectIndex)) continue;
+                || !IsLooseArtwork(objectIndex)) continue;
             var parts = _objectArrowParts.GetValueOrDefault(objectIndex, []);
             if (parts.Length == 0)
             {
@@ -204,7 +204,7 @@ internal sealed partial class StageControl
         foreach (var objectIndex in SelectedObjects)
         {
             if ((uint)objectIndex >= Scene.ObjectCount || !Scene.IsObjectActive(objectIndex, Frame)
-                || ObjectArrowUsesBounds(objectIndex)) continue;
+                || !IsLooseArtwork(objectIndex)) continue;
             var parts = _objectArrowParts.GetValueOrDefault(objectIndex, []);
             if (parts.Length == 0)
             {

@@ -226,6 +226,16 @@ Camera framing can be resized below 1920 x 1080 scene units while preserving its
 
 ## 1. 启动与更新
 
+从软件图标启动后，工作区中央会出现 **Hello** 欢迎弹窗。选择 **新建工程**（默认 Ctrl+N）进入空白工作台，或用 **打开工程**（默认 Ctrl+O）浏览文件。**最近工程** 列出本机最近成功打开或保存的 4 个工程，点击可继续编辑。按 Esc 或点击弹窗右上角的 × 可关闭弹窗，直接进入工作台。
+
+**更新亮点** 显示软件内最新一条可见公告的版本号、发布日期和摘要。点击摘要下方的 **查看更新公告** 可阅读完整内容和历史版本说明。
+
+双击 `.v2d` 或 `.v2dProject` 会跳过 Hello 页，直接打开工程。若软件已停在 Hello 页，双击工程也会直接进入编辑器，无需先新建。重启恢复编辑会话时同样跳过 Hello 页。
+
+Launch the app from its icon to see the **Hello** dialog centered over the workspace. Choose **New Project** to start with a blank workspace or **Open Project** to browse for a file. **Project history** lists the four projects most recently opened or saved on this device. Press Esc or click × to dismiss the dialog. Opening a project file directly skips the dialog.
+
+**Release highlights** shows the version, date and summary of the latest visible entry in the built-in release notes. Select **View release notes** below the summary for details and earlier versions.
+
 工作台启动后会在后台检查一次更新。如果官网有更高版本的 Windows x64 安装包，菜单栏会显示 **有新版本**。点击提示可打开官网下载页。引擎不会自动下载安装包，离线时也能正常编辑。
 
 随时可用 **帮助 → 检查更新…** 查看当前版本和最新可下载版本。官网「下载与版本」列出完整更新日志，勾选「仅看可下载版本」即可筛选有安装包的记录并核对 SHA-256。只有日志、尚无安装包的版本不会触发更新提示。**帮助 → 访问官网** 可进入 Wiki、图文手册及扩展大全。
@@ -1097,17 +1107,17 @@ The black and white selection cursors share the toolbar's dart silhouette and ke
 
 选择工具组区分 `Black Arrow`（黑箭头，传统键位 `V`）与 `White Arrow`（白箭头，传统键位 `A`）。黑箭头默认分别选择填色与描边。选择高亮只用于编辑提示，不会写入作品或导出。拖动沿用既有填色/描边分离与撤销流程。打散状态的填色、线条和描边可用黑箭头框选局部，沿框边切分并只选中框内部分；未编辑就取消选区会恢复临时切分。组、元件实例、文字、未打散图片和整体 SVG 保持整体选择，不因局部框选被拆开。黑白箭头共享线身弯曲、端点移动、曲率与节点插入等几何交互；黑箭头默认不显示悬停路径、节点或控制柄轮廓。黑箭头弯曲、插入节点和移动端点期间不显示选框；松手后结束临时几何选中，不自动转为可移动的整条线，再次拖线身仍可继续弯曲。单击不拖动才选中描边并显示雪花膜，之后拖动已选主体才是移动；`Shift` 追加选择不启动弯曲。白箭头保留可见路径、锚点和控制柄的编辑反馈。上述区别跟随设置中的箭头角色，交换角色后也随之交换。选择多个对象不会自动建立组。
 
-在二维舞台用黑箭头或白箭头选择元件时，每个实例有自己的选框。原生元件和 FLA 导入元件使用相同规则。多选后拖动已选成员，选框跟随各自的实例移动。任意变形多选时，每个成员保留自己的细框，整组选区共用一个带八个方形手柄的主题色外框。单个元件内部的多条路径不会各画一框。
+在二维舞台上，无论用哪种工具选中打散图形，显示选框时都只有一个最外围的框。填色、描边和独立路径不会各画一个小框。任意变形时，点纹标出选中的打散部分，整个选区共用一个带八个方形手柄的外框。混选时，组和元件实例各自保留细框，框会跟随对象移动。原生元件和 FLA 导入元件遵循相同规则。
 
-黑箭头和白箭头待机时保持原样。移动、旋转、调整弧度、编辑锚点或按住 Shift 加选时，小三角下方显示对应符号。三角尖端是实际操作位置。黑箭头右下角的圆角「╯」表示弯曲线段，直角「┘」表示调整端点或角点。
+黑箭头和白箭头待机时保持原样。移动、旋转、调整弧度、编辑锚点或按住 Shift 加选时，小三角下方的操作符号带有白色描边，在深色图稿上也能看清线条两端。三角尖端是实际操作位置。黑箭头右下角的圆角「╯」表示弯曲线段，直角「┘」表示调整端点或角点。
 
 任意变形时，拖动四角和四边中点的方形手柄可缩放。从框外靠近手柄，出现环形箭头时可旋转。沿边线外侧移到角点与边中点之间的中段，出现两支错开的箭头时可倾斜。手柄间距过小时，放大画布即可留出倾斜操作空间。拖动圆形准星可移动变形中心，在框内其他位置拖动可移动整个选区，包括从成员之间的空隙起拖。
 
 进入元件编辑原始图形时，黑箭头用点纹标出填色或描边，白箭头显示路径和编辑手柄。要给矢量图形显示矩形框，请在「设置 > 编辑 > 选择与编辑」中开启「显示矢量选区线框」并保存。此项默认关闭。「框选边框」单独控制拖框时的虚线或实线。
 
-On the 2D stage, both arrows show a separate frame for each native or imported FLA symbol instance. Drag a selected member to move the selection together. With Free Transform, each selected member keeps its thin outline inside one theme-colored outer frame with eight square handles. Paths within a single symbol share one outline.
+On the 2D stage, all tools use a single outer frame whenever selection boxes are shown for broken-apart artwork. Individual fills, strokes and paths have no separate boxes. Free Transform stipples the selected artwork and places eight square handles on the outer frame. In a mixed selection, each group and symbol instance keeps its own thin frame as it moves. The same rules apply to native and imported FLA symbols.
 
-The Black and White Arrows keep their usual idle shapes. When moving, rotating, bending, editing anchors or Shift-selecting, a small triangle points to the target and the symbol below it indicates the action. On the Black Arrow, a rounded corner (╯) indicates bending a segment and a square corner (┘) indicates editing an endpoint or corner.
+The Black and White Arrows keep their usual idle shapes. When moving, rotating, bending, editing anchors or Shift-selecting, a small triangle points to the target and the symbol below it indicates the action. A white outline keeps the ends of each mark visible against dark artwork. On the Black Arrow, a rounded corner (╯) indicates bending a segment and a square corner (┘) indicates editing an endpoint or corner.
 
 In Free Transform, drag a corner or edge midpoint handle to resize. Approach a handle from outside the frame to rotate when the circular arrow appears. To skew, move just outside the edge halfway between a corner and the edge midpoint until two offset arrows appear. Zoom in if the handles are too close together. Drag the circular crosshair to move the pivot. Drag elsewhere inside the frame, including gaps between members, to move the whole selection.
 
@@ -3195,7 +3205,13 @@ The brush commit microbenchmark collects the prior functional tests' heap after 
 
 ## 17. 源码发布管理器
 
-管理后台总览会在打开时查询 Cloudflare 账户当天的 Workers 请求数、D1 读取和写入行数。Pages 卡片按 UTC 自然月统计本站部署记录，以每月 500 次估算剩余次数。账户实际构建余额以 Cloudflare 为准。点击「刷新额度」可重新查询。用量达到对应限额的 80% 时显示提醒，达到 100% 时提示已达上限。统计可能延迟，实际计费以 Cloudflare 为准。
+打开管理总览后，「Cloudflare 额度」会显示四项用量、上限和剩余额度。Pages 按 UTC 自然月统计本站部署记录，以每月 500 次估算剩余次数。Workers 请求数和 D1 读写行数按账户统计，每天北京时间 08:00 重置。用量大于零但不足 0.1% 时显示「<0.1%」，达到 80% 时提示「接近上限」，达到 100% 时提示「已达上限」。
+
+点击「刷新额度」可重新查询。刷新期间保留上次结果，若请求失败，面板会标明当前显示的是上次结果。统计可能延迟，账户实际构建余额和计费以 Cloudflare 为准。
+
+在「版本日志」中，每个可下载版本的日期旁会显示对应 EXE 在 GitHub Releases 上的累计下载次数。搜索框旁的总数包含所有已登记的安装包，不随搜索结果变化。点击刷新图标可重新读取。下载次数可包含同一用户的多次下载，不计源码压缩包和其他附件。仅有日志的版本不显示下载量，统计缺失时显示「暂无数据」。
+
+桌面后台遇到网络或服务器错误时，会尝试从 GitHub 直接读取公开的发行记录。刷新失败时，只有成功读到过数据才会显示上次的下载量。刷新统计本身不会下载安装包。
 
 源码维护者可运行 `scripts\run-release-manager.ps1` 打开独立 Release Manager；需要独立应用文件时运行 `scripts\publish-release-manager.ps1`，默认输出 `artifacts\release-manager-exe\ReleaseManager.exe`。它可以创建严格三段式版本号、管理中英文结构化 Release Notes、控制各版本是否在程序内显示、编辑中英文鸣谢、使用正式公告面板预览（含鸣谢），并调用唯一的单 EXE 发布流程。公告编辑、鸣谢编辑和预览的初始语言跟随软件界面语言设置，仍可分别切换 `English / 简体中文`。
 

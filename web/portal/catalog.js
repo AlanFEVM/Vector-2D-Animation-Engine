@@ -10,8 +10,40 @@ function rank(version) {
   return order;
 }
 
+const repo = "AlanFEVM/Vector-2D-Animation-Engine";
+
+export async function releaseDownloads(db) {
+  const { results } = await db.prepare("SELECT version,url FROM releases").all();
+  const packages = new Map(results.map(row => [row.url, "v" + row.version]));
+  const counts = new Map();
+  const signal = AbortSignal.timeout(12000);
+  for (let page = 1; counts.size < packages.size; page++) {
+    const response = await fetch(
+      "https://api.github.com/repos/" + repo + "/releases?per_page=100&page=" + page,
+      {
+        headers: { "User-Agent": "Vector2D-Portal", Accept: "application/vnd.github+json" },
+        redirect: "manual",
+        signal,
+      },
+    );
+    check(response.ok, 502, "暂时无法读取 GitHub 下载量");
+    const releases = await response.json();
+    for (const release of releases) {
+      if (release.draft || release.prerelease) continue;
+      for (const asset of release.assets) {
+        const url = asset.browser_download_url;
+        if (packages.has(url) && packages.get(url) === release.tag_name &&
+            asset.state === "uploaded" && Number.isSafeInteger(asset.download_count) &&
+            asset.download_count >= 0)
+          counts.set(url, asset.download_count);
+      }
+    }
+    if (!response.headers.get("Link")?.includes('rel="next"')) break;
+  }
+  return { counts: Object.fromEntries(counts) };
+}
+
 async function verifyRelease(url, version, hash) {
-  const repo = "AlanFEVM/Vector-2D-Animation-Engine";
   const name = "VectorAnimationEngine-" + version + "-win-x64.exe";
   check(
     url ===

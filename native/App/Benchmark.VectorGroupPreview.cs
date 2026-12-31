@@ -145,7 +145,7 @@ internal static partial class Benchmark
             "Multiple paths of one imported component must share a box.");
         stage.SetSelectionState([a, b, c], c, []);
         AssertTimeline(stage.TryGetVectorSelectionBoxes(out var boxes) && boxes.Count == 2,
-            "Two objects need two independent frames without a shared box.");
+            "Panel drag hit testing needs the component and the loose drawing extents.");
         var gap = Point.Round(stage.WorldToScreen(500, 0));
         var outer = RectangleF.Union(boxes[0], boxes[1]);
         var margin = 4f * stage.DeviceDpi / 96f;
@@ -183,41 +183,47 @@ internal static partial class Benchmark
         CheckHiddenBoxes();
         stage.ConfigureSelectionArrows(new SelectionArrowSettings(), false);
         CheckHiddenBoxes();
-        stage.ConfigureSelectionArrows(new SelectionArrowSettings { ShowVectorSelectionBoxes = true }, true);
-        var selected = CaptureSelection();
-        var edge = Point.Round(new PointF(gap.X, outer.Top));
-        AssertTimeline(plain.AsSpan((edge.Y * stage.Width + edge.X) * 4, 4)
-            .SequenceEqual(selected.AsSpan((edge.Y * stage.Width + edge.X) * 4, 4))
-            && overlay.GetPixel(edge.X, edge.Y).A == 0, "A shared selection frame was still drawn.");
-        foreach (var box in boxes)
-        {
-            int x = (int)Math.Round(box.Left), y = (int)Math.Round(box.Top + box.Height / 2);
-            bool Changed(int col) => !plain.AsSpan((y * stage.Width + col) * 4, 4)
-                .SequenceEqual(selected.AsSpan((y * stage.Width + col) * 4, 4));
-            AssertTimeline(Enumerable.Range(x - 1, 3).Any(Changed)
-                && Enumerable.Range(x - 1, 3).Any(col => overlay.GetPixel(col, y).A > 0),
-                "A rectangular member or group edge is missing on GPU or GDI.");
-        }
         var center = Point.Round(stage.WorldToScreen(1800, 0));
-        var offset = (center.Y * stage.Width + center.X) * 4;
-        AssertTimeline(plain.AsSpan(offset, 4).SequenceEqual(selected.AsSpan(offset, 4))
-            && overlay.GetPixel(center.X, center.Y).A == 0, "Selection painted the ellipse interior.");
+        void CheckMixedSelection(bool transform)
+        {
+            var expected = RectangleF.Union(boxes[0], boxes[1]);
+            AssertTimeline(stage.TryGetVectorSelectionOverlay(out var visible)
+                && visible.Count == (transform ? 1 : 2) && visible[0] == boxes[0]
+                && (transform || visible[1] == expected),
+                "Only the component should have a member box inside the selection.");
+            var pixels = CaptureSelection();
+            void CheckPixels(Point point, bool painted, string message)
+            {
+                var gpu = 0;
+                var gdi = 0;
+                for (var y = point.Y - 2; y < point.Y + 2; y++)
+                for (var x = point.X - 2; x < point.X + 2; x++)
+                {
+                    var pos = (y * stage.Width + x) * 4;
+                    if (!plain.AsSpan(pos, 4).SequenceEqual(pixels.AsSpan(pos, 4))) gpu++;
+                    if (overlay.GetPixel(x, y).A > 0) gdi++;
+                }
+                AssertTimeline(painted ? gpu > 0 && gdi > 0 : gpu == 0 && gdi == 0, message);
+            }
+            CheckPixels(Point.Round(new PointF(gap.X, expected.Top)), true, "Missing shared outer frame.");
+            CheckPixels(Point.Round(new PointF(boxes[0].Right, center.Y)), true, "Missing component frame.");
+            CheckPixels(Point.Round(new PointF(boxes[1].Left, boxes[1].Top + boxes[1].Height * .15f)),
+                false, "Loose artwork received an interior rectangle.");
+            CheckPixels(center, true, "Loose selection lost its stipple.");
+            CheckPixels(Point.Round(stage.WorldToScreen(-2000, 0)), false, "Component received stipple.");
+        }
+        foreach (var objectArrow in new[] { true, false })
+        {
+            stage.ConfigureSelectionArrows(new SelectionArrowSettings { ShowVectorSelectionBoxes = true }, objectArrow);
+            CheckMixedSelection(transform: false);
+        }
         stage.ConfigureSelectionArrows(new SelectionArrowSettings(), true);
         CheckHiddenBoxes();
         stage.ConfigureSelectionArrows(new SelectionArrowSettings(), false);
         stage.SetTransformOverlay(true, RectangleF.Union(art.GetObjectWorldBounds(a), art.GetObjectWorldBounds(c)));
-        AssertTimeline(stage.TryGetVectorSelectionOverlay(out var members) && members.SequenceEqual(boxes),
-            "Free Transform must keep one member frame per imported component or drawing.");
-        var inner = Point.Round(new PointF(boxes[1].Left, boxes[1].Top + boxes[1].Height / 2));
-        var transformed = CaptureSelection();
-        AssertTimeline(Enumerable.Range(inner.X - 1, 3).Any(x =>
-        {
-            var pos = (inner.Y * stage.Width + x) * 4;
-            return !plain.AsSpan(pos, 4).SequenceEqual(transformed.AsSpan(pos, 4));
-        }) && Enumerable.Range(inner.X - 1, 3).Any(x => overlay.GetPixel(x, inner.Y).A > 0),
-            "Free Transform lost the interior member edge in Direct2D or GDI.");
+        CheckMixedSelection(transform: true);
         stage.SetSelectionState([a, b], b, []);
-        AssertTimeline(stage.TryGetVectorSelectionOverlay(out members) && members.Count == 0,
+        AssertTimeline(stage.TryGetVectorSelectionOverlay(out var members) && members.Count == 0,
             "One component must not receive a second frame for each of its paths.");
         stage.ConfigureSelectionArrows(new SelectionArrowSettings(), true);
         stage.SetSelectionState([c], c, []);
@@ -280,7 +286,7 @@ internal static partial class Benchmark
             AssertTimeline(hit.IsValid && hit.Key.ObjectIndex == (x < 0 ? fill : stroke), "Missing symbol part.");
             stage.SetSelectionState([hit.Key.ObjectIndex], hit.Key.ObjectIndex, [hit], hit);
             stage.ConfigureSelectionArrows(new SelectionArrowSettings(), false);
-            AssertTimeline(!stage.ShowSymbolPartStipple && stage.TryGetVectorSelectionBoxes(out var pathBoxes)
+            AssertTimeline(!stage.TryGetVectorSelectionOverlay(out _) && stage.TryGetVectorSelectionBoxes(out var pathBoxes)
                 && pathBoxes.Count == 1, "White arrow lost its path selection box.");
             stage.ConfigureSelectionArrows(new SelectionArrowSettings(), true);
             AssertTimeline(!stage.TryGetVectorSelectionBoxes(out _), "An editable symbol part received a box.");
@@ -310,7 +316,19 @@ internal static partial class Benchmark
         AssertTimeline(!stage.TryGetVectorSelectionBoxes(out _) && !stage.HitTestSelectionExtent(
                 Point.Round(stage.WorldToScreen(0, 0))) && stage.GetObjectArrowStippleMask().Contours.Length > 0,
             "Raw artwork should stipple without a draggable box in the gap.");
-        Console.WriteLine("rectangular_selection=ok default=off toggle=ok members=2 outer=0 interior=clear gpu=ok gdi=ok");
+        var union = RectangleF.Union(symbol.GetObjectWorldBounds(fill), symbol.GetObjectWorldBounds(stroke));
+        foreach (var objectArrow in new[] { true, false })
+        {
+            stage.ConfigureSelectionArrows(new SelectionArrowSettings { ShowVectorSelectionBoxes = true }, objectArrow);
+            AssertTimeline(stage.TryGetVectorSelectionOverlay(out var frames) && frames.Count == 1
+                && frames[0] == stage.WorldToScreenBounds(union) && stage.ShowLooseArtworkStipple,
+                "Loose fill and stroke should share one frame with either arrow.");
+        }
+        stage.SetTransformOverlay(true, union);
+        AssertTimeline(stage.TryGetVectorSelectionOverlay(out var inner) && inner.Count == 0
+            && stage.TransformBoundsVisible && stage.ShowLooseArtworkStipple,
+            "Free Transform should stipple loose artwork with only the interactive frame.");
+        Console.WriteLine("rectangular_selection=ok default=off toggle=ok loose=outer_only grouped=members gpu=ok gdi=ok");
     }
 
     private static void RunDenseOutlineRegression()
@@ -469,7 +487,7 @@ internal static partial class Benchmark
         ShiftClick(Point.Round(stage.WorldToScreen(-2400, -1800)), TransformHandleKind.Focus);
         AssertTimeline(stage.DrawingObjectSelectionVisible && stage.SelectedObjects.Contains(0)
             && stage.TransformBounds.Contains(localCenter) && stage.TransformBounds.Contains(PointF.Empty)
-            && stage.TryGetVectorSelectionOverlay(out var mixed) && mixed.Count == 2,
+            && stage.TryGetVectorSelectionOverlay(out var mixed) && mixed.Count == 1 && mixed[0].Contains(center),
             "Shift-click through the pivot must add local art and wrap both members.");
         ShiftClick(Point.Round(stage.WorldToScreen(-2500, -1875)), TransformHandleKind.TopLeft);
         AssertTimeline(stage.DrawingObjectSelectionVisible && stage.SelectedObjects.Count == 0,
@@ -479,7 +497,7 @@ internal static partial class Benchmark
         RequireMethod(type, "UpdateTransformOverlay").Invoke(form, null);
         ShiftClick(center, TransformHandleKind.Focus);
         AssertTimeline(stage.DrawingObjectSelectionVisible && stage.SelectedObjects.Contains(0)
-            && stage.TryGetVectorSelectionOverlay(out mixed) && mixed.Count == 2,
+            && stage.TryGetVectorSelectionOverlay(out mixed) && mixed.Count == 1 && mixed[0].Contains(center),
             "An instance under a drawing pivot must be added without losing the drawing.");
         foreach (var arrow in new[] { ToolMode.ObjectSelect, ToolMode.Select })
         {

@@ -4,10 +4,14 @@ internal sealed partial class StageControl
 {
     private VectorScene? _editableSymbolScene;
 
-    internal bool ShowSymbolPartStipple => UsesObjectSelectionOverlay
-        && ReferenceEquals(Scene, _editableSymbolScene)
-        && SelectedObjects.Any(index => (uint)index < Scene.ObjectCount
-            && Scene.ShapeKind[index] is ShapeKind.Path or ShapeKind.Freeform);
+    // A placed symbol owns its flattened paths. Only loose paint at the current
+    // editing level contributes to the stipple and shares the outer frame.
+    private bool IsLooseArtwork(int index) => !ObjectArrowUsesBounds(index)
+        && (!ReferenceEquals(SceneCompositionResultScene, Scene)
+            || string.IsNullOrEmpty(SelectionInstanceId(SceneCompositionResult, index)));
+
+    internal bool ShowLooseArtworkStipple => SelectedObjects.Any(index =>
+        (uint)index < Scene.ObjectCount && IsLooseArtwork(index));
 
     // Keep the persisted import id for clipboard and scene use. Only local native
     // artwork is editable by part. Nested placements still group by owner below.
@@ -82,7 +86,8 @@ internal sealed partial class StageControl
 
     private bool HasVectorSelection => DrawingObjectSelectionVisible
         || TransformMode && SelectedObjects.Count > 1
-        || SelectedObjects.Any(i => (uint)i < Scene.ObjectCount && Scene.ShapeKind[i] != ShapeKind.Bitmap);
+        || SelectedObjects.Any(i => (uint)i < Scene.ObjectCount
+            && (Scene.ShapeKind[i] != ShapeKind.Bitmap || IsLooseArtwork(i)));
 
     internal IEnumerable<int> SelectedPenHandleObjects() =>
         SelectedElements.Where(hit => hit.Key.Kind == DrawingElementKind.Stroke
@@ -94,23 +99,14 @@ internal sealed partial class StageControl
     private bool HasPlanarVectorSelection => !SelectionFeedbackSuppressed && !RendersReferenceProjection
         && !BlockChunkDragActive && !UsesOnlyBlockChunkBoxes && HasVectorSelection;
 
-    // Free Transform adds one interactive frame above the passive member boxes.
-    // Count grouped owners, not the number of paths in a placed symbol.
+    // The transform tool already draws the outer frame, including during rotation.
     internal bool TryGetVectorSelectionOverlay(out IReadOnlyList<RectangleF> boxes)
     {
         boxes = [];
-        if (DistortMode) return HasPlanarVectorSelection;
-        if (TransformMode)
-        {
-            if (!HasPlanarVectorSelection) return false;
-            var instanceCount = DrawingObjectSelectionVisible ? Math.Max(1, DrawingObjectSelectionBoxes.Length) : 0;
-            if (SelectedObjects.Count + instanceCount > 1
-                && TryGetVectorSelectionBoxes(out var members) && members.Count > 1) boxes = members;
-            return true;
-        }
-        if (!SelectionArrows.ShowVectorSelectionBoxes) return false;
-        if (!TryGetVectorSelectionBoxes(out var visible)) return false;
-        boxes = visible;
+        if (!HasPlanarVectorSelection) return false;
+        if (DistortMode) return true;
+        if (!TransformMode && !SelectionArrows.ShowVectorSelectionBoxes) return false;
+        boxes = CollectVectorSelectionBoxes(forOverlay: true);
         return true;
     }
 
@@ -119,25 +115,45 @@ internal sealed partial class StageControl
         boxes = [];
         if (!HasPlanarVectorSelection) return false;
 
-        var composition = ReferenceEquals(SceneCompositionResultScene, Scene) ? SceneCompositionResult : null;
         // A marquee can select whole shapes without element hits. Let the object arrow
         // stipple raw artwork in either case, without creating an invisible drag box.
         if (!SelectionArrows.ShowVectorSelectionBoxes && UsesObjectSelectionOverlay
             && !TransformMode && !DistortMode && !DrawingObjectSelectionVisible
-            && !SelectedObjects.Any(index => (uint)index < Scene.ObjectCount
-                && (ObjectArrowUsesBounds(index) || !string.IsNullOrEmpty(SelectionInstanceId(composition, index)))))
+            && !SelectedObjects.Any(index => (uint)index < Scene.ObjectCount && !IsLooseArtwork(index)))
             return false;
 
+        // Panel drag hit testing needs the logical members even when their frames are hidden.
+        boxes = CollectVectorSelectionBoxes(forOverlay: false);
+        return true;
+    }
+
+    private List<RectangleF> CollectVectorSelectionBoxes(bool forOverlay)
+    {
+        var boxes = new List<RectangleF>();
+        var composition = ReferenceEquals(SceneCompositionResultScene, Scene) ? SceneCompositionResult : null;
         var groups = new Dictionary<(string, int), int>();
+        RectangleF? looseBounds = null;
+        var hasLooseArtwork = false;
         foreach (var index in SelectedObjects)
         {
             if ((uint)index >= Scene.ObjectCount || !Scene.IsObjectActive(index, Frame)
                 || !Scene.ShouldRenderLayerContent(Scene.ObjectLayer[index])) continue;
+            if (forOverlay && IsLooseArtwork(index))
+            {
+                hasLooseArtwork = true;
+                if (TransformMode) continue;
+                var part = GetImportedSelectionMemberBounds(index);
+                part.Offset(SelectionDragPreviewOffset);
+                looseBounds = looseBounds is { } current ? RectangleF.Union(current, part) : part;
+                continue;
+            }
             var bounds = GetImportedSelectionMemberBounds(index);
             bounds.Offset(SelectionDragPreviewOffset);
             AddObjectBox(boxes, groups, Scene, composition, index, bounds);
         }
         if (DrawingObjectSelectionVisible) boxes.AddRange(InstanceSelectionFrames);
+        if (looseBounds is { } outer) boxes.Add(boxes.Aggregate(outer, RectangleF.Union));
+        if (forOverlay && TransformMode && !hasLooseArtwork && boxes.Count == 1) boxes.Clear();
         for (var i = 0; i < boxes.Count; i++)
         {
             var screen = WorldToScreenBounds(boxes[i]);
@@ -145,6 +161,6 @@ internal sealed partial class StageControl
             if (screen.Height < 1) screen.Inflate(0, 1);
             boxes[i] = screen;
         }
-        return true;
+        return boxes;
     }
 }

@@ -55,6 +55,68 @@ async fn open_release_manager() -> Result<(), String> {
     .map_err(|error| error.to_string())?
 }
 
+// Fetch only public release metadata, without the portal session or arbitrary URLs.
+#[tauri::command]
+async fn github_downloads() -> Result<std::collections::BTreeMap<String, u64>, String> {
+    const REPO: &str = "AlanFEVM/Vector-2D-Animation-Engine";
+    let unavailable = || "GitHub 下载量暂不可用".to_owned();
+    let timeout = std::time::Duration::from_secs(12);
+    let deadline = std::time::Instant::now() + timeout;
+    let client = reqwest::Client::builder()
+        .user_agent("Vector2D-Admin")
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| unavailable())?;
+    let mut counts = std::collections::BTreeMap::new();
+    for page in 1..=10 {
+        let remaining = deadline
+            .checked_duration_since(std::time::Instant::now())
+            .ok_or_else(unavailable)?;
+        let response = client
+            .get(format!(
+                "https://api.github.com/repos/{REPO}/releases?per_page=100&page={page}"
+            ))
+            .timeout(remaining)
+            .send()
+            .await
+            .map_err(|_| unavailable())?;
+        if !response.status().is_success() {
+            return Err(unavailable());
+        }
+        let next = response
+            .headers()
+            .get("link")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|links| links.contains("rel=\"next\""));
+        let releases: Vec<serde_json::Value> = response.json().await.map_err(|_| unavailable())?;
+        for release in releases {
+            if release["draft"] != false || release["prerelease"] != false {
+                continue;
+            }
+            let Some(version) = release["tag_name"]
+                .as_str()
+                .and_then(|tag| tag.strip_prefix('v'))
+            else {
+                continue;
+            };
+            let url = format!("https://github.com/{REPO}/releases/download/v{version}/VectorAnimationEngine-{version}-win-x64.exe");
+            if let Some(assets) = release["assets"].as_array() {
+                for asset in assets {
+                    if asset["state"] == "uploaded" && asset["browser_download_url"] == url {
+                        if let Some(count) = asset["download_count"].as_u64() {
+                            counts.insert(url.clone(), count);
+                        }
+                    }
+                }
+            }
+        }
+        if !next {
+            break;
+        }
+    }
+    Ok(counts)
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
@@ -71,7 +133,7 @@ fn main() {
                 .build()?;
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![open_release_manager])
+        .invoke_handler(tauri::generate_handler![open_release_manager, github_downloads])
         .run(tauri::generate_context!())
         .expect("无法启动 Vector 2D 管理后台");
 }

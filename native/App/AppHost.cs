@@ -222,6 +222,7 @@ internal sealed class AppHost : ApplicationContext
             ? new VectorAnimationEngine.MainForm()
             : VectorAnimationEngine.MainForm.CreateForRestart(restartState);
         _startupProjectPath ??= startupProjectPath;
+        if (restartState is null && _startupProjectPath is null) form.ShowHelloPage();
         _startupBanner?.WorkspaceCreated();
         AppLog.Info("Showing main form");
         MainForm = form;

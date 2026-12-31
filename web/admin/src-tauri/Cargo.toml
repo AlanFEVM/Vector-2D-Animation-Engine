@@ -1,6 +1,6 @@
 [package]
 name = "vector2d-admin"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2021"
 publish = false
 
@@ -8,5 +8,7 @@ publish = false
 tauri-build = "2"
 
 [dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "json"] }
+serde_json = "1"
 tauri = { version = "2", features = ["custom-protocol"] }
 tauri-plugin-single-instance = "2"

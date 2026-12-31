@@ -1,5 +1,7 @@
 import { $, showConflict } from "./ui.js";
-import { origin } from "./api.js";
+import { api, origin } from "./api.js";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { createElement, Download, Github, RefreshCw } from "lucide";
 
 const dialog = $("#catalog-editor");
 const form = dialog.querySelector("form");
@@ -113,10 +115,84 @@ export function checkCatalogConflict(state) {
 }
 
 export function clearCatalog() {
+  downloadCache = undefined;
   dialog.close();
   form.reset();
   current = null;
   dialog.querySelector('[role="alert"]').textContent = "";
+}
+
+let downloadCache;
+
+async function fetchDownloads() {
+  try {
+    return await api("downloads");
+  } catch (error) {
+    // Keep login, permission and client version errors on the normal admin path.
+    if (!isTauri() || !(error.status >= 500 || error.name === "NetworkError")) throw error;
+    return { counts: await invoke("github_downloads") };
+  }
+}
+
+function showDownloads(toolbar, items) {
+  const packages = new Set(items.map(row => row.url).filter(Boolean));
+  if (!packages.size) return;
+  const key = JSON.stringify([...packages]);
+  const group = document.createElement("div");
+  group.className = "download-total";
+  const status = document.createElement("span");
+  status.setAttribute("role", "status");
+  const refresh = document.createElement("button");
+  refresh.title = "刷新 GitHub 下载量";
+  refresh.setAttribute("aria-label", refresh.title);
+  refresh.append(createElement(RefreshCw));
+  group.append(createElement(Github), status, refresh);
+  toolbar.append(group);
+  const cells = new Map();
+  let counts = downloadCache?.key === key ? downloadCache.last : undefined;
+  function update(cell, url) {
+    const value = counts?.get(url);
+    cell.textContent = value !== undefined ? value.toLocaleString("zh-CN") + " 次" :
+      counts ? "暂无数据" : "读取中…";
+  }
+  async function load(force) {
+    refresh.disabled = true;
+    status.textContent = "正在读取 GitHub 下载量…";
+    if (downloadCache?.key !== key || force || Date.now() >= downloadCache.expires) {
+      downloadCache = { key, expires: Date.now() + 300000, result: fetchDownloads(), last: counts };
+    }
+    const pending = downloadCache;
+    try {
+      const result = await pending.result;
+      const current = new Map(Object.entries(result.counts).filter(([url, n]) =>
+        packages.has(url) && Number.isSafeInteger(n) && n >= 0));
+      if (!current.size) throw new Error("未获取到安装包下载量");
+      counts = pending.last = current;
+      const total = [...counts.values()].reduce((sum, n) => sum + n, 0);
+      status.textContent = counts.size === packages.size
+        ? "安装包累计下载 " + total.toLocaleString("zh-CN") + " 次"
+        : "已获取 " + counts.size + " / " + packages.size + " 个版本的下载量";
+    } catch {
+      pending.expires = Date.now() + 30000;
+      status.textContent = counts?.size ? "刷新失败，显示上次下载量" : "下载量暂不可用，请稍后刷新";
+      counts ??= new Map();
+    } finally {
+      for (const [url, cell] of cells) update(cell, url);
+      refresh.disabled = false;
+    }
+  }
+  refresh.onclick = () => load(true);
+  load(false);
+  return (parent, url) => {
+    const count = document.createElement("span");
+    count.className = "download-count";
+    count.title = "GitHub 安装包累计下载次数";
+    const value = document.createElement("span");
+    cells.set(url, value);
+    update(value, url);
+    count.append(createElement(Download), value);
+    parent.append(count);
+  };
 }
 
 export function showCatalog(root, header, route, state) {
@@ -131,13 +207,18 @@ export function showCatalog(root, header, route, state) {
   search.placeholder = isPlugin
     ? "搜索扩展名称、版本或介绍"
     : "搜索版本号或日志";
+  let addDownloadCount;
   if (!overview) {
     const button = document.createElement("button");
     button.className = "primary";
     button.textContent = isPlugin ? "新增扩展" : "发布新版本";
     button.onclick = () => edit(isPlugin);
     header.append(button);
-    panel.append(search);
+    const toolbar = document.createElement("div");
+    toolbar.className = "catalog-tools";
+    toolbar.append(search);
+    panel.append(toolbar);
+    if (!isPlugin) addDownloadCount = showDownloads(toolbar, items);
   }
   const list = document.createElement("div");
   panel.append(list);
@@ -165,7 +246,11 @@ export function showCatalog(root, header, route, state) {
         summary.append(status);
       }
       const meta = document.createElement("span");
-      meta.textContent = row.date || "";
+      meta.className = "catalog-meta";
+      if (row.url) addDownloadCount?.(meta, row.url);
+      const date = document.createElement("time");
+      date.textContent = row.date || "";
+      meta.append(date);
       summary.append(meta);
       const content = document.createElement("pre");
       content.textContent = [row.description, ...sections].filter(Boolean).join("\n\n");

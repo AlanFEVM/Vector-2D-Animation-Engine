@@ -9,7 +9,7 @@ import {
   write,
   authorized,
 } from "./security.js";
-import { changeCatalog } from "./catalog.js";
+import { changeCatalog, releaseDownloads } from "./catalog.js";
 import { adminVersion, historyRevision, slugs } from "./target.json";
 import historyNotes from "./public/site-assets/history.json";
 import { mergeHistory } from "../site/site-assets/history.js";
@@ -219,6 +219,7 @@ async function handle(req, env, path) {
   if (action === "account") return authenticate(db, data, ip, user);
   check(!user.mustChange, 403, "首次登录请先修改密码");
   if (action === "usage") return cloudflareUsage(env);
+  if (action === "downloads") return releaseDownloads(db);
   if (action === "packaging") return { ok: true };
   if (action === "state") return state(db, user, data.cursor);
   if (action === "document") return documentEdit(db, user, data);

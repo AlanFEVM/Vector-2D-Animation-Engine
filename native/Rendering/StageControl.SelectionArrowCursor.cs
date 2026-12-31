@@ -241,19 +241,25 @@ internal sealed partial class StageControl
                 break;
         }
 
-        using var halo = new Pen(Color.White, 3.8f) { LineJoin = LineJoin.Round };
-        using var stroke = new Pen(Color.Black, 1.65f) { LineJoin = LineJoin.Round };
-        if (feedback == SelectionArrowCursorFeedback.Node && !whiteArrow)
-            stroke.LineJoin = LineJoin.Miter;
-        graphics.DrawPath(halo, mark);
+        if (mark.PointCount == 0) return;
+
+        // Outline the ink itself so the white rim also covers flat line ends.
+        const float rim = 1f;
+        var node = feedback == SelectionArrowCursorFeedback.Node;
+        var join = node ? LineJoin.Miter : LineJoin.Round;
+        using var stroke = new Pen(Color.Black, 1.65f) { LineJoin = join };
+        // Preserve 90° corners but clip acute spikes inside the widened elbow.
+        using var border = new Pen(Color.White, 2 * rim) { LineJoin = join, MiterLimit = 1.5f };
+        mark.Widen(stroke, null, 0.05f);
+        graphics.DrawPath(border, mark);
         if (head.PointCount > 0)
         {
-            using var border = new Pen(Color.White, 2f) { LineJoin = LineJoin.Round };
+            if (whiteArrow && node) border.Width += stroke.Width;
             graphics.DrawPath(border, head);
         }
-        graphics.DrawPath(stroke, mark);
+        graphics.FillPath(Brushes.Black, mark);
         if (head.PointCount == 0) return;
-        if (whiteArrow && feedback == SelectionArrowCursorFeedback.Node)
+        if (whiteArrow && node)
         {
             graphics.FillPath(Brushes.White, head);
             graphics.DrawPath(stroke, head);

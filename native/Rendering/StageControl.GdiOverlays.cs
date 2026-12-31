@@ -13,7 +13,7 @@ internal sealed partial class StageControl : Control
         if (SelectionFeedbackSuppressed) return;
         if (TryGetVectorSelectionOverlay(out var boxes))
         {
-            if (ShowSymbolPartStipple) DrawObjectArrowStipple(g);
+            if (ShowLooseArtworkStipple) DrawObjectArrowStipple(g);
             using var outline = new Pen(Theme.Accent, SelectionArrows.OutlineWidth * DeviceDpi / 96f);
             foreach (var box in boxes)
                 g.DrawRectangle(outline, box.X, box.Y, box.Width, box.Height);

@@ -37,7 +37,7 @@ internal sealed partial class MainForm
 
     private void PromptCanvasSetupIfNeeded()
     {
-        if (!Visible || IsDisposed) return;
+        if (_helloPage is not null || !Visible || IsDisposed) return;
 #if !EXCLUDE_BENCHMARKS
         if (Benchmark.IsRunning) return;
 #endif
