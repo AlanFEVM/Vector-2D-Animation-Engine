@@ -2,6 +2,97 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "0.4.3",
+      "releaseDate": "2027-01-01",
+      "showInApplication": true,
+      "locales": {
+        "en": {
+          "title": "Version 0.4.3",
+          "summary": "Turn symbols on the stage into reusable characters and spin the dial to preview different angles. Copy artwork, frames and layers from Adobe Animate and keep editing in V2D.",
+          "sections": [
+            {
+              "heading": "Character Studio",
+              "items": [
+                "Open the portrait tab and drag in symbols from the library or stage. Group parts by head, body or hand pose, name frames in batches and assign angles. Stack a face, glasses and a mask in one frame, then position each layer separately.",
+                "Reuse saved characters, weapons and props across projects. Turn the dial to preview angles, then drag your choice onto the stage. You can also export a .v2dCharacter package."
+              ]
+            },
+            {
+              "heading": "Continue working from Adobe Animate",
+              "items": [
+                "Copy a stage selection in Animate for Windows. In V2D, press Ctrl+V to paste at the center of the current view or Ctrl+Shift+V to align the centers of the two stages. Supported vector artwork and nested symbols stay editable.",
+                "In Animate 2024, use V2D - Copy Frames for a range of frames or V2D - Copy Layers for entire layers. Paste onto new layers starting at the V2D playhead. The destination project sets the frame rate. Some classic tweens become frame-by-frame animation.",
+                "By default, V2D installs both commands for the current user. If Animate uses its default keyboard layout and has no custom layouts, V2D backs up the settings and activates the V2D shortcut preset. Use Ctrl+Shift+F7 to copy frames and Ctrl+Shift+F8 to copy layers. If you have a custom layout, use the Commands menu."
+              ]
+            },
+            {
+              "heading": "Stage, timeline and cameras",
+              "items": [
+                "Fills and strokes in a selection of ungrouped shapes share one outer box. Hold Shift to move horizontally, vertically or diagonally at 45°. In Free Transform, hold it to rotate in 45° steps.",
+                "In the All view of the timeline, select camera and artwork layers together to insert frames or keyframes. V2D skips locked cameras. When you return to an artwork layer, the viewfinder stays aligned with camera parallax.",
+                "With Fast navigation preview enabled, panning in some complex vector scenes redraws only the newly exposed areas and edges. For eligible animations of two to eight frames, V2D prepares other frames while idle to reduce delays when scrubbing."
+              ]
+            },
+            {
+              "heading": "Flash import and glow",
+              "items": [
+                "Open FLA, XFL or DOMDocument.xml directly from File → Open. V2D preserves glow order and settings where possible. Adjust supported glows in Symbol Filters and check the import report for conversion differences.",
+                "Use Spread to set the halo size and Gamma to adjust its falloff. New outer glows use Additive light by default, so overlapping halos in the same compositing group add their colors together."
+              ]
+            },
+            {
+              "heading": "Startup and recent projects",
+              "items": [
+                "Open any of your four most recent projects from the welcome screen. Double-click a .v2d or .v2dProject file to go straight to the project."
+              ]
+            }
+          ]
+        },
+        "zh-CN": {
+          "title": "版本 0.4.3",
+          "summary": "把舞台上的元件整理成可复用的角色，转动方向盘就能切换朝向。现在也能从 Adobe Animate 复制选区、帧和图层，接着在 V2D 里编辑。",
+          "sections": [
+            {
+              "heading": "角色工作台",
+              "items": [
+                "点击右侧头像，从素材库或舞台拖入元件，按头部、身体、手势等分类。可以批量命名、排列角度，也可以把脸、眼镜和面罩叠成同一帧，再单独调整每一层的位置。",
+                "保存后，角色、武器和杂物都能跨工程使用。转动方向盘预览不同朝向，选好后拖到舞台。还可以导出 .v2dCharacter 角色包。"
+              ]
+            },
+            {
+              "heading": "从 Adobe Animate 接着做",
+              "items": [
+                "在 Windows 版 Animate 中复制舞台选区，回到 V2D 按 Ctrl+V 粘贴到当前视图中心，或用 Ctrl+Shift+V 对齐两个舞台的中心。支持的矢量图形和嵌套元件仍可编辑。",
+                "在 Animate 2024 中，用「V2D - Copy Frames」复制一段帧，或用「V2D - Copy Layers」复制整层。回到 V2D，从播放头位置粘贴到新图层。粘贴时沿用目标工程帧率，部分传统补间会转为逐帧动画。",
+                "V2D 默认会为当前用户安装这两条命令。如果 Animate 使用默认键盘方案且没有自定义方案，V2D 会先备份设置，再切换到 V2D 快捷键方案。复制帧和图层分别使用 Ctrl+Shift+F7 和 Ctrl+Shift+F8。已有自定义方案的用户可从「命令」菜单使用。"
+              ]
+            },
+            {
+              "heading": "舞台、时间轴与相机",
+              "items": [
+                "选中打散的图形时，填色和描边共用一个外框。按住 Shift 可沿水平、垂直或 45° 斜线移动，使用任意变形工具时也可按 45° 步进旋转。",
+                "在时间轴的「全部」视图中，可以同时选中相机和普通图层插入帧或关键帧。锁定的相机会被跳过。切回普通图层时，取景框会保持与相机视差对齐。",
+                "开启「快速导航预览」后，部分复杂矢量场景在平移时只需重绘新露出的区域和边缘。对于符合条件的 2 至 8 帧短动画，V2D 会在空闲时预先绘制其他帧，减少拖动播放头时的等待。"
+              ]
+            },
+            {
+              "heading": "Flash 导入与发光",
+              "items": [
+                "用「文件 → 打开」直接打开 FLA、XFL 或 DOMDocument.xml。导入时会尽量保留源文件中发光滤镜的顺序和参数。可直接映射的发光效果能在「元件滤镜」中继续调整，转换差异可在导入报告中查看。",
+                "调整「扩散」控制光晕范围，用「伽马值」改变边缘明暗。新建外发光默认开启「混合光」，同一合成组内不同颜色的光晕会相加。"
+              ]
+            },
+            {
+              "heading": "启动与最近工程",
+              "items": [
+                "欢迎页可以直接打开最近使用的 4 个工程。双击 .v2d 或 .v2dProject 文件会跳过欢迎页，直接进入工程。"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
       "version": "0.4.2",
       "releaseDate": "2026-12-26",
       "showInApplication": true,

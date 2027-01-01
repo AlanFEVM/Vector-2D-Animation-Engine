@@ -2660,16 +2660,6 @@ Parameter dropdowns use centered inset selection fills. Focus cues follow the sy
 | `Settings...` | 语言、主题、操作偏好、快捷键与 Codex / MCP 接口，见[设置与快捷键](#13-设置与快捷键) |
 | `Help → Release Notes...` | 更新日志跟随编辑器主题和强调色。各版本从新到旧排列，版本号下方显示发布日期，正文按功能分组。滚动或按 Page Up、Page Down 翻页，按 Esc 关闭。 |
 
-### FLA 性能分析 / FLA performance
-
-打开工程，暂停播放并退出元件编辑。在二维画布右侧的「属性」栏点文档下方的 **FLA** 图标，再点 **开始诊断**。面板会自动平移、放大和缩小，各绘制 24 帧，无需滚动鼠标。接近缩放上限时先缩小再放大。完成或点「取消诊断」、按 Esc 后恢复原视图。
-
-从下拉框选择一组操作的全部帧、最慢帧或指定帧。摘要中的平均、P95 和最大耗时针对整组。「复制调用树」复制当前范围。点击方法名展开下一层，百分比以所选范围的总耗时为基准。「含下级」包含子调用，「未细分」是扣除已计时子调用后的剩余时间。这里测量从更新视图到同步绘制返回的时间，包含计时开销。调用树只显示已计时的 UI 线程方法，无法分解驱动内部或 GPU 异步耗时。
-
-Pause playback, leave symbol editing and open the **FLA** subtab below Document on the right Properties rail in a 2D view. Select **Start diagnostics** to run 24 frames each of pan, zoom in and zoom out. Near maximum zoom, zoom out runs first. The original view returns on completion, Cancel or Esc.
-
-Choose an action and inspect all frames, its slowest frame or a specific frame. Mean, P95 and maximum refer to the whole action. Click a method to expand its timed callees. Percentages and **Copy call tree** use the selected range. Inclusive time includes children. The remainder excludes timed children only. Timings cover the UI thread from the view update through synchronous painting, including instrumentation overhead. Driver internals and asynchronous GPU execution are outside the tree.
-
 ### Flash / Animate → V2D 单向转换
 
 选择 **文件 → 打开**（Ctrl+O）并选中 `.fla`。软件调用随程序提供的 q0editor Rust 解析器 `q0fla`。V2D 将解析结果写入原生场景、元件和时间轴，使用自己的舞台渲染和播放。结果在新的未保存标签页打开，按 **Ctrl+S** 选择保存位置。源文件和原工程保持不变。

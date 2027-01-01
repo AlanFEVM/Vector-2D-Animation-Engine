@@ -9,12 +9,14 @@ internal static class InspectorComponents
         return new(panel, height);
     }
 
+#if !EXCLUDE_BENCHMARKS
     public static InspectorRegistry.Page Diagnostics(FlaDiagnosticsPanel panel, EventHandler run)
     {
         panel.StartRequested += run;
         panel.Disposed += (_, _) => panel.StartRequested -= run;
         return new(InspectorCategory.FlaDiagnostics, "FLA performance", SvgIconKind.FlaDiagnostics, panel);
     }
+#endif
 
     public static UiSection Image(ImageInspectorPanel panel, Action<string> edit, Action<string, ImageFilterMode> setMode)
     {

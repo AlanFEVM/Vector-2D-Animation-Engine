@@ -79,7 +79,9 @@ internal static class HotReloadModuleResolver
         nameof(InspectorCategory),
         nameof(InspectorColumn),
         nameof(InspectorComponents),
+#if !EXCLUDE_BENCHMARKS
         nameof(FlaDiagnosticsPanel),
+#endif
         nameof(DocumentInfo),
         nameof(DrawingObjectInstancePanel),
         nameof(SymbolFiltersPanel),
@@ -347,7 +349,9 @@ internal static class HotReloadModuleResolver
             or nameof(ShapeSettingsPanel)
             or nameof(LayerBlendModePanel)
             or nameof(DocumentInfoPanel)
+#if !EXCLUDE_BENCHMARKS
             or nameof(FlaDiagnosticsPanel)
+#endif
             or nameof(DocumentInfo)
             or nameof(EnterPlaybackViewSettings)
             or nameof(EnterPlaybackFitMode)

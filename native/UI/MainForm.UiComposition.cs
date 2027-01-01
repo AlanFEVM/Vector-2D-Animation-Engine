@@ -16,10 +16,14 @@ internal sealed partial class MainForm
         List<InspectorRegistry.Group> groups =
         [
             new(InspectorCategory.None, "Properties", SvgIconKind.InspectorSettings, _inspectorPropertyNavigation,
-                new(InspectorCategory.None, "Object", SvgIconKind.InspectorObject, _basicInspectorPage, Keys.D1, HasInspectorObjectTarget),
-                new(InspectorCategory.Tools, "Tool", SvgIconKind.InspectorTools, _toolInspectorPage, Keys.D6, RequiredWorkspace: DrawingWorkspace),
-                new(InspectorCategory.Document, "Document", SvgIconKind.InspectorProperties, _documentInspectorPage, Keys.D7),
-                InspectorComponents.Diagnostics(_flaDiagnostics, RunFlaDiagnostics)),
+                [
+                    new(InspectorCategory.None, "Object", SvgIconKind.InspectorObject, _basicInspectorPage, Keys.D1, HasInspectorObjectTarget),
+                    new(InspectorCategory.Tools, "Tool", SvgIconKind.InspectorTools, _toolInspectorPage, Keys.D6, RequiredWorkspace: DrawingWorkspace),
+                    new(InspectorCategory.Document, "Document", SvgIconKind.InspectorProperties, _documentInspectorPage, Keys.D7),
+#if !EXCLUDE_BENCHMARKS
+                    InspectorComponents.Diagnostics(_flaDiagnostics, RunFlaDiagnostics),
+#endif
+                ]),
             new(new InspectorRegistry.Page(InspectorCategory.Color, "Appearance", SvgIconKind.InspectorColor, _colorInspectorPage, Keys.D2)),
             new(new InspectorRegistry.Page(InspectorCategory.Camera, "Camera", SvgIconKind.InspectorCamera,
                 _shotDirectorPanel, Keys.D4, RequiredWorkspace: SceneWorkspace)),

@@ -102,6 +102,7 @@
   </PropertyGroup>
   <ItemGroup Condition="'$(IncludeBenchmarks)' == 'false'">
     <Compile Remove="App\Benchmark*.cs" />
+    <Compile Remove="UI\FlaDiagnosticsPanel.cs;UI\MainForm.FlaDiagnostics.cs" />
     <Compile Remove="Extensions\MinecraftScene\Benchmark*.cs" />
     <Compile Remove="Extensions\MinecraftScene\Diagnostics.MinecraftBlockBrushDrag.cs" />
   </ItemGroup>
