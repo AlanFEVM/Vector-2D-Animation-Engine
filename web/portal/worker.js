@@ -13,6 +13,7 @@ import { changeCatalog, releaseDownloads } from "./catalog.js";
 import { adminVersion, historyRevision, slugs } from "./target.json";
 import historyNotes from "./public/site-assets/history.json";
 import { mergeHistory } from "../site/site-assets/history.js";
+import { isListed } from "./withdrawn.mjs";
 
 const sources = ["官网", "桌面软件"];
 const releases =
@@ -75,7 +76,7 @@ async function state(db, user, cursor) {
     admins: result[0].results.map((a) => a.username),
     feedback: result[1].results,
     plugins: result[2].results,
-    releases: mergeHistory(historyNotes, result[3].results),
+    releases: mergeHistory(historyNotes, result[3].results.filter(isListed)),
   };
 }
 
@@ -156,10 +157,11 @@ async function handle(req, env, path) {
       db.prepare(releases),
       db.prepare(plugins),
     ]);
+    const listed = versions.results.filter(isListed);
     return {
-      releases: versions.results,
+      releases: listed,
       plugins: extensions.results,
-      latest: versions.results[0] ?? null,
+      latest: listed[0] ?? null,
     };
   }
   if (path === "/api/documents" && req.method === "GET") {
