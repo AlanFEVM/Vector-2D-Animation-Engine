@@ -61,6 +61,22 @@ internal static partial class Benchmark
             && changed.TryGetPathBezierLocalContours(0, out var edited)
             && edited[1][0].OutgoingControl != edited[1][0].Anchor,
             "A changed hole or stroke width incorrectly reused the old composition.");
+        var subpixel = new[] { path[0], new[] { Corner(10, 10), Corner(10.25f, 10), Corner(10, 10.25f) } };
+        var detailed = BuildSubpixel();
+        var replay = BuildSubpixel();
+        AssertTimeline(cache.Hits == 5 && detailed.TryGetPathBezierWorldContours(0, out var originalHole)
+            && replay.TryGetPathBezierWorldContours(0, out var heldHole)
+            && heldHole.Length == 2 && heldHole[1].SequenceEqual(subpixel[1])
+            && originalHole[1].SequenceEqual(heldHole[1]) && subpixel[1][0] == Corner(10, 10),
+            "Subpixel hole controls were changed by preparation or replay.");
+
+        VectorScene BuildSubpixel()
+        {
+            var result = new VectorScene { CompositionCurves = cache };
+            result.CreateEmpty();
+            result.AppendComposedPathBezierObjectContours(0, subpixel, 0, Color.Red, Color.Black, 7);
+            return result;
+        }
         AssertDenseCurveComposition(path, line);
         AssertCurveChunkBoundary(path, line);
     }
@@ -78,6 +94,7 @@ internal static partial class Benchmark
             source.AppendComposedPathBezierObjectContours(0, path, 0, Color.Teal, Color.Black, 8);
         source.AppendComposedFreehandBezierStroke(0, line, [], 20.25f, Color.Red, 4);
         source.AppendComposedPathBezierObjectContours(0, path, 0, Color.Gold, Color.Black, 8);
+        source.AppendPathObjectContours(0, [[new(0, 0), new(30, 40), new(0, 80)]], 0, Color.Green, Color.Black, 3);
         source.CompleteDeferredBuild();
         AssertTimeline(project.TryAddSceneInstance(scene.Id, symbol.Id, new PointF(35, 12), 0, out var placement),
             "Missing curve chunk boundary instance.");
@@ -92,7 +109,7 @@ internal static partial class Benchmark
 
         var (serial, expected) = Compose(1);
         var (parallel, actual) = Compose(4);
-        AssertTimeline(serial.ObjectCount == 2050 && parallel.ObjectCount == serial.ObjectCount
+        AssertTimeline(serial.ObjectCount == 2051 && parallel.ObjectCount == serial.ObjectCount
             && serial.VirtualAtomCount < 100_000 && serial.VirtualAtomCount == parallel.VirtualAtomCount
             && serial.CellObjects.SequenceEqual(parallel.CellObjects) && serial.CellStart.SequenceEqual(parallel.CellStart)
             && expected.ObjectOwners.SequenceEqual(actual.ObjectOwners) && expected.ObjectPoses.SequenceEqual(actual.ObjectPoses)
@@ -133,15 +150,23 @@ internal static partial class Benchmark
             SceneCompositionBuilder.Build(output, scene, project.DrawingObjects, 0);
             return output;
         }
-        for (int pass = 0; pass < 2; pass++)
+        for (int pass = 0; pass < 3; pass++)
         {
             if (pass == 1) scene.Instances[0].RotationZ += 5;
+            if (pass == 2)
+            {
+                if (!symbol.Scene.TryGetPathBezierLocalContours(0, out var source))
+                    throw new InvalidOperationException("Missing local controls.");
+                source[1][0] = source[1][0] with { IncomingControl = new(-41, -12) };
+                symbol.Scene.StrokeArgb[1] = Color.Green.ToArgb();
+            }
             var serial = Compose(1);
             var parallel = Compose(4);
             AssertTimeline(serial.ObjectCount == 128 && parallel.ObjectCount == serial.ObjectCount
                 && serial.VirtualAtomCount >= 100_000 && serial.VirtualAtomCount == parallel.VirtualAtomCount
                 && serial.CellObjects.SequenceEqual(parallel.CellObjects) && serial.CellStart.SequenceEqual(parallel.CellStart)
-                && cache.Hits == (pass == 0 ? 0 : 126), "Dense curve ordering or cache invalidation changed.");
+                && cache.Hits == (pass switch { 0 => 0, 1 => 126, _ => 190 }),
+                "Dense curve ordering or cache invalidation changed.");
             if (pass == 0) AssertDenseSnapshotRestore(serial);
             for (int i = 0; i < serial.ObjectCount; i++)
             {
@@ -150,9 +175,13 @@ internal static partial class Benchmark
                         && contours.Zip(other).All(pair => pair.First.SequenceEqual(pair.Second))
                     : serial.TryGetFreehandBezierWorldNodes(i, out var stroke)
                         && parallel.TryGetFreehandBezierWorldNodes(i, out var second) && stroke.SequenceEqual(second);
-                AssertTimeline(equal && serial.GetObjectWorldBounds(i) == parallel.GetObjectWorldBounds(i),
+                AssertTimeline(equal && serial.StrokeArgb[i] == parallel.StrokeArgb[i]
+                    && serial.GetObjectWorldBounds(i) == parallel.GetObjectWorldBounds(i)
+                    && parallel.CompositionBounds?[i] == serial.GetObjectWorldBounds(i),
                     $"Parallel composition changed object {i} on pass {pass}.");
             }
+            parallel.TranslateObjectsForPreview([0], 40, 12);
+            AssertTimeline(parallel.CompositionBounds is null, "A changed pose kept old composed bounds.");
         }
     }
 

@@ -59,13 +59,17 @@ internal sealed partial class MainForm
         StopPlayback();
         FinishPointerInteractionForContextChange();
         var rootId = instance.Id;
-        var reference = _stage.CaptureSymbolEditingReference(rootId, parentToLocal, nested: parent is not null);
+        StageControl.SymbolEditReference reference;
+        using (NavigationTrace.Measure("CaptureSymbolEditingReference"))
+            reference = _stage.CaptureSymbolEditingReference(rootId, parentToLocal, nested: parent is not null);
         var sceneView = _stage.CaptureViewState();
         var sceneFrame = _frame;
         var parentFps = _playbackSettings.Fps;
         _symbolEditingSession = new(scene.Id, rootId, symbol.Id, sceneFrame,
             ActiveDrawingObject()?.Id, sceneView, reference, parent);
         _activeDrawingObjectIndex = _drawingObjects.ToList().IndexOf(symbol);
+        // Bind the timeline, breadcrumb and selection tool in one layout pass.
+        using var layout = new WorkspaceLayout(this);
         ShowWorkspace(WorkspaceView.SceneEditor);
         SetFrame(instance.ResolvePlaybackFrame(sceneFrame, parentFps, symbol.FrameCount));
         var center = Vector2.Transform(new Vector2(_stage.Width / 2f, _stage.Height / 2f), screenToLocal);
@@ -105,7 +109,7 @@ internal sealed partial class MainForm
         if (!CommitTextEdit()) return false;
         StopPlayback();
         FinishPointerInteractionForContextChange();
-        _stage.SetSymbolEditingReference(null);
+        // BindScene releases the old reference together with its scene binding.
         _symbolEditingSession = session.Parent;
         var sceneIndex = _scenes.ToList().FindIndex(scene => scene.Id == session.SceneId);
         if (sceneIndex >= 0) _activeSceneIndex = sceneIndex;
@@ -113,6 +117,7 @@ internal sealed partial class MainForm
         _activeDrawingObjectIndex = Math.Max(0, previousIndex);
         _frame = session.SceneFrame;
         InvalidateSceneCompositionCache();
+        using var layout = new WorkspaceLayout(this);
         ShowWorkspace(WorkspaceView.SceneEditor);
         _stage.RestoreViewState(session.SceneView);
         BuildDrawingObjectTabs();

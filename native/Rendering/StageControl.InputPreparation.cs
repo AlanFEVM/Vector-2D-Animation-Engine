@@ -37,7 +37,8 @@ internal sealed partial class StageControl
             nameof(GetCompositionHighlightContours), nameof(TryAccumulateTerrainInstanceHighlight),
             nameof(GetHighlightOcclusionContours), nameof(CollectLocalHighlightFills),
             nameof(GetLayerContentHighlightWorldContours), nameof(RenderNestedEffect), nameof(RenderFilteredRange),
-            nameof(DrawGradientRings), nameof(DrawRadialGradientFill), nameof(FilterSourceBounds));
+            nameof(DrawGradientRings), nameof(DrawRadialGradientFill), nameof(FilterSourceBounds),
+            nameof(CaptureSymbolEditingReference), nameof(PrepareLiveSymbolReference), nameof(BindSymbolReferenceStage));
 }
 
 internal sealed partial class Direct2DStageRenderer
@@ -65,6 +66,17 @@ internal sealed partial class Direct2DStageRenderer
         StageInputPreparation.Compile(typeof(Vector2D.RenderCore.GpuOutlineStream),
             nameof(Vector2D.RenderCore.GpuOutlineStream.TryUpload), nameof(Vector2D.RenderCore.GpuOutlineStream.Draw));
         StageInputPreparation.Compile(typeof(Vector2D.RenderCore.GpuTriangleStream),
-            nameof(Vector2D.RenderCore.GpuTriangleStream.UpdatePoses));
+            nameof(Vector2D.RenderCore.GpuTriangleStream.UpdatePoses), nameof(Vector2D.RenderCore.GpuTriangleStream.Draw),
+            "UploadIndexed", "DrawRange", "EnsureIsolation");
+        // Prepare code only. The render thread still owns scene reads, mesh
+        // buffers, Direct2D objects and the immediate context.
+        StageInputPreparation.Compile(typeof(Direct2DStageRenderer),
+            nameof(PrepareSymbolReferenceForDraw), nameof(DrawIsolatedSymbolEditingReference),
+            nameof(DrawLiveSymbolEditingReference), nameof(PrepareFilteredRange), nameof(PrepareHostMesh),
+            nameof(PrepareMesh), nameof(PrepareMeshShapes), nameof(CreateLocalPathGeometry),
+            nameof(CompileMeshRange), nameof(DrawMeshRuns), nameof(DrawMeshRange), nameof(TryDrawMeshPanSurface));
+        StageInputPreparation.Compile(typeof(Vector2D.RenderCore.TriangleBuilder),
+            nameof(Vector2D.RenderCore.TriangleBuilder.TryPlace), nameof(Vector2D.RenderCore.TriangleBuilder.Fill),
+            nameof(Vector2D.RenderCore.TriangleBuilder.Stroke), nameof(Vector2D.RenderCore.TriangleBuilder.Upload));
     }
 }

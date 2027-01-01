@@ -44,6 +44,11 @@ internal sealed partial class MainForm
     }
 
     partial void InstallNativeExtensionPackage(string path, ref bool installed);
+    partial void QueryNativeExtensionInstalled(ref bool installed);
+
+    internal static bool IsPluginPackagePath(string path) =>
+        string.Equals(Path.GetExtension(path), ".V2DPlugin", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(Path.GetExtension(path), ".zip", StringComparison.OrdinalIgnoreCase);
 
     private void ShowExtensionImportDialog(IWin32Window owner)
     {
@@ -63,7 +68,7 @@ internal sealed partial class MainForm
         };
         var dropArea = new Label
         {
-            Text = UiLocalization.T("Drop an extension ZIP here"),
+            Text = UiLocalization.T("Drop a .V2DPlugin or legacy .zip here"),
             Dock = DockStyle.Fill,
             TextAlign = ContentAlignment.MiddleCenter,
             AllowDrop = true
@@ -104,7 +109,8 @@ internal sealed partial class MainForm
                         plugin = await Task.Run(() => PluginStore.Default.Install(path, replace: true));
                     }
                     var message = plugin.Enabled
-                        ? PluginUi.Text("Installed. Open the Extensions menu to use it.", "安装完成，可在「扩展」菜单中使用。")
+                        ? PluginUi.Text("Installed for this user. It will stay available in Extensions after restart.",
+                            "已安装到当前用户的「扩展」菜单，重启后无需再次导入。")
                         : PluginUi.Text("Installed. The plugin remains disabled.", "安装完成，插件仍处于停用状态。");
                     ModernMessageDialog.Show(dialog, PluginUi.Name(plugin.Manifest) + "\n" + message, dialog.Text);
                     importing = false;
@@ -131,34 +137,38 @@ internal sealed partial class MainForm
                 or System.Text.Json.JsonException or NotSupportedException or ArgumentException)
             {
                 ModernMessageDialog.Show(dialog,
-                    UiLocalization.T("Could not install the extension ZIP.") + Environment.NewLine + exception.Message,
+                    UiLocalization.T("Could not install the plugin package.") + Environment.NewLine + exception.Message,
                     dialog.Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
             finally
             {
                 importing = false;
                 browse.Enabled = true;
-                dropArea.Text = UiLocalization.T("Drop an extension ZIP here");
+                dropArea.Text = UiLocalization.T("Drop a .V2DPlugin or legacy .zip here");
             }
         }
 
-        static string? GetDroppedZip(IDataObject? data) =>
+        static string? GetDroppedPackage(IDataObject? data) =>
             data?.GetData(DataFormats.FileDrop) is string[] { Length: 1 } paths
-            && string.Equals(Path.GetExtension(paths[0]), ".zip", StringComparison.OrdinalIgnoreCase) ? paths[0] : null;
+            && IsPluginPackagePath(paths[0]) ? paths[0] : null;
 
         foreach (var target in new Control[] { dialog, dropArea, browse })
         {
             target.AllowDrop = true;
-            target.DragEnter += (_, args) => args.Effect = !importing && GetDroppedZip(args.Data) is not null
+            target.DragEnter += (_, args) => args.Effect = !importing && GetDroppedPackage(args.Data) is not null
                 ? args.AllowedEffect & DragDropEffects.Copy : DragDropEffects.None;
             target.DragDrop += async (_, args) =>
             {
-                if (GetDroppedZip(args.Data) is { } path) await ImportAsync(path);
+                if (GetDroppedPackage(args.Data) is { } path) await ImportAsync(path);
             };
         }
         browse.Click += async (_, _) =>
         {
-            using var picker = new OpenFileDialog { Filter = UiLocalization.T("Extension ZIP (*.zip)|*.zip") };
+            using var picker = new OpenFileDialog
+            {
+                Filter = UiLocalization.T("Plugin packages (*.V2DPlugin, *.zip)|*.V2DPlugin;*.zip"),
+                DefaultExt = "V2DPlugin"
+            };
             if (picker.ShowDialog(dialog) == DialogResult.OK) await ImportAsync(picker.FileName);
         };
         dialog.FormClosing += (_, args) => args.Cancel = importing;

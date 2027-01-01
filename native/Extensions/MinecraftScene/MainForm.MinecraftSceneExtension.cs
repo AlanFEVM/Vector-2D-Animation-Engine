@@ -87,6 +87,9 @@ internal sealed partial class MainForm
         installed = true;
     }
 
+    partial void QueryNativeExtensionInstalled(ref bool installed) =>
+        installed = MinecraftSectionImport.IsAvailable(AppContext.BaseDirectory);
+
     partial void CreateNativeExtensionInspector(ref Control? panel)
     {
         if (!_minecraftExtensionEnabled || !MinecraftSectionImport.IsAvailable(AppContext.BaseDirectory)) return;

@@ -276,8 +276,17 @@ internal static partial class Benchmark
 
             var zip = Package(tools);
             AssertTimeline(PluginStore.IsPluginZip(zip), "The generic ZIP was routed to MC.");
+            AssertTimeline(MainForm.IsPluginPackagePath(zip) && MainForm.IsPluginPackagePath("Sample.V2DPlugin")
+                && MainForm.IsPluginPackagePath("Sample.v2dplugin") && !MainForm.IsPluginPackagePath("Sample.V2DPlugin.dll"),
+                "Incorrect plugin file filter.");
+            Rejected(() => PluginStore.IsPluginZip(Package(tools, "minecraft-scene.v2dextension")));
             store.Install(zip);
-            var art = store.Install(Package(resources));
+            var package = Path.Combine(root, "sample.art.V2DPlugin");
+            File.Move(Package(resources), package);
+            AssertTimeline(PluginStore.IsPluginZip(package), "The .V2DPlugin was not recognized.");
+            var art = store.Install(package);
+            File.Delete(package);
+            store = new PluginStore(Path.Combine(root, "store"));
             AssertTimeline(store.List().Count == 2 && File.Exists(Path.Combine(art.Directory, "star.png")),
                 "Resource and command packages did not coexist.");
             Rejected(() => store.Install(Package(tools, "../outside"), replace: true));
@@ -302,6 +311,24 @@ internal static partial class Benchmark
             store.SetEnabled(tools.Id, true);
             store.Remove(resources.Id);
             AssertTimeline(store.List().Single().Enabled && !Directory.Exists(art.Directory), "Uninstall affected another plugin.");
+
+            var bundled = new PluginStore(Path.Combine(root, "bundled"));
+            Rejected(() => bundled.InstallBundledPlugin("wrong.id", () => File.OpenRead(zip)));
+            AssertTimeline(bundled.InstallBundledPlugin(tools.Id, () => File.OpenRead(zip)), "First installation failed.");
+            bundled.SetEnabled(tools.Id, false);
+            bundled.Install(update, replace: true);
+            bundled = new PluginStore(Path.Combine(root, "bundled"));
+            Stream UnexpectedOpen() => throw new InvalidOperationException("Reopened a bundled plugin on restart.");
+            AssertTimeline(!bundled.InstallBundledPlugin(tools.Id, UnexpectedOpen)
+                && bundled.List().Single() is { Enabled: false, Manifest.Version: "2.0.0" },
+                "Bundled plugin replaced a user update or enablement.");
+            bundled.Rollback(tools.Id);
+            AssertTimeline(!bundled.InstallBundledPlugin(tools.Id, UnexpectedOpen), "Bundled plugin undid rollback.");
+            bundled.Remove(tools.Id);
+            bundled = new PluginStore(Path.Combine(root, "bundled"));
+            AssertTimeline(!bundled.InstallBundledPlugin(tools.Id, UnexpectedOpen) && bundled.List().Count == 0,
+                "Uninstalled plugin was silently reinstalled.");
+            AssertTimeline(bundled.Install(zip).Enabled, "Could not manually reinstall a removed plugin.");
 
             using var form = new MainForm();
             var tabs = (WorkspaceTabs)RequireField(typeof(MainForm), "_workspaceTabs").GetValue(form)!;

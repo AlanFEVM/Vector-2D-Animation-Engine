@@ -21,8 +21,7 @@ internal static class Program
         var root = AppContext.BaseDirectory;
         if (HasArgument(args, "--validate-single-exe"))
         {
-            return EmbeddedApplicationInstaller.HasValidEmbeddedPayload()
-                && EmbeddedApplicationInstaller.RunSelfTest()
+            return EmbeddedApplicationInstaller.RunSelfTest()
                 && RuntimeInstaller.RunSelfTest()
                     ? 0
                     : ApplicationInstallFailedExitCode;
@@ -77,10 +76,7 @@ internal static class Program
     private static int ValidateInstalledLayout(string root)
     {
         var applicationDirectory = Path.Combine(root, ".V2DEngine");
-        if (!File.Exists(Path.Combine(applicationDirectory, "VectorAnimationEngine.dll"))
-            || !File.Exists(Path.Combine(applicationDirectory, "VectorAnimationEngine.deps.json"))
-            || !File.Exists(Path.Combine(applicationDirectory, "VectorAnimationEngine.runtimeconfig.json"))
-            || !File.Exists(Path.Combine(applicationDirectory, "release.json")))
+        if (!EmbeddedApplicationInstaller.HasRequiredApplicationFiles(applicationDirectory))
         {
             Console.Error.WriteLine("软件主体代码缺失");
             return ApplicationInstallFailedExitCode;

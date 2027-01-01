@@ -82,8 +82,19 @@ internal sealed partial class VectorScene
 
     internal int AppendPathObjectContours(int layer, IReadOnlyList<PointF[]> worldContours, float stroke, Color color, Color strokeColor, uint atoms)
     {
+        var prepared = PreparePathContours(worldContours);
+        if (prepared.Local.Length == 0) return -1;
+        var index = AppendObject(layer, prepared.Center, prepared.Size, 0, stroke, color, strokeColor,
+            atoms, VectorAnimationEngine.ShapeKind.Path);
+        _pathLocalContours[index] = prepared.Local;
+        _pathBezierLocalContours.Remove(index);
+        return index;
+    }
+
+    internal static (PointF Center, SizeF Size, PointF[][] Local) PreparePathContours(IReadOnlyList<PointF[]> worldContours)
+    {
         var contours = NormalizePathContours(worldContours);
-        if (contours.Length == 0) return -1;
+        if (contours.Length == 0) return (default, default, []);
 
         var first = contours[0][0];
         var left = first.X;
@@ -102,7 +113,6 @@ internal sealed partial class VectorScene
         }
 
         var center = VectorUnits.Quantize(new PointF((left + right) * 0.5f, (top + bottom) * 0.5f));
-        var index = AppendObject(layer, center, new SizeF(Math.Max(1, right - left), Math.Max(1, bottom - top)), 0, stroke, color, strokeColor, atoms, VectorAnimationEngine.ShapeKind.Path);
         var localContours = new PointF[contours.Length][];
         for (var c = 0; c < contours.Length; c++)
         {
@@ -116,9 +126,7 @@ internal sealed partial class VectorScene
             localContours[c] = local;
         }
 
-        _pathLocalContours[index] = localContours;
-        _pathBezierLocalContours.Remove(index);
-        return index;
+        return (center, new SizeF(Math.Max(1, right - left), Math.Max(1, bottom - top)), localContours);
     }
 
     internal int AppendPathObjectLocalContours(

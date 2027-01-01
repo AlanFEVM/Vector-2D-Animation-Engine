@@ -12,6 +12,14 @@ serde_json = "1"
 
 [profile.release]
 opt-level = "s"
-lto = "thin"
+lto = "fat"
+codegen-units = 1
 strip = true
 panic = "abort"
+
+# Keep the adapter and decoding dependencies on "s" for large animation imports.
+[profile.release.package.q0fla]
+opt-level = "z"
+
+[profile.release.package.q0s-format]
+opt-level = "z"

@@ -5554,6 +5554,48 @@ internal static partial class Benchmark
         Console.WriteLine($"bitmap_distort_native_zoom_source=1024x768,target=760x480,gdi=software,warm_frames={samples.Count},"
             + $"mesh_builds={meshBuilds},first_bake_ms={firstBakeMilliseconds:0.000},"
             + $"average_ms={samples.Average():0.000},p95_ms={samples[(int)Math.Ceiling(samples.Count * 0.95) - 1]:0.000},max_ms={samples[^1]:0.000}");
+
+        // Drawing on top of a committed warp must repaint the temporary
+        // overlay without rasterizing the underlying bitmap again.
+        using var form = new Form { ClientSize = stage.Size, ShowInTaskbar = false,
+            StartPosition = FormStartPosition.Manual, Location = new Point(-3000, -3000) };
+        using var editor = new StageControl(scene) { Dock = DockStyle.Fill, WorldGridOpacity = 0,
+            BitmapImageResolver = _ => source, BitmapImageSamplingProvider = _ => BitmapSampling.Linear };
+        editor.SetSymbolEditingReference(editor.CaptureSymbolEditingReference("unplaced",
+            System.Numerics.Matrix3x2.Identity, nested: false));
+        editor.SymbolEditingVeilOpacityPercent = 100;
+        form.Controls.Add(editor);
+        form.Show();
+        Application.DoEvents();
+        editor.RestoreViewState(editor.CaptureViewState() with { Zoom = 1, CameraX = 0, CameraY = 0 });
+        editor.DrawSoftwareScene(graphics, null);
+        var original = bitmap.GetPixel(bitmap.Width / 2, bitmap.Height / 2);
+        AssertTimeline(editor.SceneRequiresSoftwareDistortion(scene) && original.R > original.B + 60,
+            "The software symbol fixture did not draw the committed warp.");
+        editor.Capture = true;
+        editor.ShapeDrawingCapture = true;
+        editor.DrawSoftwareScene(graphics, null);
+        AssertTimeline(editor.Capture && editor.LastGdiBaseFrameCacheReuses == 1,
+            "Beginning a drawing discarded the unchanged symbol frame.");
+        var overlay = new VectorScene();
+        overlay.CreateEmpty();
+        overlay.AddObject(0, PointF.Empty, new SizeF(1000, 1000), 0, 0, Color.Lime, 4, ShapeKind.Rectangle);
+        editor.BindDragPreviewScene(overlay, drawingPreview: true);
+        editor.DrawSoftwareScene(graphics, null);
+        var painted = bitmap.GetPixel(bitmap.Width / 2, bitmap.Height / 2);
+        AssertTimeline(editor.LastGdiBaseFrameCacheReuses == 1 && painted.G > 240 && painted.R < 15,
+            "Drawing over a warp rebuilt the base or omitted the preview.");
+        editor.ClearDrawingPreview();
+        editor.DrawSoftwareScene(graphics, null);
+        AssertTimeline(original == bitmap.GetPixel(bitmap.Width / 2, bitmap.Height / 2),
+            "Clearing the drawing preview did not restore the warp.");
+        editor.BindDragPreviewScene(overlay, scene, [index]);
+        editor.DrawSoftwareScene(graphics, null);
+        AssertTimeline(editor.LastGdiBaseFrameCacheReuses == 0,
+            "A move that hides source artwork reused the drawing base.");
+        editor.Capture = false;
+        AssertTimeline(!editor.ShapeDrawingCapture, "Drawing state survived capture loss.");
+        Console.WriteLine("symbol_distort_drawing_overlay=ok");
     }
 
     private static void RunBitmapDistortResultCacheBudgetRegression()

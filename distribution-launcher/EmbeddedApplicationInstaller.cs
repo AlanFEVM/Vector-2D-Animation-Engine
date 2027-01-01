@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO.Compression;
 using System.Reflection;
 using System.Security.Cryptography;
@@ -12,25 +13,13 @@ internal static class EmbeddedApplicationInstaller
     private const int MaximumEntries = 4_096;
     private const long MaximumExtractedBytes = 64L * 1024 * 1024;
 
-    public static bool HasValidEmbeddedPayload()
+    private const string FlaImporter = "Tools/q0fla/v2d-q0fla.exe";
+    private static readonly string[] RequiredFiles =
     {
-        try
-        {
-            using var stream = PayloadCompression.OpenArchive(OpenPayload());
-            using var archive = new ZipArchive(stream, ZipArchiveMode.Read, leaveOpen: false);
-            return HasRequiredEntry(archive, "VectorAnimationEngine.dll")
-                && HasRequiredEntry(archive, "Vector2D.ExtensionContracts.dll")
-                && HasRequiredEntry(archive, "VectorAnimationEngine.deps.json")
-                && HasRequiredEntry(archive, "VectorAnimationEngine.runtimeconfig.json")
-                && HasRequiredEntry(archive, "release.json")
-                && archive.Entries.Count <= MaximumEntries
-                && archive.Entries.Sum(entry => entry.Length) <= MaximumExtractedBytes;
-        }
-        catch
-        {
-            return false;
-        }
-    }
+        "VectorAnimationEngine.dll", "Vector2D.ExtensionContracts.dll", "Vector2D.RenderCore.dll",
+        "VectorAnimationEngine.deps.json", "VectorAnimationEngine.runtimeconfig.json", "release.json",
+        FlaImporter, "Tools/q0fla/LICENSE", "Tools/q0fla/README.md"
+    };
 
     public static void EnsureInstalled(string root)
     {
@@ -59,6 +48,8 @@ internal static class EmbeddedApplicationInstaller
                 using (var stream = PayloadCompression.OpenArchive(OpenPayload()))
                 using (var archive = new ZipArchive(stream, ZipArchiveMode.Read, leaveOpen: false))
                 {
+                    if (RequiredFiles.Any(name => archive.GetEntry(name) is not { Length: > 0 }))
+                        throw new InvalidDataException("内置软件主体或 FLA 导入器不完整。");
                     SafeArchive.Extract(
                         archive,
                         stagingDirectory,
@@ -113,9 +104,12 @@ internal static class EmbeddedApplicationInstaller
 
             var sentinel = Path.Combine(applicationDirectory, ".stale-install-sentinel");
             File.WriteAllText(sentinel, "stale");
+            File.Delete(Path.Combine(applicationDirectory, FlaImporter));
+            if (HasRequiredApplicationFiles(applicationDirectory)) return false;
             EnsureInstalled(root);
             return HasRequiredApplicationFiles(applicationDirectory)
-                && !File.Exists(sentinel);
+                && !File.Exists(sentinel)
+                && TestFlaImporter(root, applicationDirectory);
         }
         catch
         {
@@ -140,18 +134,48 @@ internal static class EmbeddedApplicationInstaller
         return BitConverter.ToString(sha256.ComputeHash(stream)).Replace("-", string.Empty);
     }
 
-    private static bool HasRequiredApplicationFiles(string directory)
+    internal static bool HasRequiredApplicationFiles(string directory)
     {
-        return File.Exists(Path.Combine(directory, "VectorAnimationEngine.dll"))
-            && File.Exists(Path.Combine(directory, "Vector2D.ExtensionContracts.dll"))
-            && File.Exists(Path.Combine(directory, "VectorAnimationEngine.deps.json"))
-            && File.Exists(Path.Combine(directory, "VectorAnimationEngine.runtimeconfig.json"))
-            && File.Exists(Path.Combine(directory, "release.json"));
+        return RequiredFiles.All(name => new FileInfo(Path.Combine(directory, name)) is { Exists: true, Length: > 0 });
     }
 
-    private static bool HasRequiredEntry(ZipArchive archive, string name)
+    // Exercise the extracted executable only in --validate-single-exe, never on normal startup.
+    private static bool TestFlaImporter(string root, string applicationDirectory)
     {
-        return archive.Entries.Any(entry => entry.FullName.Equals(name, StringComparison.OrdinalIgnoreCase));
+        var fixture = Path.Combine(root, "import test.fla");
+        using (var archive = ZipFile.Open(fixture, ZipArchiveMode.Create))
+        using (var writer = new StreamWriter(archive.CreateEntry("DOMDocument.xml").Open()))
+        {
+            writer.Write("""
+                <DOMDocument xmlns="http://ns.adobe.com/xfl/2008/" width="160" height="120" frameRate="24">
+                  <timelines><DOMTimeline name="Scene"><layers><DOMLayer name="Art"><frames>
+                    <DOMFrame index="0" duration="2"><elements><DOMShape>
+                      <fills><FillStyle index="1"><SolidColor color="#FF0000"/></FillStyle></fills>
+                      <edges><Edge fillStyle1="1" edges="!0 0|200 0|200 200|0 200|0 0"/></edges>
+                    </DOMShape></elements></DOMFrame>
+                  </frames></DOMLayer></layers></DOMTimeline></timelines>
+                </DOMDocument>
+                """);
+        }
+
+        var exe = Path.Combine(applicationDirectory, FlaImporter);
+        using var process = Process.Start(new ProcessStartInfo(exe, $"\"{fixture}\"")
+        {
+            WorkingDirectory = Path.GetDirectoryName(exe),
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true
+        });
+        if (process is null) return false;
+        using var output = new MemoryStream();
+        var copy = process.StandardOutput.BaseStream.CopyToAsync(output);
+        if (!process.WaitForExit(30000))
+        {
+            process.Kill();
+            return false;
+        }
+        copy.GetAwaiter().GetResult();
+        if (process.ExitCode != 0 || output.Length <= sizeof(int)) return false;
+        int headerLength = BitConverter.ToInt32(output.GetBuffer(), 0);
+        return headerLength > 0 && headerLength < output.Length - sizeof(int);
     }
 
     private static void ReplaceDirectory(string destination, string staging, string backup)

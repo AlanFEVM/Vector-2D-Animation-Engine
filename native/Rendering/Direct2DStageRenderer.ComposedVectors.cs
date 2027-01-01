@@ -20,6 +20,7 @@ internal sealed partial class Direct2DStageRenderer
     private bool CanReplayComposed(StageControl stage, float zoom, PointF origin, PointF next)
     {
         if (stage.Zoom == zoom && next == origin) return true;
+        if (_timelineGroups) return false;
         if (stage.PlaybackActive || !stage.VectorPreviewActive || stage.VectorTransformPreviewActive) return false;
         var ratio = stage.Zoom / zoom;
         // Like the stage's raster navigation preview, require full source coverage.
@@ -91,7 +92,7 @@ internal sealed partial class Direct2DStageRenderer
     // Validate the entire stack before BeginDraw. Never split a mask, blend or
     // filtered subtree across independent host ranges or change its painter order.
     private bool PrepareComposedVectors(StageControl stage, VectorScene scene,
-        IReadOnlyDictionary<int, (int Start, int Count)> ranges, SceneCompositionMaskPlan plan, bool meshOnly = false)
+        IReadOnlyDictionary<int, (int Start, int Count)> ranges, SceneCompositionMaskPlan plan, bool meshOnly = false, bool timeline = false)
     {
         using var navigationTrace = NavigationTrace.Measure();
         var liveBlend = HasLiveBlendGroup(scene);
@@ -121,7 +122,7 @@ internal sealed partial class Direct2DStageRenderer
                 if (_meshWarpLayers.TryGetValue(scene.ObjectLayer[i], out var warp) && warp.Index != i)
                     return false;
         var tree = LayerBlendCompositor.BuildLayerTree(scene);
-        var meshEligible = true;
+        var meshEligible = !timeline;
         var owners = new int[scene.LayerCount];
         var owner = 0;
         foreach (var (start, count) in ranges.Values)
@@ -148,7 +149,7 @@ internal sealed partial class Direct2DStageRenderer
             {
                 if (!SupportsTile(root)) return false;
                 _isolatedEffectRoots.Add(root);
-                meshEligible &= liveBlend || CanDrawIsolatedMesh(scene, tree, plan, root);
+                if (!timeline) meshEligible &= liveBlend || CanDrawIsolatedMesh(scene, tree, plan, root);
             }
         }
         if (plan.ContainersByLayer.Count != 0 && _isolatedEffectRoots.Count == 0) return false;
@@ -182,14 +183,15 @@ internal sealed partial class Direct2DStageRenderer
         var budget = LayerFilterBounds.ApplyCompositeBudget(stage.ClientSize, expanded);
         if (!budget.FiltersEnabled || budget.FilterScaleFactor != 1) return false;
         var view = (stage, scene, stage.Frame, stage.ClientSize);
-        if (_vectorView != view)
+        if (_vectorView != view || _timelineGroups != timeline)
         {
-            ClearVectorGroups(preserveMeshes: true);
+            ClearVectorGroups(preserveMeshes: true, keepTimelineGroups: timeline);
+            _timelineGroups = timeline;
             _vectorView = view;
         }
         StopVectorWarmup();
         if (liveBlend && stage.PlanarCanvasRotation != 0) return false;
-        if (meshEligible && PrepareMesh(stage, scene, tree, ranges, plan, padding, isolatedEffects)) return true;
+        if (!timeline && meshEligible && PrepareMesh(stage, scene, tree, ranges, plan, padding, isolatedEffects)) return true;
         if (meshOnly || liveBlend || hasBitmap) return false;
         if (stage.PlanarCanvasRotation != 0) return false;
         // Reuse the same expanded collection throughout an in-bounds camera gesture.
@@ -304,7 +306,7 @@ internal sealed partial class Direct2DStageRenderer
                     && AlphaOnly(scene.GetLayerSymbolFilters(roots[first - 1]))) first--;
             // Only blocks verified against this exact expanded collection can bypass
             // geometry serialization during a camera gesture. Edits always recollect.
-            if (!nested && AlphaOnly(filters) && _verifiedVectorGroups.Contains(high)
+            if (!_timelineGroups && !nested && AlphaOnly(filters) && _verifiedVectorGroups.Contains(high)
                 && _vectorGroups.TryGetValue(high, out var group) && CanReplayComposed(stage, group.Zoom, group.Origin, origin))
             {
                 ReplayVectorGroup(context, group, origin, stage.Zoom / group.Zoom);
@@ -315,7 +317,7 @@ internal sealed partial class Direct2DStageRenderer
             _vectorKey.Add(-1); // Separate from the unfiltered layer descriptor.
             _vectorKey.Add(_vectorMargin);
             _vectorKey.Add(nested ? 1 : 0);
-            if (nested || SpatialFilter(filters))
+            if (_timelineGroups || nested || SpatialFilter(filters))
             {
                 _vectorKey.Add(stage.Width);
                 _vectorKey.Add(stage.Height);
@@ -345,10 +347,13 @@ internal sealed partial class Direct2DStageRenderer
             void DrawSource()
             {
                 if (!retain || !DrawVectorGroup(stage, scene, context, origin, high, roots[first], record: Record)) Record();
-                else if (AlphaOnly(filters) && _vectorGroups.ContainsKey(high)) _verifiedVectorGroups.Add(high);
+                else if (!_timelineGroups && AlphaOnly(filters) && _vectorGroups.ContainsKey(high)) _verifiedVectorGroups.Add(high);
             }
             if (filters.ColorTransform.Enabled && !AlphaOnly(filters))
-                DrawPlanarColorGroup(context, filters.ColorTransform, 1, null, DrawSource);
+            {
+                if (!_timelineGroups || !retain || !TryReplayTimelineColor(context, origin, stage.Zoom, filters.ColorTransform))
+                    DrawPlanarColorGroup(context, filters.ColorTransform, 1, null, DrawSource);
+            }
             else DrawSource();
             pos = first;
         }
@@ -359,7 +364,9 @@ internal sealed partial class Direct2DStageRenderer
 
         bool Describe(int layer)
         {
-            _vectorKey.Add(layer);
+            // An insertion above this host range renumbers every later layer.
+            // The subtree and draw order below describe its local structure.
+            if (!_timelineGroups || nested) _vectorKey.Add(layer);
             _vectorKey.Add((int)scene.GetLayerKind(layer));
             _vectorKey.Add(scene.LayerVisible[layer] ? 1 : 0);
             if (!scene.LayerVisible[layer]) return true;

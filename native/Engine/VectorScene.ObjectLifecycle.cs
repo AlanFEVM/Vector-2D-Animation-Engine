@@ -11,6 +11,7 @@ internal sealed partial class VectorScene
 
     public void CreateEmpty(int layers = 1, int frameCount = AnimationTimeline.DefaultDuration)
     {
+        _compositionBounds = null;
         _layerSymbolFilters.Clear();
         InvalidateQueryActiveKeyframes();
         _deferredAppendKeyframes = null;
@@ -1513,7 +1514,11 @@ internal sealed partial class VectorScene
 
     private float ObjectHalfExtent(int objectIndex)
     {
-        var bounds = GetObjectWorldBounds(objectIndex);
+        var boxes = CompositionCurves is not null && _compositionBoundsRevision == -1
+            && !HasObjectDistortions && _compositionBounds?.Length == ObjectCount ? _compositionBounds : null;
+        var bounds = boxes is null || boxes[objectIndex].IsEmpty
+            ? GetObjectWorldBounds(objectIndex) : boxes[objectIndex];
+        if (boxes is not null) boxes[objectIndex] = bounds;
         return Math.Max(
             Math.Max(Math.Abs(bounds.Left - X[objectIndex]), Math.Abs(bounds.Right - X[objectIndex])),
             Math.Max(Math.Abs(bounds.Top - Y[objectIndex]), Math.Abs(bounds.Bottom - Y[objectIndex])));

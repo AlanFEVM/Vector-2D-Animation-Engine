@@ -19,6 +19,8 @@ internal sealed class PluginStore(string root)
     private const int MiB = 1024 * 1024;
     private const int ManifestLimit = 64 * 1024;
     private const string Descriptor = "plugin.json";
+    private const string NativeDescriptor = "minecraft-scene.v2dextension";
+    private const string RemovedSuffix = ".removed";
     private readonly string _root = Path.GetFullPath(root);
     private readonly object _gate = new();
 
@@ -31,10 +33,46 @@ internal sealed class PluginStore(string root)
     public static bool IsPluginZip(string zipPath)
     {
         using var file = File.OpenRead(zipPath);
-        // The legacy MC importer has a larger archive budget.
+        // Both .V2DPlugin and legacy .zip packages route by content. MC has a larger archive budget.
         if (file.Length >= 128L * MiB) throw TooLarge();
         using var zip = new ZipArchive(file, ZipArchiveMode.Read);
-        return zip.GetEntry(Descriptor) is not null;
+        var declarative = zip.GetEntry(Descriptor) is not null;
+        var native = zip.GetEntry(NativeDescriptor) is not null;
+        if (declarative == native) throw InvalidPackage();
+        return declarative;
+    }
+
+    public void InstallBundledPlugins()
+    {
+        const string prefix = "BundledPlugins.";
+        const string suffix = ".V2DPlugin";
+        var assembly = typeof(PluginStore).Assembly;
+        foreach (var name in assembly.GetManifestResourceNames())
+        {
+            if (!name.StartsWith(prefix, StringComparison.Ordinal) || !name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+                continue;
+            try
+            {
+                var id = name[prefix.Length..^suffix.Length];
+                InstallBundledPlugin(id, () => assembly.GetManifestResourceStream(name) ?? throw InvalidPackage());
+            }
+            catch (Exception error) { AppLog.Error($"Skipping invalid bundled plugin: {name}", error); }
+        }
+    }
+
+    internal bool InstallBundledPlugin(string id, Func<Stream> openPackage)
+    {
+        lock (_gate)
+        {
+            CheckRoot();
+            var path = StatePath(id);
+            // A bundle supplies a first install only. Even a disabled, rolled-back or removed
+            // copy belongs to the user, including after an engine replacement.
+            if (File.Exists(path) || File.Exists(path + RemovedSuffix)) return false;
+            using var package = openPackage();
+            InstallArchive(package, replace: false, expectedId: id);
+            return true;
+        }
     }
 
     public IReadOnlyList<InstalledPlugin> List()
@@ -64,8 +102,13 @@ internal sealed class PluginStore(string root)
     public InstalledPlugin Install(string zipPath, bool replace = false)
     {
         using var file = File.OpenRead(zipPath);
+        return InstallArchive(file, replace);
+    }
+
+    private InstalledPlugin InstallArchive(Stream file, bool replace, string? expectedId = null)
+    {
         if (file.Length > 72L * MiB) throw TooLarge();
-        using var zip = new ZipArchive(file, ZipArchiveMode.Read);
+        using var zip = new ZipArchive(file, ZipArchiveMode.Read, leaveOpen: true);
         if (zip.Entries.Count > 65) throw TooLarge();
         var entries = new Dictionary<string, ZipArchiveEntry>(StringComparer.Ordinal);
         foreach (var entry in zip.Entries)
@@ -78,6 +121,7 @@ internal sealed class PluginStore(string root)
         var json = ReadEntry(descriptor, ManifestLimit);
         var manifest = PluginManifest.Parse(json);
         var id = manifest.Id;
+        if (expectedId is not null && id != expectedId) throw InvalidPackage();
         // The SDK validates flat PNG names. Never construct an output path from an archive entry.
         if (entries.Count != manifest.Files.Count() || !manifest.Files.All(entries.ContainsKey)) throw InvalidPackage();
         if (entries.Values.Any(e => e.Length is <= 0 or > 8 * MiB)
@@ -105,7 +149,7 @@ internal sealed class PluginStore(string root)
                     ValidateImage(png, ref remainingPixels);
                     WriteNew(Path.Combine(directory, name), png);
                 }
-                Commit(id, state);
+                Commit(id, state, overwrite: old is not null);
             }
             catch
             {
@@ -145,7 +189,9 @@ internal sealed class PluginStore(string root)
         {
             CheckRoot();
             var state = ReadState(id);
-            File.Delete(StatePath(id));
+            // Remove from the active list and remember the opt-out in one atomic rename.
+            var path = StatePath(id);
+            File.Move(path, path + RemovedSuffix, overwrite: true);
             Clean(Generation(id, state.Current));
             if (state.Previous is { } previous) Clean(Generation(id, previous));
         }
@@ -201,14 +247,14 @@ internal sealed class PluginStore(string root)
         return manifest;
     }
 
-    private void Commit(string id, State state)
+    private void Commit(string id, State state, bool overwrite = true)
     {
         var path = StatePath(id);
         var temporary = path + $".{Guid.NewGuid():N}.tmp";
         try
         {
             WriteNew(temporary, JsonSerializer.SerializeToUtf8Bytes(state));
-            File.Move(temporary, path, overwrite: true);
+            File.Move(temporary, path, overwrite);
         }
         catch
         {

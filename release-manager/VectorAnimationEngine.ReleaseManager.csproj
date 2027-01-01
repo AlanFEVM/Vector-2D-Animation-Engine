@@ -10,5 +10,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\native\VectorAnimationEngine.Native.csproj" />
+    <Compile Include="..\extensions\PluginSdk\PluginSource.cs" Link="PluginSource.cs" />
   </ItemGroup>
 </Project>

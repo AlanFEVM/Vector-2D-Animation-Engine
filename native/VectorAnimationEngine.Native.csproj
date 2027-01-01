@@ -44,7 +44,8 @@
   <PropertyGroup>
     <Q0FlaRoot>$(MSBuildProjectDirectory)\..\tools\q0fla</Q0FlaRoot>
   </PropertyGroup>
-  <Target Name="BuildQ0Fla" BeforeTargets="PrepareForBuild" Condition="'$(DesignTimeBuild)' != 'true'">
+  <Target Name="BuildQ0Fla" BeforeTargets="PrepareForBuild"
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(ReleaseManagerOnly)' != 'true'">
     <PropertyGroup Condition="'$(OS)' == 'Windows_NT'">
       <_Q0FlaCargoBin Condition="'$(CARGO_HOME)' != '' and Exists('$(CARGO_HOME)\bin\cargo.exe')">$(CARGO_HOME)\bin</_Q0FlaCargoBin>
       <_Q0FlaCargoBin Condition="'$(_Q0FlaCargoBin)' == '' and '$(USERPROFILE)' != '' and Exists('$(USERPROFILE)\.cargo\bin\cargo.exe')">$(USERPROFILE)\.cargo\bin</_Q0FlaCargoBin>
@@ -54,7 +55,8 @@
     <Exec WorkingDirectory="$(Q0FlaRoot)" EnvironmentVariables="$(_Q0FlaEnvironment)"
           Command="cargo build --locked --release --target-dir target" />
   </Target>
-  <ItemGroup>
+  <!-- The standalone release manager invokes a separate engine publish and never opens FLA files. -->
+  <ItemGroup Condition="'$(ReleaseManagerOnly)' != 'true'">
     <None Include="$(Q0FlaRoot)\target\release\v2d-q0fla.exe;$(Q0FlaRoot)\LICENSE;$(Q0FlaRoot)\README.md"
           Link="Tools\q0fla\%(Filename)%(Extension)"
           CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
@@ -66,16 +68,27 @@
     <InternalsVisibleTo Include="VectorAnimationEngine.ReleaseManager" />
     <ProjectReference Include="..\render-core\Vector2D.RenderCore.csproj" />
   </ItemGroup>
+  <ItemGroup Condition="'$(BundledPluginDirectory)' != ''">
+    <EmbeddedResource Include="$(BundledPluginDirectory)\*.V2DPlugin" WithCulture="false">
+      <LogicalName>BundledPlugins.%(Filename).V2DPlugin</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
   <PropertyGroup Condition="'$(IncludeMinecraftSceneExtension)' != 'false' and '$(BundleMinecraftSceneExtension)' != 'false'">
     <DefineConstants>$(DefineConstants);BUNDLED_MC_EFFECT</DefineConstants>
   </PropertyGroup>
   <ItemGroup Condition="'$(IncludeMinecraftSceneExtension)' != 'false' and '$(BundleMinecraftSceneExtension)' != 'false'">
-    <ProjectReference Include="..\extensions\MinecraftScene\MinecraftScene.csproj" />
+    <ProjectReference Include="..\extensions\MinecraftScene\MinecraftScene.csproj"
+                      GlobalPropertiesToRemove="Version;AssemblyVersion;FileVersion;InformationalVersion" />
+    <EmbeddedResource Include="$(MinecraftResourcePackage)" Condition="'$(MinecraftResourcePackage)' != ''"
+                      LogicalName="MinecraftScene.Resources.V2DPlugin" WithCulture="false" />
     <None Update="Extensions\MinecraftScene\minecraft-scene.v2dextension"
           CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <!-- Keep the complete local texture library out of the size-limited single-EXE payload. -->
+    <!-- A selected MC release embeds one texture archive, never thousands of loose files. -->
     <None Update="Extensions\MinecraftScene\Textures\**\*"
           CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Never" />
+    <!-- Weather and moon bindings can be read before any block scene opens. -->
+    <None Update="Extensions\MinecraftScene\Textures\environment\**\*.png;Extensions\MinecraftScene\Textures\particle\splash_*.png"
+          Condition="'$(MinecraftResourcePackage)' != ''" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup Condition="'$(IncludeMinecraftSceneExtension)' == 'false'">
     <Compile Remove="Extensions\MinecraftScene\**\*.cs" />

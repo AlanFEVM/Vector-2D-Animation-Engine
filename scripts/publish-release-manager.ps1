@@ -24,6 +24,9 @@ try {
         -c Release `
         -r win-x64 `
         --self-contained true `
+        -p:ReleaseManagerOnly=true `
+        -p:IncludeBenchmarks=false `
+        -p:BundleMinecraftSceneExtension=false `
         -p:PublishSingleFile=true `
         -p:IncludeNativeLibrariesForSelfExtract=true `
         -p:EnableCompressionInSingleFile=true `

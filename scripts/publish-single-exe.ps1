@@ -7,7 +7,9 @@ param(
     [string]$ExpectedManifestSha256,
     [string]$ExpectedPropsSha256,
     [string]$ExpectedExtensionSha256,
-    [ValidateSet('Engine', 'MinecraftScene')][string]$Package = 'Engine'
+    [string]$PluginIds,
+    [string]$ExpectedPluginSha256,
+    [ValidateSet('Engine', 'Plugins', 'MinecraftScene')][string]$Package = 'Engine'
 )
 
 $ErrorActionPreference = "Stop"
@@ -19,7 +21,6 @@ $propsPath = Join-Path $repoRoot "Directory.Build.props"
 $extensionProject = Join-Path $repoRoot 'extensions\MinecraftScene\MinecraftScene.csproj'
 $releaseNotesPath = Join-Path $repoRoot "release\release-notes.json"
 $rid = "win-x64"
-$maximumExeBytes = 5L * 1024 * 1024
 $publishMutex = [Threading.Mutex]::new($false, "Local\Vector2DAnimationEngineReleasePublish")
 $publishLockAcquired = $false
 $resolvedResultPath = $null
@@ -47,7 +48,7 @@ function Write-Utf8NoBom {
 function Write-JsonResult {
     param([Parameter(Mandatory = $true)]$Value)
 
-    $json = $Value | ConvertTo-Json -Compress
+    $json = $Value | ConvertTo-Json -Depth 5 -Compress
     if (-not [string]::IsNullOrWhiteSpace($resolvedResultPath)) {
         $resultDirectory = Split-Path -Parent $resolvedResultPath
         if (-not [string]::IsNullOrWhiteSpace($resultDirectory)) {
@@ -79,12 +80,15 @@ function Get-NormalizedDirectoryPath {
 }
 
 function Assert-ReleaseSourcesUnchanged {
-    if ($Package -eq 'MinecraftScene') {
+    if ($includeMinecraft) {
         if ((Get-FileHash -LiteralPath $extensionProject -Algorithm SHA256).Hash -ne $ExpectedExtensionSha256) {
             throw 'The extension project changed. Reload its version before publishing.'
         }
-        return
     }
+    if ($pluginSnapshot) {
+        Invoke-DotnetChecked @($pluginSdk, '--check-selected', $repoRoot, $selectedIds, $pluginSnapshot)
+    }
+    if ($Package -ne 'Engine') { return }
     if ([string]::IsNullOrWhiteSpace($ExpectedManifestSha256) `
             -and [string]::IsNullOrWhiteSpace($ExpectedPropsSha256)) {
         return
@@ -123,23 +127,50 @@ function New-DeterministicZip {
     param(
         [Parameter(Mandatory = $true)][string]$SourceDirectory,
         [Parameter(Mandatory = $true)][string]$ArchivePath,
-        [switch]$MinecraftScene
+        [switch]$MinecraftScene,
+        [switch]$IncludeModule
     )
 
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $sourceRoot = [IO.Path]::GetFullPath($SourceDirectory).TrimEnd([char[]]"\/")
-    $stream = [IO.File]::Open($ArchivePath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    if ($MinecraftScene) {
+        # Read textures once, directly from the source library. Only the signed DLL
+        # and its descriptor need to be assembled in a separate staging directory.
+        $textureRoot = Join-Path $repoRoot 'native\Extensions\MinecraftScene\Textures'
+        $files = @(Get-Item -LiteralPath (Join-Path $sourceRoot 'minecraft-scene.v2dextension'))
+        if ($IncludeModule) {
+            $files += Get-Item -LiteralPath (Join-Path $sourceRoot 'MinecraftScene.dll')
+        }
+        $files += @(Get-ChildItem -LiteralPath $textureRoot -File -Recurse |
+            Where-Object { $_.Extension -in @('.png', '.mcmeta') } | Sort-Object FullName)
+        if ($files.Count -gt 50000 -or ($files | Measure-Object -Property Length -Sum).Sum -gt 128MB) {
+            throw 'MC package exceeds the installer file count or extraction budget.'
+        }
+        $stream = [IO.File]::Open($ArchivePath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    } else {
+        $files = @(Get-ChildItem -LiteralPath $sourceRoot -File -Recurse | Sort-Object FullName)
+        # A single shared LZMS block compresses the stored ZIP entries. Avoid a disk round trip.
+        $capacity = ($files | Measure-Object -Property Length -Sum).Sum + 65536
+        $stream = [IO.MemoryStream]::new([int]$capacity)
+    }
     try {
-        $archive = [IO.Compression.ZipArchive]::new($stream, [IO.Compression.ZipArchiveMode]::Create, $false)
+        $archive = [IO.Compression.ZipArchive]::new($stream, [IO.Compression.ZipArchiveMode]::Create, $true)
         try {
             # Engine files share one LZMS dictionary. Extension ZIPs are read directly by the editor.
             $compression = if ($MinecraftScene) { [IO.Compression.CompressionLevel]::Optimal } else { [IO.Compression.CompressionLevel]::NoCompression }
             $fixedTimestamp = [DateTimeOffset]::new(2000, 1, 1, 0, 0, 0, [TimeSpan]::Zero)
-            foreach ($file in @(Get-ChildItem -LiteralPath $sourceRoot -File -Recurse | Sort-Object FullName)) {
-                $entryName = $file.FullName.Substring($sourceRoot.Length + 1).Replace([char]92, [char]47)
-                if ($MinecraftScene -and $entryName -notin @('minecraft-scene.v2dextension', 'MinecraftScene.dll') `
-                        -and ($entryName -notlike 'Textures/*' -or $file.Extension -notin @('.png', '.mcmeta'))) { continue }
+            foreach ($file in $files) {
+                if ($MinecraftScene) {
+                    if (($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $file.Length -gt 4MB) {
+                        throw "Unsupported MC source file: $($file.Name)"
+                    }
+                    $entryName = if ($file.DirectoryName -eq $sourceRoot) { $file.Name } else {
+                        'Textures/' + $file.FullName.Substring($textureRoot.Length + 1).Replace([char]92, [char]47)
+                    }
+                } else {
+                    $entryName = $file.FullName.Substring($sourceRoot.Length + 1).Replace([char]92, [char]47)
+                }
                 $entry = $archive.CreateEntry($entryName, $compression)
                 $entry.LastWriteTime = $fixedTimestamp
                 $entryStream = $entry.Open()
@@ -154,30 +185,123 @@ function New-DeterministicZip {
         } finally {
             $archive.Dispose()
         }
+        if (-not $MinecraftScene) {
+            if (-not ('VectorAnimationEngine.DistributionLauncher.PayloadCompression' -as [type])) {
+                Add-Type -Path (Join-Path $repoRoot 'distribution-launcher\PayloadCompression.cs')
+            }
+            $cache = Join-Path $repoRoot 'distribution-launcher\obj\application.zip.lzms'
+            $reused = $false
+            $payload = [VectorAnimationEngine.DistributionLauncher.PayloadCompression]::CompressArchive($stream, $cache, [ref]$reused)
+            [IO.File]::WriteAllBytes($ArchivePath, $payload)
+            Write-Host "Engine ZIP: $($stream.Length) bytes, LZMS: $($payload.Length) bytes, verified cache hit: $reused"
+        }
     } finally {
         $stream.Dispose()
     }
 }
 
+# Prepare and verify the whole selection before touching any existing packages.
+# Replace only matching file names. Unrelated packages in the folder are preserved.
+function Publish-PluginArtifacts([object[]]$Packages) {
+    if ($Packages.Count -ne $ids.Count) { throw 'Incomplete plugin selection.' }
+    New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
+    $transaction = [Guid]::NewGuid().ToString('N')
+    $pending = @()
+    $committed = @()
+    $results = @()
+    try {
+        foreach ($item in $Packages) {
+            $name = [IO.Path]::GetFileName($item.Path)
+            $target = Join-Path $OutputDirectory $name
+            $temp = Join-Path $OutputDirectory ".$name.$transaction.tmp"
+            $pending += $temp
+            [IO.File]::Copy($item.Path, $temp)
+            $size = (Get-Item -LiteralPath $temp).Length
+            if ($size -le 0 -or $size -gt $item.Limit -or ($item.Id -eq 'minecraft-scene' -and $size -eq $item.Limit)) {
+                throw "Plugin size exceeds the installer limit: $name"
+            }
+            $results += [ordered]@{
+                schemaVersion = 1
+                id = $item.Id
+                version = $item.Version
+                path = $target
+                sizeBytes = $size
+                maximumBytes = $item.Limit
+                sha256 = (Get-FileHash -LiteralPath $temp -Algorithm SHA256).Hash
+            }
+        }
+        Assert-ReleaseSourcesUnchanged
+        Assert-PublishNotCancelled
+        for ($i = 0; $i -lt $results.Count; $i++) {
+            $entry = $results[$i]
+            $backup = $null
+            if ([IO.File]::Exists($entry.path)) {
+                $backup = $pending[$i] + '.bak'
+                [IO.File]::Replace($pending[$i], $entry.path, $backup)
+            } else {
+                [IO.File]::Move($pending[$i], $entry.path)
+            }
+            $committed += [pscustomobject]@{ Path = $entry.path; Backup = $backup }
+            if ((Get-Item -LiteralPath $entry.path).Length -ne $entry.sizeBytes -or
+                    (Get-FileHash -LiteralPath $entry.path -Algorithm SHA256).Hash -ne $entry.sha256) {
+                throw "Plugin verification failed: $($entry.path)"
+            }
+        }
+        if ($Package -eq 'MinecraftScene') { Write-JsonResult $results[0] }
+        else { Write-JsonResult ([ordered]@{ schemaVersion = 2; artifacts = $results }) }
+    } catch {
+        foreach ($item in $committed) {
+            try {
+                if ($item.Backup) { [IO.File]::Replace($item.Backup, $item.Path, [NullString]::Value) }
+                else { [IO.File]::Delete($item.Path) }
+            } catch { Write-Warning "Plugin rollback failed. Preserve backup $($item.Backup). $_" }
+        }
+        throw
+    } finally {
+        foreach ($temp in $pending) {
+            try { [IO.File]::Delete($temp) } catch { Write-Warning "Could not remove $temp. $_" }
+        }
+    }
+    foreach ($item in $committed) {
+        if ($item.Backup) {
+            try { [IO.File]::Delete($item.Backup) } catch { Write-Warning "Could not remove $($item.Backup). $_" }
+        }
+    }
+}
+
+# Keep the old CLI alias. A comma-separated argument also works with powershell.exe -File.
 if ($Package -eq 'MinecraftScene') {
+    if ($PluginIds) { throw 'Use -Package Plugins to select multiple plugins.' }
+    $PluginIds = 'minecraft-scene'
+}
+$ids = @()
+if ($PluginIds) { $ids = @($PluginIds.Split(',')) }
+if ($Package -ne 'Engine' -and !$ids.Count) { throw 'Select at least one plugin.' }
+if (@($ids | Select-Object -Unique).Count -ne $ids.Count -or
+        @($ids | Where-Object { $_ -cnotmatch '^[a-z0-9][a-z0-9._-]{0,63}$' }).Count) {
+    throw 'Expected a comma-separated list of unique plugin IDs.'
+}
+$includeMinecraft = $ids -ccontains 'minecraft-scene'
+$selectedIds = @($ids | Where-Object { $_ -ne 'minecraft-scene' }) -join ','
+$pluginSnapshot = $null
+if ($includeMinecraft) {
     if (-not $ExpectedExtensionSha256) {
         $ExpectedExtensionSha256 = (Get-FileHash -LiteralPath $extensionProject -Algorithm SHA256).Hash
     }
-    [xml]$props = Get-Content -LiteralPath $extensionProject -Raw
-} else {
-    [xml]$props = Get-Content -LiteralPath $propsPath -Raw
-}
-$sourceVersion = [string]$props.Project.PropertyGroup.Version
-if ([string]::IsNullOrWhiteSpace($Version)) {
-    $Version = $sourceVersion
-}
-if ($Version -notmatch '^\d+\.\d+\.\d+$') {
-    throw "Invalid release version: $Version"
-}
-if ($Version -ne $sourceVersion) {
-    throw "Requested $Package version $Version does not match its source version $sourceVersion."
+    [xml]$extensionProps = Get-Content -LiteralPath $extensionProject -Raw
+    $mcVersion = [string]$extensionProps.Project.PropertyGroup.Version
+    if ($mcVersion -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid Minecraft Scene version.' }
+    if ($Package -eq 'MinecraftScene' -and $Version -and $Version -ne $mcVersion) {
+        throw 'Requested Minecraft Scene version does not match the project.'
+    }
 }
 if ($Package -eq 'Engine') {
+    [xml]$props = Get-Content -LiteralPath $propsPath -Raw
+    $sourceVersion = [string]$props.Project.PropertyGroup.Version
+    if ([string]::IsNullOrWhiteSpace($Version)) { $Version = $sourceVersion }
+    if ($Version -notmatch '^\d+\.\d+\.\d+$' -or $Version -ne $sourceVersion) {
+        throw "Requested engine version $Version is invalid or does not match $sourceVersion."
+    }
     $assemblyVersion = "$Version.0"
     $versionPropertiesMatch = ([string]$props.Project.PropertyGroup.AssemblyVersion) -eq $assemblyVersion `
         -and ([string]$props.Project.PropertyGroup.FileVersion) -eq $assemblyVersion `
@@ -231,7 +355,7 @@ if ($OutputDirectory.Equals(
 $stagingRoot = Join-Path ([IO.Path]::GetTempPath()) ("v2d-single-exe-" + [Guid]::NewGuid().ToString("N"))
 $applicationDirectory = Join-Path $stagingRoot "application"
 $bootstrapDirectory = Join-Path $stagingRoot "bootstrap"
-$payloadArchive = Join-Path $stagingRoot "application.zip"
+$payloadArchive = Join-Path $stagingRoot "application.zip.lzms"
 $exeName = "VectorAnimationEngine-$Version-$rid.exe"
 $finalExe = Join-Path $OutputDirectory $exeName
 if ($OutputDirectory.EndsWith([string][IO.Path]::DirectorySeparatorChar)) {
@@ -279,7 +403,47 @@ try {
     Assert-ReleaseSourcesUnchanged
     Assert-PublishNotCancelled
 
-    if ($Package -eq 'MinecraftScene') {
+    $packages = @()
+    $bundledDirectory = ''
+    $minecraftResource = ''
+    if ($selectedIds) {
+        $sdkBuild = Join-Path $stagingRoot 'sdk'
+        $sdkProject = Join-Path $repoRoot 'extensions\PluginSdk\PluginSdk.csproj'
+        Invoke-DotnetChecked @('build', $sdkProject, '-c', 'Release', '-o', $sdkBuild)
+        Assert-PublishNotCancelled
+        $pluginSdk = Join-Path $sdkBuild 'PluginSdk.dll'
+        $packed = Join-Path $stagingRoot 'plugins'
+        $packArguments = @($pluginSdk, '--pack-selected', $repoRoot, $packed, $selectedIds)
+        if ($ExpectedPluginSha256) { $packArguments += $ExpectedPluginSha256 }
+        Invoke-DotnetChecked $packArguments
+        # Windows PowerShell returns the JSON array as one object, PowerShell 7 enumerates it.
+        $sources = (Get-Content -LiteralPath (Join-Path $packed 'plugins.json') -Raw -Encoding UTF8 | ConvertFrom-Json)
+        if (($sources.id -join ',') -cne $selectedIds) { throw 'SDK returned an unexpected selection.' }
+        $pluginSnapshot = $sources.hash -join ','
+        if ($Package -eq 'Engine') {
+            $bundledDirectory = Join-Path $stagingRoot 'bundled'
+            New-Item -ItemType Directory -Path $bundledDirectory | Out-Null
+        }
+        foreach ($source in $sources) {
+            if ($source.version -notmatch '^\d+\.\d+\.\d+$' -or $source.file -cne "$($source.id)-$($source.version).V2DPlugin") {
+                throw 'Invalid SDK output name.'
+            }
+            $path = Join-Path $packed $source.file
+            if ($Package -eq 'Engine') {
+                [IO.File]::Move($path, (Join-Path $bundledDirectory "$($source.id).V2DPlugin"))
+            } else {
+                $packages += [pscustomobject]@{ Id = $source.id; Version = $source.version; Path = $path; Limit = 72MB }
+            }
+        }
+        Assert-PublishNotCancelled
+    }
+    if ($includeMinecraft -and $Package -eq 'Engine') {
+        $minecraftResource = Join-Path $stagingRoot 'MinecraftScene.Resources.V2DPlugin'
+        New-Item -ItemType Directory -Path $stagingRoot -Force | Out-Null
+        New-DeterministicZip -SourceDirectory (Join-Path $repoRoot 'native\Extensions\MinecraftScene') -ArchivePath $minecraftResource -MinecraftScene
+        Assert-PublishNotCancelled
+    }
+    if ($includeMinecraft -and $Package -ne 'Engine') {
         $extensionSource = Join-Path $stagingRoot 'extension'
         $extensionBuild = Join-Path $stagingRoot 'module'
         $signingKey = Join-Path $env:LOCALAPPDATA 'Vector2DAnimationEngine\Publishing\minecraft-scene-v1.dpapi'
@@ -289,7 +453,7 @@ try {
         New-Item -ItemType Directory -Path $extensionSource | Out-Null
         $modulePath = Join-Path $extensionSource 'MinecraftScene.dll'
         Copy-Item -LiteralPath (Join-Path $extensionBuild 'MinecraftScene.dll') -Destination $modulePath
-        Assert-FileVersion $modulePath $Version "$Version.0"
+        Assert-FileVersion $modulePath $mcVersion "$mcVersion.0"
         $moduleHash = (Get-FileHash -LiteralPath $modulePath -Algorithm SHA256).Hash
         Add-Type -AssemblyName System.Security
         $privateBlob = [Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($signingKey), $null, 'CurrentUser')
@@ -302,7 +466,7 @@ try {
             if ($publishedKey -cne [IO.File]::ReadAllText($publicKeyPath).Trim()) { throw 'Wrong extension publisher key.' }
             $signer = [Security.Cryptography.ECDsaCng]::new($key)
             try {
-                $payload = [Text.Encoding]::UTF8.GetBytes("minecraft-scene/2/surface-effect/2/$Version/$moduleHash")
+                $payload = [Text.Encoding]::UTF8.GetBytes("minecraft-scene/2/surface-effect/2/$mcVersion/$moduleHash")
                 $signature = $signer.SignData($payload, [Security.Cryptography.HashAlgorithmName]::SHA256)
             } finally { $signer.Dispose() }
         } finally { $key.Dispose() }
@@ -310,37 +474,17 @@ try {
             formatVersion = 2
             id = 'minecraft-scene'
             workflow = 'minecraft-scene'
-            version = $Version
+            version = $mcVersion
             requires = @{ 'surface-effect' = 2 }
             signature = [Convert]::ToBase64String($signature)
         }
         Write-Utf8NoBom (Join-Path $extensionSource 'minecraft-scene.v2dextension') ($descriptor | ConvertTo-Json)
-        Copy-Item -LiteralPath (Join-Path $repoRoot 'native\Extensions\MinecraftScene\Textures') -Destination $extensionSource -Recurse
-        $zipName = "MinecraftScene-$Version.zip"
-        New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
-        $finalZip = Join-Path $OutputDirectory $zipName
-        $pendingZip = Join-Path $OutputDirectory (".$zipName." + [Guid]::NewGuid().ToString('N') + '.tmp')
-        try {
-            New-DeterministicZip -SourceDirectory $extensionSource -ArchivePath $pendingZip -MinecraftScene
-            $maximumZipBytes = 128L * 1024 * 1024
-            $zipSize = (Get-Item -LiteralPath $pendingZip).Length
-            if ($zipSize -ge $maximumZipBytes) { throw 'Extension ZIP exceeds the installer size limit.' }
-            $zipHash = (Get-FileHash -LiteralPath $pendingZip -Algorithm SHA256).Hash
-            Assert-ReleaseSourcesUnchanged
-            Assert-PublishNotCancelled
-            if ([IO.File]::Exists($finalZip)) { [IO.File]::Replace($pendingZip, $finalZip, [NullString]::Value) }
-            else { [IO.File]::Move($pendingZip, $finalZip) }
-            Write-JsonResult ([ordered]@{
-                schemaVersion = 1
-                version = $Version
-                path = $finalZip
-                sizeBytes = $zipSize
-                maximumBytes = $maximumZipBytes
-                sha256 = $zipHash
-            })
-        } finally {
-            if ([IO.File]::Exists($pendingZip)) { [IO.File]::Delete($pendingZip) }
-        }
+        $mcPath = Join-Path $stagingRoot "MinecraftScene-$mcVersion.V2DPlugin"
+        New-DeterministicZip -SourceDirectory $extensionSource -ArchivePath $mcPath -MinecraftScene -IncludeModule
+        $packages += [pscustomobject]@{ Id = 'minecraft-scene'; Version = $mcVersion; Path = $mcPath; Limit = 128MB }
+    }
+    if ($Package -ne 'Engine') {
+        Publish-PluginArtifacts $packages
         return
     }
 
@@ -355,7 +499,9 @@ try {
         "-r", $rid,
         "--self-contained", "false",
         "-p:PublishReadyToRun=false",
-        "-p:BundleMinecraftSceneExtension=false",
+        "-p:BundleMinecraftSceneExtension=$includeMinecraft",
+        "-p:BundledPluginDirectory=$bundledDirectory",
+        "-p:MinecraftResourcePackage=$minecraftResource",
         "-p:IncludeBenchmarks=false",
         "-p:UseAppHost=false",
         "-p:Version=$Version",
@@ -367,9 +513,15 @@ try {
         "-o", $applicationDirectory)
     Assert-PublishNotCancelled
 
-    Invoke-DotnetChecked @(
-        (Join-Path $applicationDirectory "VectorAnimationEngine.dll"),
-        "--validate-release-notes")
+    $previousLogDirectory = $env:V2D_LOG_DIR
+    try {
+        $env:V2D_LOG_DIR = Join-Path $stagingRoot "validation-logs"
+        Invoke-DotnetChecked @(
+            (Join-Path $applicationDirectory "VectorAnimationEngine.dll"),
+            "--validate-release-notes", ('--plugins=' + ($ids -join ',')))
+    } finally {
+        $env:V2D_LOG_DIR = $previousLogDirectory
+    }
     Assert-PublishNotCancelled
 
     $releaseMetadata = [ordered]@{
@@ -383,21 +535,17 @@ try {
         runtimeAcquisition = "bootstrap-download"
         readyToRun = $false
         packageType = "embedded-single-exe"
+        plugins = $ids
     } | ConvertTo-Json
     Write-Utf8NoBom -Path (Join-Path $applicationDirectory "release.json") -Content ($releaseMetadata + [Environment]::NewLine)
 
     New-DeterministicZip -SourceDirectory $applicationDirectory -ArchivePath $payloadArchive
-    if (-not ('VectorAnimationEngine.DistributionLauncher.PayloadCompression' -as [type])) {
-        Add-Type -Path (Join-Path $repoRoot 'distribution-launcher\PayloadCompression.cs')
-    }
-    $payloadBytes = [VectorAnimationEngine.DistributionLauncher.PayloadCompression]::CompressArchive([IO.File]::ReadAllBytes($payloadArchive))
-    [IO.File]::WriteAllBytes("$payloadArchive.lzms", $payloadBytes)
     Assert-PublishNotCancelled
 
     Invoke-DotnetChecked @(
         "publish", $bootstrapProject,
         "-c", "Release",
-        "-p:EmbeddedPayloadPath=$payloadArchive.lzms",
+        "-p:EmbeddedPayloadPath=$payloadArchive",
         "-p:Version=$Version",
         "-p:AssemblyVersion=$assemblyVersion",
         "-p:FileVersion=$assemblyVersion",
@@ -427,9 +575,7 @@ try {
     Assert-PublishNotCancelled
 
     $size = (Get-Item -LiteralPath $builtExe).Length
-    if ($size -ge $maximumExeBytes) {
-        throw "Release EXE is $size bytes; it must be smaller than $maximumExeBytes bytes."
-    }
+    if ($size -le 0) { throw "Release EXE is empty." }
 
     New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
     $existingOutputs = @(Get-ChildItem -LiteralPath $OutputDirectory -Force)
@@ -484,7 +630,7 @@ try {
             version = $Version
             path = $finalExe
             sizeBytes = $pendingSize
-            maximumBytes = $maximumExeBytes
+            maximumBytes = $null
             sha256 = $hash
         })
         $commitCompleted = $true

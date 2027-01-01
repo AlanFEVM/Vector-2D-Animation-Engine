@@ -1963,7 +1963,12 @@ internal sealed partial class MainForm : Form, IMessageFilter
         ]);
 
         var extensions = Root("Extensions");
-        extensions.Available = false;
+        PluginStore.Default.InstallBundledPlugins();
+        var hasNativePlugins = false;
+        QueryNativeExtensionInstalled(ref hasNativePlugins);
+        extensions.Available = _applicationSettings.ExtensionsMenuVisible
+            ?? (hasNativePlugins || PluginStore.Default.List().Count != 0);
+        showExtensions.Checked = extensions.Available;
         extensions.DropDownItems.Add(Command("Plugin Manager…", ShowPluginManager));
         extensions.DropDownItems.Add(Command("Import Extension…", () => ShowExtensionImportDialog(this)));
         AddNativeExtensionCommands(extensions);
@@ -1978,6 +1983,8 @@ internal sealed partial class MainForm : Form, IMessageFilter
         {
             extensions.Available = !extensions.Available;
             showExtensions.Checked = extensions.Available;
+            _applicationSettings = _applicationSettings with { ExtensionsMenuVisible = extensions.Available };
+            ApplicationSettingsStore.TrySave(_applicationSettings);
             LayoutTopBar();
         };
         foreach (var root in _menuBar.Items.OfType<ToolStripMenuItem>())
@@ -3597,7 +3604,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         if (!preserveHistory && !ReferenceEquals(_scene, nextScene)) ResetUndoHistory();
         _scene = nextScene;
         if (_scene.LayerCount <= 0) _scene.CreateEmpty();
-        _stage.BindScene(_scene, editingSymbol: drawingObject.IsLibrarySymbol);
+        _stage.BindScene(_scene, editingSymbol: drawingObject.IsLibrarySymbol, enteringSymbol: IsSymbolEditing);
         _stage.ConfigureReferenceView(null);
         ApplySymbolEditingReference();
         _timeline.BindContext(drawingObject);
@@ -3725,7 +3732,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         {
             using var buildTrace = NavigationTrace.Measure("BuildSceneFrame");
             var destination = _sceneEditStage;
-            if (!_playing && sceneDefinition is { BlockGrid: null } && IsSceneDrawingContext())
+            if (sceneDefinition is { BlockGrid: null } && IsSceneDrawingContext())
                 destination.CompositionCurves = _editorCurves;
             try
             {

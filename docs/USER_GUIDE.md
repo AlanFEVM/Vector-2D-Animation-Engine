@@ -272,7 +272,7 @@ In Windows File Explorer, `.v2d` and `.v2dProject` files use a charcoal document
 
 The startup screen randomly displays Dusk, Coast or Lighthouse. Choose a scene or Tips under Settings → General → Startup screen and save for the next launch. The artwork shows the version and startup stages until the workspace is ready.
 
-更新时先关闭软件，再用新版 EXE 启动即可。新版会从自身重新部署 `.V2DEngine`，但保留 `.Runtime`、工程、日志和用户数据。不要把正式 EXE 改名为源码仓库根目录的 `VectorAnimationEngine.exe`，该文件只用于源码开发。
+更新时先关闭软件，再用新版 EXE 启动即可。新版会从自身重新部署 `.V2DEngine`，但保留 `.Runtime`、工程、日志和用户数据。正式版自带离线 FLA 导入器 `.V2DEngine\Tools\q0fla\v2d-q0fla.exe`，无需为它另装 VC++ 运行库。如果该文件丢失，可关闭软件后重新运行正式 EXE 恢复。不要把正式 EXE 改名为源码仓库根目录的 `VectorAnimationEngine.exe`，该文件只用于源码开发。
 
 添加元件（包括开放画布生成与 `F8` 转换）会先弹出名称输入框，默认使用三位编号 `001`、`002`……，可修改后确认；取消或输入空白名称不会创建元件。初始空元件尚未绘制、重命名或被引用时，不占用新增编号，因此从初始开放画布第一次生成元件默认是 `001`；已使用的同名编号会自动跳过。
 
@@ -428,14 +428,16 @@ Inspector numeric fields scroll their surrounding column by default. With Window
 
 ### 本地插件 / Local plugins
 
-1. 在 **视图 → 扩展** 显示顶栏入口，打开 **扩展 → 插件管理器**，选择 **安装或更新**。也可以直接从 **扩展 → 导入扩展** 拖入 ZIP。通用插件的 ZIP 根目录应有 `plugin.json`。
+1. 打开 **扩展 → 插件管理器 → 安装或更新**，选择一个 `.V2DPlugin`，也可将文件拖入 **扩展 → 导入扩展…**。仍可导入旧版 `.zip`。若顶栏没有入口，勾选 **视图 → 扩展**。
 2. 重新展开 **扩展** 菜单即可使用已启用的插件。资源包可以把 PNG 导入素材库，或从 **笔刷配色** 选择颜色。图片沿用现有导入设置和自动放置规则。选择配色会保留当前填色的不透明度。
 3. 在基础绘制、元件编辑或场景主时间轴中运行图层命令。先核对预览，再点 **应用**。批量改名和显隐会跳过锁定的绘图图层（含父级锁定），每次应用可用一次 `Ctrl+Z` 撤销。数量超过 200 时，面板只显示前 200 项，应用范围以总数为准。
 4. 管理器按插件 ID 识别更新。确认替换后保留上一版和原来的启停状态。**回退版本** 交换当前版与上一版，**卸载** 移除这两个版本。已导入的素材和已应用的图层修改保留在工程里。通用插件的更改无需重启。MC 场景扩展沿用下文的独立安装和重启流程。
 
 本地插件的作者由制作者填写，未经身份认证。请核对来源和命令预览。首版只支持声明式命令、配色和 PNG，安装包不能附带脚本或 DLL。制作方法和示例见 [插件 SDK](../extensions/PluginSdk/README.md)。
 
-Use **View → Extensions** to reveal **Extensions → Plugin Manager**. Choose **Install / Update** or drop a ZIP into **Import Extension**. Generic packages have a root-level `plugin.json`. Reopen the Extensions menu to find enabled plugins. Image imports use the library's normal import and placement settings. Brush colors preserve fill opacity.
+通用插件安装在 `%LOCALAPPDATA%\VectorAnimationEngine\Plugins`。安装完成后可以移走原包。重启或替换引擎 EXE 后，原有插件及启停状态仍保留。引擎附带的通用插件只在首次安装时写入，不覆盖已安装版本，也不会在下次启动时恢复已卸载插件。编辑器会记住你在 **视图** 中对扩展菜单的显示选择。
+
+Use **Extensions → Plugin Manager → Install / Update** or drop a `.V2DPlugin` or legacy `.zip` into **Import Extension**. Choose **View → Extensions** if the menu is hidden. You can delete the original package after installation. Plugins and their enabled states persist across restarts and engine updates. Bundled generic plugins respect existing installations and explicit removal. Reopen Extensions to use enabled commands, import images or choose brush colors.
 
 Run layer commands from a drawing, symbol or main scene timeline. Check the preview and click **Apply**. Rename and visibility commands skip locked drawing layers, including descendants of locked folders. One `Ctrl+Z` undoes a batch. For more than 200 changes, the preview lists the first 200 and shows the full count.
 
@@ -477,9 +479,9 @@ On the 2D stage, nested symbol boxes cached on the GPU stay highlighted during p
 
 On graphics hardware with 8× multisampling, some dense 2D scenes keep vector meshes for the main scene and nested symbols in GPU memory. The GPU draws eligible top-level bitmaps alongside the vector meshes in their original layer order. When the canvas is unrotated and the zoom and artwork are unchanged, whole-pixel pans can reuse layer images at the current resolution. Moving past the cached area redraws those layers. Zooming and rotating draw the meshes at the current view. For eligible symbols, moving and rotating update only their position and angle. On release, the stage reuses or rebuilds meshes from the committed geometry to keep translucent gradients consistent. Initial preparation, higher zoom levels, mask edits and frame changes may require rebuilding geometry. Scenes that exceed the memory limit or use unsupported effects keep their existing rendering path. This applies to editing previews only. Playback and export are unchanged.
 
-发布管理器的打包页可选择 **引擎（EXE）** 或 **MC 场景扩展（ZIP）**，默认分别输出到 `artifacts/release` 和 `artifacts/extensions`。在编辑器打开 **扩展 → 导入扩展…**（若顶栏未显示，先选择 **视图 → 显示扩展**），拖入 `MinecraftScene-<版本>.zip` 或点击浏览。安装成功后重启编辑器。安装目录位于当前 Windows 用户的本地应用数据下，更新引擎 EXE 后无需重新安装。场景生成、方块绘制和月相共用扩展的 `Textures` 目录。开发构建优先使用已安装的扩展，未安装时使用随源码提供的扩展。
+在 **扩展 → 导入扩展…** 中选择或拖入 `MinecraftScene-<版本>.V2DPlugin`，重启一次即可使用。旧版 ZIP 仍可导入。手动安装的 MC 扩展保存在 `%LOCALAPPDATA%\Vector2DAnimationEngine\Extensions\MinecraftScene`，优先于引擎自带版本。场景生成、方块绘制和月相共用扩展的 `Textures` 目录。
 
-In Release Manager, choose **Engine (EXE)** or **MC Scene Extension (ZIP)**. In the editor, open **Extensions → Import Extension…**, then drop the ZIP or browse for it. Restart after installation. The package is installed for the current Windows user and persists across engine updates. Scene generation, block painting and moon phases share the `Textures` directory in the extension. Development builds prefer the installed extension and fall back to the bundled extension.
+Open **Extensions → Import Extension…** and select or drop `MinecraftScene-<version>.V2DPlugin` or a legacy ZIP. Restart once to activate it. The editor prefers the installed copy over a bundled copy. Scene generation, block painting and moon phases share its `Textures` directory.
 
 在 Windows 源码工作区中，安装 Node.js、Rust MSVC、WebView2 和项目要求的 .NET SDK 后，在 `web/admin` 运行 `npm ci` 和 `npm run desktop`。任务栏中的紫色盾牌代表管理后台。登录后选择 **打包管理 → 打开发布管理器**，再选择打包目标。桌面后台与官网后台使用相同的线上服务。管理员部署与协作见 [管理后台说明](ADMIN_SYNC.md)。
 
@@ -489,13 +491,13 @@ In the Windows checkout, install Node.js, Rust MSVC, WebView2 and the required .
 
 When an admin update is required, copy any unsaved edits. On desktop, copy the update request for Codex, close the dashboard, pull the changes and rebuild locally. In a browser, refresh the page. Each administrator must update before continuing.
 
-MC 扩展 ZIP 使用独立版本号。新版包包含签名的天气模块，安装时编辑器会先检查接口版本和模块签名，检查通过后才替换已安装的包。旧版资源包仍可安装。正式版使用贴图降水时需安装支持 `surface-effect` v2 的引擎和天气模块。
+MC 插件包使用独立版本号。新版包包含签名的天气模块，安装时编辑器会先检查接口版本和模块签名，检查通过后才替换已安装的包。旧版资源包仍可安装。正式版使用贴图降水时需安装支持 `surface-effect` v2 的引擎和天气模块。
 
-MC extension ZIPs have their own version numbers. The editor checks the required interface and weather module signature before replacing an installed package. Older resource packages still install. Textured precipitation in a release build requires an engine and weather module that support `surface-effect` v2.
+MC packages have their own version numbers. The editor checks the required interface and weather module signature before replacing an installed package. Older resource packages still install. Textured precipitation in a release build requires an engine and weather module that support `surface-effect` v2.
 
-选择 **视图 → 关闭扩展** 可隐藏顶栏入口。要停用 MC 场景扩展，在 **扩展 → MC 场景生成** 子菜单选择 **关闭扩展**。停用后可在同一位置选择 **启用扩展**。选择 **从引擎中移除** 可卸载当前 Windows 用户通过 ZIP 安装的扩展包。开发构建自带的扩展可以停用。启用、停用和移除都在重启编辑器后生效。
+取消勾选 **视图 → 扩展** 可隐藏入口。在 **扩展 → MC 场景生成** 中选择 **关闭扩展** 或 **启用扩展**。**从引擎中移除** 只卸载手动安装的副本。若引擎自带 MC，移除后会恢复自带版本。上述 MC 变更在重启后生效。
 
-Use **View → Hide Extensions** to hide the menu. Under **Extensions → Minecraft Scene**, use **Close Extension** to disable it, **Enable Extension** to re-enable it, or **Remove from Engine** to uninstall the ZIP package for the current Windows user. Bundled development extensions can be disabled. Restart the editor to apply these changes.
+Uncheck **View → Extensions** to hide the menu. Under **Extensions → Minecraft Scene**, choose **Close Extension** or **Enable Extension**. **Remove from Engine** uninstalls the user copy and restores the bundled copy if available. Restart to apply MC changes.
 
 右侧检查器的 **扩展** 标签和页面标题使用方块图标。 / The **Extensions** tab and page header in the right inspector display a block icon.
 
@@ -701,7 +703,7 @@ When regenerated from section JSON, supported grass, ferns and foliage use the e
 
 **Place** or **Remove** `minecraft:torch` (requires `torch.png`) to change the surrounding brightness and warmth. Only the affected area recalculates, and playback reuses the result. Lighting supports undo and survives save/reopen. Without **Grid layers**, the same initial lighting is generated but cannot be edited with these tools. Edits that would reveal a missing texture are blocked. To use the new lighting in an older scene, regenerate it from its original JSON.
 
-移走应用目录下的 `Extensions/MinecraftScene/minecraft-scene.v2dextension` 并重启，即可拆下此扩展；恢复文件后重启可重新启用。没有可用扩展时显示 **可用扩展...**。已保存的场景不依赖扩展文件。 / Move `Extensions/MinecraftScene/minecraft-scene.v2dextension` out of the application directory and restart to detach the extension. Restore the file and restart to enable it again. With no extensions present, the menu shows **Available Extensions...**. Saved scenes do not depend on the extension file.
+已保存的场景不依赖扩展安装包。 / Saved scenes do not require the extension package.
 
 ### 场景画布与背景 / Scene Canvas And Background
 
@@ -3209,6 +3211,10 @@ The brush commit microbenchmark collects the prior functional tests' heap after 
 
 ## 17. 源码发布管理器
 
+在 **发布** 页勾选插件。选择 **引擎（EXE）** 将勾选项随单个 EXE 发布，留空即可打包基础引擎。选择 **仅打包插件（.V2DPlugin）** 为每个勾选项生成独立文件。默认目录分别为 `artifacts/release` 和 `artifacts/extensions`。通过 **已验证结果** 下拉框逐一查看大小和 SHA-256。引擎包不设固定大小上限。独立 MC 包需要发布签名密钥。
+
+In **Publish**, select **Engine (.exe)** to include the checked plugins in one EXE or leave the list empty for the base editor. Select **Plugins only (.V2DPlugin)** for one file per checked plugin. Use **Verified result** to inspect each file’s size and SHA-256. A standalone Minecraft Scene package requires the publisher key.
+
 打开管理总览后，「Cloudflare 额度」会显示四项用量、上限和剩余额度。Pages 按 UTC 自然月统计本站部署记录，以每月 500 次估算剩余次数。Workers 请求数和 D1 读写行数按账户统计，每天北京时间 08:00 重置。用量大于零但不足 0.1% 时显示「<0.1%」，达到 80% 时提示「接近上限」，达到 100% 时提示「已达上限」。
 
 点击「刷新额度」可重新查询。刷新期间保留上次结果，若请求失败，面板会标明当前显示的是上次结果。统计可能延迟，账户实际构建余额和计费以 Cloudflare 为准。
@@ -3219,7 +3225,7 @@ The brush commit microbenchmark collects the prior functional tests' heap after 
 
 源码维护者可运行 `scripts\run-release-manager.ps1` 打开独立 Release Manager；需要独立应用文件时运行 `scripts\publish-release-manager.ps1`，默认输出 `artifacts\release-manager-exe\ReleaseManager.exe`。它可以创建严格三段式版本号、管理中英文结构化 Release Notes、控制各版本是否在程序内显示、编辑中英文鸣谢、使用正式公告面板预览（含鸣谢），并调用唯一的单 EXE 发布流程。公告编辑、鸣谢编辑和预览的初始语言跟随软件界面语言设置，仍可分别切换 `English / 简体中文`。
 
-点击 `Save Version` 会把所选版本设为当前源码版本，并同步 `Directory.Build.props` 中的四个版本属性；中英文分区的增删移动和条目数量会保持对齐。鸣谢在 `Acknowledgements` 页编辑，同样支持中英文标题、摘要、分组与名单，并可整体关闭以回退到内置默认鸣谢。新建版本的占位说明可以先保存，但替换前不会允许正式发布。工具会在保存和发布前检查源码文件是否被外部修改；发布取消采用协作式提交边界，正式文件替换开始后会完成校验再返回。`Preview` 直接读取内存草稿，编辑后无需先保存即可查看最终效果。正式输出仍只能位于 `artifacts\release` 或明确选择的空目录，仓库根目录开发启动器不会被替换。完整工作流和数据职责见 [Release Manager](RELEASE_MANAGER.md)。
+点击 `Save Version` 会把所选版本设为当前源码版本，并同步 `Directory.Build.props` 中的四个版本属性；中英文分区的增删移动和条目数量会保持对齐。鸣谢在 `Acknowledgements` 页编辑，同样支持中英文标题、摘要、分组与名单，并可整体关闭以回退到内置默认鸣谢。新建版本的占位说明可以先保存，但替换前不会允许正式发布。工具会在保存和发布前检查源码文件是否被外部修改；发布取消采用协作式提交边界，正式文件替换开始后会完成校验再返回。`Preview` 直接读取内存草稿，编辑后无需先保存即可查看最终效果。引擎正式输出仍只能位于 `artifacts\release` 或明确选择的空目录，仓库根目录开发启动器不会被替换。完整工作流和数据职责见 [Release Manager](RELEASE_MANAGER.md)。
 
 右侧检查器不显示滚动条；内容超出面板时可使用鼠标滚轮浏览下方参数。
 

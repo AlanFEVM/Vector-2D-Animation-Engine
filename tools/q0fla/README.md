@@ -6,6 +6,8 @@ Cargo.lock records the exact source revisions and dependency versions.
 
 Build with a current stable Rust MSVC toolchain and the Visual Studio C++ build tools.
 Run `cargo build --locked --release --target-dir target` in this directory.
+Cargo reads the local `.cargo/config.toml` here to link the x64 MSVC runtime
+statically. The deployed helper needs no separate VC++ runtime installer.
 The first build requires access to GitHub and crates.io. Import runs offline.
 
 Pass one FLA pathname as the only argument. Standard output carries the binary

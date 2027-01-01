@@ -71,6 +71,7 @@ internal sealed record ApplicationSettings
     public const int RecentProjectLimit = 4;
     public string[] RecentProjectPaths { get; init; } = [];
     public UiLanguage Language { get; init; } = UiLanguage.English;
+    public bool? ExtensionsMenuVisible { get; init; }
     public ToolbarPosition ToolbarPosition { get; init; } = ToolbarPosition.Bottom;
     public ApplicationColorTheme ColorTheme { get; init; } = ApplicationColorTheme.Dark;
     public int ThemeHueDegrees { get; init; } = DefaultThemeHueDegrees;

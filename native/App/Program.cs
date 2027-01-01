@@ -275,11 +275,44 @@ internal static class Program
             return false;
         }
 
-        _ = ReleaseNotesCatalog.AllEntries;
-        _ = ReleaseNotesCatalog.Current;
-        _ = ReleaseNotesCatalog.Acknowledgements;
-        AppLog.Info($"Embedded release notes validated for version {ReleaseNotesCatalog.CurrentVersion}.");
+        try
+        {
+            _ = ReleaseNotesCatalog.AllEntries;
+            _ = ReleaseNotesCatalog.Current;
+            _ = ReleaseNotesCatalog.Acknowledgements;
+            const string pluginsArgument = "--plugins=";
+            if (args.Count > 1 && args[1].StartsWith(pluginsArgument, StringComparison.Ordinal))
+                ValidateBundledPlugins(args[1][pluginsArgument.Length..].Split(',', StringSplitOptions.RemoveEmptyEntries));
+            AppLog.Info($"Embedded release notes validated for version {ReleaseNotesCatalog.CurrentVersion}.");
+        }
+        catch (Exception error)
+        {
+            AppLog.Error("Release payload validation failed", error);
+            Console.Error.WriteLine(error);
+            Environment.ExitCode = 1;
+        }
         AppLog.Flush();
         return true;
+    }
+
+    private static void ValidateBundledPlugins(string[] ids)
+    {
+        // Validate the actual embedded selection without seeding the publisher's user profile.
+        var hasMinecraft = ids.Contains("minecraft-scene");
+        var assembly = typeof(PluginStore).Assembly;
+        if (hasMinecraft != (assembly.GetManifestResourceInfo("MinecraftScene.Resources.V2DPlugin") is not null)
+            || hasMinecraft != File.Exists(Path.Combine(AppContext.BaseDirectory, "MinecraftScene.dll"))
+            || hasMinecraft != File.Exists(Path.Combine(AppContext.BaseDirectory, "Extensions", "MinecraftScene", "minecraft-scene.v2dextension")))
+            throw new InvalidDataException("Minecraft Scene payload does not match the selection.");
+        var temp = Directory.CreateTempSubdirectory("v2d-check-plugins-");
+        try
+        {
+            var store = new PluginStore(temp.FullName);
+            store.InstallBundledPlugins();
+            if (!store.List().Select(p => p.Manifest.Id).Order(StringComparer.Ordinal)
+                .SequenceEqual(ids.Where(id => id != "minecraft-scene").Order(StringComparer.Ordinal)))
+                throw new InvalidDataException("Embedded plugins did not pass installation or match the selection.");
+        }
+        finally { temp.Delete(recursive: true); }
     }
 }

@@ -12,10 +12,11 @@ internal sealed partial class Direct2DStageRenderer
     private Bitmap? _symbolEditingReferenceSource;
     private ID2D1Bitmap1? _mirroredSymbolReferenceTarget;
     private StageControl.SymbolEditReference? _cachedParent;
-    private (Matrix3x2 View, int Background, long Scene, long? Underlay) _cachedParentView;
+    private (Matrix3x2 View, int Background, bool Preview, long Scene, long? Underlay) _cachedParentView;
     private SceneRenderOrderBuffer _symbolReferenceOrder = new();
     private SceneRenderOrderBuffer _symbolReferenceUnderlayOrder = new();
     private StageControl? _compositedSymbolReference;
+    private bool _zoomingSymbolReference;
     private readonly Dictionary<VectorScene, CompositionMaskGeometries> _symbolReferenceMasks = new();
     internal bool LastSymbolReferenceDrawnLive { get; private set; }
 
@@ -51,26 +52,38 @@ internal sealed partial class Direct2DStageRenderer
             || stage.SymbolEditingReferenceOpacity <= 0f
             || stage.PrepareLiveSymbolReference(out mirrored) is not { } parent) return null;
 
-        if (NeedsComposition(parent.Scene) || parent.UnderlayScene is { } underlay && NeedsComposition(underlay))
-        {
-            if (!SupportsComposition(parent, parent.Scene)
-                || parent.UnderlayScene is { } child && !SupportsComposition(parent, child)) return null;
+        var child = parent.UnderlayScene;
+        var composed = NeedsComposition(parent.Scene) || child is not null && NeedsComposition(child);
+        if (composed && CanReplaySymbolParent(stage, parent)) return parent;
+        var planar = composed && SupportsComposition(parent, parent.Scene)
+            && (child is null || SupportsComposition(parent, child));
+        if (planar && (child is not { ObjectCount: >= 512, HasOnlyColorTransforms: true }
+            || parent.CompositionMasksFor(child) is not null))
             return parent;
-        }
 
-        // Retained geometry is an optimization. Unsupported geometry still draws
-        // at the live camera, using the normal Direct2D path.
-        if (!stage.NavigationPreviewEnabled || _drawPlanarColorGroups || _vectorTree is not null
-            || _meshFrame || _filteredPreviewLayer >= 0
-            || parent.Scene.ObjectCount + (parent.UnderlayScene?.ObjectCount ?? 0) < 128) return parent;
+        // A filtered Flash parent can use the same validated mesh as the scene
+        // editor. Never take a mesh from the editable foreground or split a
+        // backdrop-dependent blend. Unsupported stacks keep the software path.
+        var fallback = composed && !planar ? null : parent;
+        if (!stage.NavigationPreviewEnabled || _vectorTree is not null || _meshFrame || _filteredPreviewLayer >= 0
+            || child is null || HasLiveBlendGroup(child)
+            || Array.IndexOf(child.ShapeKind, ShapeKind.Bitmap, 0, child.ObjectCount) >= 0
+            || !composed && (_drawPlanarColorGroups || parent.Scene.ObjectCount + child.ObjectCount < 128))
+            return fallback;
         (_underlayRenderOrder, _symbolReferenceUnderlayOrder) = (_symbolReferenceUnderlayOrder, _underlayRenderOrder);
         try
         {
+            _compositedSymbolReference = planar ? parent : null;
             useMesh = PrepareFilteredRange(parent, meshOnly: true);
-            return parent;
+            return useMesh ? parent : fallback;
         }
         finally
         {
+            // The parent's mesh is consumed only inside DrawSymbolEditingReference.
+            // In particular, collect the editable symbol's own nested layers normally.
+            _compositedSymbolReference = null;
+            _meshFrame = false;
+            _vectorTree = null;
             (_underlayRenderOrder, _symbolReferenceUnderlayOrder) = (_symbolReferenceUnderlayOrder, _underlayRenderOrder);
         }
     }
@@ -106,7 +119,7 @@ internal sealed partial class Direct2DStageRenderer
         if (opacity <= 0f) return;
         if (parent is not null)
         {
-            var foregroundMesh = _meshFrame && !useMesh;
+            var foregroundMesh = _meshFrame;
             var foregroundTree = _vectorTree;
             var foregroundFilter = _filteredPreviewLayer;
             var foregroundColorGroups = _drawPlanarColorGroups;
@@ -115,7 +128,7 @@ internal sealed partial class Direct2DStageRenderer
             _filteredPreviewLayer = -1;
             var composed = NeedsComposition(parent.Scene)
                 || parent.UnderlayScene is { } underlay && NeedsComposition(underlay);
-            _drawPlanarColorGroups = composed;
+            _drawPlanarColorGroups = composed && !useMesh;
             _compositedSymbolReference = composed ? parent : null;
             try
             {
@@ -132,6 +145,7 @@ internal sealed partial class Direct2DStageRenderer
                 _filteredPreviewLayer = foregroundFilter;
                 _drawPlanarColorGroups = foregroundColorGroups;
                 _compositedSymbolReference = null;
+                _zoomingSymbolReference = false;
             }
             return;
         }
@@ -160,6 +174,12 @@ internal sealed partial class Direct2DStageRenderer
         finally { _target.Transform = previous; }
     }
 
+    private bool CanReplaySymbolParent(StageControl stage, StageControl parent) =>
+        ReferenceEquals(_cachedParent, stage.SymbolEditingReference)
+        && _mirroredSymbolReferenceTarget?.PixelSize == _targetSize
+        && _cachedParentView == (stage.GetSymbolEditingScreenTransform(), stage.BackColor.ToArgb(), stage.NavigationPreviewEnabled,
+            parent.Scene.SummaryRevision, parent.UnderlayScene?.SummaryRevision);
+
     private void DrawIsolatedSymbolEditingReference(StageControl stage, StageControl parent, float opacity, bool mirrored)
     {
         var context = (ID2D1DeviceContext)_target!;
@@ -180,16 +200,18 @@ internal sealed partial class Direct2DStageRenderer
         {
             // The captured parent is frozen during child edits. Keep the full-resolution
             // composite only at its exact camera. The veil is applied on presentation.
-            var view = (stage.GetSymbolEditingScreenTransform(), stage.BackColor.ToArgb(),
-                parent.Scene.SummaryRevision, parent.UnderlayScene?.SummaryRevision);
-            if (!ReferenceEquals(_cachedParent, stage.SymbolEditingReference) || _cachedParentView != view)
+            if (!CanReplaySymbolParent(stage, parent))
             {
+                var view = stage.GetSymbolEditingScreenTransform();
+                _zoomingSymbolReference = ReferenceEquals(_cachedParent, stage.SymbolEditingReference)
+                    && (_cachedParentView.View.M11 != view.M11 || _cachedParentView.View.M12 != view.M12);
                 _cachedParent = null;
                 context.Target = image;
                 context.Clear(new Color4(0, 0, 0, 0));
                 DrawLiveSymbolEditingReference(parent, 1f);
                 context.Target = destination;
-                _cachedParentView = view;
+                _cachedParentView = (view, stage.BackColor.ToArgb(), stage.NavigationPreviewEnabled,
+                    parent.Scene.SummaryRevision, parent.UnderlayScene?.SummaryRevision);
                 _cachedParent = stage.SymbolEditingReference;
             }
             if (mirrored) context.Transform = new Matrix3x2(-1, 0, 0, 1, _targetSize.Width, 0);

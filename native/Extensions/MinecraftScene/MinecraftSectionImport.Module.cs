@@ -75,7 +75,7 @@ internal static partial class MinecraftSectionImport
             if (HasInstalledExtension && VerifyModule(InstalledExtensionDirectory) is { } installed) return installed;
 #if BUNDLED_MC_EFFECT
             if (IsAvailable(AppContext.BaseDirectory))
-                return BindWeather(new global::MinecraftScene.Weather(), DefaultTextureDirectory(AppContext.BaseDirectory));
+                return BindWeather(new global::MinecraftScene.Weather(), EnvironmentTextureDirectory(AppContext.BaseDirectory));
 #endif
             return null;
         }

@@ -36,7 +36,7 @@ function edit(isPlugin, row) {
   setupField("url", true, row?.url, locked);
   fields.url.type = locked ? "text" : "url";
   fields.url.placeholder = plugin
-    ? "GitHub Releases 的 ZIP 下载链接"
+    ? "GitHub Releases 的 .V2DPlugin 或 .zip 下载链接"
     : "GitHub Releases 的 EXE 下载链接";
   setupField("sha256", !plugin, row?.sha256, locked);
   const today = new Date();
@@ -72,15 +72,15 @@ export function startCatalog(save) {
     }
     const error = dialog.querySelector('[role="alert"]');
     if (plugin || !current) {
-      const suffix = plugin ? ".zip" : ".exe";
+      const suffixes = plugin ? [".V2DPlugin", ".zip"] : [".exe"];
       if (
         !/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/releases\/download\/[^/?#]+\/[^/?#]+$/i.test(
           values.url,
         ) ||
-        !values.url.toLowerCase().endsWith(suffix)
+        !suffixes.some((ext) => values.url.toLowerCase().endsWith(ext.toLowerCase()))
       ) {
         error.textContent =
-          "请填写 GitHub Releases 中 " + suffix + " 文件的直接下载链接。";
+          "请填写 GitHub Releases 中 " + suffixes.join(" 或 ") + " 文件的直接下载链接。";
         return;
       }
     }
@@ -277,7 +277,8 @@ export function showCatalog(root, header, route, state) {
           link.href = url.href;
           link.target = "_blank";
           link.rel = "noopener noreferrer";
-          link.textContent = "下载 " + (isPlugin ? "ZIP" : "EXE") + " ↗";
+          const format = /\.zip$/i.test(url.pathname) ? "ZIP" : "V2DPlugin";
+          link.textContent = "下载 " + (isPlugin ? format : "EXE") + " ↗";
           actions.append(link);
         }
       }

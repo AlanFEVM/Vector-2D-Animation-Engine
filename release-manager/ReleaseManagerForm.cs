@@ -51,12 +51,16 @@ internal sealed class ReleaseManagerForm : Form
     private readonly TextBox _outputDirectoryBox = new();
     private readonly Button _browseOutputButton = new();
     private readonly ComboBox _packageKind = new();
-    private bool IsExtensionPackage => _packageKind.SelectedIndex == 1;
-    private (Version Version, string Hash)? _extensionSource;
+    private bool PluginsOnly => _packageKind.SelectedIndex == 1;
+    private readonly CheckedListBox _plugins = new();
+    private readonly Button _reloadPlugins = new();
+    private readonly Label _pluginHint = new();
+    private bool _readingPlugins;
+    private bool _pluginsLoaded;
     private readonly Button _publishButton = new();
     private readonly Button _cancelPublishButton = new();
     private readonly Label _publishVersionLabel = new();
-    private readonly TextBox _resultPathBox = new();
+    private readonly ComboBox _artifacts = new();
     private readonly TextBox _resultHashBox = new();
     private readonly Label _resultSizeLabel = new();
     private readonly Button _openResultButton = new();
@@ -621,26 +625,50 @@ internal sealed class ReleaseManagerForm : Form
             BackColor = Theme.Panel,
             ColumnCount = 1,
             Dock = DockStyle.Fill,
-            RowCount = 7
+            RowCount = 9
         };
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 72));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 60));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 98));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 96));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 22));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
         _publishVersionLabel.Dock = DockStyle.Fill;
         _publishVersionLabel.Font = Theme.UiFont(11, FontStyle.Bold);
         _publishVersionLabel.ForeColor = Theme.Text;
         _publishVersionLabel.TextAlign = ContentAlignment.MiddleLeft;
+        _publishVersionLabel.AutoEllipsis = true;
         layout.Controls.Add(_publishVersionLabel, 0, 0);
-        layout.Controls.Add(BuildOutputDirectory(), 0, 1);
-        layout.Controls.Add(BuildPublishActions(), 0, 2);
-        layout.Controls.Add(CreateSectionLabel(T("VERIFIED RESULT", "已验证结果")), 0, 3);
-        layout.Controls.Add(BuildResultFields(), 0, 4);
-        layout.Controls.Add(CreateSectionLabel(T("LIVE LOG", "实时日志")), 0, 5);
+        var header = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
+        _pluginHint.Dock = DockStyle.Fill;
+        _pluginHint.AutoEllipsis = true;
+        _pluginHint.ForeColor = Theme.Muted;
+        _pluginHint.TextAlign = ContentAlignment.MiddleLeft;
+        _reloadPlugins.Text = T("Refresh", "刷新列表");
+        _reloadPlugins.Dock = DockStyle.Right;
+        _reloadPlugins.Width = 98;
+        Theme.StyleButton(_reloadPlugins);
+        header.Controls.Add(_pluginHint);
+        header.Controls.Add(_reloadPlugins);
+        layout.Controls.Add(header, 0, 1);
+        _plugins.Dock = DockStyle.Fill;
+        _plugins.AccessibleName = T("Plugins to package", "勾选要打包的插件");
+        _plugins.BackColor = Theme.Field;
+        _plugins.ForeColor = Theme.Text;
+        _plugins.BorderStyle = BorderStyle.None;
+        _plugins.CheckOnClick = true;
+        _plugins.IntegralHeight = false;
+        _plugins.HorizontalScrollbar = true;
+        layout.Controls.Add(_plugins, 0, 2);
+        layout.Controls.Add(BuildOutputDirectory(), 0, 3);
+        layout.Controls.Add(BuildPublishActions(), 0, 4);
+        layout.Controls.Add(CreateSectionLabel(T("VERIFIED RESULT", "已验证结果")), 0, 5);
+        layout.Controls.Add(BuildResultFields(), 0, 6);
+        layout.Controls.Add(CreateSectionLabel(T("LIVE LOG", "实时日志")), 0, 7);
 
         _publishLog.BackColor = Theme.Field;
         _publishLog.ForeColor = Theme.Text;
@@ -651,7 +679,7 @@ internal sealed class ReleaseManagerForm : Form
         _publishLog.ReadOnly = true;
         _publishLog.WordWrap = false;
         _publishLog.AccessibleName = T("Live publish log", "实时发布日志");
-        layout.Controls.Add(_publishLog, 0, 6);
+        layout.Controls.Add(_publishLog, 0, 8);
         return layout;
     }
 
@@ -660,25 +688,25 @@ internal sealed class ReleaseManagerForm : Form
         var layout = new TableLayoutPanel
         {
             BackColor = Theme.Panel,
-            ColumnCount = 2,
+            ColumnCount = 3,
             Dock = DockStyle.Fill,
-            RowCount = 2
+            RowCount = 1
         };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 82));
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 100));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
-        layout.Controls.Add(CreateFieldLabel(T("Output directory", "输出目录")), 0, 0);
-        layout.SetColumnSpan(layout.GetControlFromPosition(0, 0)!, 2);
+        layout.Controls.Add(CreateFieldLabel(T("Output", "输出目录")), 0, 0);
         StyleTextBox(_outputDirectoryBox, multiline: false);
-        _outputDirectoryBox.Dock = DockStyle.Fill;
-        _outputDirectoryBox.Margin = new Padding(0, 0, 8, 2);
-        layout.Controls.Add(_outputDirectoryBox, 0, 1);
+        _outputDirectoryBox.AccessibleName = T("Output directory", "输出目录");
+        _outputDirectoryBox.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+        _outputDirectoryBox.Margin = new Padding(0, 0, 0, 2);
+        layout.Controls.Add(_outputDirectoryBox, 1, 0);
         _browseOutputButton.Text = T("Browse...", "浏览...");
         _browseOutputButton.Dock = DockStyle.Fill;
-        _browseOutputButton.Margin = new Padding(0, 0, 0, 2);
+        _browseOutputButton.Margin = new Padding(8, 0, 0, 2);
         Theme.StyleButton(_browseOutputButton);
-        layout.Controls.Add(_browseOutputButton, 1, 1);
+        layout.Controls.Add(_browseOutputButton, 2, 0);
         return layout;
     }
 
@@ -689,15 +717,15 @@ internal sealed class ReleaseManagerForm : Form
             BackColor = Theme.Panel,
             Dock = DockStyle.Fill,
             FlowDirection = FlowDirection.LeftToRight,
-            Padding = new Padding(0, 7, 0, 6),
+            Padding = new Padding(0, 1, 0, 1),
             WrapContents = false
         };
         _packageKind.DropDownStyle = ComboBoxStyle.DropDownList;
-        _packageKind.Width = 175;
+        _packageKind.Width = 212;
         _packageKind.BackColor = Theme.Field;
         _packageKind.ForeColor = Theme.Text;
         _packageKind.AccessibleName = T("Package type", "打包类型");
-        _packageKind.Items.AddRange([T("Engine (EXE)", "引擎（EXE）"), T("MC Scene Extension (ZIP)", "MC 场景扩展（ZIP）")]);
+        _packageKind.Items.AddRange([T("Engine (.exe)", "引擎（EXE）"), T("Plugins only (.V2DPlugin)", "仅打包插件（.V2DPlugin）")]);
         _packageKind.SelectedIndex = 0;
         _publishButton.Text = T("Package selected version", "打包所选版本");
         _publishButton.Width = 180;
@@ -727,10 +755,15 @@ internal sealed class ReleaseManagerForm : Form
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));
-        ConfigureReadOnlyResultBox(_resultPathBox);
+        _artifacts.DropDownStyle = ComboBoxStyle.DropDownList;
+        _artifacts.Dock = DockStyle.Fill;
+        _artifacts.BackColor = Theme.Field;
+        _artifacts.ForeColor = Theme.Text;
+        _artifacts.AccessibleName = T("Verified files", "已验证的文件");
+        _artifacts.Enabled = false;
         ConfigureReadOnlyResultBox(_resultHashBox);
         layout.Controls.Add(CreateFieldLabel(T("Artifact", "产物")), 0, 0);
-        layout.Controls.Add(_resultPathBox, 1, 0);
+        layout.Controls.Add(_artifacts, 1, 0);
         _openResultButton.Text = T("Open folder", "打开目录");
         _openResultButton.Dock = DockStyle.Fill;
         _openResultButton.Margin = new Padding(8, 0, 0, 3);
@@ -813,17 +846,39 @@ internal sealed class ReleaseManagerForm : Form
         _removeSectionButton.Click += (_, _) => RemoveSection();
         _moveSectionUpButton.Click += (_, _) => MoveSection(-1);
         _moveSectionDownButton.Click += (_, _) => MoveSection(1);
-        _tabs.SelectedIndexChanged += (_, _) =>
+        _tabs.SelectedIndexChanged += async (_, _) =>
         {
             if (_tabs.SelectedTab == _previewPage) RefreshPreview();
-            if (_tabs.SelectedTab == _publishPage) RefreshPublishState();
+            if (_tabs.SelectedTab == _publishPage)
+            {
+                if (!_pluginsLoaded) await LoadPluginsAsync();
+                RefreshPublishState();
+            }
+        };
+        _reloadPlugins.Click += async (_, _) => await LoadPluginsAsync();
+        _plugins.ItemCheck += (_, args) =>
+        {
+            if (_readingPlugins) return;
+            ClearPublishResult();
+            RefreshPublishState(args);
+        };
+        _artifacts.SelectedIndexChanged += (_, _) =>
+        {
+            if (_artifacts.SelectedItem is not ReleasePublishResult result) return;
+            _toolTip.SetToolTip(_artifacts, result.Path);
+            _resultHashBox.Text = result.Sha256;
+            _resultSizeLabel.Text = result.MaximumBytes is long limit
+                ? $"{FormatBytes(result.SizeBytes)} / {FormatBytes(limit)}"
+                : FormatBytes(result.SizeBytes);
+            _openResultButton.Enabled = true;
         };
         _packageKind.SelectedIndexChanged += (_, _) =>
         {
-            _outputDirectoryBox.Text = Path.Combine(_store.RepositoryRoot, "artifacts", IsExtensionPackage ? "extensions" : "release");
+            _outputDirectoryBox.Text = Path.Combine(_store.RepositoryRoot, "artifacts", PluginsOnly ? "extensions" : "release");
             ClearPublishResult();
             RefreshPublishState();
         };
+        _outputDirectoryBox.TextChanged += (_, _) => ClearPublishResult();
         _browseOutputButton.Click += (_, _) => BrowseOutputDirectory();
         _publishButton.Click += async (_, _) => await PublishAsync();
         _cancelPublishButton.Click += (_, _) => RequestPublishCancellation();
@@ -1488,24 +1543,70 @@ internal sealed class ReleaseManagerForm : Form
             ReleaseDocumentStore.ToLocalizedReleaseNote(acknowledgements.Locales.SimplifiedChinese));
     }
 
-    private void RefreshPublishState()
+    private async Task LoadPluginsAsync()
     {
-        if (IsExtensionPackage)
+        if (_readingPlugins || _publishing) return;
+        var selected = _plugins.CheckedItems.Cast<ReleasePlugin>().Select(p => p.Id).ToHashSet();
+        _readingPlugins = true;
+        RefreshPublishState();
+        ClearPublishResult();
+        var chinese = IsChinese;
+        try
         {
-            _extensionSource = _publisher.ReadExtensionVersion();
-            _publishVersionLabel.Text = _extensionSource is { } source
-                ? string.Format(T("MC Scene extension {0}", "MC 场景扩展 {0}"), source.Version)
-                : T("Invalid MC extension version", "MC 扩展版本号无效");
-            _publishButton.Enabled = !_publishing && _extensionSource.HasValue;
-            _publishButton.AccessibleDescription = T("Build the MC extension ZIP.", "构建 MC 扩展 ZIP。");
-            _toolTip.SetToolTip(_publishButton, _publishButton.AccessibleDescription);
+            var plugins = await Task.Run(() => _publisher.ReadPlugins(chinese).ToArray());
+            if (IsDisposed) return;
+            _plugins.Items.Clear();
+            foreach (var plugin in plugins) _plugins.Items.Add(plugin, selected.Contains(plugin.Id));
+            _pluginsLoaded = true;
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException)
+        {
+            if (IsDisposed) return;
+            _plugins.Items.Clear();
+            _pluginsLoaded = false;
+            AppendPublishLog(error.Message);
+            SetStatus(T("Could not read the plugin list. Check the log.", "无法读取插件列表，请查看日志。"));
+        }
+        finally
+        {
+            _readingPlugins = false;
+            if (!IsDisposed) RefreshPublishState();
+        }
+    }
+
+    private void RefreshPublishState(ItemCheckEventArgs? pending = null)
+    {
+        // ItemCheck fires before CheckedItems reflects the new state.
+        var selected = _plugins.Items.Cast<ReleasePlugin>().Where((_, i) =>
+            pending?.Index == i ? pending.NewValue == CheckState.Checked : _plugins.GetItemChecked(i)).ToArray();
+        _plugins.Enabled = _reloadPlugins.Enabled = !_readingPlugins && !_publishing;
+        _publishButton.Text = PluginsOnly ? T("Package plugins", "打包所选插件") : T("Package engine", "打包引擎");
+        _pluginHint.Text = _readingPlugins ? T("Reading plugins…", "正在读取插件…")
+            : PluginsOnly ? T("Each checked plugin creates one .V2DPlugin file.", "每个勾选的插件单独生成一个 .V2DPlugin 文件。")
+            : T("Select plugins to include in the EXE, or leave all unchecked.", "勾选的插件随引擎打包。不勾选则只生成基础引擎。");
+        _pluginHint.ForeColor = Theme.Muted;
+        if (PluginsOnly)
+        {
+            var needsKey = selected.Any(p => p.IsMinecraft) && !File.Exists(Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "Vector2DAnimationEngine", "Publishing", "minecraft-scene-v1.dpapi"));
+            if (needsKey)
+            {
+                _pluginHint.Text = T("MC requires the publisher key. Uncheck MC to package other plugins.",
+                    "当前账户缺少 MC 发布密钥。取消勾选 MC 可打包其他插件。");
+                _pluginHint.ForeColor = Theme.Text;
+            }
+            _publishVersionLabel.Text = string.Format(T("Standalone plugins   ·   {0} selected", "独立插件   ·   已选 {0} 项"), selected.Length);
+            _publishButton.Enabled = !_publishing && !_readingPlugins && selected.Length != 0 && !needsKey;
+            _publishButton.AccessibleDescription = _pluginHint.Text;
+            _toolTip.SetToolTip(_publishButton, _pluginHint.Text);
             return;
         }
         var selectedVersion = _selectedRelease?.Version ?? T("No version selected", "未选择版本");
         _publishVersionLabel.Text = string.Format(
             CultureInfo.CurrentCulture,
-            T("Formal engine release {0}", "引擎正式版 {0}"),
-            selectedVersion);
+            T("Engine {0}   ·   {1} plugins", "引擎正式版 {0}   ·   已选 {1} 个插件"),
+            selectedVersion, selected.Length);
         var selectedIsSavedSource = !_dirty
             && _selectedRelease is not null
             && string.Equals(_selectedRelease.Version, _sourceVersion.ToString(3), StringComparison.Ordinal)
@@ -1515,7 +1616,7 @@ internal sealed class ReleaseManagerForm : Form
             ? _store.ValidateForPublish(_document, _sourceVersion)
             : [];
         var canPublish = selectedIsSavedSource && sourceFilesUnchanged && publishErrors.Count == 0;
-        _publishButton.Enabled = !_publishing && canPublish;
+        _publishButton.Enabled = !_publishing && !_readingPlugins && canPublish;
         var disabledReason = !sourceFilesUnchanged
             ? T(
                 "Release source files changed outside Release Manager. Reload before publishing.",
@@ -1536,7 +1637,8 @@ internal sealed class ReleaseManagerForm : Form
     {
         using var dialog = new FolderBrowserDialog
         {
-            Description = T("Select an empty formal release output directory", "选择一个空的正式发布输出目录"),
+            Description = PluginsOnly ? T("Choose the plugin output folder", "选择插件输出目录")
+                : T("Select an empty formal release output directory", "选择一个空的正式发布输出目录"),
             InitialDirectory = Directory.Exists(_outputDirectoryBox.Text) ? _outputDirectoryBox.Text : _store.RepositoryRoot,
             ShowNewFolderButton = true,
             UseDescriptionForTitle = true
@@ -1546,10 +1648,10 @@ internal sealed class ReleaseManagerForm : Form
 
     private async Task PublishAsync()
     {
-        if (_publishing || (IsExtensionPackage ? !_extensionSource.HasValue : _selectedRelease is null)) return;
-        var extension = IsExtensionPackage ? _extensionSource : null;
-        var version = extension?.Version ?? _sourceVersion;
-        if (!IsExtensionPackage && (_dirty || !string.Equals(_selectedRelease?.Version, _sourceVersion.ToString(3), StringComparison.Ordinal)))
+        if (_publishing || _readingPlugins || !_publishButton.Enabled) return;
+        var plugins = _plugins.CheckedItems.Cast<ReleasePlugin>().ToArray();
+        var version = _sourceVersion;
+        if (!PluginsOnly && (_dirty || !string.Equals(_selectedRelease?.Version, _sourceVersion.ToString(3), StringComparison.Ordinal)))
         {
             ModernMessageDialog.Show(
                 this,
@@ -1563,7 +1665,7 @@ internal sealed class ReleaseManagerForm : Form
         ReleaseSourceFingerprints? sourceFingerprints;
         try
         {
-            sourceFingerprints = IsExtensionPackage ? null : _store.GetLoadedFingerprints();
+            sourceFingerprints = PluginsOnly ? null : _store.GetLoadedFingerprints();
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
@@ -1576,7 +1678,7 @@ internal sealed class ReleaseManagerForm : Form
             RefreshPublishState();
             return;
         }
-        var publishErrors = IsExtensionPackage ? [] : _store.ValidateForPublish(_document, _sourceVersion);
+        var publishErrors = PluginsOnly ? [] : _store.ValidateForPublish(_document, _sourceVersion);
         if (publishErrors.Count > 0)
         {
             ShowValidationErrors(publishErrors);
@@ -1587,30 +1689,25 @@ internal sealed class ReleaseManagerForm : Form
         SetPublishing(true);
         ClearPublishResult();
         _publishLog.Clear();
-        AppendPublishLog(string.Format(
-            CultureInfo.CurrentCulture,
-            T("Publishing version {0}...", "正在发布版本 {0}..."),
-            version.ToString(3)));
-
+        AppendPublishLog(_publishVersionLabel.Text);
         try
         {
-            var result = await _publisher.PublishAsync(
+            var results = await _publisher.PublishAsync(
                 version,
                 _outputDirectoryBox.Text,
                 sourceFingerprints,
                 AppendPublishLog,
                 _publishCancellation.Token,
-                extension?.Hash);
-            _resultPathBox.Text = result.Path;
-            _resultHashBox.Text = result.Sha256;
-            _resultSizeLabel.Text = $"{FormatBytes(result.SizeBytes)} / {FormatBytes(result.MaximumBytes)}";
-            _openResultButton.Enabled = true;
+                plugins);
+            _artifacts.Items.AddRange(results);
+            _artifacts.Enabled = true;
+            _artifacts.SelectedIndex = 0;
+            foreach (var result in results)
+                AppendPublishLog($"{result.Path}   {FormatBytes(result.SizeBytes)}   SHA-256 {result.Sha256}");
             AppendPublishLog(T("Publish completed and verified.", "发布完成并已验证。"));
-            SetStatus(string.Format(
-                CultureInfo.CurrentCulture,
-                T("Published {0} ({1}).", "已发布 {0}（{1}）。"),
-                result.Version,
-                FormatBytes(result.SizeBytes)));
+            SetStatus(string.Format(CultureInfo.CurrentCulture,
+                T("Verified {0} file(s) ({1}).", "已验证 {0} 个文件（{1}）。"),
+                results.Length, FormatBytes(results.Sum(result => result.SizeBytes))));
         }
         catch (OperationCanceledException)
         {
@@ -1675,7 +1772,9 @@ internal sealed class ReleaseManagerForm : Form
 
     private void ClearPublishResult()
     {
-        _resultPathBox.Clear();
+        _artifacts.Items.Clear();
+        _artifacts.Enabled = false;
+        _toolTip.SetToolTip(_artifacts, null);
         _resultHashBox.Clear();
         _resultSizeLabel.Text = string.Empty;
         _openResultButton.Enabled = false;
@@ -1683,11 +1782,11 @@ internal sealed class ReleaseManagerForm : Form
 
     private void OpenResultFolder()
     {
-        if (!File.Exists(_resultPathBox.Text)) return;
+        if (_artifacts.SelectedItem is not ReleasePublishResult result || !File.Exists(result.Path)) return;
         Process.Start(new ProcessStartInfo
         {
             FileName = "explorer.exe",
-            ArgumentList = { "/select,", _resultPathBox.Text },
+            ArgumentList = { "/select,", result.Path },
             UseShellExecute = true
         });
     }

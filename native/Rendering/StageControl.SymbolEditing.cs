@@ -554,7 +554,9 @@ internal sealed partial class StageControl
     private static VectorScene RestoreSymbolReferenceScene(VectorSceneSnapshot snapshot)
     {
         var copy = new VectorScene();
-        copy.RestoreSnapshot(snapshot);
+        // This is a private snapshot of a live scene, including the exact
+        // curves and their existing samples. Copy both without re-flattening.
+        copy.RestorePlaybackGeometry(snapshot);
         return copy;
     }
 }

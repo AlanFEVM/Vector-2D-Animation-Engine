@@ -115,8 +115,8 @@ internal sealed class PluginManagerDialog : ModernDialogForm
         if (item is null)
         {
             _title.Text = PluginUi.Text("No local plugins", "尚未安装本地插件");
-            _details.Text = PluginUi.Text("Choose Install / Update to import a ZIP containing plugin.json.",
-                "点击「安装或更新」，选择包含 plugin.json 的 ZIP 包。");
+            _details.Text = PluginUi.Text("Choose Install / Update to import a .V2DPlugin or legacy .zip file. Plugins remain installed after restart.",
+                "点击「安装或更新」，选择 .V2DPlugin 或旧版 .zip 文件。重启后无需再次导入。");
             return;
         }
 

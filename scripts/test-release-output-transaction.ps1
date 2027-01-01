@@ -19,6 +19,84 @@ $artifactRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\artifacts"))
 if (-not $testRoot.StartsWith($artifactRoot, [StringComparison]::OrdinalIgnoreCase)) { throw "Unsafe test root." }
 
 try {
+    if (-not ('VectorAnimationEngine.DistributionLauncher.PayloadCompression' -as [type])) {
+        Add-Type -Path (Join-Path $PSScriptRoot '..\distribution-launcher\PayloadCompression.cs')
+    }
+    $cache = Join-Path $testRoot 'test.lzms'
+    function Test-PayloadCache([byte]$value, [bool]$expectedHit) {
+        $stream = [IO.MemoryStream]::new()
+        try {
+            $stream.SetLength(4096)
+            $stream.WriteByte($value)
+            $hit = $false
+            $payload = [VectorAnimationEngine.DistributionLauncher.PayloadCompression]::CompressArchive($stream, $cache, [ref]$hit)
+            if ($hit -ne $expectedHit -or $payload.Length -eq 0) { throw 'Incorrect payload cache reuse.' }
+        } finally {
+            $stream.Dispose()
+        }
+    }
+    Test-PayloadCache 1 $false
+    Test-PayloadCache 1 $true
+    Test-PayloadCache 2 $false
+    [IO.File]::WriteAllText($cache, 'truncated cache')
+    Test-PayloadCache 2 $false
+    Test-PayloadCache 2 $true
+    Write-Output 'release_payload_cache=ok'
+
+    $pluginFunction = $syntax.Find({
+        param($node)
+        $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Publish-PluginArtifacts'
+    }, $true)
+    if (!$pluginFunction) { throw 'Could not locate the plugin output transaction.' }
+    . ([scriptblock]::Create($pluginFunction.Extent.Text))
+    foreach ($failureMode in @('Success', 'Cancel', 'StaleSource', 'SecondFile', 'Result')) {
+        & {
+            param($failureMode)
+            $Package = 'Plugins'
+            $ids = @('first', 'second')
+            $caseRoot = Join-Path $testRoot "plugins-$failureMode"
+            $OutputDirectory = Join-Path $caseRoot 'output'
+            New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
+            $items = foreach ($id in $ids) {
+                $path = Join-Path $caseRoot "$id-1.0.0.V2DPlugin"
+                [IO.File]::WriteAllText($path, "new $id")
+                [pscustomobject]@{ Id = $id; Version = '1.0.0'; Path = $path; Limit = 72MB }
+            }
+            $first = Join-Path $OutputDirectory 'first-1.0.0.V2DPlugin'
+            $second = Join-Path $OutputDirectory 'second-1.0.0.V2DPlugin'
+            $unrelated = Join-Path $OutputDirectory 'older.zip'
+            [IO.File]::WriteAllText($first, 'old first')
+            [IO.File]::WriteAllText($unrelated, 'keep')
+            if ($failureMode -eq 'SecondFile') { New-Item -ItemType Directory -Path $second | Out-Null }
+            function Assert-ReleaseSourcesUnchanged {
+                if ($failureMode -eq 'StaleSource') { throw 'Injected source change' }
+            }
+            function Assert-PublishNotCancelled {
+                if ($failureMode -eq 'Cancel') { throw 'Injected cancellation' }
+            }
+            function Write-JsonResult {
+                param($Value)
+                if ($Value.schemaVersion -ne 2 -or $Value.artifacts.Count -ne 2) { throw 'Unexpected plugin result.' }
+                foreach ($file in $Value.artifacts) {
+                    if ($file.sha256 -ne (Get-FileHash -LiteralPath $file.path -Algorithm SHA256).Hash) {
+                        throw 'Incorrect plugin digest.'
+                    }
+                }
+                if ($failureMode -eq 'Result') { throw 'Injected plugin result failure' }
+            }
+            $caught = $false
+            try { Publish-PluginArtifacts $items } catch { $caught = $true }
+            $success = $failureMode -eq 'Success'
+            $expected = if ($success) { 'new first' } else { 'old first' }
+            if ($caught -eq $success -or [IO.File]::ReadAllText($first) -ne $expected -or
+                [IO.File]::Exists($second) -ne $success -or [IO.File]::ReadAllText($unrelated) -ne 'keep' -or
+                @(Get-ChildItem -LiteralPath $OutputDirectory -Force -Filter '*.tmp*').Count) {
+                throw "Incorrect plugin transaction state after $failureMode."
+            }
+            Write-Output "plugin_output_transaction_$failureMode=ok"
+        } $failureMode
+    }
+
     foreach ($failureMode in @("None", "BackupCleanup", "Commit", "Rollback", "Cancel")) {
         & {
             param($failureMode)
@@ -29,13 +107,13 @@ try {
             $finalExe = Join-Path $OutputDirectory "release.exe"
             $pendingExe = Join-Path $OutputDirectory ".pending.tmp"
             $backupDirectory = Join-Path $caseRoot ".v2d-release-backup-test"
-            [IO.File]::WriteAllText($builtExe, "verified new release")
+            $newContent = if ($failureMode -eq "None") { "X" * (6MB) } else { "verified new release" }
+            [IO.File]::WriteAllText($builtExe, $newContent)
             [IO.File]::WriteAllText($finalExe, "last successful release")
             $existingOutputs = @(Get-ChildItem -LiteralPath $OutputDirectory -Force)
             $size = (Get-Item -LiteralPath $builtExe).Length
             $Version = "0.0.0"
             $assemblyVersion = "0.0.0.0"
-            $maximumExeBytes = 5MB
             $resolvedResultPath = $null
             $newFinalInstalled = $false
             $commitCompleted = $false
@@ -47,6 +125,10 @@ try {
             }
             function Write-JsonResult {
                 param($Value)
+                if ($Value.sizeBytes -ne $size -or $null -ne $Value.maximumBytes -or
+                        $Value.sha256 -ne (Get-FileHash -LiteralPath $finalExe -Algorithm SHA256).Hash) {
+                    throw "Engine result must report the actual size and digest without a package limit."
+                }
                 if ($failureMode -in @("Commit", "Rollback")) { throw "Injected result write failure" }
             }
             function Remove-Item {
@@ -71,7 +153,7 @@ try {
                     throw "Rollback failure discarded the recoverable old release."
                 }
             } else {
-                $expected = if ($failureMode -in @("Commit", "Cancel")) { "last successful release" } else { "verified new release" }
+                $expected = if ($failureMode -in @("Commit", "Cancel")) { "last successful release" } else { $newContent }
                 if (-not (Test-Path -LiteralPath $finalExe) -or [IO.File]::ReadAllText($finalExe) -ne $expected) {
                     throw "Unexpected release contents after $failureMode."
                 }

@@ -33,9 +33,8 @@ internal sealed partial class Direct2DStageRenderer
         {
             if (stage.CompositionMasksFor(scene) is not null || stage.HasSceneCompositionMaskClips(scene)
                 || stage.RequiresObjectRendererForDragPreview(scene)) return false;
-            // TryGetMaskLayerIndex can only succeed if a Mask is present.
-            // Inspect the live array, including direct edits to the layer kind.
-            if (Array.IndexOf(scene.LayerKinds, DrawingLayerKind.Mask) >= 0) return false;
+            if (Array.IndexOf(scene.LayerKinds, DrawingLayerKind.Mask) >= 0
+                && (!ReferenceEquals(scene, host) || !PlainDrawingHost(host))) return false;
             return !scene.HasLiveLayerEffect(static filters => filters.HasEffectsBeyondColorTransform);
         }
 
@@ -106,7 +105,7 @@ internal sealed partial class Direct2DStageRenderer
         if (preview)
         {
             var view = (stage, scene, stage.Frame, stage.ClientSize);
-            if (_vectorView != view)
+            if (_timelineGroups || _vectorView != view)
             {
                 ClearVectorGroups(preserveMeshes: true);
                 _vectorView = view;

@@ -746,7 +746,15 @@ internal sealed partial class Direct2DStageRenderer : IDisposable
             // full paint validation when an editor mutates packed colors.
             var drawingKey = DrawingFrameKey(stage, allowPan: !needsLayerCompositing);
             var drawingFrame = drawingKey is null ? null : FindDrawingFrame(stage, drawingKey);
-            if (drawingFrame is null && !needsLayerCompositing && stage.NavigationPreviewEnabled
+            // A drawing host with independent mask tracks can alternate between
+            // unfiltered, tinted and masked symbols on adjacent exposures. Validate
+            // the ranges once, then compare individual groups instead of rebuilding
+            // a whole mesh for every moving placement.
+            var timelineGroups = drawingFrame is null && stage.NavigationPreviewEnabled
+                && stage.Scene.ObjectCount >= 128 && Array.IndexOf(stage.Scene.LayerKinds, DrawingLayerKind.Mask) >= 0
+                && PrepareFilteredRange(stage, timeline: true);
+            if (timelineGroups) canDrawPlanarColors = needsFilterPreview = tryGlow = false;
+            if (!timelineGroups && drawingFrame is null && !needsLayerCompositing && stage.NavigationPreviewEnabled
                 && stage.UnderlayScene is { HasSymbolFilters: false, ObjectCount: >= 128 } artwork
                 && Array.IndexOf(artwork.ShapeKind, ShapeKind.Path, 0, artwork.ObjectCount) >= 0)
                 PrepareFilteredRange(stage, meshOnly: true);

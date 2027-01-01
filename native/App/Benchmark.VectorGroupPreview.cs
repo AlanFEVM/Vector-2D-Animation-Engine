@@ -70,8 +70,11 @@ internal static partial class Benchmark
         RunDrawingFramePresentationRegression();
         RunFilteredVectorTransformRegression();
         RunMaskedVectorGroupRegression();
+        RunTimelineGroupReuseRegression();
+        RunMaskedUnderlayPlaybackRegression();
         RunNestedFlashEffectRegression();
         RunIsolatedFlashZoomRegression();
+        RunSymbolReferenceCoverageRegression();
         RunParallelMeshStrokeRegression();
         RunRetainedMeshRegression();
         RunDarkenMeshReleaseRegression();
@@ -1585,6 +1588,130 @@ internal static partial class Benchmark
         Console.WriteLine("darken_mesh_release=ok");
     }
 
+    private static void RunTimelineGroupReuseRegression()
+    {
+        var host = new VectorScene();
+        host.CreateEmpty(2, 16);
+        host.LayerKinds[0] = DrawingLayerKind.Mask;
+        host.LayerLocked[0] = true;
+        for (int i = 0; i < 128; i++)
+            host.AddFreehandStroke(1, [new(i * 10, 1000), new(i * 10, 1200)], 8, Color.Lime, false, 3);
+        using var form = new Form { ClientSize = new Size(560, 360), ShowInTaskbar = false,
+            StartPosition = FormStartPosition.Manual, Location = new Point(-3000, -3000) };
+        using var stage = new StageControl(host) { Dock = DockStyle.Fill, WorldGridOpacity = 0 };
+        form.Controls.Add(stage);
+        form.Show();
+        Application.DoEvents();
+        stage.RestoreViewState(stage.CaptureViewState() with { Zoom = 1, CameraX = 0, CameraY = 0 });
+        var renderer = (Direct2DStageRenderer)RequireField(typeof(StageControl), "_direct2DRenderer").GetValue(stage)!;
+        stage.SetReference3DPlaybackActive(true);
+        byte[] Draw(int frame, Color paint, int edge)
+        {
+            var art = new VectorScene();
+            art.CreateEmpty(3, 16);
+            art.LayerKinds[0] = DrawingLayerKind.Mask;
+            art.LayerLocked[0] = true;
+            art.LayerKinds[1] = DrawingLayerKind.Folder;
+            art.LayerParentIds[2] = art.LayerIds[1];
+            art.SetLayerBlendMode(1, LayerBlendMode.Isolate);
+            art.SetLayerSymbolFilters(1, new SymbolFilters
+                { ColorTransform = SymbolFlashColorTransform.Identity with
+                    { Mode = SymbolColorEffectMode.Advanced, RedMultiplier = 0.8f, GreenOffset = 0.1f, AlphaMultiplier = 0.75f } });
+            art.AddPathObject(0, [new(-900, -900), new(edge, -900), new(edge, 900), new(-900, 900)],
+                0, Color.White, Color.Transparent, 4);
+            art.AddPathObject(2, [new(-1200, -1200), new(1200, -1200), new(1200, 1200), new(-1200, 1200)],
+                0, paint, Color.Transparent, 4);
+            var composition = new SceneCompositionResult
+            {
+                HostLayerRanges = new Dictionary<int, (int Start, int Count)> { [1] = (0, 3) },
+                LayerMasks = new(new() { [2] = new[] { 0 } }, new() { [0] = new[] { 0 } }, new())
+            };
+            stage.SetSceneCompositionResult(composition, art);
+            stage.BindUnderlayComposition(art, composition);
+            stage.Frame = frame;
+            if (frame == 0) PaintStage(stage); // Create the swap chain after the first complete binding.
+            return CaptureStageGpuPixels(stage);
+        }
+        var first = Draw(0, Color.Red, 0);
+        var hits = renderer.VectorGroupReuses;
+        var held = Draw(1, Color.Red, 0);
+        AssertTimeline(first.AsSpan().SequenceEqual(held) && renderer.VectorGroupReuses > hits
+            && renderer.ComposedVectorPasses > 0 && stage.LastStats.DrawnObjects >= 128,
+            "A held masked frame failed to reuse the same visible groups.");
+        var changed = Draw(2, Color.Blue, 0);
+        var expanded = Draw(3, Color.Blue, 800);
+        AssertTimeline(!changed.AsSpan().SequenceEqual(held) && !changed.AsSpan().SequenceEqual(expanded),
+            "A new fill or mask coverage reused the previous frame.");
+        renderer.ClearVectorGroups();
+        AssertTimeline(expanded.AsSpan().SequenceEqual(Draw(4, Color.Blue, 800)),
+            "Replaying a changed mask differed from a full render.");
+        stage.SetReference3DPlaybackActive(false);
+        host.LayerMaskIds[1] = host.LayerIds[0];
+        PaintStage(stage);
+        AssertTimeline(!stage.LastFrameUsedDirect2D, "A local linked mask used the independent range renderer.");
+        Console.WriteLine("timeline_group_held_fill_mask_rebind_fallback=ok");
+    }
+
+    private static void RunMaskedUnderlayPlaybackRegression()
+    {
+        using var form = CreateOffscreenSnapPointForm();
+        var type = typeof(MainForm);
+        var project = (VectorProject)RequireField(type, "_project").GetValue(form)!;
+        var stage = (StageControl)RequireField(type, "_stage").GetValue(form)!;
+        var scene = project.Scenes[0];
+        scene.Dimension = SceneDimension.TwoD;
+        var layer = scene.Layers[0];
+        var symbol = project.DrawingObjects[0];
+        symbol.Scene.AddPathObject(0, [new(-500, -500), new(500, -500), new(0, 500)],
+            0, Color.Orange, Color.Transparent, 3);
+        AssertTimeline(project.TryAddSceneInstance(scene.Id, symbol.Id, PointF.Empty, 0, out var instance),
+            "Missing playback placement.");
+        instance!.SetPositionAtFrame(1, new PointF(300, 0));
+        var empty = scene.AddLayer(project, "Mask target");
+        AssertTimeline(project.TryAddSceneMaskLayer(scene.Id, empty.Id, out _), "Missing scene mask.");
+        scene.SetActiveLayer(layer.Id);
+        var index = Array.IndexOf(scene.DrawingScene.LayerIds, layer.Id);
+        for (int i = 0; i < 128; i++)
+            scene.DrawingScene.AddFreehandStroke(index, [new(i * 8, 0), new(i * 8, 160)], 8, Color.Coral, false, 3);
+        foreach (var track in scene.Timeline.Tracks.ToArray()) scene.Timeline.SetTrackDuration(track.Id, 18);
+        ((WorkspaceTabs)RequireField(type, "_workspaceTabs").GetValue(form)!).SelectedView = WorkspaceView.SceneEditor;
+        form.Show();
+        Application.DoEvents();
+        RequireMethod(type, "BindSceneEditStage", [typeof(bool)]).Invoke(form, [true]);
+        var tick = RequireMethod(type, "TickIdleVectorPlayback");
+        var idle = RequireField(type, "_idleVectorPlayback");
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        while (timer.ElapsedMilliseconds < 8000)
+        {
+            tick.Invoke(form, null);
+            if (idle.GetValue(form) is { } worker &&
+                ((PlaybackCompositionPreloadMetrics)worker.GetType().GetProperty("Metrics")!.GetValue(worker)!).ReadyFrames >= 3)
+                break;
+            Thread.Sleep(5);
+        }
+        var timeline = (TimelineStrip)RequireField(type, "_timeline").GetValue(form)!;
+        var dragging = RequireField(typeof(TimelineStrip), "_draggingPlayhead");
+        var original = stage.UnderlayScene!.X[0];
+        dragging.SetValue(timeline, true);
+        try { timeline.CurrentFrame = 1; }
+        finally { dragging.SetValue(timeline, false); }
+        AssertTimeline(stage.Frame == 1 && stage.UnderlayScene!.X[0] != original
+            && (bool)RequireField(type, "_lastSceneCompositionReused").GetValue(form)!,
+            "The scrub did not adopt its exact prepared frame.");
+        RequireMethod(type, "TogglePlayback").Invoke(form, null);
+        AssertTimeline(form.PlaybackCompositionPreloadStatus == "prepared_underlay",
+            $"Masked playback failed to adopt its prepared underlay: {form.PlaybackCompositionPreloadStatus}");
+        var seek = RequireMethod(type, "SetFrame");
+        seek.Invoke(form, [2, true, false, false]);
+        AssertTimeline(stage.Frame == 2 && ReferenceEquals(stage.Scene, scene.DrawingScene)
+            && stage.UnderlayScene is { ObjectCount: 1 }, "Prepared playback changed the host or lost its instance.");
+        var x = stage.UnderlayScene!.X[0];
+        RequireMethod(type, "StopPlayback").Invoke(form, null);
+        AssertTimeline(ReferenceEquals(stage.Scene, scene.DrawingScene) && stage.UnderlayScene?.X[0] == x
+            && !form.PlaybackCompositionPreloadActive, "Playback did not restore the editor composition.");
+        Console.WriteLine("masked_timeline_preload_handoff_stop=ok");
+    }
+
     private static void RunMaskedVectorGroupRegression()
     {
         var host = new VectorScene();
@@ -1815,6 +1942,46 @@ internal static partial class Benchmark
         var green = CaptureStageGpuPixels(stage);
         AssertTimeline(green[pixel + 1] > initial[pixel + 1] && green[pixel + 2] < initial[pixel + 2],
             "The isolated mesh reused a stale glow color.");
+
+        // In-place editing keeps an isolated, masked Flash parent behind the
+        // editable artwork, even when only the child or veil changes.
+        var view = stage.CaptureViewState();
+        var reference = stage.CaptureSymbolEditingReference("unplaced", System.Numerics.Matrix3x2.Identity, nested: false);
+        var editable = new VectorScene();
+        editable.CreateEmpty();
+        var veil = stage.SymbolEditingVeilOpacityPercent;
+        stage.BindScene(editable, editingSymbol: true, enteringSymbol: true);
+        stage.SetSymbolEditingReference(reference);
+        stage.SymbolEditingVeilOpacityPercent = 0;
+        var background = CaptureStageGpuPixels(stage);
+        AssertTimeline(renderer.LastSymbolReferenceDrawnLive && background.AsSpan().SequenceEqual(green),
+            "An isolated Flash reference differed from the GPU scene before editing.");
+        var parentDraws = renderer.IsolatedMeshDraws;
+        editable.AddObject(0, PointF.Empty, new SizeF(600, 600), 0, 0, Color.Red, 4, ShapeKind.Rectangle);
+        stage.Invalidate();
+        var edited = CaptureStageGpuPixels(stage);
+        var center = (180 * stage.Width + 280) * 4;
+        AssertTimeline(renderer.IsolatedMeshDraws == parentDraws && edited[center + 2] > 240 && edited[center] < 15
+            && edited.AsSpan(pixel, 4).SequenceEqual(background.AsSpan(pixel, 4)),
+            "Editing the foreground rebuilt or changed the captured Flash parent.");
+        stage.SymbolEditingVeilOpacityPercent = 75;
+        var dimmed = CaptureStageGpuPixels(stage);
+        AssertTimeline(renderer.IsolatedMeshDraws == parentDraws && dimmed[pixel] < edited[pixel] - 50
+            && dimmed.AsSpan(center, 4).SequenceEqual(edited.AsSpan(center, 4)),
+            "Changing the veil rebuilt the Flash parent or dimmed the editable child.");
+        stage.ZoomAt(new Point(280, 180), 1.5f, interactivePreview: true);
+        var zoom = CaptureStageGpuPixels(stage);
+        AssertTimeline(renderer.LastSymbolReferenceDrawnLive && renderer.IsolatedMeshDraws > parentDraws
+            && !zoom.AsSpan().SequenceEqual(dimmed), "The Flash reference was not redrawn at the new camera.");
+        stage.BindScene(host);
+        stage.SetSceneCompositionResult(composition, art);
+        stage.BindUnderlayComposition(art, composition);
+        stage.SymbolEditingVeilOpacityPercent = veil;
+        stage.RestoreViewState(view);
+        AssertTimeline(green.AsSpan().SequenceEqual(CaptureStageGpuPixels(stage)),
+            "Leaving the symbol did not restore the masked Flash scene.");
+        Console.WriteLine("symbol_reference_filtered_mesh_pixels=ok");
+
         art.TranslateObjectsForPreview([mask], -3000, 0);
         stage.Invalidate();
         var moved = CaptureStageGpuPixels(stage);
@@ -1823,6 +1990,69 @@ internal static partial class Benchmark
         stage.Invalidate();
         AssertTimeline(moved.AsSpan().SequenceEqual(CaptureStageGpuPixels(stage)),
             "Rebuilding the isolated mesh changed its final pixels.");
+    }
+
+    private static void RunSymbolReferenceCoverageRegression()
+    {
+        var host = new VectorScene();
+        host.CreateEmpty();
+        var art = new VectorScene();
+        art.CreateEmpty(layers: 2);
+        art.LayerKinds[0] = DrawingLayerKind.Folder;
+        art.LayerParentIds[1] = art.LayerIds[0];
+        art.SetLayerSymbolFilters(0, new SymbolFilters { ColorTransform = new SymbolFlashColorTransform
+            { Enabled = true, RedMultiplier = 1, GreenMultiplier = .4f, BlueMultiplier = 1, AlphaMultiplier = 1 } });
+        for (int i = 0; i < 512; i++)
+        {
+            float x = i == 0 ? 0 : i == 1 ? 15000 : 30000 + 1000 * (i % 32);
+            float y = i < 2 ? 0 : 1000 * (i / 32);
+            art.AddPathObject(1, [new(x - 400, y - 400), new(x + 400, y - 400),
+                new(x + 400, y + 400), new(x - 400, y + 400)], 0,
+                i == 0 ? Color.Red : Color.Blue, Color.Transparent, 3);
+        }
+        var composition = new SceneCompositionResult
+        {
+            HostLayerRanges = new Dictionary<int, (int Start, int Count)> { [0] = (0, 2) }
+        };
+        using var form = new Form { ClientSize = new Size(560, 360), ShowInTaskbar = false,
+            StartPosition = FormStartPosition.Manual, Location = new Point(-3000, -3000) };
+        using var stage = new StageControl(host) { Dock = DockStyle.Fill, WorldGridOpacity = 0 };
+        stage.SetSceneCompositionResult(composition, art);
+        stage.BindUnderlayComposition(art, composition);
+        var reference = stage.CaptureSymbolEditingReference("unplaced", System.Numerics.Matrix3x2.Identity, nested: false);
+        var editable = new VectorScene();
+        editable.CreateEmpty();
+        stage.BindScene(editable, editingSymbol: true, enteringSymbol: true);
+        stage.SetSymbolEditingReference(reference);
+        stage.SymbolEditingVeilOpacityPercent = 0;
+        form.Controls.Add(stage);
+        form.Show();
+        Application.DoEvents();
+        stage.RestoreViewState(stage.CaptureViewState() with { Zoom = 1, CameraX = 0, CameraY = 0 });
+        PaintStage(stage);
+        var renderer = (Direct2DStageRenderer)RequireField(typeof(StageControl), "_direct2DRenderer").GetValue(stage)!;
+        var initial = CaptureStageGpuPixels(stage);
+        var center = (180 * stage.Width + 280) * 4;
+        var uploads = renderer.MeshUploads;
+        AssertTimeline(uploads > 0 && initial[center + 2] > 240 && initial[center] < 15,
+            "The local symbol reference mesh missed the initial red tile.");
+        stage.Pan(-10, 0);
+        CaptureStageGpuPixels(stage);
+        AssertTimeline(renderer.MeshUploads == uploads, "A small pan recompiled the symbol background.");
+        stage.Pan(-590, 0);
+        var far = CaptureStageGpuPixels(stage);
+        AssertTimeline(renderer.MeshUploads > uploads && far[center] > 240 && far[center + 2] < 15,
+            "The symbol reference did not collect a newly visible blue tile.");
+        stage.ZoomAt(new Point(280, 180), .4f, interactivePreview: true);
+        var wide = CaptureStageGpuPixels(stage);
+        var left = center - 240 * 4;
+        AssertTimeline(wide[left + 2] > 240 && wide[left] < 15 && wide[center] > 240,
+            "Zooming out clipped artwork beyond the previous reference bounds.");
+        renderer.ReleaseTarget();
+        PaintStage(stage);
+        AssertTimeline(wide.AsSpan().SequenceEqual(CaptureStageGpuPixels(stage)),
+            "Recreating the device changed the symbol reference.");
+        Console.WriteLine("symbol_reference_mesh_coverage=ok");
     }
 
     private static void RunFilteredVectorTransformRegression()

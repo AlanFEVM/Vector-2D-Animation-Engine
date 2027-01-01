@@ -1,3 +1,6 @@
+using System.Numerics;
+using System.Runtime.InteropServices;
+
 namespace VectorAnimationEngine;
 
 internal sealed partial class VectorScene
@@ -6,9 +9,38 @@ internal sealed partial class VectorScene
     // index is a lookup hint, never an identity or a substitute for comparison.
     internal CompositionCurveCache? CompositionCurves { get; set; }
 
+    private RectangleF[]? _compositionBounds;
+    private long _compositionBoundsRevision = -1;
+    internal RectangleF[]? CompositionBounds => _compositionBoundsRevision == GeometryRevision
+        && _compositionBounds?.Length == ObjectCount ? _compositionBounds : null;
+
+    // Only the ordered append can associate a curve with the current slot.
+    // Publish the boxes calculated for spatial indexing to the renderer after
+    // the entire derived scene is complete, never to another editing revision.
+    internal void BeginCompositionBounds(int count)
+    {
+        _compositionBoundsRevision = -1;
+        CompositionCurves?.PendingBounds.Clear();
+        _compositionBounds = CompositionCurves is not null && count is >= 64 and <= 65000
+            ? new RectangleF[count] : null;
+    }
+
+    internal void FinishCompositionBounds()
+    {
+        if (_compositionBounds?.Length == ObjectCount && !HasObjectDistortions)
+        {
+            CompositionCurves!.PublishBounds(_compositionBounds);
+            _compositionBoundsRevision = GeometryRevision;
+        }
+        else _compositionBounds = null;
+    }
+
     // Quantization and adaptive sampling depend only on this object's world
     // coordinates. The ordered append still decides cache hits and ownership.
-    internal sealed record PreparedCurve(PathBezierNode[][] LocalNodes, PointF[][] LocalSamples, RectangleF Bounds);
+    internal sealed record PreparedCurve(PathBezierNode[][] LocalNodes, PointF[][] LocalSamples, RectangleF Bounds)
+    {
+        internal CompositionCurveCache.Source? Input { get; set; }
+    }
 
     // Both preparation routines allocated fresh arrays. Localize those arrays
     // on their worker before transferring ownership to the ordered append.
@@ -32,7 +64,7 @@ internal sealed partial class VectorScene
 
     internal static PreparedCurve? PrepareComposedPath(PathBezierNode[][] contours) =>
         TryPreparePathBezierContours(contours, out var nodes, out var samples, out var bounds)
-            ? LocalizeCurve(nodes, samples, bounds) : null;
+            ? LocalizeCurve(nodes, samples, bounds) : PrepareUnroundedCompositionPath(contours);
 
     internal static PreparedCurve? PrepareComposedStroke(PathBezierNode[] line) =>
         TryPrepareFreehandBezierNodes(line, out var nodes, out var samples, out var bounds)
@@ -44,21 +76,65 @@ internal sealed partial class VectorScene
         private readonly Dictionary<int, Entry> _entries = [];
         private long _bytes;
         internal int Hits { get; private set; }
+        internal List<int> PendingBounds { get; } = [];
 
-        private sealed record Entry(PathBezierNode[][] World, PathBezierNode[][] Local, PointF[][] Samples,
-            PointF Center, SizeF Size, float Stroke, bool Open, long Bytes);
+        internal void PublishBounds(RectangleF[] bounds)
+        {
+            // The parallel extent pass has now processed all cold curves.
+            foreach (int index in PendingBounds) _entries[index].Bounds = bounds[index];
+            PendingBounds.Clear();
+        }
 
-        // During parallel preparation this is a hint only. Earlier objects
-        // can collapse, so TryAppend must check the actual index and geometry.
-        internal bool HasCandidate(int index, PathBezierNode[][]? contours, PathBezierNode[]? line, float stroke) =>
-            _entries.TryGetValue(index, out var item) && Matches(item, contours, line, stroke);
+        // Parallel compositions compare the authored controls before projection.
+        // Serial callers that supply world-space curves use a null pose instead.
+        internal readonly record struct Pose(float X, float Y, float Angle, Matrix3x2 Transform);
+        internal readonly record struct Source(Pose Pose, PathBezierNode[][] Controls);
+
+        internal static Source? ReadSource(VectorScene scene, int index, Matrix3x2 transform)
+        {
+            var pose = new Pose(scene.X[index], scene.Y[index], scene.Angle[index], transform);
+            if (scene.TryGetPathBezierLocalContours(index, out var contours)) return new(pose, contours);
+            if (scene.ShapeKind[index] == VectorAnimationEngine.ShapeKind.Freeform
+                && scene.TryGetStoredFreehandNodes(index, out var line)
+                && scene.TryGetFreehandLocalPoints(index, out _)) return new(pose, [line]);
+            return null;
+        }
+
+        private sealed record Entry(Pose? Pose, PathBezierNode[][] Controls, PathBezierNode[][] Local, PointF[][] Samples,
+            PointF Center, SizeF Size, float Stroke, bool Open, long Bytes)
+        {
+            internal RectangleF Bounds;
+        }
+
+        internal sealed record Copy(PathBezierNode[][] Local, PointF[][] Samples, PointF Center,
+            SizeF Size, float Stroke, bool Open, RectangleF Bounds);
+
+        // The cache is read-only for the entire parallel pass. Capture independent
+        // arrays for this work item while its controls are hot. Earlier objects
+        // may collapse, so the serial append still assigns the actual index.
+        internal Copy? PrepareLocalCopy(int index, VectorScene scene, int sourceIndex, Matrix3x2 transform, float stroke)
+        {
+            if (ReadSource(scene, sourceIndex, transform) is not { } source) return null;
+            return scene.ShapeKind[sourceIndex] == VectorAnimationEngine.ShapeKind.Freeform
+                ? PrepareCopy(index, null, source.Controls[0], stroke, source.Pose)
+                : PrepareCopy(index, source.Controls, null, stroke, source.Pose);
+        }
+
+        private Copy? PrepareCopy(int index, PathBezierNode[][]? contours, PathBezierNode[]? line, float stroke, Pose? pose = null)
+        {
+            if (!_entries.TryGetValue(index, out var item) || item.Pose != pose || !Matches(item, contours, line, stroke))
+                return null;
+            return new(CloneBezierContours(item.Local), CloneContours(item.Samples), item.Center, item.Size,
+                item.Stroke, item.Open, item.Bounds);
+        }
 
         private static bool Matches(Entry item, PathBezierNode[][]? contours, PathBezierNode[]? line, float stroke)
         {
-            if (item.Open != (line != null) || item.Stroke != stroke || item.World.Length != (contours?.Length ?? 1))
+            if (item.Open != (line != null) || item.Stroke != stroke || item.Controls.Length != (contours?.Length ?? 1))
                 return false;
-            for (var i = 0; i < item.World.Length; i++)
-                if (!item.World[i].AsSpan().SequenceEqual(line ?? contours![i])) return false;
+            for (var i = 0; i < item.Controls.Length; i++)
+                if (!MemoryMarshal.AsBytes(item.Controls[i].AsSpan()).SequenceEqual(
+                    MemoryMarshal.AsBytes((line ?? contours![i]).AsSpan()))) return false;
             return true;
         }
 
@@ -66,12 +142,17 @@ internal sealed partial class VectorScene
             float stroke, Color fill, Color outline, uint atoms, out int index)
         {
             index = -1;
-            if (!_entries.TryGetValue(scene.ObjectCount, out var item) || !Matches(item, contours, line, stroke))
-                return false;
+            if (PrepareCopy(scene.ObjectCount, contours, line, stroke) is not { } item) return false;
+            index = AppendCopy(scene, layer, item, fill, outline, atoms);
+            return true;
+        }
 
+        internal int AppendCopy(VectorScene scene, int layer, Copy item, Color fill, Color outline, uint atoms)
+        {
+            var stroke = item.Stroke;
             // Keep the normal append path for layer, exposure, paint, order and
             // atom accounting. Editing the result must never mutate this cache.
-            index = scene.AppendObject(layer, item.Center, item.Size, 0,
+            var index = scene.AppendObject(layer, item.Center, item.Size, 0,
                 item.Open ? Math.Max(VectorUnits.MinimumStrokeUnits, stroke) : stroke,
                 item.Open ? Color.FromArgb(0, outline) : fill, outline, item.Open ? Math.Max(3u, atoms) : atoms,
                 item.Open ? VectorAnimationEngine.ShapeKind.Freeform : VectorAnimationEngine.ShapeKind.Path);
@@ -81,31 +162,37 @@ internal sealed partial class VectorScene
                 scene.Width[index] = item.Size.Width;
                 scene.Height[index] = item.Size.Height;
                 scene._legacyFreehandBezierNodeCache.Remove(index);
-                scene._freehandBezierLocalNodes[index] = item.Local[0].ToArray();
-                scene._freehandLocalPoints[index] = item.Samples[0].ToArray();
+                scene._freehandBezierLocalNodes[index] = item.Local[0];
+                scene._freehandLocalPoints[index] = item.Samples[0];
             }
             else
             {
-                scene._pathBezierLocalContours[index] = CloneBezierContours(item.Local);
-                scene._pathLocalContours[index] = CloneContours(item.Samples);
+                scene._pathBezierLocalContours[index] = item.Local;
+                scene._pathLocalContours[index] = item.Samples;
             }
+            if (scene._compositionBounds is { } boxes && index < boxes.Length) boxes[index] = item.Bounds;
             Hits++;
-            return true;
+            return index;
         }
 
-        internal void Remember(VectorScene scene, int index, PathBezierNode[][]? contours, PathBezierNode[]? line, float stroke)
+        internal void Remember(VectorScene scene, int index, PathBezierNode[][]? contours, PathBezierNode[]? line,
+            float stroke, Source? input)
         {
             if (_entries.Remove(index, out var old)) _bytes -= old.Bytes;
             var open = line is not null;
             var local = open ? [scene._freehandBezierLocalNodes[index]] : scene._pathBezierLocalContours[index];
             var samples = open ? [scene._freehandLocalPoints[index]] : scene._pathLocalContours[index];
-            long bytes = 256 + 128L * local.Length;
+            var controls = input?.Controls ?? (open ? [line!] : contours!);
+            long bytes = 304 + 128L * local.Length;
+            foreach (var contour in controls) bytes += 24L * contour.Length;
             for (var i = 0; i < local.Length; i++)
-                bytes += 48L * local[i].Length + 8L * samples[i].Length;
+                bytes += 24L * local[i].Length + 8L * samples[i].Length;
             if (bytes > Capacity - _bytes) return;
-            _entries[index] = new(open ? [line!.ToArray()] : CloneBezierContours(contours!),
+            _entries[index] = new(input?.Pose, CloneBezierContours(controls),
                 CloneBezierContours(local), CloneContours(samples), new(scene.X[index], scene.Y[index]),
                 new(scene.Width[index], scene.Height[index]), stroke, open, bytes);
+            if (scene._compositionBounds is { } boxes && index < boxes.Length)
+                PendingBounds.Add(index);
             _bytes += bytes;
         }
     }

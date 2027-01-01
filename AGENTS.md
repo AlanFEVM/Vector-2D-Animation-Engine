@@ -94,7 +94,7 @@ MCP 不是独立业务模型：按工具实际修改的项目、时间轴、空�
 ## 发布边界
 
 - 根目录 `VectorAnimationEngine.exe` 专用于本地开发，由 `scripts\publish-development-launcher.ps1` 生成，默认启动带模块热重载的源码 `dotnet watch`。绝不以正式发布 EXE 覆盖、复制或同步到此处。
-- 每次正式发布使用 `scripts\publish-single-exe.ps1`，输出仅放在 `artifacts\release` 或用户明确指定的空发布目录。产物必须是一个小于 5 MiB 的可替换 EXE，不附带 ZIP、校验侧文件或展开的 `.V2DEngine` / `.Runtime`。
+- 每次正式发布使用 `scripts\publish-single-exe.ps1`，输出仅放在 `artifacts\release` 或用户明确指定的空发布目录。产物必须是一个可替换 EXE，不附带 ZIP、校验侧文件或展开的 `.V2DEngine` / `.Runtime`。引擎 EXE 无固定包体上限，在保留完整功能和 FLA 导入器的前提下尽量压缩，核验实际字节数和 SHA-256。
 - EXE 内嵌完整压缩 `.V2DEngine`；替换 EXE 是更新边界，下次启动由 bootstrap 原子刷新外部 `.V2DEngine`。
 - `.Runtime` 保持外部持久化。缺失或无效时由 bootstrap 获取兼容的 Microsoft .NET 8 Core 与 Windows Desktop x64 runtime；不把开发 SDK 或本机运行时误当成发布依赖已满足。
 - 普通功能修复不自动生成 launcher、修改版本或发布；按用户请求和 release skill 完成相应流程。

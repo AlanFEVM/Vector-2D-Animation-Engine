@@ -277,6 +277,7 @@ internal sealed class SceneRenderOrderBuffer
             Array.Resize(ref _worldBoundsBottom, count);
         }
 
+        var composed = scene.CompositionBounds;
         var changed = _allBoundsPopulated && ReferenceEquals(_worldBoundsScene, scene) && _worldBoundsFrame == frame
             && _worldBoundsObjectCount == count && _worldBoundsContentRevision == scene.ActiveContentRevision
             ? scene.PreviewBoundsChangesSince(_worldBoundsGeometryRevision) : default;
@@ -288,7 +289,7 @@ internal sealed class SceneRenderOrderBuffer
             // segments on other frames. Only resolve this exposure's boxes.
             var active = scene.GetActiveObjectMemory(frame);
             _allBoundsPopulated = active.Length == count;
-            var workers = scene.VirtualAtomCount >= 65536 && !scene.HasObjectDistortions
+            var workers = composed is null && scene.VirtualAtomCount >= 65536 && !scene.HasObjectDistortions
                 ? ParallelBatch.WorkerCount(active.Length, 256, ParallelBatch.MaximumWorkerCountFor(6))
                 : 1;
             if (workers > 1)
@@ -320,7 +321,7 @@ internal sealed class SceneRenderOrderBuffer
 
         RectangleF UpdateBounds(int index)
         {
-            var bounds = scene.GetObjectWorldBounds(index);
+            var bounds = composed is null ? scene.GetObjectWorldBounds(index) : composed[index];
             _worldBoundsLeft[index] = bounds.Left;
             _worldBoundsTop[index] = bounds.Top;
             _worldBoundsRight[index] = bounds.Right;

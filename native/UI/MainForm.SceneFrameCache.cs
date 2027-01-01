@@ -90,12 +90,14 @@ internal sealed partial class MainForm
             return true;
         }
 
+        if (underlay && !discardFrames && TryBindPreparedUnderlay(definition!)) return true;
+
         // Cached scenes are immutable derived frames. Build the next frame in
         // a fresh destination so its geometry and mask plan retain identity.
         if (transient && !discardFrames
             || _sceneFrameCompositions.Any(entry => ReferenceEquals(entry.Scene, _sceneEditStage))
             || _preparedWorkspaceFrames.Values.Any(entry => ReferenceEquals(entry.Scene, _sceneEditStage)))
-            BindDerivedSceneFrame(new VectorScene());
+            BindDerivedSceneFrame(underlay ? VectorScene.CreateForImport() : new VectorScene());
         return false;
     }
 

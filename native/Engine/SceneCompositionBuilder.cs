@@ -285,6 +285,7 @@ internal static partial class SceneCompositionBuilder
         public PathBezierNode[][] PathBezierContours { get; init; } = [];
         public PathBezierNode[] FreehandBezierNodes { get; init; } = [];
         public VectorScene.PreparedCurve? Curve { get; init; }
+        public VectorScene.CompositionCurveCache.Copy? CachedCurve { get; init; }
         public int ShapeVertexCount { get; init; }
         public PointF Control2 { get; init; }
         public string ImportedSvgSource { get; init; } = "";
@@ -1313,6 +1314,7 @@ internal static partial class SceneCompositionBuilder
         phaseStarted = Stopwatch.GetTimestamp();
         CompositionMetadata? metadata = null;
         SceneCompositionResult? composite = null;
+        destination.BeginCompositionBounds(expectedObjectCount);
         destination.BeginDeferredAppend(expectedObjectCount, populatedDestinationLayers);
         try
         {
@@ -1385,6 +1387,7 @@ internal static partial class SceneCompositionBuilder
 
         phaseStarted = Stopwatch.GetTimestamp();
         destination.CompleteDeferredBuild();
+        destination.FinishCompositionBounds();
         var result = composite ?? metadata!.Complete(destination.ObjectCount);
         var maskPlan = BuildLayerMaskPlan(layers);
         var finalizeMilliseconds = Stopwatch.GetElapsedTime(phaseStarted).TotalMilliseconds;
@@ -1461,16 +1464,24 @@ internal static partial class SceneCompositionBuilder
         Parallel.For(0, count, options, index =>
         {
             var item = preparedObjects[index];
-            if (item.Points is null) item = PrepareObject(workItems[index]);
+            ref readonly var work = ref workItems[index];
+            if (item.Points is null) item = PrepareObject(work, destination.CompositionCurves, first + index);
             var path = item.PathBezierContours.Length > 0;
-            if (!item.UseSourceLocalPathGeometry && (path || item.FreehandBezierNodes.Length >= 2)
-                && destination.CompositionCurves?.HasCandidate(first + index, path ? item.PathBezierContours : null,
-                    path ? null : item.FreehandBezierNodes, item.Stroke) != true)
+            if (!item.UseSourceLocalPathGeometry && (path || item.FreehandBezierNodes.Length >= 2))
             {
                 var curve = path
                     ? VectorScene.PrepareComposedPath(item.PathBezierContours)
                     : VectorScene.PrepareComposedStroke(item.FreehandBezierNodes);
+                if (curve is not null && destination.CompositionCurves is not null)
+                    curve.Input = VectorScene.CompositionCurveCache.ReadSource(work.Source, work.SourceObject, work.Transform);
                 item = item with { Curve = curve };
+            }
+            else if (item.Kind == PreparedCompositionKind.Path && !item.UseSourceLocalPathGeometry
+                && item.CachedCurve is null && item.Contours.Length > 0)
+            {
+                var polygon = VectorScene.PreparePathContours(item.Contours);
+                item = item with { Center = polygon.Center, Size = polygon.Size, Contours = polygon.Local,
+                    UseSourceLocalPathGeometry = true, ShapeVertexCount = 0 };
             }
             preparedObjects[index] = item;
         });
@@ -1686,7 +1697,8 @@ internal static partial class SceneCompositionBuilder
         return comparison != 0 ? comparison : a.CompareTo(b);
     }
 
-    private static PreparedCompositionObject PrepareObject(in CompositionWorkItem workItem)
+    private static PreparedCompositionObject PrepareObject(in CompositionWorkItem workItem,
+        VectorScene.CompositionCurveCache? curves = null, int slot = -1)
     {
         var source = workItem.Source;
         var sourceObject = workItem.SourceObject;
@@ -2057,6 +2069,19 @@ internal static partial class SceneCompositionBuilder
                 workItem.Alpha,
                 workItem.TintArgb,
                 preserveSourceGeometry: identityTransform);
+        }
+
+        // Check only after the authored local-path shortcut. A cache hit
+        // replaces projection and sampling, never the current paint or pose.
+        if (shape is ShapeKind.Path or ShapeKind.Freeform
+            && curves?.PrepareLocalCopy(slot, source, sourceObject, transform, stroke) is { } copy)
+        {
+            var kind = copy.Open ? PreparedCompositionKind.Freehand : PreparedCompositionKind.Path;
+            var prepared = new PreparedCompositionObject(kind, destinationLayer, shape, PointF.Empty,
+                SizeF.Empty, 0, stroke, fillArgb, strokeArgb, atoms, PointF.Empty, PointF.Empty,
+                PointF.Empty, [], []) { CachedCurve = copy, Distortions = distortions };
+            return WithGradient(prepared, source, sourceObject, transform, identityTransform,
+                workItem.Alpha, workItem.TintArgb);
         }
 
         PointF[][] contours = [];
@@ -2534,6 +2559,9 @@ internal static partial class SceneCompositionBuilder
     {
         var index = item.Kind switch
         {
+            _ when item.CachedCurve is { } cached => destination.CompositionCurves!.AppendCopy(
+                destination, item.DestinationLayer, cached, Color.FromArgb(item.FillArgb),
+                Color.FromArgb(item.StrokeArgb), item.Atoms),
             PreparedCompositionKind.ImportedSvg => destination.AppendImportedSvgObject(
                 item.DestinationLayer,
                 item.Center,

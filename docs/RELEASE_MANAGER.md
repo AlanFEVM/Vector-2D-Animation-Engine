@@ -18,7 +18,7 @@ scripts\run-release-manager.ps1
 scripts\publish-release-manager.ps1
 ```
 
-默认生成 `artifacts\release-manager-exe\ReleaseManager.exe` 及同目录的 `ReleaseManager.runtimeconfig.json`。这是源码管理工具的自包含 x64 应用，不会替换仓库根目录的编辑器开发启动器。
+默认生成 `artifacts\release-manager-exe\ReleaseManager.exe` 及同目录的 `ReleaseManager.runtimeconfig.json`。这个自包含 x64 工具省去编辑器基准用例、独立发布的 MC 场景扩展和重复的 FLA 导入器。点击发布时会单独构建目标包，引擎始终包含 FLA 导入器。管理器不会替换仓库根目录的编辑器开发启动器。
 
 工具会自动定位当前仓库并读取：
 
@@ -69,21 +69,41 @@ scripts\publish-release-manager.ps1
 
 ## 发布版本
 
-进入 `Publish` 页选择输出目录。发布引擎时，只有所选版本已经保存并等于当前源码版本，`Publish selected version` 才可用。
+在 **发布** 页用复选框选择插件。新增插件或修改资源后，点击 **刷新列表**。刷新按 ID 保留选择。可用的目标如下。
 
-选择 MC 场景扩展时，版本来自 `extensions/MinecraftScene/MinecraftScene.csproj` 的 `Version`。单独更新此值后重新选择打包类型即可刷新。发布管理器会核对扩展项目文件指纹。命令行使用 `scripts/publish-single-exe.ps1 -Package MinecraftScene`，只构建扩展及其契约。ZIP 携带描述、贴图和 `MinecraftScene.dll`。引擎提供 `Vector2D.ExtensionContracts.dll`。
+| 打包类型 | 选择规则 | 默认输出 |
+| --- | --- | --- |
+| 引擎（EXE） | 所选版本必须已保存且与源码一致。留空生成基础引擎，也可勾选一个或多个插件 | `artifacts/release` 中的单个 EXE |
+| 仅打包插件（.V2DPlugin） | 至少勾选一项。各插件使用自己的版本，不要求保存引擎公告草稿 | `artifacts/extensions` 中每个插件一个文件 |
 
-正式扩展使用 ECDSA P-256 签名。发布账号的密钥位于 `%LOCALAPPDATA%\Vector2DAnimationEngine\Publishing\minecraft-scene-v1.dpapi`，由当前 Windows 用户的 DPAPI 保护。发布前请备份发布身份，迁移时需由原账号解密并在新账号下重新保护。核对 `extensions/MinecraftScene/publisher.pub` 后再签名，私钥缺失或不匹配会中止发布。更换公钥会影响已发布引擎对新包的信任。
+**已验证结果** 下拉框可切换各个文件，核对大小和 SHA-256。点击 **打开目录** 定位当前文件。插件批量发布先暂存整批，提交失败时回滚本批已替换的文件，保留目录内其他文件。
 
-发布流程会：
+声明式插件放在 `extensions/Plugins/<目录>/plugin.json`，也可从 `extensions/Examples` 选择示例。管理器和 [SDK](../extensions/PluginSdk/README.md) 共用清单、图片校验与源码指纹。声明式插件的包名为 `<id>-<version>.V2DPlugin`，使用 ZIP 容器。打包引擎时会在临时目录试装内嵌插件，不写发布者的用户安装目录。
+
+```powershell
+# 随引擎带上暮色和 MC 场景扩展
+scripts\publish-single-exe.ps1 -Package Engine -PluginIds "example.dusk,minecraft-scene"
+
+# 分别生成两个独立插件
+scripts\publish-single-exe.ps1 -Package Plugins -PluginIds "example.layer-tools,example.dusk"
+```
+
+`-Package Plugins` 返回 schema 2 结果，`artifacts` 中每项列出 ID、版本、路径、大小、上限和摘要。引擎和旧的单 MC 命令继续返回 schema 1。
+
+MC 场景扩展的版本来自 `extensions/MinecraftScene/MinecraftScene.csproj`。引擎勾选 MC 时引用内置天气模块，纹理作为一个归档随 EXE 发布，首次使用时解压到用户目录并按内容摘要复用。独立发布可使用 `-Package Plugins -PluginIds minecraft-scene` 或兼容命令 `-Package MinecraftScene`。产物 `MinecraftScene-<version>.V2DPlugin` 包含描述文件、纹理和签名的 `MinecraftScene.dll`。引擎提供 `Vector2D.ExtensionContracts.dll`。
+
+独立 MC 扩展使用 ECDSA P-256 签名。发布账号的密钥位于 `%LOCALAPPDATA%\Vector2DAnimationEngine\Publishing\minecraft-scene-v1.dpapi`，由当前 Windows 用户的 DPAPI 保护。发布前请备份发布身份，迁移时需由原账号解密并在新账号下重新保护。核对 `extensions/MinecraftScene/publisher.pub` 后再签名，私钥缺失或不匹配会中止发布。更换公钥会影响已发布引擎对新包的信任。
+
+引擎发布流程包括以下步骤。
 
 1. 校验源码版本、公告版本和四个程序集版本属性一致。
 2. 构建编辑器并实际加载嵌入的 Release Notes 清单。正式引擎打包时脚本传入 `-p:IncludeBenchmarks=false`，将开发用的基准和回归用例留在源码构建中。需要运行 `--bench` 或 `--bench-*` 时，请使用仓库的验证脚本。
 3. 构建引导程序，校验应用 DLL 与引导 EXE 的产品版本和文件版本。
-4. 引擎使用 Windows LZMS 以 16 MiB 的块压缩内嵌的 ZIP，使引擎与依赖可共享压缩字典。启动器自检会解压并检查完整的应用目录，包括 `Vector2D.ExtensionContracts.dll`。发布脚本强制检查 EXE 小于 5 MiB。扩展包仍使用普通 ZIP。
-5. 生成唯一的 `VectorAnimationEngine-<version>-win-x64.exe`，再校验路径、大小和 SHA-256。
+4. 在内存中按固定顺序归档引擎，使用 Windows LZMS 以 16 MiB 的块压缩。验证日志留在临时目录。再次打包时，只有将上一次的压缩缓存解开后，长度和 SHA-256 都与本次完整归档一致，才会复用。删除 `distribution-launcher\obj\application.zip.lzms` 即可强制重新压缩。
+5. 启动器自检验证引擎、渲染库、扩展契约和 `Tools\q0fla` 下的导入器、许可证与说明。自检还会模拟导入器丢失，重新部署并调用恢复的导入器读取一份小型 FLA。
+6. 生成唯一的 `VectorAnimationEngine-<version>-win-x64.exe`，校验路径、实际字节数和 SHA-256。引擎结果中的 `maximumBytes` 为 `null`，没有固定的 EXE 大小上限。解包安全限制继续生效。独立 MC 插件包须小于 128 MiB，声明式插件包最大 72 MiB。
 
-默认输出为 `artifacts\release`。自定义输出目录必须为空；仓库根目录始终被拒绝，因为根目录 `VectorAnimationEngine.exe` 只属于源码开发启动器。
+引擎默认输出为 `artifacts\release`。自定义引擎输出目录必须为空；仓库根目录始终被拒绝，因为根目录 `VectorAnimationEngine.exe` 只属于源码开发启动器。
 
 正式引导 EXE 和编辑器共用 `assets/branding/vector2d-icon.ico`，并将其内嵌为窗口图标资源。该 ICO 由同目录的 `vector2d-icon.svg` 生成，包含 16、20、24、32、40、48、64、128、256 像素的透明图像；更新 SVG 后须同步重新生成 ICO。发布目录不额外输出图标文件。
 

@@ -63,13 +63,45 @@ internal static partial class MinecraftSectionImport
         return horizon;
     }
 
-    internal static string DefaultTextureDirectory(string baseDirectory)
+    internal static string EnvironmentTextureDirectory(string baseDirectory) => ResolveTextures(baseDirectory, environmentOnly: true);
+
+    internal static string DefaultTextureDirectory(string baseDirectory) => ResolveTextures(baseDirectory, environmentOnly: false);
+
+    private static string ResolveTextures(string baseDirectory, bool environmentOnly)
     {
         var extensionDirectory = FindExtensionDirectory(baseDirectory);
         if (extensionDirectory is null) return string.Empty;
+        if (!environmentOnly && extensionDirectory != InstalledExtensionDirectory && BundledTextures.Value.Length != 0)
+            return BundledTextures.Value;
         var directory = Path.Combine(extensionDirectory, "Textures");
         return Directory.Exists(directory) ? directory : string.Empty;
     }
+
+    // Keep the 25k texture entries out of the bootstrap archive. Only a build with
+    // the compiled-in effect can have this resource. Never search user folders for code.
+    private static readonly Lazy<string> BundledTextures = new(() =>
+    {
+        try
+        {
+            using var archive = typeof(MinecraftSectionImport).Assembly
+                .GetManifestResourceStream("MinecraftScene.Resources.V2DPlugin");
+            if (archive is null) return string.Empty;
+            var digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(archive));
+            var cache = Path.Combine(ExtensionDirectory, "Bundled", digest);
+            var textures = Path.Combine(cache, "Textures");
+            if (!HasValidDescriptor(cache) || !Directory.Exists(textures))
+            {
+                archive.Position = 0;
+                InstallArchive(archive, cache);
+            }
+            return textures;
+        }
+        catch (Exception error)
+        {
+            AppLog.Error("Could not prepare bundled Minecraft textures", error);
+            return string.Empty;
+        }
+    });
 
     private static string InstalledExtensionDirectory => Path.Combine(
         ExtensionDirectory, "MinecraftScene");
@@ -164,14 +196,22 @@ internal static partial class MinecraftSectionImport
 
     private static void InstallPackage(string archivePath, string destination)
     {
+        using var package = File.OpenRead(archivePath);
+        InstallArchive(package, destination);
+    }
+
+    private static void InstallArchive(Stream package, string destination)
+    {
         const long maximumBytes = 128L * 1024 * 1024;
+        for (var directory = new DirectoryInfo(destination); directory is not null; directory = directory.Parent)
+            if (directory.Exists && directory.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                throw new InvalidDataException("Linked extension directories are not supported.");
         Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
         var staging = destination + ".install-" + Guid.NewGuid().ToString("N");
         var backup = staging + ".backup";
         try
         {
-            using var package = File.OpenRead(archivePath);
-            if (package.Length >= maximumBytes) throw new InvalidDataException("Extension ZIP is too large.");
+            if (package.Length >= maximumBytes) throw new InvalidDataException("Extension package is too large.");
             using var archive = new ZipArchive(package, ZipArchiveMode.Read);
             if (archive.Entries.Count > 50_000) throw new InvalidDataException("Too many extension files.");
             var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -190,11 +230,11 @@ internal static partial class MinecraftSectionImport
                         || System.Text.RegularExpressions.Regex.IsMatch(part.Split('.')[0],
                             @"^(CON|PRN|AUX|NUL|COM[0-9¹²³]|LPT[0-9¹²³]|CONIN\$|CONOUT\$)$",
                             System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant)))
-                    throw new InvalidDataException("Unsupported path in the extension ZIP.");
+                    throw new InvalidDataException("Unsupported path in the extension package.");
                 if (isDirectory) continue;
                 if ((!isDescriptor && !isModule && Path.GetExtension(name).ToLowerInvariant() is not (".png" or ".mcmeta"))
                     || !files.Add(name) || entry.Length > remaining || entry.Length > (isDescriptor ? 4096 : MaxTextureBytes))
-                    throw new InvalidDataException("Unsupported file or size in the extension ZIP.");
+                    throw new InvalidDataException("Unsupported file or size in the extension package.");
 
                 var target = Path.Combine(staging, Path.Combine(parts));
                 Directory.CreateDirectory(Path.GetDirectoryName(target)!);

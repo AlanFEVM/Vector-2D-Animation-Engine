@@ -126,7 +126,7 @@ internal sealed partial class VectorScene
     public void RestoreSnapshot(VectorSceneSnapshot snapshot)
         => RestoreSnapshotData(snapshot, canonicalGeometry: false);
 
-    // Only for the in-process playback handoff. Both exact nodes and their
+    // Only for in-process playback and symbol references. Exact nodes and their
     // samples were captured together from the same validated, live geometry.
     internal void RestorePlaybackGeometry(VectorSceneSnapshot snapshot)
         => RestoreSnapshotData(snapshot, canonicalGeometry: true);

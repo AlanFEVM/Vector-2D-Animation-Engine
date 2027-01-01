@@ -421,7 +421,7 @@ internal sealed partial class VectorScene
             prepared.LocalSamples[0], prepared.Bounds, stroke, color, atoms, local: true);
         if (index >= 0)
         {
-            CompositionCurves?.Remember(this, index, null, nodes, stroke);
+            CompositionCurves?.Remember(this, index, null, nodes, stroke, prepared!.Input);
             return index;
         }
 
@@ -445,44 +445,45 @@ internal sealed partial class VectorScene
         if (CompositionCurves is { } cache && cache.TryAppend(this, layer, worldContours, null,
             stroke, color, strokeColor, atoms, out var reused)) return reused;
         prepared ??= PrepareComposedPath(worldContours);
-        var index = prepared is null ? -1 : AppendPreparedPath(layer, prepared.LocalNodes,
-            prepared.LocalSamples, prepared.Bounds, stroke, color, strokeColor, atoms, local: true);
-        if (index >= 0)
-        {
-            CompositionCurves?.Remember(this, index, worldContours, null, stroke);
-            return index;
-        }
+        if (prepared is null) return -1;
+        var index = AppendPreparedPath(layer, prepared.LocalNodes, prepared.LocalSamples,
+            prepared.Bounds, stroke, color, strokeColor, atoms, local: true);
+        CompositionCurves?.Remember(this, index, worldContours, null, stroke, prepared.Input);
+        return index;
+    }
 
-        // A valid source contour can collapse on the authoring grid after
-        // rotation or scaling. Preserve all islands and holes together in
-        // this derived frame. The builder owns these transformed copies.
+    private static PreparedCurve? PrepareUnroundedCompositionPath(PathBezierNode[][] worldContours)
+    {
+        // Tiny holes can collapse on the authoring grid. Prepare the original
+        // unrounded compound path on the same worker as an ordinary curve.
+        // The untouched world controls are still needed for cache validation.
         var bounds = RectangleF.Empty;
         var samples = new PointF[worldContours.Length][];
         for (var i = 0; i < worldContours.Length; i++)
         {
             var contour = worldContours[i];
-            if (contour.Length < 2) return -1;
+            if (contour.Length < 2) return null;
             for (var j = 0; j < contour.Length; j++)
             {
                 var current = contour[j];
                 var next = contour[(j + 1) % contour.Length];
                 if (!Finite(current.Anchor) || !Finite(current.OutgoingControl)
-                    || !Finite(next.IncomingControl) || !Finite(next.Anchor)) return -1;
+                    || !Finite(next.IncomingControl) || !Finite(next.Anchor)) return null;
                 var segment = CubicCurveBounds(current.Anchor, current.OutgoingControl,
                     next.IncomingControl, next.Anchor);
                 bounds = i == 0 && j == 0 ? segment : RectangleF.Union(bounds, segment);
             }
             samples[i] = SamplePathBezierContour(contour);
         }
-        if (bounds.Width <= 0 || bounds.Height <= 0) return -1;
-        var center = VectorUnits.Quantize(new PointF(bounds.Left + bounds.Width * .5f, bounds.Top + bounds.Height * .5f));
+        if (bounds.Width <= 0 || bounds.Height <= 0) return null;
+        var center = CurveCenter(bounds);
         PointF Local(PointF point) => new(point.X - center.X, point.Y - center.Y);
-        TransformPathBezierContours(worldContours, Local);
+        var local = CloneBezierContours(worldContours);
+        TransformPathBezierContours(local, Local);
         foreach (var contour in samples)
             for (var j = 0; j < contour.Length; j++) contour[j] = Local(contour[j]);
-        return AppendPathBezierObjectLocalContours(layer, center,
-            new SizeF(Math.Max(1, VectorUnits.Quantize(bounds.Width)), Math.Max(1, VectorUnits.Quantize(bounds.Height))),
-            0, samples, worldContours, stroke, color, strokeColor, atoms);
+        return HasValidLocalPathContours(samples) && HasValidLocalBezierContours(local)
+            ? new PreparedCurve(local, samples, bounds) : null;
     }
 
     private static PointF[] SamplePathBezierContour(IReadOnlyList<PathBezierNode> contour) =>

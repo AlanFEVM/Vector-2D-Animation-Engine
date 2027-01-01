@@ -44,12 +44,12 @@ const packages = [
   [
     "引擎 · Windows x64",
     "EXE",
-    "在发布管理器的打包页选择「引擎（EXE）」。\n输出目录  artifacts/release",
+    "在发布管理器选择「引擎（EXE）」，按需勾选随引擎发布的插件。\n输出目录  artifacts/release",
   ],
   [
-    "MC 场景扩展",
-    "ZIP",
-    "在发布管理器的打包页选择「MC 场景扩展（ZIP）」。\n输出目录  artifacts/extensions",
+    "独立插件",
+    "V2DPlugin",
+    "选择「仅打包插件」，每个勾选项生成一个 .V2DPlugin 文件。\n输出目录  artifacts/extensions",
   ],
 ];
 function element(parent, tag, text) {

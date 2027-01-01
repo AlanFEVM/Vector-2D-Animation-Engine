@@ -26,7 +26,7 @@ Preserve one authoritative version/release-note source and one atomic formal pac
 
 ## Invariants
 
-- Formal output contains exactly one replaceable EXE smaller than 5 MiB.
+- Formal output contains exactly one replaceable EXE. Minimize its size without a fixed EXE cap. Verify its actual size, hash, and bundled FLA importer.
 - Never overwrite the repository-root development `VectorAnimationEngine.exe` with a formal package.
 - The EXE embeds the complete compressed `.V2DEngine`; `.Runtime`, logs, projects, and user data remain external.
 - Source fingerprint mismatch, placeholder notes, invalid output scope, or cancellation before commit aborts publishing.

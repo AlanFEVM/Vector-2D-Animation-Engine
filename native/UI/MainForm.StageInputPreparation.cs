@@ -92,6 +92,13 @@ internal sealed partial class MainForm
             StageInputPreparation.Compile(typeof(SceneCompositionBuilder), nameof(SceneCompositionBuilder.Build));
             StageInputPreparation.Compile(typeof(TimelineStrip), nameof(TimelineStrip.SetPostMode),
                 "CreatePostPanel", "BindPostTracks", "UpdatePostCommands");
+            // Prepare the first in-place edit without opening a symbol or
+            // allocating its scene snapshots on this worker.
+            StageInputPreparation.Compile(typeof(MainForm),
+                nameof(BeginSceneSymbolEditing), nameof(ApplySymbolEditingReference), nameof(ExitParentSymbolEditing),
+                nameof(UpdateDrawingPreview), nameof(AddDrawnShape), nameof(AddDrawnObject),
+                nameof(BeginDrawingToolCommit), nameof(CompleteObjectDrawingCommit), nameof(CaptureUndoSnapshot),
+                nameof(UndoLastEditCore));
         });
     }
 

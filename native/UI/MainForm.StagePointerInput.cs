@@ -353,6 +353,7 @@ internal sealed partial class MainForm : Form
         if (e.Button != MouseButtons.Left) return;
 
         _stage.Capture = true;
+        _stage.ShapeDrawingCapture = ToolShapeKind(_tool) is not null;
         _lastMouse = e.Location;
         _startScreen = e.Location;
         _startWorld = _stage.ScreenToWorld(e.Location);

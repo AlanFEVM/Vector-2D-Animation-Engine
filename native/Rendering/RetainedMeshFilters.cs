@@ -268,8 +268,8 @@ internal sealed partial class Direct2DStageRenderer
             try
             {
                 _commands = host.Device.CreateDeferredContext();
-                _vs = host.Device.CreateVertexShader(StageGpuOpticalShader.CompileComputeShader(Quad, "vs_5_0"));
-                _ps = host.Device.CreatePixelShader(StageGpuOpticalShader.CompileComputeShader(Filter, "ps_5_0"));
+                _vs = host.Device.CreateVertexShader(CompileMeshShader(Quad, "vs_5_0"));
+                _ps = host.Device.CreatePixelShader(CompileMeshShader(Filter, "ps_5_0"));
                 _constants = host.Device.CreateBuffer(new Parameters[1], BindFlags.ConstantBuffer,
                     ResourceUsage.Default, CpuAccessFlags.None, ResourceOptionFlags.None, 0, 0);
             }
@@ -319,7 +319,7 @@ internal sealed partial class Direct2DStageRenderer
         {
             // Compile on the first isolated paint, before crossing the wide-kernel threshold.
             if (isolated) _wideBlur ??= _host.Device.CreateComputeShader(
-                StageGpuOpticalShader.CompileComputeShader(WideBlur), null);
+                CompileMeshShader(WideBlur, "cs_5_0"), null);
             if (_width < width || _height < height)
             {
                 ReleaseSurfaces();

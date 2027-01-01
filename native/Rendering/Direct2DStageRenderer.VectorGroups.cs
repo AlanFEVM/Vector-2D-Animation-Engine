@@ -7,7 +7,10 @@ namespace VectorAnimationEngine;
 
 internal sealed partial class Direct2DStageRenderer
 {
-    private sealed record VectorGroup(int[] Key, PointF Origin, float Zoom, Rectangle Area, ID2D1Bitmap1 Pixels, int Bytes);
+    private sealed record VectorGroup(int[] Key, PointF Origin, float Zoom, Rectangle Area, ID2D1Bitmap1 Pixels, int Bytes)
+    {
+        internal long LastFrame;
+    }
     private int _vectorBytes;
     private readonly Dictionary<int, VectorGroup> _vectorGroups = [];
     private readonly List<int> _vectorKey = [];
@@ -17,18 +20,25 @@ internal sealed partial class Direct2DStageRenderer
     private bool _vectorWarmupAttempted;
     internal long VectorGroupReuses { get; private set; }
 
-    internal void ClearVectorGroups(bool preserveMeshes = false)
+    private bool _timelineGroups;
+
+    internal void ClearVectorGroups(bool preserveMeshes = false, bool archiveMeshes = false,
+        bool keepTimelineGroups = false)
     {
         ClearPlanarPan();
-        if (!preserveMeshes) ClearMesh();
+        if (!preserveMeshes) ClearMesh(archiveMeshes);
         ClearFilteredRange();
         ClearComposedFilters(preserveMeshes);
         StopVectorWarmup();
         _vectorWarmupAttempted = false;
+        _vectorView = default;
+        // Only immutable pixels survive. The new frame must recalculate visibility,
+        // masks, paint and the full ordered geometry at exactly the same camera.
+        if (keepTimelineGroups && _timelineGroups) return;
+        _timelineGroups = false;
         foreach (var entry in _vectorGroups.Values) entry.Pixels.Dispose();
         _vectorBytes = 0;
         _vectorGroups.Clear();
-        _vectorView = default;
         _vectorRecorder?.Dispose();
         _vectorRecorder = null;
     }
@@ -47,7 +57,7 @@ internal sealed partial class Direct2DStageRenderer
             || scene.RequiresIsolatedLayerCompositing && _filteredPreviewLayer < 0) return null;
 
         var view = (stage, scene, stage.Frame, stage.ClientSize);
-        if (_vectorView != view)
+        if (_timelineGroups || _vectorView != view)
         {
             ClearVectorGroups(preserveMeshes: true);
             _vectorView = view;
@@ -190,10 +200,39 @@ internal sealed partial class Direct2DStageRenderer
         return _vectorRecorder = device.CreateDeviceContext(DeviceContextOptions.None);
     }
 
+    private int TimelineGroupSlot()
+    {
+        // The hash selects a slot only. Both replay paths also compare the
+        // complete ordered control points, masks and paint.
+        var hash = new HashCode();
+        hash.AddBytes(MemoryMarshal.AsBytes(CollectionsMarshal.AsSpan(_vectorKey)));
+        return hash.ToHashCode() & int.MaxValue;
+    }
+
+    private bool TryReplayTimelineColor(ID2D1DeviceContext context, PointF origin, float zoom,
+        SymbolFlashColorTransform color)
+    {
+        if (!_vectorGroups.TryGetValue(TimelineGroupSlot(), out var group)
+            || group.Zoom != zoom || group.Origin != origin
+            || !CollectionsMarshal.AsSpan(_vectorKey).SequenceEqual(group.Key)) return false;
+
+        // The cached source is already isolated and premultiplied. At exact
+        // pixel alignment the matrix can read that surface directly instead
+        // of copying it through a transparent viewport-sized bitmap first.
+        using var effect = CreatePlanarColorMatrix(context, group.Pixels, color, 1);
+        using var output = effect.Output;
+        context.DrawImage(output, new Vector2(group.Area.Left, group.Area.Top), null,
+            InterpolationMode.NearestNeighbor, CompositeMode.SourceOver);
+        group.LastFrame = _freehandFrame;
+        VectorGroupReuses++;
+        return true;
+    }
+
     private bool DrawVectorGroup(StageControl stage, VectorScene scene, ID2D1DeviceContext context,
         PointF origin, int high, int low, bool prepareOnly = false, Action? record = null)
     {
         using var navigationTrace = NavigationTrace.Measure();
+        if (_timelineGroups && record is not null && high >= 0) high = TimelineGroupSlot();
         if (_vectorGroups.TryGetValue(high, out var group))
         {
             if (prepareOnly) return true;
@@ -211,6 +250,8 @@ internal sealed partial class Direct2DStageRenderer
             _vectorBytes -= group.Bytes;
             group.Pixels.Dispose();
         }
+        if (_timelineGroups && _vectorGroups.Count >= 128)
+            EvictOldTimelineGroups();
         if (_vectorGroups.Count >= 128) return false;
         var recorder = VectorRecorder(context);
         using var commands = recorder.CreateCommandList();
@@ -245,6 +286,8 @@ internal sealed partial class Direct2DStageRenderer
         var area = Rectangle.FromLTRB((int)MathF.Floor(bounds.Left) - 2, (int)MathF.Floor(bounds.Top) - 2,
             (int)MathF.Ceiling(bounds.Right) + 2, (int)MathF.Ceiling(bounds.Bottom) + 2);
         var bytes = ((long)area.Width * area.Height + _vectorKey.Count) * 4;
+        if (_timelineGroups && bytes > 48 * 1024 * 1024 - _vectorBytes)
+            EvictOldTimelineGroups();
         if (area.Width is <= 0 or > 4096 || area.Height is <= 0 or > 4096 || bytes > 48 * 1024 * 1024 - _vectorBytes)
         {
             using var overflowTrace = NavigationTrace.Measure("DrawUncachedGroup");
@@ -257,16 +300,39 @@ internal sealed partial class Direct2DStageRenderer
         try
         {
             using var replayTrace = NavigationTrace.Measure("RasterizeGroupCommands");
-            recorder.Target = pixels;
-            recorder.Transform = Matrix3x2.CreateTranslation(-area.Left, -area.Top);
-            recorder.BeginDraw();
-            try
+            // Timeline ranges have no enclosing host clip or layer. Like planar
+            // colour groups, schedule the transparent surface in the live batch
+            // instead of flushing a second device context for each moving group.
+            if (_timelineGroups && record is not null && !prepareOnly)
             {
-                recorder.Clear(new Vortice.Mathematics.Color4(0, 0, 0, 0));
-                recorder.DrawImage(commands);
+                using var previous = context.Target;
+                var transform = context.Transform;
+                try
+                {
+                    context.Target = pixels;
+                    Rasterize(context);
+                }
+                finally
+                {
+                    context.Target = previous;
+                    context.Transform = transform;
+                }
             }
-            finally { recorder.EndDraw().CheckError(); }
-            group = new(_vectorKey.ToArray(), origin, stage.Zoom, area, pixels, (int)bytes);
+            else
+            {
+                recorder.Target = pixels;
+                recorder.BeginDraw();
+                try { Rasterize(recorder); }
+                finally { recorder.EndDraw().CheckError(); }
+            }
+
+            void Rasterize(ID2D1DeviceContext target)
+            {
+                target.Transform = Matrix3x2.CreateTranslation(-area.Left, -area.Top);
+                target.Clear(new Vortice.Mathematics.Color4(0, 0, 0, 0));
+                target.DrawImage(commands);
+            }
+            group = new(_vectorKey.ToArray(), origin, stage.Zoom, area, pixels, (int)bytes) { LastFrame = _freehandFrame };
             _vectorGroups.Add(high, group);
             _vectorBytes += group.Bytes;
         }
@@ -280,6 +346,24 @@ internal sealed partial class Direct2DStageRenderer
         return true;
     }
 
+    private void EvictOldTimelineGroups()
+    {
+        // Prefer older frames, then evict a single previous-frame entry.
+        // Most of the last frame may still be needed later in painter order.
+        int? victim = null;
+        foreach (var (key, entry) in _vectorGroups)
+        {
+            if (entry.LastFrame == _freehandFrame) continue;
+            if (victim is null || entry.LastFrame < _vectorGroups[victim.Value].LastFrame)
+                victim = key;
+        }
+        if (victim is { } slot && _vectorGroups.Remove(slot, out var stale))
+        {
+            _vectorBytes -= stale.Bytes;
+            stale.Pixels.Dispose();
+        }
+    }
+
     private void ReplayVectorGroup(ID2D1DeviceContext context, VectorGroup group, PointF origin, float ratio)
     {
         using var navigationTrace = NavigationTrace.Measure();
@@ -287,6 +371,7 @@ internal sealed partial class Direct2DStageRenderer
         var y = origin.Y + (group.Area.Top - group.Origin.Y) * ratio;
         var snap = Math.Abs(x - MathF.Round(x)) < .001f && Math.Abs(y - MathF.Round(y)) < .001f && ratio == 1;
         DrawGroupPixels(context, group, x, y, ratio, snap);
+        group.LastFrame = _freehandFrame;
         VectorGroupReuses++;
     }
 

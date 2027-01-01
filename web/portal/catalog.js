@@ -73,8 +73,8 @@ async function verifyRelease(url, version, hash) {
     release.tag_name === "v" + version &&
       file?.browser_download_url === url &&
       file.state === "uploaded" &&
+      Number.isSafeInteger(file.size) &&
       file.size > 0 &&
-      file.size < 5 * 1024 * 1024 &&
       file.digest === "sha256:" + hash,
     409,
     "版本或摘要与 GitHub 最新正式版不一致",
@@ -127,11 +127,11 @@ export async function changeCatalog(db, user, data, action) {
   }
   const name = field(data.name, 80);
   check(
-    /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/releases\/download\/[\w.+%-]+\/[\w.+%-]+\.zip$/i.test(
+    /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/releases\/download\/[\w.+%-]+\/[\w.+%-]+\.(?:V2DPlugin|zip)$/i.test(
       url,
     ) && new URL(url).href === url,
     400,
-    "扩展须为 GitHub Releases 的 ZIP 链接",
+    "扩展须为 GitHub Releases 的 .V2DPlugin 或 .zip 链接",
   );
   if (id) {
     await write(

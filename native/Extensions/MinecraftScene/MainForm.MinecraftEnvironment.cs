@@ -16,7 +16,7 @@ internal sealed partial class MainForm
 
     partial void ResolveNativeMoonTexture(int phase, ref BitmapImageRaster? texture)
     {
-        _moonTextures ??= new MinecraftMoonTextures(MinecraftSectionImport.DefaultTextureDirectory(AppContext.BaseDirectory));
+        _moonTextures ??= new MinecraftMoonTextures(MinecraftSectionImport.EnvironmentTextureDirectory(AppContext.BaseDirectory));
         texture = _moonTextures.Resolve(phase);
     }
 

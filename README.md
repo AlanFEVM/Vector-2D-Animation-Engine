@@ -176,7 +176,11 @@ VectorAnimationEngine-<version>-win-x64.exe
 
 Formal output belongs only under `artifacts\release` or an explicitly supplied empty release directory. Never copy a release package over the repository-root development launcher.
 
-The formal EXE embeds the full `.V2DEngine` archive compressed with Windows LZMS and must remain smaller than 5 MiB. On launch, the bootstrap atomically refreshes the external `.V2DEngine` directory. It reuses a valid external `.Runtime` or downloads the matching Microsoft .NET 8 Core and Windows Desktop x64 runtimes, verifies their SHA-512 hashes, and installs them atomically. Replacing the EXE updates the engine. Installed extension packages, `.Runtime`, logs, projects, and user data remain external.
+The formal EXE embeds the full `.V2DEngine` archive compressed with Windows LZMS, including the offline FLA importer and its license. Publishing checks the actual EXE size and SHA-256 without a fixed size cap. The bootstrap self-test imports a small FLA using the extracted helper.
+
+On launch, the bootstrap atomically refreshes the external `.V2DEngine` directory. It reuses a valid external `.Runtime` or downloads the matching Microsoft .NET 8 Core and Windows Desktop x64 runtimes, verifies their SHA-512 hashes, and installs them atomically. Replacing the EXE updates the engine. Installed extension packages, `.Runtime`, logs, projects, and user data remain external.
+
+In **Publish**, check plugins to embed in the engine, or choose **Plugins only** for individual `.V2DPlugin` files. For example, run `scripts\publish-single-exe.ps1 -Package Plugins -PluginIds "example.dusk,example.layer-tools"`. The [plugin SDK](extensions/PluginSdk/README.md) describes the manifest and source folders. Existing ZIP plugins remain importable.
 
 ## Logs
 

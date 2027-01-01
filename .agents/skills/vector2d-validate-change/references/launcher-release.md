@@ -18,8 +18,8 @@ The `Release` suite must:
 
 - build `release-manager/VectorAnimationEngine.ReleaseManager.csproj`
 - publish into a disposable validation directory through `scripts/publish-single-exe.ps1`
-- produce exactly one `VectorAnimationEngine-<version>-win-x64.exe` below 5 MiB
-- run `--validate-single-exe` and remove disposable output afterward
+- produce exactly one nonempty `VectorAnimationEngine-<version>-win-x64.exe` and verify its size and SHA-256 without a fixed EXE cap
+- run `--validate-single-exe`, including a test import with the extracted FLA helper, and remove disposable output afterward
 
 For release workflow changes, also validate version/release-note consistency, bilingual manifest structure, source fingerprint mismatch rejection, cooperative cancellation before commit, output containment, result JSON/hash, embedded `.V2DEngine`, and external `.Runtime` reuse/provisioning as affected.
 

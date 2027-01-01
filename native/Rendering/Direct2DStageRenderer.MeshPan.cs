@@ -13,7 +13,7 @@ internal sealed partial class Direct2DStageRenderer
     // painter order. The mesh key owns the lifetime of every entry, including poses.
     private sealed record MeshPanSurface(ID2D1Bitmap1 Image, Vector2 Origin);
     private readonly Dictionary<int, MeshPanSurface> _meshPanSurfaces = [];
-    private (float Zoom, Size Size) _meshPanView;
+    private (float Zoom, Size Size, float Rotation) _meshPanView;
     internal long MeshPanReuses { get; private set; }
 
     private void ClearMeshPanSurfaces()
@@ -37,11 +37,15 @@ internal sealed partial class Direct2DStageRenderer
     {
         using var navigationTrace = NavigationTrace.Measure();
         var context = _gpuDevice!.Context;
-        if (stage.PlaybackActive || stage.SmoothZoomActive || stage.PlanarCanvasRotation != 0
+        // A turned symbol fixes the parent's rotation for the gesture. Reuse
+        // only exact integer translations with the same camera basis.
+        var reference = ReferenceEquals(stage, _compositedSymbolReference);
+        if (stage.PlaybackActive || stage.SmoothZoomActive || stage.PlanarCanvasRotation != 0 && !reference
+            || reference && _zoomingSymbolReference
             || (_isolatedMeshFrame && stage.VectorZoomFrame)
             || (key >= 0 && stage.VectorTransformPreviewActive && stage.Capture)
             || context.Transform != Matrix3x2.Identity || stage.SymbolEditingReference is not null) return false;
-        var view = (stage.Zoom, stage.ClientSize);
+        var view = (stage.Zoom, stage.ClientSize, stage.PlanarCanvasRotation);
         if (_meshPanView != view)
         {
             ClearMeshPanSurfaces();

@@ -50,6 +50,7 @@
 | `Benchmark.ProjectCompression.cs` | `Timeline` | compressed project storage, legacy migration, bounded decoding |
 | `Benchmark.PackageSaveSafety.cs`, `Benchmark.FolderSaveSafety.cs` | `Timeline` | package write failure preserves asset bindings; failed folder Save As preserves package target, dirty state and retry |
 | `Benchmark.FlashImport.cs` | `Timeline` | Flash / Animate XFL import, geometry and exposures, nested symbols, safe input rejection, legacy conversion bridge and V2D save/reopen |
+| `Benchmark.Q0FlashInsert.cs` | `Timeline` via `RunFlashImportRegression` | Editor FLA routing through q0fla, vector paths, live glows, held and empty exposures, cancellation and V2D save/reopen. The separate `Release` self-test exercises the extracted helper. |
 | `Benchmark.FlashNativeLibrary.cs`, `Benchmark.FlashEmptyTimeline.cs`, `Benchmark.FlashDuplicateIncludes.cs`, `Benchmark.FlashVisualArchive.cs` | `Timeline` | native library structure, empty timelines, repeated symbol includes and visual archive compatibility |
 | `Benchmark.FlashFillGaps.cs`, `Benchmark.FlashIndexedBitmap.cs`, `Benchmark.FlashBitmapFill.cs` | `Timeline` | fill gap tolerance, indexed bitmap decoding, bitmap fill persistence and sampling |
 | `Benchmark.FlashSharedMasks.cs`, `Benchmark.FlashNestedMasks.cs`, `Benchmark.FlashStageMasks.cs` | `Timeline` | shared and nested mask models, composition and Stage pixel checks |

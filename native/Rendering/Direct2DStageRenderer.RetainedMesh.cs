@@ -9,7 +9,7 @@ internal sealed partial class Direct2DStageRenderer
 {
     private readonly record struct MeshKey(VectorScene Scene, int Frame, long Geometry, long Content,
         long Summary, long Layers, long Presentation, float PrecisionZoom, SceneCompositionMaskPlan? Masks,
-        IReadOnlyDictionary<int, (int Start, int Count)> Ranges);
+        IReadOnlyDictionary<int, (int Start, int Count)> Ranges, RectangleF Coverage);
     private sealed record MeshRun(int First, int Count, MeshGroup[] Groups, SymbolFilters Filter, Vector4 Bounds,
         int OutlineLayer = -1, int LiveRoot = -1)
     {
@@ -37,7 +37,7 @@ internal sealed partial class Direct2DStageRenderer
     internal long MeshVertices { get; private set; }
     internal string? MeshFailure { get; private set; }
 
-    // The four fixed shader programs are identical on the preparation STA
+    // The fixed mesh and filter programs are identical on the preparation STA
     // and the editor. Share only compiled bytes, never devices or COM objects.
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string Source, string Target), byte[]>
         MeshShaders = new();
@@ -46,20 +46,27 @@ internal sealed partial class Direct2DStageRenderer
         MeshShaders.GetOrAdd((source, target), static key =>
             StageGpuOpticalShader.CompileComputeShader(key.Source, key.Target));
 
-    private void ClearMesh()
+    private void ClearMesh(bool archive)
     {
         ClearDrawingFrames();
         ClearHostMesh();
         ClearMeshPanSurfaces();
-        _mesh.Stream?.Dispose();
+        // In-place symbol switches stay on the same document and device. Keep
+        // only bounded geometry pages and exact-content history, never bindings,
+        // render targets or a revision key referring to the previous scene.
+        if (archive) ArchiveMesh();
+        else
+        {
+            _mesh.Stream?.Dispose();
+            _triangleCache.Clear();
+            foreach (var frame in _meshHistory) frame.Stream?.Dispose();
+            _meshHistory.Clear();
+        }
         _mesh = new();
         _meshKey = _rejectedMesh = null;
         _oversizedMeshes.Clear();
-        _triangleCache.Clear();
         _localShapeWords.Clear();
         _localShapeWords.TrimExcess();
-        foreach (var frame in _meshHistory) frame.Stream?.Dispose();
-        _meshHistory.Clear();
         _meshDescription.Clear();
         _meshDescription.TrimExcess();
         _meshFilters.Clear();
@@ -83,8 +90,19 @@ internal sealed partial class Direct2DStageRenderer
             : MathF.Max(8, MathF.Pow(2, MathF.Ceiling(MathF.Log2(stage.Zoom))));
         if (_meshKey is { } current && current.Scene == scene && current.Frame == stage.Frame)
             zoom = MathF.Max(zoom, current.PrecisionZoom);
+        // The frozen, unmasked color-only parent may be a whole sprite sheet.
+        // Include all objects touching the padded view. A move outside that
+        // area must collect again before the next frame, including zoom-out.
+        RectangleF coverage = default;
+        if (ReferenceEquals(stage, _compositedSymbolReference))
+        {
+            var visible = stage.VisibleWorldBounds(4);
+            var prior = _meshKey is { } active && active.Scene == scene ? active.Coverage
+                : _rejectedMesh is { } rejectedKey && rejectedKey.Scene == scene ? rejectedKey.Coverage : default;
+            coverage = prior.Contains(visible) ? prior : stage.VisibleWorldBounds(96);
+        }
         var key = new MeshKey(scene, stage.Frame, scene.GeometryRevision, scene.ActiveContentRevision,
-            scene.SummaryRevision, scene.LayerPresentationRevision, stage.PlanarContentRevision, zoom, plan, ranges);
+            scene.SummaryRevision, scene.LayerPresentationRevision, stage.PlanarContentRevision, zoom, plan, ranges, coverage);
         if (_rejectedMesh == key) return false;
         // A geometry eviction followed by a pixel hit may bind a new
         // VectorScene for the same immutable drawing. Do not retry an
@@ -117,8 +135,8 @@ internal sealed partial class Direct2DStageRenderer
             {
                 stage.Scene = scene;
                 var order = new SceneRenderOrderBuffer();
-                order.Collect(scene, new RectangleF(-1e12f, -1e12f, 2e12f, 2e12f), stage.Frame);
-                bool reusable = DescribeMesh(stage, scene, tree, ranges, plan, order);
+                order.Collect(scene, coverage.IsEmpty ? new RectangleF(-1e12f, -1e12f, 2e12f, 2e12f) : coverage, stage.Frame);
+                bool reusable = coverage.IsEmpty && DescribeMesh(stage, scene, tree, ranges, plan, order);
                 if (reusable && TryReuseMesh(scene, key))
                 {
                     ClearMeshPanSurfaces();

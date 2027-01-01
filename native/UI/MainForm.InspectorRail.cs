@@ -63,7 +63,12 @@ internal sealed partial class MainForm
             _inspectorRail.Controls.Add(button);
             if (group.Navigation is { } navigation) BuildInspectorSubpages(navigation, group.Pages);
         }
-        inspector.Layout += (_, _) => LayoutInspectorCategoryRail();
+        // The two-pixel transition cue is positioned explicitly. Its animation
+        // and z-order changes must not lay out every inspector page again.
+        inspector.Layout += (_, args) =>
+        {
+            if (args.AffectedControl is not InspectorTransitionOverlay) LayoutInspectorCategoryRail();
+        };
         inspector.VisibleChanged += (_, _) => LayoutInspectorCategoryRail();
         LayoutInspectorCategoryRail();
     }
@@ -473,7 +478,6 @@ internal sealed partial class MainForm
             if (IsInspectorPropertyCategory(category)) _inspectorPropertyCategory = category;
             UpdateInspector();
             RefreshShotDirector(force: true);
-            LayoutInspectorCategoryRail();
             if (resetObjectScroll) _basicInspectorPage.RestoreScrollPosition(0);
             if (transitionStarted) CompleteInspectorTransition();
         }
@@ -522,14 +526,16 @@ internal sealed partial class MainForm
         // Set final indices front-to-back. Bringing every child to the front in
         // succession forces native z-order changes even on a value-only refresh.
         var index = 0;
-        void RaiseNavigation(Panel group)
+        var railIndex = 0;
+        var groups = _inspectorPages.Groups;
+        for (var i = groups.Count - 1; i >= 0; --i)
         {
-            if (!group.Visible) return;
-            group.BringToFront();
-            if (ReferenceEquals(group.Parent, _inspectorHost)) index++;
+            if (groups[i].Navigation is not { Visible: true } navigation) continue;
+            if (ReferenceEquals(navigation.Parent, _inspectorHost))
+                _inspectorHost.Controls.SetChildIndex(navigation, index++);
+            else if (ReferenceEquals(navigation.Parent, _inspectorRail))
+                _inspectorRail.Controls.SetChildIndex(navigation, railIndex++);
         }
-        foreach (var group in _inspectorPages.Groups)
-            if (group.Navigation is { } navigation) RaiseNavigation(navigation);
         if (_inspectorRail.Visible && ReferenceEquals(_inspectorRail.Parent, _inspectorHost))
             _inspectorHost.Controls.SetChildIndex(_inspectorRail, index++);
         if (_inspectorTransition is { Visible: true } transition

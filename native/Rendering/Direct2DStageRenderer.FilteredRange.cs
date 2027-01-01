@@ -29,6 +29,20 @@ internal sealed partial class Direct2DStageRenderer
             && (!stage.PlaybackActive && HasLiveBlendGroup(nested) || nested.HasSymbolFilters
                 && (stage.PlaybackActive || stage.CompositionMasksFor(nested) is not null || HasLocalEffect(nested))));
 
+    // Imported scene masks may be separate drawings. A mask marker without
+    // a local link has no clip of its own. External clips are checked on both
+    // bindings for the current exposure before admitting a composed range.
+    private static bool PlainDrawingHost(VectorScene host)
+    {
+        if (!host.HasDisplayLayerEffects) return true;
+        if (host.HasLayerOutline || host.HasCompositeLayerEffects || host.HasNonNormalLayerBlendModes)
+            return false;
+        for (int layer = 0; layer < host.LayerCount; layer++)
+            if (host.GetLayerKind(layer) is not (DrawingLayerKind.Drawing or DrawingLayerKind.Mask))
+                return false;
+        return true;
+    }
+
     private static bool HasLiveBlendGroup(VectorScene scene) =>
         Array.IndexOf(scene.LayerBlendModes, LayerBlendMode.Darken, 0, scene.LayerCount) >= 0;
 
@@ -40,7 +54,7 @@ internal sealed partial class Direct2DStageRenderer
 
     // Only split a complete host range. A filter spanning other artwork, a
     // backdrop-dependent blend or a mask crossing this boundary needs the full compositor.
-    private bool PrepareFilteredRange(StageControl stage, bool meshOnly = false)
+    private bool PrepareFilteredRange(StageControl stage, bool meshOnly = false, bool timeline = false)
     {
         using var navigationTrace = NavigationTrace.Measure();
         var host = stage.Scene;
@@ -51,12 +65,12 @@ internal sealed partial class Direct2DStageRenderer
             || stage.SelectionFillDragFrontActive || stage.SelectionDragPreviewActive || stage.BlockChunkDragActive
             || stage.InstanceMovePreviewObjects is not null || stage.BlockChunkGrid is not null
             || stage.DragPreviewScene is not null || stage.OnionSkinScene is not null
-            || !stage.IsUnderlayHostScene(host) || host.HasDisplayLayerEffects || host.HasSymbolFilters
+            || !stage.IsUnderlayHostScene(host) || !PlainDrawingHost(host) || host.HasSymbolFilters
             || host.LayerOpacity.Any(o => o != 1f) || stage.CompositionMasksFor(host) is not null
             || stage.HasSceneCompositionMaskClips(host) || stage.UnderlayHostLayerRanges is not { } ranges
             // Independent source-over tiles cannot read the light already on the host.
             || stage.UnderlayScene is not { } scene || scene.HasAdditiveGlow
-            || !meshOnly && !scene.HasSymbolFilters && !HasLiveBlendGroup(scene)
+            || !meshOnly && !timeline && !scene.HasSymbolFilters && !HasLiveBlendGroup(scene)
             || stage.HasSceneCompositionMaskClips(scene) || stage.SceneHasDistortionsForRendering(scene)
                 && (scene.HasNonBitmapDistortions || !HasLiveBlendGroup(scene) || stage.PlaybackActive
                     || stage.Scene.HasObjectDistortions))
@@ -68,6 +82,13 @@ internal sealed partial class Direct2DStageRenderer
         if (maskPlan is null)
             for (int layer = 0; layer < scene.LayerCount; ++layer)
                 if (scene.TryGetMaskLayerIndex(layer, out _)) return false;
+        if (timeline)
+        {
+            if (stage.PlanarCanvasRotation != 0 || stage.VectorPreviewActive || HasLiveBlendGroup(scene)
+                || stage.SceneHasDistortionsForRendering(host) || !VectorOnly(scene)) return false;
+            return PrepareComposedVectors(stage, scene, ranges, maskPlan ?? SceneCompositionMaskPlan.Empty,
+                timeline: true);
+        }
         if (stage.PlaybackActive && HasLiveBlendGroup(scene)) return false;
         bool localEffects = !meshOnly && (HasLocalEffect(scene) || HasLiveBlendGroup(scene));
         if (!meshOnly && !localEffects && scene.ObjectCount < 512) return false;

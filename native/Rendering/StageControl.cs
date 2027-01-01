@@ -1842,7 +1842,7 @@ internal sealed partial class StageControl : Control
         }
     }
 
-    public void BindScene(VectorScene scene, bool editingSymbol = false)
+    public void BindScene(VectorScene scene, bool editingSymbol = false, bool enteringSymbol = false)
     {
         ClearHoveredLineElement();
         CancelSmoothZoom();
@@ -1858,8 +1858,9 @@ internal sealed partial class StageControl : Control
         ClearReference3DStateForSceneBinding();
         Scene = scene;
         _editableSymbolScene = editingSymbol ? scene : null;
+        var switchingSymbol = enteringSymbol || SymbolEditingReference is not null;
         SetSymbolEditingReference(null);
-        _direct2DRenderer.ClearVectorGroups();
+        _direct2DRenderer.ClearVectorGroups(archiveMeshes: switchingSymbol);
         UnderlayScene = null;
         CachedDrawingFrame = default;
         _emptyExposure = default;
@@ -1871,6 +1872,7 @@ internal sealed partial class StageControl : Control
         _onionSkinMaskPlan = null;
         DragPreviewScene = null;
         _dragPreviewIsDrawingPreview = false;
+        ShapeDrawingCapture = false;
         _dragPreviewCompositionResult = null;
         _dragPreviewSourceScene = null;
         _dragPreviewHiddenObjects.Clear();
@@ -1932,7 +1934,8 @@ internal sealed partial class StageControl : Control
         if (ReferenceEquals(UnderlayScene, next)
             && ReferenceEquals(_underlayHostLayerRanges, hostLayerRanges)
             && ReferenceEquals(_underlayCompositionResult, nextComposition)) return;
-        if (!ReferenceEquals(UnderlayScene, next)) _direct2DRenderer.ClearVectorGroups(preserveMeshes: true);
+        if (!ReferenceEquals(UnderlayScene, next))
+            _direct2DRenderer.ClearVectorGroups(preserveMeshes: true, keepTimelineGroups: next is not null);
         UnderlayScene = next;
         _underlayHostScene = next is not null && hostLayerRanges is { Count: > 0 } ? Scene : null;
         _underlayHostLayerRanges = next is not null ? hostLayerRanges : null;
@@ -3701,6 +3704,7 @@ internal sealed partial class StageControl : Control
 
     protected override void OnMouseCaptureChanged(EventArgs e)
     {
+        if (!Capture) ShapeDrawingCapture = false;
         base.OnMouseCaptureChanged(e);
         if (!Capture && !_disposingResources && HasSoftwareDistortionForCurrentFrame())
         {
@@ -3780,8 +3784,16 @@ internal sealed partial class StageControl : Control
                 || OnionSkinScene?.RequiresIsolatedLayerCompositing == true);
     }
 
+    // Drawing into a symbol captures the pointer, but the new shape is an
+    // overlay until release. Keep the exact distorted base underneath it.
+    internal bool ShapeDrawingCapture { get; set; }
+    private bool IsSymbolDrawingOverlay => SymbolEditingReference is not null
+        && (DragPreviewScene is null ? ShapeDrawingCapture || DrawingPreviewVisible : _dragPreviewIsDrawingPreview)
+        && _dragPreviewSourceScene is null && InstanceMovePreviewObjects is null
+        && !SelectionMoveFeedbackActive && !SelectionDragPreviewActive && !SelectionFillDragFrontActive;
+
     private bool DistortRasterInteractivePreview => HasDistortPreview
-        || !PlaybackActive && (Capture || _distortZoomPreviewActive)
+        || !PlaybackActive && (Capture && !IsSymbolDrawingOverlay || _distortZoomPreviewActive)
             && !(_distortZoomPreviewActive && SceneCompositionResult is not null);
 
     private bool HasSoftwareDistortionForCurrentFrame()

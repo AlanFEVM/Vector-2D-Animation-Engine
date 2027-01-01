@@ -1,45 +1,32 @@
-using System.Buffers.Binary;
 using System.IO.Compression;
-using Vector2D.ExtensionContracts;
-
-if (args.Length != 2 || !args[1].EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
-{
-    Console.Error.WriteLine("Usage: PluginSdk <source-directory> <output.zip>");
-    return 2;
-}
+using System.Text.Json;
+using VectorAnimationEngine;
 
 try
 {
-    var source = Path.GetFullPath(args[0]);
-    var output = Path.GetFullPath(args[1]);
-    var manifest = PluginManifest.Parse(ReadSource(source, "plugin.json", 65536));
-    Directory.CreateDirectory(Path.GetDirectoryName(output)!);
-    var temporary = output + "." + Guid.NewGuid().ToString("N") + ".tmp";
-    try
+    if (args.Length is 4 or 5 && args[0] == "--pack-selected")
     {
-        using (var zip = ZipFile.Open(temporary, ZipArchiveMode.Create))
-        {
-            using (var json = zip.CreateEntry("plugin.json").Open()) json.Write(manifest.ToJson());
-            long remainingBytes = 64L << 20;
-            long remainingPixels = 64L << 20;
-            foreach (var name in manifest.Files)
-            {
-                var png = ReadSource(source, name, 8 << 20);
-                if (png.Length < 33 || !png.AsSpan(0, 8).SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 })
-                    || !png.AsSpan(12, 4).SequenceEqual("IHDR"u8))
-                    throw new InvalidDataException("Expected PNG: " + name);
-                var w = BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(16));
-                var h = BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(20));
-                if (w is < 1 or > 4096 || h is < 1 or > 4096 || (remainingPixels -= (long)w * h) < 0
-                    || (remainingBytes -= png.Length) < 0) throw new InvalidDataException("Image limit exceeded: " + name);
-                using var image = zip.CreateEntry(name, CompressionLevel.NoCompression).Open();
-                image.Write(png);
-            }
-        }
-        File.Move(temporary, output, overwrite: true);
+        var plugins = SelectPlugins(args[1], args[3], args.ElementAtOrDefault(4));
+        PackSelected(plugins, Path.GetFullPath(args[2]));
     }
-    finally { File.Delete(temporary); }
-    Console.WriteLine($"{manifest.Id} v{manifest.Version} -> {output}");
+    else if (args.Length == 4 && args[0] == "--check-selected")
+    {
+        SelectPlugins(args[1], args[2], args[3]);
+    }
+    else if (args.Length == 2 && (args[1].EndsWith(".V2DPlugin", StringComparison.OrdinalIgnoreCase)
+        || args[1].EndsWith(".zip", StringComparison.OrdinalIgnoreCase)))
+    {
+        var output = Path.GetFullPath(args[1]);
+        var plugin = Pack(args[0], output);
+        Console.WriteLine($"{plugin.Id} v{plugin.Version} -> {output}");
+    }
+    else
+    {
+        Console.Error.WriteLine("Usage: PluginSdk <source-directory> <output.V2DPlugin|output.zip>");
+        Console.Error.WriteLine("       PluginSdk --pack-selected <repository> <staging-directory> <ids> [<hashes>]");
+        Console.Error.WriteLine("       PluginSdk --check-selected <repository> <ids> <hashes>");
+        return 2;
+    }
     return 0;
 }
 catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException)
@@ -48,14 +35,84 @@ catch (Exception error) when (error is IOException or InvalidDataException or Un
     return 1;
 }
 
-static byte[] ReadSource(string source, string name, int maximum)
+static PluginSource[] SelectPlugins(string root, string selection, string? fingerprints)
 {
-    var path = Path.Combine(source, name);
-    if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
-        throw new InvalidDataException("Linked files are not supported: " + name);
-    using var file = File.OpenRead(path);
-    if (file.Length <= 0 || file.Length > maximum) throw new InvalidDataException("Invalid size: " + name);
-    var bytes = new byte[file.Length];
-    file.ReadExactly(bytes);
-    return bytes;
+    var ids = selection.Split(',');
+    var hashes = fingerprints?.Split(',');
+    if (ids.Any(string.IsNullOrWhiteSpace) || ids.Distinct(StringComparer.Ordinal).Count() != ids.Length
+        || hashes is not null && hashes.Length != ids.Length)
+        throw new InvalidDataException("Expected unique plugin IDs and one source fingerprint per ID.");
+    var sources = PluginSource.Discover(root).ToDictionary(source => source.Id, StringComparer.Ordinal);
+    return ids.Select((id, index) =>
+    {
+        if (!sources.TryGetValue(id, out var source))
+            throw new InvalidDataException("Plugin not found: " + id);
+        if (hashes is not null && !source.Hash.Equals(hashes[index], StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Plugin source changed. Reload before publishing: " + id);
+        return source;
+    }).ToArray();
+}
+
+static void PackSelected(PluginSource[] plugins, string directory)
+{
+    var results = plugins.Select(p => new
+    {
+        id = p.Id, version = p.Version, hash = p.Hash, file = $"{p.Id}-{p.Version}.V2DPlugin"
+    }).ToArray();
+    var written = new List<string>();
+    try
+    {
+        for (var index = 0; index < plugins.Length; index++)
+        {
+            var path = Path.Combine(directory, results[index].file);
+            Pack(plugins[index].DirectoryPath, path, plugins[index].Hash);
+            written.Add(path);
+        }
+        WriteAtomic(Path.Combine(directory, "plugins.json"), false, stream => JsonSerializer.Serialize(stream, results));
+    }
+    catch
+    {
+        foreach (var path in written) File.Delete(path);
+        throw;
+    }
+}
+
+static PluginSource Pack(string directory, string output, string? expectedHash = null)
+{
+    PluginSource? source = null;
+    WriteAtomic(output, expectedHash is null, stream =>
+    {
+        using (var zip = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            source = PluginSource.Read(directory, (name, bytes) =>
+            {
+                var entry = zip.CreateEntry(name, name == "plugin.json" ? CompressionLevel.Optimal : CompressionLevel.NoCompression);
+                entry.LastWriteTime = new DateTimeOffset(1980, 1, 1, 0, 0, 0, TimeSpan.Zero);
+                entry.ExternalAttributes = 0;
+                using var content = entry.Open();
+                content.Write(bytes);
+            });
+        }
+        if (stream.Length > 72L << 20) throw new InvalidDataException("Plugin exceeds 72 MiB.");
+        if (expectedHash is not null && source.Hash != expectedHash)
+            throw new InvalidDataException("Plugin source changed while packing: " + directory);
+    });
+    return source!;
+}
+
+static void WriteAtomic(string output, bool overwrite, Action<FileStream> write)
+{
+    var directory = Directory.CreateDirectory(Path.GetDirectoryName(output)!);
+    PluginSource.CheckDirectory(directory.FullName);
+    var temporary = output + "." + Guid.NewGuid().ToString("N") + ".tmp";
+    try
+    {
+        using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            write(stream);
+            stream.Flush(flushToDisk: true);
+        }
+        File.Move(temporary, output, overwrite);
+    }
+    finally { File.Delete(temporary); }
 }
