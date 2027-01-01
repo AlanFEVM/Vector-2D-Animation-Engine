@@ -27,7 +27,7 @@ internal sealed partial class MainForm
 
     // Prepare every file before the mutation, then publish one history entry and one UI refresh.
     // Library assets retain their IDs and files; the stage receives placements referencing them.
-    private bool PlaceLibraryAssets(VaultStageDragData data, PointF? center)
+    private bool PlaceLibraryAssets(VaultStageDragData data, PointF? center, int? holdFrame = null)
     {
         if (!CommitTextEdit() || !CanPlaceLibraryAssets(data)) return false;
         if (data.ImageIds.Length + data.SvgIds.Length > 0) EnsureSceneDrawingSurface();
@@ -85,6 +85,11 @@ internal sealed partial class MainForm
                     : _project.TryAddDrawingObjectInstance(ActiveDrawingObject()!.Id, id, placement,
                         ActiveDrawingObject()!.Scene.ResolveInstanceLayerId(null), out instance);
                 if (!success || instance is null) throw new InvalidOperationException("The symbol could not be placed.");
+                if (holdFrame.HasValue)
+                {
+                    instance.PlaybackMode = DrawingObjectPlaybackMode.HoldFrame;
+                    instance.HoldFrame = holdFrame.Value;
+                }
                 instances.Add(instance);
             }
             if (projectBefore is { } captured)

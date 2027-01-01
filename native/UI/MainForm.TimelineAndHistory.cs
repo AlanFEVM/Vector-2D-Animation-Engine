@@ -1358,7 +1358,7 @@ internal sealed partial class MainForm : Form
                 CopyTimelineFrames(cells);
                 break;
             case TimelineCommand.PasteFrames:
-                PasteTimelineFrames(cells);
+                if (!TryPasteClipboardResource(animateOnly: true)) PasteTimelineFrames(cells);
                 break;
             case TimelineCommand.ReverseFrames:
                 ReverseTimelineFrames(cells);
@@ -2256,8 +2256,8 @@ internal sealed partial class MainForm : Form
         };
         if (context is SceneDefinition sceneDefinition)
         {
-            if (state.SceneLayerSnapshot is not null) sceneDefinition.RestoreLayerSnapshot(state.SceneLayerSnapshot);
             if (state.SceneInstanceSnapshot is not null) sceneDefinition.RestoreInstanceSnapshot(state.SceneInstanceSnapshot);
+            if (state.SceneLayerSnapshot is not null) sceneDefinition.RestoreLayerSnapshot(state.SceneLayerSnapshot);
             if (state.SceneLightSnapshot is not null)
             {
                 sceneDefinition.RestoreLights(state.SceneLightSnapshot, lightsWerePresent: true);
@@ -4860,8 +4860,10 @@ internal sealed partial class MainForm : Form
             var previousLastFrame = Math.Max(0, activeScene.FrameCount - 1);
             _sceneTimelineUndoStack.Pop();
             _undoSequenceByEntry.Remove(sceneUndo);
-            if (sceneUndo.LayerSnapshot is not null) activeScene.RestoreLayerSnapshot(sceneUndo.LayerSnapshot);
+            // Drop newly pasted instances before layer normalization can turn
+            // their missing layer IDs into extra legacy scene layers.
             if (sceneUndo.InstanceSnapshot is not null) activeScene.RestoreInstanceSnapshot(sceneUndo.InstanceSnapshot);
+            if (sceneUndo.LayerSnapshot is not null) activeScene.RestoreLayerSnapshot(sceneUndo.LayerSnapshot);
             if (sceneUndo.LightSnapshot is not null)
             {
                 activeScene.RestoreLights(sceneUndo.LightSnapshot, lightsWerePresent: true);
@@ -4918,10 +4920,6 @@ internal sealed partial class MainForm : Form
         _undoSequenceByEntry.Remove(drawingUndo);
         var createdDrawingObjectRemoved = drawingUndo.CreatedDrawingObjectId is not null
             && _project.TryRemoveDrawingObject(drawingUndo.CreatedDrawingObjectId, out _);
-        if (drawingUndo.DrawingObject is not null && drawingUndo.InstanceSnapshot is not null)
-        {
-            drawingUndo.DrawingObject.RestoreInstanceSnapshot(drawingUndo.InstanceSnapshot);
-        }
         if (drawingUndo.SnapPointOwner is not null && drawingUndo.SnapPointSnapshot is not null)
         {
             drawingUndo.SnapPointOwner.RestoreSnapPointSnapshot(drawingUndo.SnapPointSnapshot);
@@ -4932,7 +4930,15 @@ internal sealed partial class MainForm : Form
                 drawingUndo.DrawingObject.Id,
                 drawingUndo.DrawingObjectName);
         foreach (var id in drawingUndo.CreatedDrawingObjectIds) _project.TryRemoveDrawingObject(id, out _);
-        _scene.RestoreSnapshot(ResolveUndoSnapshotAndConsumeMarqueeHistory(drawingUndo));
+        var restoredDrawing = ResolveUndoSnapshotAndConsumeMarqueeHistory(drawingUndo);
+        _scene.RestoreSnapshot(restoredDrawing);
+        if (drawingUndo.DrawingObject is not null && drawingUndo.InstanceSnapshot is not null)
+        {
+            // Redo may recreate the destination rows. Resolve placements only
+            // after those IDs exist, then restore their exact exposure spans.
+            drawingUndo.DrawingObject.RestoreInstanceSnapshot(drawingUndo.InstanceSnapshot);
+            if (restoredDrawing.Timeline is not null) _scene.Timeline.RestoreSnapshot(restoredDrawing.Timeline);
+        }
         _scene.EditFrame = _frame;
         SynchronizeActiveSceneMaskTimelineContent(refreshTimeline: false);
         ClearSelection();
@@ -4997,72 +5003,7 @@ internal sealed partial class MainForm : Form
 
         try
         {
-            targets = targets.OrderByDescending(index => _scene.ObjectLayer[index])
-                .ThenBy(index => _scene.ObjectOrder[index]).ThenBy(index => _scene.ObjectSubOrder[index])
-                .ThenBy(index => index).ToArray();
-            _clipboardObjects.Clear();
-            _clipboardDrawingObjectInstances.Clear();
-            foreach (var instance in selectedInstances)
-            {
-                _clipboardDrawingObjectInstances.Add(new ClipboardDrawingObjectInstance(
-                    instance.DrawingObjectId,
-                    instance.SceneLayerId,
-                    instance.Name,
-                    instance.EvaluateState(0),
-                    instance.StateKeyframes.ToArray()));
-            }
-            var clipboardGeometry = targets.Length > 0 ? _scene.CreateClipboardScene(targets) : null;
-            var sourceScene = IsSceneDrawingContext() ? ActiveScene() : null;
-            var blockGrid = sourceScene?.BlockGrid;
-            var clipboardIndex = 0;
-            foreach (var index in targets)
-            {
-                PointF[][]? pathContours = null;
-                if (_scene.ShapeKind[index] == ShapeKind.Path && _scene.TryGetPathWorldContours(index, out var contours)) pathContours = contours;
-                else if (IsFreehandShape(_scene.ShapeKind[index]) && _scene.TryGetFreehandWorldPoints(index, out var freehandPoints)) pathContours = new[] { freehandPoints };
-                var freehandBezierNodes = _scene.ShapeKind[index] == ShapeKind.Freeform
-                    && _scene.TryGetFreehandBezierWorldNodes(index, out var worldBezierNodes)
-                        ? worldBezierNodes
-                        : null;
-                var mixingRegion = _scene.TryGetMixingBrushWorldRegion(index, out var worldRegion)
-                    ? worldRegion
-                    : null;
-                var mixingSamples = _scene.TryGetMixingStrokeWorldSamples(index, out var worldSamples)
-                    ? worldSamples
-                    : null;
-                _clipboardObjects.Add(new ClipboardObject(
-                    _scene.ObjectLayer[index],
-                    new PointF(_scene.X[index], _scene.Y[index]),
-                    new SizeF(_scene.Width[index], _scene.Height[index]),
-                    _scene.Angle[index],
-                    _scene.Stroke[index],
-                    Color.FromArgb(_scene.Argb[index]),
-                    Color.FromArgb(_scene.StrokeArgb[index]),
-                    _scene.AtomCount[index],
-                    _scene.ShapeKind[index],
-                    _scene.GetShapeVertexCount(index),
-                    new PointF(_scene.CurveControlX[index], _scene.CurveControlY[index]),
-                    new PointF(_scene.CurveControl2X[index], _scene.CurveControl2Y[index]),
-                    pathContours,
-                    freehandBezierNodes,
-                    _scene.GetLineEndpointStyle(index, startEndpoint: true),
-                    _scene.GetLineEndpointStyle(index, startEndpoint: false),
-                    _scene.TryGetImportedSvgSource(index, out var importedSvgSource) ? importedSvgSource : null,
-                    _scene.TryGetImportedSvgName(index, out var importedSvgName) ? importedSvgName : null,
-                    _scene.TryGetTextObjectData(index, out var textData) ? textData : null,
-                    mixingRegion,
-                    mixingSamples,
-                    _scene.TryGetBitmapObjectData(index, out var bitmapData) ? bitmapData : null)
-                {
-                    QuadraticLineEditing = _scene.IsQuadraticLine(index),
-                    Geometry = clipboardGeometry,
-                    GeometryIndex = clipboardIndex++,
-                    TerrainSceneId = bitmapData?.UsesAlignedTileEdges == true ? sourceScene?.Id : null,
-                    BlockChunk = blockGrid is not null && SceneBlockChunk.TryFromArtwork(blockGrid, _scene, index, out var chunk)
-                        ? chunk : null
-                });
-            }
-
+            CaptureStageClipboard(_scene, targets, selectedInstances, IsSceneDrawingContext() ? ActiveScene() : null);
             _stageClipboardProject = _project;
             _stageClipboardWasLastCopied = true;
             _internalClipboardSequence = GetClipboardSequenceNumber();
@@ -5076,6 +5017,75 @@ internal sealed partial class MainForm : Form
                 SyncSelectionToStage();
                 _stage.Invalidate();
             }
+        }
+    }
+
+    private void CaptureStageClipboard(VectorScene source, int[] targets,
+        IEnumerable<DrawingObjectInstanceDefinition> selectedInstances, SceneDefinition? sourceScene)
+    {
+        targets = targets.OrderByDescending(index => source.ObjectLayer[index])
+            .ThenBy(index => source.ObjectOrder[index]).ThenBy(index => source.ObjectSubOrder[index])
+            .ThenBy(index => index).ToArray();
+        _clipboardObjects.Clear();
+        _clipboardDrawingObjectInstances.Clear();
+        foreach (var instance in selectedInstances)
+        {
+            _clipboardDrawingObjectInstances.Add(new ClipboardDrawingObjectInstance(
+                instance.DrawingObjectId,
+                instance.SceneLayerId,
+                instance.Name,
+                instance.EvaluateState(0),
+                instance.StateKeyframes.ToArray()));
+        }
+        var clipboardGeometry = targets.Length > 0 ? source.CreateClipboardScene(targets) : null;
+        var blockGrid = sourceScene?.BlockGrid;
+        var clipboardIndex = 0;
+        foreach (var index in targets)
+        {
+            PointF[][]? pathContours = null;
+            if (source.ShapeKind[index] == ShapeKind.Path && source.TryGetPathWorldContours(index, out var contours)) pathContours = contours;
+            else if (IsFreehandShape(source.ShapeKind[index]) && source.TryGetFreehandWorldPoints(index, out var freehandPoints)) pathContours = new[] { freehandPoints };
+            var freehandBezierNodes = source.ShapeKind[index] == ShapeKind.Freeform
+                && source.TryGetFreehandBezierWorldNodes(index, out var worldBezierNodes)
+                    ? worldBezierNodes
+                    : null;
+            var mixingRegion = source.TryGetMixingBrushWorldRegion(index, out var worldRegion)
+                ? worldRegion
+                : null;
+            var mixingSamples = source.TryGetMixingStrokeWorldSamples(index, out var worldSamples)
+                ? worldSamples
+                : null;
+            _clipboardObjects.Add(new ClipboardObject(
+                source.ObjectLayer[index],
+                new PointF(source.X[index], source.Y[index]),
+                new SizeF(source.Width[index], source.Height[index]),
+                source.Angle[index],
+                source.Stroke[index],
+                Color.FromArgb(source.Argb[index]),
+                Color.FromArgb(source.StrokeArgb[index]),
+                source.AtomCount[index],
+                source.ShapeKind[index],
+                source.GetShapeVertexCount(index),
+                new PointF(source.CurveControlX[index], source.CurveControlY[index]),
+                new PointF(source.CurveControl2X[index], source.CurveControl2Y[index]),
+                pathContours,
+                freehandBezierNodes,
+                source.GetLineEndpointStyle(index, startEndpoint: true),
+                source.GetLineEndpointStyle(index, startEndpoint: false),
+                source.TryGetImportedSvgSource(index, out var importedSvgSource) ? importedSvgSource : null,
+                source.TryGetImportedSvgName(index, out var importedSvgName) ? importedSvgName : null,
+                source.TryGetTextObjectData(index, out var textData) ? textData : null,
+                mixingRegion,
+                mixingSamples,
+                source.TryGetBitmapObjectData(index, out var bitmapData) ? bitmapData : null)
+            {
+                QuadraticLineEditing = source.IsQuadraticLine(index),
+                Geometry = clipboardGeometry,
+                GeometryIndex = clipboardIndex++,
+                TerrainSceneId = bitmapData?.UsesAlignedTileEdges == true ? sourceScene?.Id : null,
+                BlockChunk = blockGrid is not null && SceneBlockChunk.TryFromArtwork(blockGrid, source, index, out var chunk)
+                    ? chunk : null
+            });
         }
     }
 

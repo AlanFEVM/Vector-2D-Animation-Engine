@@ -46,6 +46,7 @@ internal static partial class Benchmark
             var plan = MinecraftSectionImport.Prepare(source, temporary.FullName, "", 16, true, default, editable: true, quality: quality);
             var flat = MinecraftSectionImport.Prepare(source, temporary.FullName, "", 16, true, default, quality: quality);
             var unlit = MinecraftSectionImport.Prepare(source, temporary.FullName, "", 16, false, default, editable: true, quality: quality);
+            VerifyMinecraftParticleFrames(unlit, temporary.FullName);
             Require(plan.MissingCount == 0 && plan.Tiles.SequenceEqual(flat.Tiles)
                 && unlit.Tiles.All(tile => (tile.ShadowCorners | tile.WarmLightCorners) == 0),
                 "Initial lighting should match in both modes and respect its toggle.");

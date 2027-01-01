@@ -80,7 +80,7 @@ internal sealed partial class MainForm
                     StageControl.DrawSnappedBlockBitmap(graphics, raster, lease.Bitmap, frame, tile.FillColor.A / 255f);
                 }
             }
-            var assetId = StoreTerrainPng(image, addedImages);
+            var assetId = StorePixelArtwork(image, addedImages, UiLocalization.T("Baked terrain"));
             var center = new PointF(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2);
             result.Add(item with
             {
@@ -95,7 +95,7 @@ internal sealed partial class MainForm
             tile.Center.Y - tile.Size.Height / 2, tile.Size.Width, tile.Size.Height);
     }
 
-    private string StoreTerrainPng(Bitmap image, List<string> addedImages)
+    private string StorePixelArtwork(Bitmap image, List<string> addedImages, string name)
     {
         var path = Path.Combine(ProjectTemporaryResources.Ensure(_project.Id), Guid.NewGuid().ToString("N") + ".png");
         try
@@ -108,7 +108,7 @@ internal sealed partial class MainForm
             };
             var asset = _project.FindEquivalentImageAsset(hash, image.Width, image.Height, 100, settings);
             if (asset is not null) return asset.Id;
-            if (!_project.TryAddImageAssetFromSource(UiLocalization.T("Baked terrain"), path, hash,
+            if (!_project.TryAddImageAssetFromSource(name, path, hash,
                 image.Width, image.Height, 100, settings, out asset) || asset is null)
                 throw new InvalidDataException(UiLocalization.T("The image metadata is invalid or the library is full."));
             asset.OriginalSourcePath = "";

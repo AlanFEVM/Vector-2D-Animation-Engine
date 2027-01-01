@@ -1184,6 +1184,8 @@ internal sealed partial class VectorProject
     private ProjectRestartSnapshot CaptureProjectSnapshot(IEnumerable<DrawingObjectRestartSnapshot> drawings,
         IEnumerable<SceneDefinition> scenes, bool vectorFramesOnly = false)
     {
+        ImageAssetRestartSnapshot[] images = vectorFramesOnly ? [] : CreateImageAssetRestartSnapshots();
+        var imageIds = images.Select(image => image.Id).ToHashSet(StringComparer.Ordinal);
         return new ProjectRestartSnapshot
         {
             Id = Id,
@@ -1210,7 +1212,7 @@ internal sealed partial class VectorProject
                 })
                 .ToArray(),
             ExternalSvgAssets = vectorFramesOnly ? [] : CreateExternalSvgAssetRestartSnapshots(),
-            ImageAssets = vectorFramesOnly ? [] : CreateImageAssetRestartSnapshots(),
+            ImageAssets = images,
             DrawingObjects = drawings.ToArray(),
             Scenes = scenes
                 .Select(scene => new SceneRestartSnapshot
@@ -1228,7 +1230,7 @@ internal sealed partial class VectorProject
                     CanvasWelcomeDismissed = scene.CanvasWelcomeDismissed,
                     Lights = scene.Lights.Select(CreateLightRestartSnapshot).ToArray(),
                     CreatedAt = scene.CreatedAt,
-                    Layers = scene.CreateLayerSnapshot(),
+                    Layers = scene.CreateLayerSnapshot(imageIds),
                     Instances = scene.Instances.Select(CreateInstanceRestartSnapshot).ToArray(),
                     Timeline = scene.Timeline.CreateSnapshot(),
                     Shots = scene.CreateShotSnapshot(),

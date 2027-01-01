@@ -39,8 +39,54 @@ internal static partial class Benchmark
         Console.WriteLine("project_tab_sessions=ok");
     }
 
+    private static void RunAnimateClipboardSetupRegression()
+    {
+        var root = Directory.CreateTempSubdirectory("V2D-Animate-");
+        try
+        {
+            AssertTimeline(!AnimateClipboardSetup.InstallCommands(root.FullName) && !root.EnumerateFileSystemInfos().Any(),
+                "Startup created an Animate profile on a machine without Animate.");
+            var config = root.CreateSubdirectory(@"Adobe\Animate 2024\zh_CN\Configuration");
+            var prefs = root.CreateSubdirectory("Preferences");
+            var settings = Path.Combine(prefs.FullName, "Settings.xml");
+            var preset = Path.Combine(prefs.FullName, "Shortcuts", "V2D.xml");
+            const string original = "<prop.map version='4'><prop.list><prop.pair><key>currentShortcutSet</key>\r\n" +
+                                    "<ustring></ustring></prop.pair></prop.list></prop.map>";
+            File.WriteAllText(settings, original);
+            AssertTimeline(AnimateClipboardSetup.InstallCommands(root.FullName) &&
+                           config.GetFiles("*.jsfl", SearchOption.AllDirectories).Length == 3,
+                "The embedded Animate command bundle was incomplete.");
+            AnimateClipboardSetup.ConfigureShortcuts(prefs.FullName, () => true);
+            AssertTimeline(!File.Exists(preset) && File.ReadAllText(settings) == original,
+                "An open Animate session had its preferences changed.");
+            AnimateClipboardSetup.ConfigureShortcuts(prefs.FullName, () => false);
+            var map = System.Xml.Linq.XElement.Load(preset);
+            bool HasShortcut(string command, string key) => map.Elements("keycmd").Any(item =>
+                (string?)item.Element("cmd") == command && (string?)item.Element("key") == key &&
+                item.Element("mod")?.Element("cmdkey") != null && item.Element("mod")?.Element("shift") != null);
+            AssertTimeline(HasShortcut("Commands.V2D - Copy Frames", "13") &&
+                           HasShortcut("Commands.V2D - Copy Layers", "14") &&
+                           File.ReadAllText(settings + ".v2d.bak") == original &&
+                           File.ReadAllText(settings).Contains("<ustring>V2D</ustring>", StringComparison.Ordinal),
+                "Animate did not receive the two V2D shortcuts or the initial preferences backup.");
+            File.WriteAllText(settings, original);
+            File.WriteAllText(preset, "custom");
+            AnimateClipboardSetup.ConfigureShortcuts(prefs.FullName, () => false);
+            var script = Path.Combine(config.FullName, "V2DTimeline.jsfl");
+            File.WriteAllText(script, "// custom");
+            AssertTimeline(!AnimateClipboardSetup.InstallCommands(root.FullName) && File.ReadAllText(script) == "// custom" &&
+                           File.ReadAllText(preset) == "custom" && File.ReadAllText(settings) == original,
+                "Restart overwrote a custom Animate script, preset or selection.");
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
     private static void RunUiRefreshStabilityRegression()
     {
+        RunAnimateClipboardSetupRegression();
         RunPanelHistoryWorkflowRegression();
         RunConfiguredWorkbenchShortcutRegression();
         RunUiCornerRenderingRegression();

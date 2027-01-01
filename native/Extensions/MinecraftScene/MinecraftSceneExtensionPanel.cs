@@ -37,6 +37,7 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
     };
     private readonly Button _generate;
     private readonly Button _backFromChunk;
+    private readonly Button _breakParticles;
     // Absolutely positioned like every other full-width row: a Dock style here would fight
     // LayoutInspector and make the button jump between passes.
     private readonly Button _horizon = new() { Dock = DockStyle.None, TextAlign = ContentAlignment.MiddleCenter };
@@ -55,6 +56,8 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
     private Task? _loadEditorBlockNames;
     internal event Action<MinecraftSectionImport.Plan>? GenerateRequested;
     internal event Action? ExitChunkRequested;
+    internal event Action? BreakRequested;
+    internal bool CanBreak { set => _breakParticles.Enabled = value; }
     // Locate is what the black and white arrows do inside a chunk; the panel list and the toolbar
     // icons switch the workspace to the block brush for the other two, and even those fall back to
     // Locate as soon as an arrow is active again.
@@ -109,12 +112,15 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
         _status.Text = "";
         _generate = CreateAction("Generate Scene", primary: true);
         _backFromChunk = CreateAction("Back to MC scene");
+        _breakParticles = CreateAction("Add break particles", primary: true);
+        _breakParticles.Enabled = false;
+        _breakParticles.Click += (_, _) => BreakRequested?.Invoke();
         _backFromChunk.Click += (_, _) => ExitChunkRequested?.Invoke();
         _sections =
         [
             CreateSection("Block editing", [Field("Active layer", _editTarget),
                 Field("Block tool", _blockTool)],
-                [_blockHint, _editStatus, _paletteCaption, _palette, _backFromChunk],
+                [_blockHint, _editStatus, _breakParticles, _paletteCaption, _palette, _backFromChunk],
                 expanded: false),
             CreateSection("Scene source", [Field("Section JSON", SectionPicker())]),
             CreateSection("Scene layout", [Field("Block size", _size), Field("Grid layers", _editable),
@@ -345,7 +351,7 @@ internal sealed class MinecraftSceneExtensionPanel : UserControl
                 foreach (var row in section.FullWidthRows)
                 {
                     var visible = row == _blockHint ? !Editing
-                        : row == _palette || row == _paletteCaption || row == _editStatus || row == _backFromChunk ? Editing
+                        : row == _palette || row == _paletteCaption || row == _editStatus || row == _backFromChunk || row == _breakParticles ? Editing
                         : true;
                     if (row is Label label && label.Text.Length == 0) visible = false;
                     row.Visible = visible;

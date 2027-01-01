@@ -3596,6 +3596,13 @@ internal sealed partial class MainForm : Form
             return;
         }
 
+        if (e.Data?.GetData(typeof(CharacterPlacement)) is CharacterPlacement)
+        {
+            ClearDrawingObjectDragPreview();
+            ClearImportedObjectDragPreview();
+            e.Effect = CanInsertCharacter() ? DragDropEffects.Copy : DragDropEffects.None;
+            return;
+        }
         if (e.Data?.GetDataPresent(typeof(VaultStageDragData)) == true)
         {
             ClearDrawingObjectDragPreview();
@@ -4200,6 +4207,13 @@ internal sealed partial class MainForm : Form
             return;
         }
 
+        if (e.Data?.GetData(typeof(CharacterPlacement)) is CharacterPlacement character)
+        {
+            ClearDrawingObjectDragPreview();
+            ClearImportedObjectDragPreview();
+            e.Effect = InsertCharacter(character, DragEventWorldPosition(e)) ? DragDropEffects.Copy : DragDropEffects.None;
+            return;
+        }
         if (e.Data?.GetDataPresent(typeof(VaultStageDragData)) == true)
         {
             var dropPosition = DragEventWorldPosition(e);

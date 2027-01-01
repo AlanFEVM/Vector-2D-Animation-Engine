@@ -145,7 +145,9 @@ internal enum SvgIconKind
     MediaGrid,
     MediaFilter,
     MediaSort,
-    FlaDiagnostics
+    FlaDiagnostics,
+    CharacterStudio,
+    MinecraftParticles
 }
 
 internal static partial class SvgIcons
@@ -280,6 +282,20 @@ internal static partial class SvgIcons
                 g.DrawPath(pen, cloud);
                 break;
             }
+            case SvgIconKind.MinecraftParticles:
+                g.FillRectangle(fill, Rect(r, 3, 14, 7, 7));
+                g.DrawRectangle(pen, Rect(r, 11, 6, 5, 5));
+                g.FillRectangle(fill, Rect(r, 18, 2, 3, 3));
+                g.FillRectangle(fill, Rect(r, 16, 15, 4, 4));
+                g.FillRectangle(fill, Rect(r, 4, 6, 3, 3));
+                break;
+            case SvgIconKind.CharacterStudio:
+                g.FillEllipse(fill, Rect(r, 6, 2, 12, 12));
+                g.DrawEllipse(pen, Rect(r, 6, 2, 12, 12));
+                g.DrawLine(thinPen, P(r, 13, 3), P(r, 13, 13));
+                g.DrawLine(thinPen, P(r, 7, 8), P(r, 17, 8));
+                g.DrawBezier(pen, P(r, 3, 21), P(r, 3, 14), P(r, 21, 14), P(r, 21, 21));
+                break;
             case SvgIconKind.MinecraftScene:
             {
                 const float cellHeight = 10f / 3;
@@ -1479,6 +1495,7 @@ internal static partial class SvgIcons
             or SvgIconKind.InspectorPhysics or SvgIconKind.InspectorCamera
             or SvgIconKind.InspectorScene or SvgIconKind.InspectorColor
             or SvgIconKind.MinecraftScene or SvgIconKind.MinecraftImportFile or SvgIconKind.MinecraftEnvironment
+            or SvgIconKind.CharacterStudio or SvgIconKind.MinecraftParticles
             or SvgIconKind.DirectSelect
             or SvgIconKind.PolygonLasso
             or SvgIconKind.FreehandLasso

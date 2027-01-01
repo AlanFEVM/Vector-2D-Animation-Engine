@@ -1421,7 +1421,7 @@ internal static class ProjectVaultStore
             DubbingTimeline.Validate(scene.Dubbing);
             ValidateInstances(scene.Instances, drawingIds, $"scene '{scene.Id}'");
             ValidateSceneCanvas(scene.Canvas, imageAssetIds, scene.Id);
-            var (layerIds, contentLayerIds) = ValidateSceneLayerSnapshot(scene.Layers, scene.Id);
+            var (layerIds, contentLayerIds) = ValidateSceneLayerSnapshot(scene.Layers, scene.Id, imageAssetIds);
             foreach (var layer in scene.Layers.Layers)
                 if (layer.MaskScene is { } mask) ValidateImportedSvgAssetReferences(mask, svgAssetIds);
             var lightIds = ValidateSceneLights(scene.Lights, layerIds, scene.Instances, scene.Id);
@@ -1463,7 +1463,7 @@ internal static class ProjectVaultStore
             {
                 Id = point.Id, X = point.X, Y = point.Y, Z = point.Z
             }).ToArray(), scene.Id);
-            var (layerIds, contentLayerIds) = ValidateSceneLayerSnapshot(scene.Layers, scene.Id);
+            var (layerIds, contentLayerIds) = ValidateSceneLayerSnapshot(scene.Layers, scene.Id, imageAssetIds);
             var lightIds = ValidateSceneLights(scene.Lights, layerIds, scene.Instances, scene.Id);
             var shotIds = ValidateSceneShots(scene.Shots, scene.Id);
             var timelineTargetIds = layerIds.Concat(lightIds).Concat(shotIds).ToArray();
@@ -1653,11 +1653,9 @@ internal static class ProjectVaultStore
         {
             throw new InvalidDataException($"The timeline for scene '{expectedSceneId}' is invalid.");
         }
-        var (layerIds, contentLayerIds) = ValidateSceneLayerSnapshot(document.Layers, expectedSceneId);
-        ValidateSceneCanvas(
-            document.Canvas,
-            imageAssets.Select(item => item.Id).ToHashSet(StringComparer.Ordinal),
-            expectedSceneId);
+        var imageIds = imageAssets.Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
+        var (layerIds, contentLayerIds) = ValidateSceneLayerSnapshot(document.Layers, expectedSceneId, imageIds);
+        ValidateSceneCanvas(document.Canvas, imageIds, expectedSceneId);
         var drawingIds = drawings.Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
         ValidateInstances(document.Instances, drawingIds, $"scene '{expectedSceneId}'");
         var lightIds = ValidateSceneLights(document.Lights, layerIds, document.Instances, expectedSceneId);
@@ -1774,13 +1772,15 @@ internal static class ProjectVaultStore
 
     private static (string[] LayerIds, string[] ContentLayerIds) ValidateSceneLayerSnapshot(
         SceneLayerSnapshot snapshot,
-        string sceneId)
+        string sceneId,
+        IReadOnlySet<string> imageIds)
     {
         if (snapshot.Layers is null || snapshot.Layers.Length == 0 || snapshot.InstanceLayerIds is null)
         {
             throw new InvalidDataException($"Scene '{sceneId}' has incomplete layer metadata.");
         }
 
+        McParticleEffect.ValidateSnapshot(snapshot, imageIds);
         var layers = snapshot.Layers;
         ValidateUniqueIds(layers.Select(item => item?.Id), "scene layer");
         if (layers.Any(layer => layer is null

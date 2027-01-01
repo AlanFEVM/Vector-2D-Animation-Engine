@@ -9,19 +9,20 @@ internal sealed partial class MainForm
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern uint GetClipboardSequenceNumber();
 
-    private bool TryPasteClipboardImage()
+    private bool TryPasteClipboardResource(bool inPlace = false, bool animateOnly = false)
     {
         if (ContainsFocusedEditor(this)) return false;
         var sequence = GetClipboardSequenceNumber();
         if (sequence != 0 && _internalClipboardSequence == sequence) return false;
-        _internalClipboardSequence = null;
-        ClearStageClipboard();
-        _timelineClipboard = null;
         if (_playing || HasActiveCanvasPointerInteraction() || _materialEditSession is not null) return true;
         try
         {
             var clipboard = Clipboard.GetDataObject();
-            return TryPasteClipboardFiles(clipboard) || PasteClipboardImage(clipboard);
+            if (animateOnly && clipboard?.GetDataPresent(AnimatePictureFormat, autoConvert: false) != true) return false;
+            _internalClipboardSequence = null;
+            ClearStageClipboard();
+            _timelineClipboard = null;
+            return PasteClipboardResource(clipboard, inPlace);
         }
         catch (Exception exception) when (exception is System.Runtime.InteropServices.ExternalException
             or ArgumentException or IOException or InvalidDataException or OutOfMemoryException

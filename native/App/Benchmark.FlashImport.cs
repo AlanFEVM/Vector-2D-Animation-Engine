@@ -19,6 +19,8 @@ internal static partial class Benchmark
         {
             var document = FlashAnimationFixture();
             var symbol = FlashSymbolFixture();
+            AssertAnimateClipboard(root, symbol);
+            AssertAnimateTimelineClipboard(root, symbol);
             AssertFlashPublishVisibility(root);
             AssertDirectImportBatch(root, symbol);
             AssertFlashLibraryOrder(root);
@@ -2381,6 +2383,97 @@ internal static partial class Benchmark
             AssertTimeline(stage.LayerContentHighlightVisible, "Selecting another imported layer did not restore highlighting.");
         }
         finally { Directory.Delete(root, recursive: true); }
+    }
+
+    private static void AssertAnimateClipboard(string root, string leaf)
+    {
+        const string format = "Flash 11 Picture";
+        var archive = Path.Combine(root, "Selection.fla");
+        var document = $"""
+            <DOMDocument xmlns="{FlashFixtureNamespace}" width="160" height="120" frameRate="24">
+              <symbols><Include href="Leaf.xml"/><Include href="Parent.xml"/></symbols>
+              <timelines><DOMTimeline name="Selection"><layers><DOMLayer name="Layer 1"><frames>
+                <DOMFrame index="0"><elements><DOMSymbolInstance libraryItemName="Parent" symbolType="graphic" loop="single frame">
+                  <matrix><Matrix a="2" d="3" tx="20" ty="30"/></matrix>
+                </DOMSymbolInstance></elements></DOMFrame>
+              </frames></DOMLayer></layers></DOMTimeline></timelines>
+            </DOMDocument>
+            """;
+        var parent = leaf.Replace("Leaf", "Parent", StringComparison.Ordinal).Replace(FlashSquareFixture("#FF0000"),
+            "<DOMSymbolInstance libraryItemName=\"Leaf\"/>", StringComparison.Ordinal);
+        WriteFlashZipFixture(archive, ("mimetype", "application/vnd.adobe.xfl"), ("DOMDocument.xml", document),
+            ("LIBRARY/Leaf.xml", leaf), ("LIBRARY/Parent.xml", parent));
+        using var stream = new MemoryStream(File.ReadAllBytes(archive)) { Position = 3 };
+        using var preview = new Bitmap(8, 8);
+        var data = new DataObject(DataFormats.Bitmap, preview);
+        data.SetData(format, false, stream);
+        using var form = new MainForm();
+        var project = (VectorProject)RequireField(typeof(MainForm), "_project").GetValue(form)!;
+        var host = project.DrawingObjects[0];
+        var paste = RequireMethod(typeof(MainForm), "PasteClipboardResource", [typeof(IDataObject), typeof(bool)]);
+        AssertTimeline(paste.Invoke(form, [data, true]) is true && stream.Position == 3 && project.ImageAssets.Count == 0
+            && host.Instances.Count == 1, "Animate paste chose the preview bitmap or consumed the clipboard stream.");
+        var instance = host.Instances.Single();
+        var nested = project.DrawingObjects.Single(symbol => symbol.Id == instance.DrawingObjectId);
+        var artwork = project.DrawingObjects.Single(symbol => symbol.Id == nested.Instances.Single().DrawingObjectId);
+        AssertTimeline(instance.X == VectorUnits.FromPixels(-60) && instance.Y == VectorUnits.FromPixels(-30)
+            && instance.ScaleX == 2 && instance.ScaleY == 3 && instance.PlaybackMode == DrawingObjectPlaybackMode.HoldFrame
+            && artwork.Scene.ObjectCount > 0 && artwork.Scene.ShapeKind[0] is ShapeKind.Path or ShapeKind.Freeform,
+            "Animate paste lost native geometry, nested symbol references, playback or stage registration.");
+        AssertTimeline(RequireMethod(typeof(MainForm), "UndoLastEdit").Invoke(form, null) is true && host.Instances.Count == 0,
+            "Animate paste could not be undone in one step.");
+        var invalid = new DataObject(format, FlashOleFixture());
+        ExpectInvalidData(() => MainForm.ReadAnimatePicture(invalid), "Clipboard data reached the legacy FLA converter.");
+    }
+
+    private static void AssertAnimateTimelineClipboard(string root, string leaf)
+    {
+        const string name = "V2D_Timeline_v1_1798776911537";
+        var archive = Path.Combine(root, "ClipboardTimeline.fla");
+        var document = $"""
+            <DOMDocument xmlns="{FlashFixtureNamespace}" width="640" height="360" frameRate="30">
+              <symbols><Include href="Leaf.xml"/><Include href="{name}.xml"/></symbols>
+              <timelines><DOMTimeline name="Selection"><layers><DOMLayer name="Layer 1"><frames>
+                <DOMFrame index="0"><elements><DOMSymbolInstance libraryItemName="{name}" symbolType="graphic"/></elements></DOMFrame>
+              </frames></DOMLayer></layers></DOMTimeline></timelines>
+            </DOMDocument>
+            """;
+        var timeline = $"""
+            <DOMSymbolItem xmlns="{FlashFixtureNamespace}" name="{name}" symbolType="graphic">
+              <timeline><DOMTimeline name="{name}"><layers>
+                <DOMLayer name="Ink"><frames>
+                  <DOMFrame index="0" duration="2"><elements>{FlashSquareFixture("#FF0000")}</elements></DOMFrame>
+                  <DOMFrame index="2"><elements/></DOMFrame>
+                </frames></DOMLayer>
+                <DOMLayer name="Actor"><frames>
+                  <DOMFrame index="0" duration="3"><elements><DOMSymbolInstance libraryItemName="Leaf" symbolType="graphic"/></elements></DOMFrame>
+                </frames></DOMLayer>
+              </layers></DOMTimeline></timeline>
+            </DOMSymbolItem>
+            """;
+        WriteFlashZipFixture(archive, ("DOMDocument.xml", document), ("LIBRARY/Leaf.xml", leaf),
+            ($"LIBRARY/{name}.xml", timeline));
+        using var stream = new MemoryStream(File.ReadAllBytes(archive));
+        using var form = new MainForm();
+        var host = ((VectorProject)RequireField(typeof(MainForm), "_project").GetValue(form)!).DrawingObjects[0];
+        var originalId = host.Scene.LayerIds[0];
+        host.Timeline.SetTrackDuration(host.Timeline.Tracks[0].Id, 20);
+        RequireMethod(typeof(MainForm), "SetFrame", [typeof(int), typeof(bool), typeof(bool), typeof(bool)])
+            .Invoke(form, [7, true, true, false]);
+        var paste = RequireMethod(typeof(MainForm), "PasteClipboardResource", [typeof(IDataObject), typeof(bool)]);
+        paste.Invoke(form, [new DataObject("Flash 11 Picture", stream), false]);
+        AssertTimeline(host.Scene.LayerCount == 3 && host.Scene.LayerIds[2] == originalId
+            && host.Scene.LayerNames[0] == "Ink" && host.Scene.LayerNames[1] == "Actor"
+            && host.Instances.Single().SceneLayerId == host.Scene.LayerIds[1]
+            && host.Scene.ObjectCount > 0 && !host.Scene.IsObjectActive(0, 6)
+            && host.Scene.IsObjectActive(0, 7) && host.Scene.IsObjectActive(0, 8)
+            && !host.Scene.IsObjectActive(0, 9) && host.Timeline.Tracks[1].Duration == 10,
+            "Animate frame paste lost the blank lead-in, held exposure, layer order, or nested placement.");
+        AssertTimeline(RequireMethod(typeof(MainForm), "UndoLastEdit").Invoke(form, null) is true
+            && host.Scene.LayerCount == 1 && host.Instances.Count == 0
+            && RequireMethod(typeof(MainForm), "RedoLastEdit").Invoke(form, null) is true
+            && host.Instances.Single().SceneLayerId == host.Scene.LayerIds[1],
+            "Animate timeline history did not restore the pasted instance on its own row.");
     }
 
     private static string FlashAnimationFixture() => $"""

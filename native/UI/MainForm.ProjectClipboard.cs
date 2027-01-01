@@ -116,6 +116,12 @@ internal sealed partial class MainForm
                 svgIds.Add(svgId);
         }
 
+        return ImportClipboardAssets(source, imageIds, svgIds, addedImages, addedSvgs);
+    }
+
+    private Dictionary<string, string> ImportClipboardAssets(VectorProject source, HashSet<string> imageIds,
+        HashSet<string> svgIds, List<string> addedImages, List<string> addedSvgs)
+    {
         var assetIds = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var id in imageIds)
         {

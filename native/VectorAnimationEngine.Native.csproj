@@ -12,6 +12,8 @@
     <TieredCompilation>false</TieredCompilation>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="..\scripts\animate\*.jsfl;..\scripts\animate\V2D.xml"
+                      LogicalName="VectorAnimationEngine.Animate.%(Filename)%(Extension)" WithCulture="false" />
     <EmbeddedResource Include="Rendering\SymbolFilters.hlsl" LogicalName="SymbolFilters.hlsl" />
     <EmbeddedResource Include="Rendering\StageGpuGlow.hlsl" LogicalName="StageGpuGlow.hlsl" />
     <_FilterCompiler Include="$(MSBuildProgramFiles32)\Windows Kits\10\bin\10.*\x64\fxc.exe"
@@ -104,6 +106,9 @@
     <Compile Remove="Extensions\MinecraftScene\Diagnostics.MinecraftBlockBrushDrag.cs" />
   </ItemGroup>
   <ItemGroup>
+    <EmbeddedResource Include="..\assets\branding\character-pair.svg" LogicalName="CharacterStudio.Pair.svg" />
+    <EmbeddedResource Include="..\assets\branding\character-weapon.svg" LogicalName="CharacterStudio.Weapon.svg" />
+    <EmbeddedResource Include="..\assets\branding\character-misc.svg" LogicalName="CharacterStudio.Misc.svg" />
     <EmbeddedResource Include="..\assets\branding\startup\*.png"
                       LogicalName="Startup.%(Filename).png" />
     <EmbeddedResource Include="$(BrandingIcon)"

@@ -3428,7 +3428,7 @@ internal sealed partial class MainForm : Form
             if (keyData == (Keys.Control | Keys.V))
             {
                 if (_playing || HasActiveCanvasPointerInteraction()) return true;
-                if (TryPasteClipboardImage()) return true;
+                if (TryPasteClipboardResource()) return true;
                 if (_timeline.ContainsFocus && !HasForeignStageClipboard) PasteTimelineFrames();
                 else PasteCopiedObjects();
                 return true;

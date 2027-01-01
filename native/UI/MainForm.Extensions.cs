@@ -7,6 +7,7 @@ internal sealed partial class MainForm
     partial void CreateNativeExtensionInspector(ref Control? panel);
     partial void RefreshNativeExtensionInspector();
     partial void CreateNativeEnvironmentInspector(ref Control? panel);
+    partial void CreateNativeParticleInspector(ref Control? panel);
     partial void RefreshNativeEnvironmentInspector();
     partial void ResolveNativeMoonTexture(int phase, ref BitmapImageRaster? texture);
     partial void RefreshNativeExtensionChunkOutline();

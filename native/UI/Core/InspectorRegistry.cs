@@ -3,7 +3,7 @@ namespace VectorAnimationEngine;
 // Stable identifiers. Neither shortcut assignment nor visual order depends on enum order.
 internal enum InspectorCategory
 {
-    None, Color, Physics, Camera, Scene, Tools, Document, Extension, Environment, FlaDiagnostics
+    None, Color, Physics, Camera, Scene, Tools, Document, Extension, Environment, FlaDiagnostics, Characters, Particles
 }
 
 /// <summary>One workbench's page definitions, in navigation order. The WinForms parent owns the views.</summary>

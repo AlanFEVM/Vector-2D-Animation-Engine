@@ -98,6 +98,7 @@ internal sealed partial class MainForm
         WireMinecraftPalette(generator.BlockPalette);
         generator.GenerateRequested += plan => GenerateMinecraftScene(generator, plan);
         generator.ExitChunkRequested += () => CloseNativeExtensionChunk(restoreTimeline: true);
+        generator.BreakRequested += RequestBlockBreak;
         // The panel is one of the entry points for the block brush; it switches the workspace tool
         // instead of keeping a second tool state of its own.
         generator.MaterialChanged += ChooseMinecraftPaintMaterial;
@@ -147,6 +148,7 @@ internal sealed partial class MainForm
         if (_minecraftChunkEditor is { } editor && ReferenceEquals(editor.Scene, scene))
             panel.BeginChunkEditing(editor.Chunk);
         if (scene?.BlockGrid is { } activeGrid) RefreshMinecraftMaterialOrder(activeGrid);
+        RefreshParticleInspector();
     }
 
     partial void HandleNativeExtensionStageClick(MouseEventArgs e, ref bool handled)
@@ -185,7 +187,7 @@ internal sealed partial class MainForm
 
         var pick = e.Button == MouseButtons.Left && (IsAltPressed() || _minecraftAction == BlockAction.Pick);
         if (!blockBrush && !pick && _minecraftAction == BlockAction.None && !IsControlPressed()
-            && (!_inspectorPanelOpen || _inspectorCategory != InspectorCategory.Extension)) OpenMinecraftSceneExtension();
+            && (!_inspectorPanelOpen || _inspectorCategory is not (InspectorCategory.Extension or InspectorCategory.Particles))) OpenMinecraftSceneExtension();
         grid = MinecraftGridAtPlayhead(scene, grid);
 
         if (e.Button == MouseButtons.Right)
@@ -242,6 +244,7 @@ internal sealed partial class MainForm
                 return;
             }
             _stage.HideBlockLayerHighlightTemporarily();
+            ClearParticleTarget();
             panel.ReportBlockEdit(UiLocalization.T("No visible block here."));
             return;
         }
@@ -317,6 +320,7 @@ internal sealed partial class MainForm
             _timeline.ActiveTrackIndex = TrackIndex(timeline, track.Id);
         MinecraftBlockMaterial = material;
         panel.SelectMaterial(material);
+        RememberParticleTarget(cell);
         RefreshNativeExtensionInspector();
         ReportMinecraftBlock(panel, grid, cell, material);
     }

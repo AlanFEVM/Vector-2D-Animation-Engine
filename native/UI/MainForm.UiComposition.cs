@@ -33,12 +33,20 @@ internal sealed partial class MainForm
             CreateNativeEnvironmentInspector(ref _environmentInspectorPage);
             var generator = new InspectorRegistry.Page(InspectorCategory.Extension, "Minecraft Scene",
                 SvgIconKind.MinecraftImportFile, extension);
-            groups.Add(_environmentInspectorPage is { } environment
-                ? new(InspectorCategory.Extension, "Extensions", SvgIconKind.MinecraftScene, new Panel(), generator,
-                    new(InspectorCategory.Environment, "MC Environment", SvgIconKind.MinecraftEnvironment,
-                        environment, RequiredWorkspace: SceneWorkspace))
-                : new(InspectorCategory.Extension, "Extensions", SvgIconKind.MinecraftScene, null, generator));
+            List<InspectorRegistry.Page> pages = [generator];
+            if (_environmentInspectorPage is { } environment)
+                pages.Add(new(InspectorCategory.Environment, "MC Environment", SvgIconKind.MinecraftEnvironment,
+                    environment, RequiredWorkspace: SceneWorkspace));
+            Control? particles = null;
+            CreateNativeParticleInspector(ref particles);
+            if (particles is not null)
+                pages.Add(new(InspectorCategory.Particles, "MC Particles", SvgIconKind.MinecraftParticles,
+                    particles, RequiredWorkspace: SceneWorkspace));
+            groups.Add(new(InspectorCategory.Extension, "Extensions", SvgIconKind.MinecraftScene,
+                pages.Count > 1 ? new Panel() : null, [.. pages]));
         }
+        groups.Add(new(new InspectorRegistry.Page(InspectorCategory.Characters, "Character Studio",
+            SvgIconKind.CharacterStudio, CreateCharacterStudio())));
         return new(_inspectorUnavailablePage, [.. groups]);
     }
 

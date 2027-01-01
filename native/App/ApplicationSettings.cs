@@ -61,6 +61,7 @@ internal sealed record ApplicationSettings
     public const int DefaultTimelineExposureColorArgb = unchecked((int)0xFF4FB3A2);
 
     public ToolShortcutPreset ToolShortcutPreset { get; init; } = ToolShortcutPreset.TraditionalFlash;
+    public bool AutoConfigureAnimateClipboard { get; init; } = true;
     public string ActiveShortcutProfileId { get; init; } = "";
     public ShortcutProfileRecord[] CustomShortcutProfiles { get; init; } = [];
     public decimal[] BrushSizePresets { get; init; } = [];

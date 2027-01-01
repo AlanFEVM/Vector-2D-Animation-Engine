@@ -199,6 +199,14 @@ internal sealed class DrawingObjectSymbolPackage
     internal void Write(string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        var compressed = Encode();
+        var directory = Path.GetDirectoryName(Path.GetFullPath(path));
+        if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
+        File.WriteAllBytes(path, compressed);
+    }
+
+    internal byte[] Encode()
+    {
         Validate();
         var json = JsonSerializer.SerializeToUtf8Bytes(this, JsonOptions);
         if (json.LongLength > MaxDecodedBytes)
@@ -209,9 +217,7 @@ internal sealed class DrawingObjectSymbolPackage
         var compressed = ProjectPayloadCompression.Compress(json);
         if (compressed.LongLength > MaxPackageBytes)
             throw new InvalidDataException("The symbol package exceeds the supported file size limit.");
-        var directory = Path.GetDirectoryName(Path.GetFullPath(path));
-        if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
-        File.WriteAllBytes(path, compressed);
+        return compressed;
     }
 
     /// <summary>
@@ -228,9 +234,14 @@ internal sealed class DrawingObjectSymbolPackage
             throw new InvalidDataException("The symbol package exceeds the supported file size limit.");
         }
 
-        var decoded = ProjectPayloadCompression.Decompress(
-            File.ReadAllBytes(path),
-            checked((int)MaxDecodedBytes));
+        return Decode(File.ReadAllBytes(path));
+    }
+
+    internal static DrawingObjectSymbolPackage Decode(byte[] compressed)
+    {
+        if (compressed.LongLength > MaxPackageBytes)
+            throw new InvalidDataException("The symbol package exceeds the supported file size limit.");
+        var decoded = ProjectPayloadCompression.Decompress(compressed, checked((int)MaxDecodedBytes));
         DrawingObjectSymbolPackage package;
         try
         {

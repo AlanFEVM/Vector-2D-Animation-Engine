@@ -585,6 +585,7 @@ internal sealed partial class MainForm
     private void RevealToolInspectorForActivation()
     {
         if (_playing || _syncingFrame || !CommitTextEdit()) return;
+        if (_inspectorCategory == InspectorCategory.Characters && IsSelectionArrow(_tool)) return;
         _inspectorToolContextActive = true;
         _objectInspectorSelectionPending = false;
         RevealInspectorCategory(DefaultInspectorCategory(_tool), "tool activation");
@@ -592,7 +593,8 @@ internal sealed partial class MainForm
 
     private InspectorCategory ResolvePendingObjectInspectorCategory()
     {
-        if (_inspectorPages.GroupOf(_inspectorCategory) == InspectorCategory.Extension) return _inspectorCategory;
+        if (_inspectorPages.GroupOf(_inspectorCategory) is InspectorCategory.Extension or InspectorCategory.Characters)
+            return _inspectorCategory;
         var hasTarget = HasInspectorObjectTarget();
         if (_objectInspectorSelectionPending && _inspectorPanelOpen && !_playing && !_syncingFrame && hasTarget)
             return InspectorCategory.None;

@@ -41,6 +41,14 @@ internal static class DrawingObjectSymbolPackageService
         if (drawingObjectIds.Count == 0) throw new ArgumentException("The package needs at least one symbol.", nameof(drawingObjectIds));
         var roots = drawingObjectIds.Select(id => FindDrawingObject(project, id)
             ?? throw new InvalidOperationException("The symbol is not available in the current project.")).ToArray();
+        return CaptureRoots(project, roots);
+    }
+
+    // Character intake may supply detached roots. All of their children must
+    // still belong to the source project, just like ordinary Vault references.
+    internal static DrawingObjectSymbolPackage CaptureRoots(VectorProject project, DrawingObjectDefinition[] roots)
+    {
+        if (roots.Length == 0) throw new InvalidDataException("No symbols to capture.");
         var root = roots[0];
         var closure = CollectClosure(project, roots);
         var svgAssets = CaptureSvgAssets(project, closure);

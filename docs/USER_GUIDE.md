@@ -426,6 +426,34 @@ Light-theme selectors no longer produce black text ghosting. Expanding Harmony r
 
 Inspector numeric fields scroll their surrounding column by default. With Windows set to three lines per notch, panels smoothly scroll 30 logical pixels per notch. Consecutive wheel inputs and small touchpad deltas accumulate, and the system's zero-line setting is respected. Type, use steppers or scrub to edit. Invalid and out-of-range input shows an error without silently clamping it. Esc restores the value from the start of editing. Tab reveals the next focused field. Mixed numeric values are identified before a new value is applied to the selection.
 
+### 角色工作台 / Character Studio
+
+1. 导入 FLA 后，点击右边栏的头像标签打开 **角色工作台**。它与 MC 标签同级，未安装 MC 时也可使用。素材库底部的 **角色工作台** 和 **扩展 → 角色工作台** 都会切到同一页。点首页的 **＋ 添加** 后会打开素材库，用 `Ctrl` 或 `Shift` 在素材库中多选元件，直接拖进面板。也可以拖入角色文件夹，或用选择箭头框选舞台上的多个元件后，从总选框拖进面板。**读取舞台选区** 也可添加单个元件。切换标签会保留草稿，只有角色页可见且正在添加角色时才会接管舞台多选拖动。独立路径、文字或图片需先转换为元件。
+2. 在 **确认导入 · 部件与帧** 选择 **同一角色**，填写一次角色名。只框选了一排头部时，点 **全选 → 添加分类 → 头部**。如果选了整张素材表，按住 `Ctrl` 逐张点选，或用 `Shift` 选一段，再点 **添加分类**，依次指定头部、手部、躯体组、身体、脚部等，也可自定义分类。点 **选同类** 选中本批里同一部件的帧。要分别导入多名角色、武器或杂物时，选 **按素材分组**，再检查素材名、类型和分类。
+
+   **排列角度**。舞台选区保留当前显示的元件帧，按图稿中心从左到右排列。素材库依据文件夹、元件名和源帧顺序预填。检查引擎建议的角度，拖动方向盘预览，单选缩略图用左右箭头调整顺序。单选时，批量操作作用于本批当前分类的所有帧。多选时，只处理选中的同类帧。可在 **角度排列** 输入起止角度并点 **应用**，如 3 帧从 −60° 到 60° 得到 −60°、0°、60°。调换起止值可倒排。整圈不重复起点，超过 180° 的角度会换算成等效负角度。也可选普通帧序列清除角度，或单选后调整单帧角度。
+
+   **帧命名**。单选后直接改 **单帧名称**。批量时选择 **名称 + 序号**、**名称 + 角度** 或 **仅角度**。前两种可填写统一名称和后缀，例如 `头_01_A` 或 `头_45°_A`。点 **应用** 后核对缩略图。帧名保存在角色中，源元件名称保持不变。
+
+   **继续添加**。点 **确认导入** 回到角色草稿。框选下一批后点 **＋ 添加部件 → 添加舞台选区**，或直接拖入素材。面板只显示本批，同名分类会接在已有帧之后。取消保留之前的草稿。用 **＋ 添加部件 → 整理全部部件** 可统一调整所有批次。最后点 **保存角色** 才写入本地库。多个草稿可点 **保存当前** 或 **••• → 全部保存**。
+
+   **多层头部**。一起框选头底、眼镜、面罩等元件。舞台上大幅重叠的图稿会尝试叠为一帧。若有遗漏，多选同一朝向的缩略图，点 **叠为一帧**，再选 **头部** 和角度。选错时点 **拆层**。展开右侧 **图层**，按从前到后列出，可用上下箭头调整前后顺序，也可调整 X、Y 偏移。舞台选区保留相对位置，素材库元件按各自原点叠放。组合会保存为可编辑的嵌套元件。原本就在同一个元件内的多层图稿直接随元件保留。
+3. **整体联动** 优先使用躯体组，缺少时使用身体与腰部，并匹配同方向的头部和帽子。位置根据图稿边界估算。手势、鞋靴及道具可单独选用。保存前选中具体部件和帧，从 **•••** 调整顺序、方向或整体对位。已保存的角色可用 **复制并调整部件** 创建变体。
+4. **我的皮肤** 首页只显示三个分类入口和各自的数量。上方的 **角色** 卡片用双人插画作封面，下方的 **武器** 和 **杂物** 卡片分别用 MP5 和一组带红色三角标记的道具作封面。点击分类查看素材，点击素材进入选帧。点 **返回** 可回到列表，点 **首页** 回到三个分类。首页搜索会查找全部素材，分类页搜索仅查找当前分类。在分类页点 **＋ 添加** 可指定导入类别。角色优先显示正面，武器优先显示名称含“整枪”的帧。也可将已保存的素材卡片直接拖到舞台。分类不合适时，在选帧页点 **••• → 分类** 修改。旧角色包默认放在角色区。选帧页上方的横排头像可快速切人，记住本次会话上次查看的部件和帧，切换部件时优先保留朝向。方向盘和帧缩略图采用透明底，按显示尺寸重绘矢量图稿。拖动方向盘、滚轮逐帧切换，或使用滑块、数字框及缩略图选帧。保存后，拖动头像、圆盘中央的角色、帧缩略图或底部按钮到舞台上的目标位置，也可点 **插入舞台** 放到视口中央。选中从面板插入的单个实例后，同一角色和部件的帧选择会同步到舞台，沿用自动关键帧设置。一次连续拖动可一步撤销，拖动中按 `Esc` 取消。浏览其他部件不会替换选中的实例。
+5. 本地角色库保存在 `%LOCALAPPDATA%\VectorAnimationEngine\Characters`，保存后无需再打开原 FLA。通过 **•••** 可重命名、删除或导出自包含的 `.v2dCharacter` 角色包。删除本地条目不会移除工程内已经放置的元件。
+
+After importing an FLA, click the portrait tab in the right sidebar to open **Character Studio**. The tab works with or without the MC extension. **Characters** in the library footer and **Extensions → Character Studio** open the same tab. Switching tabs preserves your draft. Click **+ Add** on **My skins**, then drag selected symbols, folders or multiple selected stage instances into the panel. **Use stage selection** also accepts one stage instance. Convert raw artwork to symbols first. During intake, the selection arrow drags a multi-selection to the panel.
+
+In **Review parts and frames**, choose **One character** and enter a name once. For a row of heads, choose **All → Assign part → Head**. For a full sheet, Ctrl-click individual frames or Shift-click a range and assign each selection to a part such as Hands, Torso, Body or Feet. Custom parts are supported. **Same part** selects matching frames in this batch. Use **By asset** to review separate characters, weapons or props.
+
+Stage poses keep their displayed frames in left-to-right order. Vault selections use names, folders and source frame order. Use the dial to preview a direction and the arrows to move a single frame. Batch actions affect the current part when one frame is selected, or only the selected frames when several belong to the same part. Under **Direction**, set a **Custom range** and click **Apply**. Three frames from −60° to 60° give −60°, 0° and 60°. Reverse the endpoints for descending order. A full turn skips the repeated endpoint.
+
+Under **Frame names**, edit one frame directly or combine a base name with a number or angle and an optional suffix. Choose **Angle only** for names such as `45°`. Click **Apply** and check the thumbnails. Source symbols keep their names. **Confirm** returns to the draft. Select the next batch and choose **+ Add part → Add stage selection**, or drag it in. Matching parts gain frames at the end. Cancel keeps the earlier draft. Use **+ Add part → Review all parts** to edit previous batches together, then **Save character** to write to the local library.
+
+For layered heads, select the face, glasses and other overlays together. Strongly overlapping stage items can appear as a single pose. Use **Stack** or **Split** to correct the grouping, choose **Head**, then adjust the front-to-back order and X/Y offsets. The nested symbol keeps the layers editable. The whole-character view aligns matching torso, head and hat directions using estimated artwork bounds. Hands, boots and props are separate choices.
+
+**My skins** opens with three category cards and item counts. The wide **Characters** card shows two figures. Below it, an MP5 marks **Weapons** and a group of props with a red triangle marks **Misc**. Choose a category to browse its assets, then click an asset to pick a frame. **Back** returns to the list and **Home** returns to the categories. Search from Home across the collection, or search within an open category. **+ Add** inside a category assigns new assets to it. Cards preview the front pose or complete weapon when labeled. Drag a saved card to the stage to place it. Use **••• → Category** to move an item. Older packs appear under Characters. Switching portraits in the frame picker recalls each character’s last part and frame for the session. The dial and frame thumbnails render vector artwork at the display size on a transparent background. Use the dial, slider, number field or thumbnails to pick a pose. After saving, click **Insert on stage** or drag a portrait, the center artwork, a frame thumbnail or the insert button onto the stage. With one matching placed instance selected, scrubbing edits its held frame with the current Auto Key setting. Press Esc to cancel a drag. Saved entries work across projects without the original FLA. Use **•••** to create a variant, rename, delete or export a self-contained `.v2dCharacter` pack. Placed symbols stay in the project when the local entry is deleted.
+
 ### 本地插件 / Local plugins
 
 1. 打开 **扩展 → 插件管理器 → 安装或更新**，选择一个 `.V2DPlugin`，也可将文件拖入 **扩展 → 导入扩展…**。仍可导入旧版 `.zip`。若顶栏没有入口，勾选 **视图 → 扩展**。
@@ -532,6 +560,28 @@ Browsing, searching and selecting leave the project unchanged. The first success
 粉红色花簇、野花簇和枯叶堆贴在各自方格的底边，略微向下露出。16 px 方格中的贴图宽 16 px、高 1.52 px，其他格尺寸按比例缩放。重新打开旧工程时，仍关联方块格的整格贴图也会按此显示。它们属于原区块和深度层，选中该深度后可用方块擦除工具清除对应的格子。
 
 Pink petals, wildflowers, and leaf litter sit along the bottom of their cells and extend slightly below the edge. Their textures are 16 px wide and 1.52 px high in a 16 px cell and scale with other cell sizes. Reopening an older project updates full-cell textures that are still tied to the block grid. They belong to their original chunk and depth layer. Select that depth and use the Block Erase Tool on their cells to remove them.
+
+### 方块破坏与 MC 粒子 / Block breaking and MC particles
+
+在二维正视图暂停播放，双击进入可编辑区块。用 **定位** 单击一个方块，或右键从同一位置的深度列表中选择方块。点选轮廓只记录破坏目标，不限制画笔范围。要一次破坏多格，在同一深度用 **Ctrl** 框选。点击方块编辑区或 **方块操作** 菜单中的 **添加破坏粒子**。隐藏、锁定和空格不能作为破坏目标。
+
+1. 在 **破坏时间** 选择 **此帧**、延迟 1 至 4 帧，或输入 0 至 600 帧。多选时，**每格间隔** 为 0 表示同时破坏，正数表示按从左到右、从上到下的顺序逐格延迟，跳过空格。
+2. **动画时长** 默认 12 帧，可输入 1 至 600 帧。例如从第 24 帧延迟 2 帧，第 26 帧移除方块并产生碎片，第 37 帧为最后一帧，第 38 帧起不再显示粒子。延迟期间可以开启 **破坏前裂纹**。**生成掉落物** 会同时显示一件小型掉落物，随效果结束消失。
+3. 确认后，即使关闭自动关键帧，破坏也会写到指定帧。已有方块关键帧或补间横跨延迟区间时，先调整起始帧或延迟。后面的独立关键帧保留，可能重新显示方块。一次 **Ctrl+Z** 撤销本次方块和粒子操作。
+
+从右侧 MC 图标打开 **MC 粒子**。按中文名或 ID 搜索 115 种常规粒子、方块破坏和 6 个组合预设。悬停查看动画，点击查看预览和参数。常规粒子使用程序绘制的像素图案，破坏碎片取自工程方块贴图。**添加到舞台** 从当前帧开始计时，以视口中心为原点，水平和垂直偏移以格为单位。**绑定选中对象** 按场景实例的位置或独立图稿层上单个对象的中心逐帧生成。每个曝光中只能有一个跟随图稿。
+
+在 **静态碰撞体** 中可把选中图形或实例的外接矩形加入场景。开启 **落地碰撞** 时，生成过程会检测这些矩形及方块网格内的实心格。预览使用示意地面。修改目标运动、碰撞体或场景帧率后，从顶部列表选中效果，点击 **应用更改** 重新生成。相同输入和种子可重现运动。
+
+每个效果单独占一层，保存后可重新打开。**转为逐帧** 保留位图关键帧并解除参数控制。手工改动粒子图层后，面板会阻止覆盖已有图稿。删除粒子图层不会恢复已破坏的方块。大范围选择或长时动画会产生较多图层、关键帧和素材。
+
+Pause in the 2D front view and double-click an editable chunk. Use **Locate** to pick a block, right-click to choose its depth, or **Ctrl**-drag to select several cells at one depth. Choose **Add break particles** in Block editing or Block actions. Locked, hidden and empty cells are excluded.
+
+Choose **Now**, a 1–4 frame shortcut, or a delay of up to 600 frames. A positive **Interval per block** staggers the selected blocks in row order, skipping empty cells. **Duration** defaults to 12 frames and accepts 1–600. Starting at frame 24 with a two-frame delay breaks the block at frame 26 and shows debris through frame 37. Enable cracks during the delay or add a temporary dropped item. The break creates a key even with Auto Key off. Existing keys or tweens during the delay may require a shorter delay. Later keys remain intact and can restore the block. Undo reverses the whole operation.
+
+Open **MC Particles** under the MC icon. Search by name or ID, hover to preview and select an effect to adjust it. The library includes 115 regular effects, block breaking and six combinations. Regular effects use procedural pixel art. Debris samples the project texture. **Add to stage** starts at the playhead with offsets in block units from the viewport center. **Bind to selection** samples a scene instance or an artwork layer containing one object per exposure.
+
+**Static colliders** captures axis-aligned bounds of selected shapes or instances. Collision uses these rectangles and solid terrain cells. The preview uses a sample floor. After changing motion, colliders or frame rate, choose the effect from the top list and click **Apply changes** to resample it. Each effect has its own layer. **Bake frames** keeps the bitmap keys and detaches the settings. Manual edits are protected from regeneration. Deleting the particle layer leaves block edits intact. Large selections and long durations can create many layers, keys and assets.
 
 ### 三维搭建 / 3D block building
 
@@ -1592,7 +1642,7 @@ The timeline occupies only the column under the Stage: its right edge stops at t
 | `F6` | 插入关键帧并复制当前保持内容（按住时合并为一条撤销记录） |
 | `Shift+F6` | 清除关键帧，重新继承前一曝光 |
 | `F7` | 插入空白关键帧（按住时合并为一条撤销记录） |
-| `Ctrl+C` / `Ctrl+V` | 时间轴聚焦时复制/粘贴 Cel；新复制的系统剪贴板图片粘贴到当前绘图层的视图中心 |
+| `Ctrl+C` / `Ctrl+V` | 时间轴聚焦时复制/粘贴 Cel；从系统剪贴板粘贴图片或 Adobe Animate 舞台选区时，放在当前视图中心 |
 | `Reverse Frames` | 将选中时间范围内的帧按时间倒序排列 |
 
 在时间轴末帧执行 `F6` 时，如果末帧仍是保持曝光，会直接在末帧创建关键帧而不延长时间轴；如果末帧本身已经是关键帧，则先延长一帧，再在下一帧创建关键帧。
@@ -2321,6 +2371,38 @@ Converting content to a symbol preserves asset references, as does duplicating a
 
 Editable text is a single object. Click it with the Black Arrow, White Arrow, Free Transform, or Distort tool to select the whole object. Marquee selection also treats it as a whole. `Break Apart` (`Ctrl+B`) converts text to vector outlines. You can then use a marquee to cut and select part of the outlines. Text content and font properties are no longer editable.
 
+### 从 Adobe Animate 粘贴 / Paste from Adobe Animate
+
+在 Windows 版 Animate 舞台上选中图形或元件，按 `Ctrl+C`。回到 V2D 的基础绘图或场景二维正视图，选中可见、未锁定的内容层。按 `Ctrl+V` 将选区放在当前视图中心，或按 `Ctrl+Shift+V` 以两边的舞台中心为基准原位粘贴。无需先保存 FLA。`Ctrl+Z` 撤销本次放置，已导入的元件仍可在素材库中复用。
+
+V2D 优先读取 Animate 2024 提供的 `Flash 11 Picture` 数据。支持的矢量图形可继续编辑，嵌套元件保留引用和变换。需要分层才能保留叠放顺序或图层效果时，V2D 会创建「Animate 选区」元件。遇到转换差异时请查看提示。原生数据解析失败时不会自动改贴位图。若来源只提供图片，则按普通图片粘贴。要迁移整段时间轴，请导入 FLA。
+
+Copy a stage selection in Animate for Windows with `Ctrl+C`. Select a visible, unlocked content layer in Basic Drawing or the scene’s 2D front view. Use `Ctrl+V` to center the selection in the current view or `Ctrl+Shift+V` to align the two stage centers. Undo removes the placement and keeps imported symbols in the library.
+
+V2D prefers the `Flash 11 Picture` data supplied by Animate 2024. Supported vectors remain editable, and nested symbols retain their references and transforms. V2D groups split layers in an **Animate Selection** symbol to preserve stacking and effects. Review any conversion warnings. Invalid native data triggers an error without substituting a bitmap. Image-only clipboard data follows the regular image workflow. Import the FLA for a full timeline.
+
+#### 从 Animate 复制帧和图层 / Copy frames and layers from Animate
+
+Windows 上先运行过一次 Animate 2024，再启动 V2D。V2D 会为当前用户安装两个 An 命令。使用 An 默认键盘方案且没有自定义方案时，V2D 会备份 An 设置并选用 V2D 快捷键方案。若 An 已打开，请保持 V2D 运行，保存工作并退出 An，再打开 An。也可以在 An 关闭时重新启动 V2D。
+
+1. 在 An 时间轴上选中一段帧，可跨多层，按 `Ctrl+Shift+F7`（**命令 → V2D - Copy Frames**）。要复制整层，请选中图层名，按 `Ctrl+Shift+F8`（**命令 → V2D - Copy Layers**）。
+2. 在 V2D 基本绘图或场景的二维正视图中，把播放头移到起始帧，按 `Ctrl+V` 或在时间轴右键选「粘贴帧」。V2D 在顶部新建图层，按舞台中心对齐，保留帧数并采用目标工程的帧率。播放头前的新增图层为空白。
+3. 双击包含遮罩或文件夹的「Animate 时间轴」元件可编辑内部图层。传统补间可能转为可编辑的逐帧状态，原补间曲线不保留。整层复制会带上开头的空白帧，若舞台暂时为空，请查看首个非空关键帧。按 `Ctrl+Z` 一次撤销本次粘贴，已导入的库资源会保留。
+
+An 原有的 `Ctrl+C` 不变。An 自带的「复制帧」「复制图层」在本机测试中只更新 An 内部剪贴板。V2D 命令使用临时文档和系统剪贴板，不保存原工程。已有自定义键盘方案时，直接使用「命令」菜单，或在 An 的「编辑 → 键盘快捷键」中搜索 V2D 自行绑定。切回默认方案后，V2D 不会再次切换。
+
+如需停用自动配置，关闭 V2D 后在其 `settings.json` 中设置 `"AutoConfigureAnimateClipboard": false`。如需卸载，在 An 中切回原键盘方案并退出，移除 `%LOCALAPPDATA%\Adobe\Animate 2024\zh_CN\Configuration` 下的 `V2DTimeline.jsfl` 和 `Commands` 子目录中的两个 `V2D - Copy *.jsfl`，以及自动创建的 `%APPDATA%\Adobe\Animate\2024\Shortcuts\V2D.xml`。按实际语言替换 `zh_CN`。初次切换前的备份为 `Shortcuts` 上级目录中的 `Settings.xml.v2d.bak`。
+
+On Windows, run Animate 2024 at least once, then start V2D. V2D installs two commands for the current user. If Animate uses its default keyboard layout and has no custom presets, V2D backs up Animate settings and selects the V2D preset. If Animate is open, leave V2D running, save your work, quit Animate and reopen it. Alternatively, restart V2D while Animate is closed.
+
+Select a range across one or more layers in Animate and press `Ctrl+Shift+F7` (**Commands → V2D - Copy Frames**). For entire layers, select their names and press `Ctrl+Shift+F8` (**Commands → V2D - Copy Layers**). Existing custom presets are preserved. Use the menu or search for V2D in **Edit → Keyboard Shortcuts** to assign your own keys. V2D respects a later switch back to the default preset.
+
+In Basic Drawing or the scene’s 2D front view, move the playhead to the first destination frame. Press `Ctrl+V` or choose **Paste Frames** on the timeline. New rows appear at the top, aligned to the stage center, with blank frames before the playhead. The frame count is preserved at the destination project’s frame rate. A full layer includes its leading blank frames. Check the first nonblank keyframe if the stage looks empty. Open the **Animate Timeline** symbol to edit folders or masks. Classic tweens may become editable frame states without the original curves. Undo removes the placement and keeps imported library assets.
+
+Animate's original `Ctrl+C` stays unchanged. Its native Copy Frames and Copy Layers kept their data inside Animate in our tests. V2D commands use a temporary document and the system clipboard without saving the original.
+
+To disable automatic setup, close V2D and set `"AutoConfigureAnimateClipboard": false` in its `settings.json`. To uninstall, switch back to your original preset and quit Animate. Remove `V2DTimeline.jsfl` from `%LOCALAPPDATA%\Adobe\Animate 2024\en_US\Configuration`, both `V2D - Copy *.jsfl` files from its `Commands` subfolder and the generated `%APPDATA%\Adobe\Animate\2024\Shortcuts\V2D.xml`. Substitute your locale for `en_US`. The initial settings backup is `Settings.xml.v2d.bak` in the parent folder of `Shortcuts`.
+
 ### 导入图片
 
 对象选中或图层内容高亮时，轮廓随对象堆叠关系裁切：上方不透明填色和已确认不透明的位图会遮挡下方轮廓。此规则也适用于矢量形状、路径、线条、文字和 SVG 的高亮框；透明内容和复合填色的孔洞保留可见反馈。遮挡只影响编辑提示，不删除或修改对象几何。
@@ -3013,7 +3095,7 @@ Invoke-RestMethod -Uri 'http://127.0.0.1:43521/mcp/' -Method Post `
 | 方向键 / `Shift+方向键` | 2D 选择微移 1 / 10 文档像素，支持本地图形、元件实例及混合选择。Nudge 2D geometry, instances or a mixed selection by 1 / 10 document pixels. |
 | `Alt+A` / `Ctrl+Shift+I` | 取消全选 / 对当前帧可选对象反选。Deselect / invert current-frame selectable objects. |
 | `Ctrl+D` | 原位复制并接管选择；移动刚复制的内容后再按，重复该位移；继续按可重复排列。复制不会替换内部剪贴板。Duplicate in place, then repeat the displacement after moving the copy; the internal clipboard is retained. |
-| `Ctrl+Shift+V` | 将内部剪贴板的图形或实例粘贴到原坐标。Paste internal clipboard geometry or instances at their original coordinates. |
+| `Ctrl+Shift+V` | 内部图形或实例按原坐标粘贴，Animate 选区按舞台中心对齐。Paste internal artwork in place or align an Animate selection by stage center. |
 | `Ctrl+Alt+单击` | 依次选择指针下被遮挡的本地图形或场景根实例，场景命中遵循遮罩及锁定状态。Cycle through overlapping local shapes or scene root instances, respecting scene masks and locks. |
 | `Alt+框选` / `Shift+Alt+框选` | 从原选择减去框内对象 / 保留框内交集，支持本地图形及 2D 场景实例；在已选对象本体上使用 Alt 拖动时执行复制。Subtract / intersect a marquee with the original local geometry or 2D scene-instance selection; Alt dragging a selected body duplicates it. |
 | `Shift+拖拽` | 二维移动可沿水平、垂直或 45° 斜线拖动。任意变形旋转时以 45° 为步长。Constrain 2D moves and Free Transform rotations to 45° increments. |

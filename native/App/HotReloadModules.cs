@@ -66,6 +66,7 @@ internal static class HotReloadModuleResolver
         nameof(SceneCanvasDialog),
         "MinecraftSceneExtensionPanel",
         "MinecraftEnvironmentPanel",
+        "McParticlePanel", "McBreakDialog", "McParticlePreview", "McParticleGallery", "McParticleControls",
         "MinecraftMoonTextures",
         "MinecraftBlockPalette",
         "MinecraftBlockViewport",
@@ -374,6 +375,15 @@ internal static class HotReloadModuleResolver
             or nameof(ModernDialogForm)
             or nameof(HelloPage)
             or nameof(PluginManagerDialog)
+            or nameof(CharacterStudio)
+            or nameof(CharacterDirectionDial)
+            or nameof(CharacterFrameStrip)
+            or nameof(CharacterLibraryStore)
+            or nameof(CharacterCatalog)
+            or nameof(CharacterIntake)
+            or nameof(CharacterStack)
+            or nameof(CharacterLayer)
+            or nameof(CharacterRigBuilder)
             or nameof(PluginCommandDialog)
             or nameof(PluginUi)
             or nameof(PluginStore)
@@ -386,6 +396,7 @@ internal static class HotReloadModuleResolver
             or nameof(WorkspaceColorPickerPanel)
             or nameof(SceneCanvasDialog)
             or "MinecraftEnvironmentPanel"
+            or "McParticlePanel" or "McBreakDialog" or "McParticlePreview" or "McParticleGallery" or "McParticleControls"
             or nameof(ReleaseNotesCatalog)
             or nameof(ReleaseNotesDialog)
             or nameof(ReleaseNotesPanel)

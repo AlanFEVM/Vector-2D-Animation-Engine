@@ -68,6 +68,7 @@ internal sealed partial class MainForm
             SetMinecraftAction(BlockAction.Line);
         });
         Add("Select blocks (Ctrl)", () => SetMinecraftAction(BlockAction.Select));
+        Add("Add break particles", RequestBlockBreak, CanBreakBlocks());
         Add(selected ? "Replace in selection" : "Replace in chunk depth", () => SetMinecraftAction(BlockAction.Replace));
         menu.Items.Add(new ToolStripSeparator());
         Add("Copy", () => RunMinecraftSelectionCommand(BlockCommand.Copy), selected);
@@ -115,18 +116,22 @@ internal sealed partial class MainForm
 
     partial void ClearNativeExtensionSelection()
     {
+        ClearParticleTarget();
         SetMinecraftAction(BlockAction.None);
         EndMinecraftBox();
         if (!_minecraftSelection.HasValue) return;
         _minecraftSelection = null;
         _stage.SetBlockSelection(null, default, -1);
+        RefreshParticleInspector();
     }
 
     private void SetMinecraftBox(SceneBlockChunkTimeline editor, int depth, Rectangle area)
     {
+        _particleTarget = null;
         _minecraftSelection = area;
         _minecraftSelectionDepth = depth;
         _stage.SetBlockSelection(editor.Grid, area, depth);
+        RefreshParticleInspector();
     }
 
     private void UpdateMinecraftBox(Point location)
@@ -225,7 +230,7 @@ internal sealed partial class MainForm
 
     partial void HandleNativeExtensionKey(Keys key, ref bool handled)
     {
-        if (key == Keys.Escape && (_minecraftSelection.HasValue || _minecraftAction != BlockAction.None))
+        if (key == Keys.Escape && (_minecraftSelection.HasValue || _particleTarget.HasValue || _minecraftAction != BlockAction.None))
         {
             ClearNativeExtensionSelection();
             handled = true;

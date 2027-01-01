@@ -13,6 +13,7 @@ internal static partial class Benchmark
     private static void RunSymbolPackageRegression()
     {
         RunLocalPluginRegression();
+        RunCharacterStudioRegression();
         RunSymbolPackageImageRegression();
         var project = VectorProject.CreateEmpty();
         var root = project.DrawingObjects[0];
@@ -229,6 +230,80 @@ internal static partial class Benchmark
         {
             DeleteTemporaryDirectory(temporaryRoot);
         }
+    }
+
+    private static void RunCharacterStudioRegression()
+    {
+        var source = VectorProject.CreateEmpty();
+        DrawingObjectDefinition Add(string name, int frames = 1)
+        {
+            var symbol = source.AddDrawingObject(name);
+            symbol.Scene.CreateEmpty(1, frames);
+            symbol.Scene.AddObject(0, PointF.Empty, new SizeF(20, 32), 0, 0, Color.Teal, 0, ShapeKind.Rectangle);
+            return symbol;
+        }
+
+        var left = Add("Actor_Head_Left45");
+        var front = Add("Actor_Head_Front");
+        var torso = Add("Actor_Torso_Front");
+        var turned = Add("Actor_Torso_Left45");
+        var boot = Add("Actor_Boot_08");
+        var otherBoot = Add("Actor_Boot_01");
+        var gesture = Add("Actor_Gesture", 3);
+        var profile = CharacterCatalog.Recognize(source,
+            [left.Id, front.Id, torso.Id, turned.Id, left.Id, boot.Id, otherBoot.Id, gesture.Id]).Single();
+        var boots = profile.Parts.Single(part => part.Name == "Boot").Frames;
+        AssertTimeline(profile.Name == "Actor" && profile.Parts.Length == 4 &&
+            boots.Select(frame => frame.SymbolId).SequenceEqual([otherBoot.Id, boot.Id]) &&
+            boots.All(frame => frame.Angle is null), "Ordinal parts were treated as angles or sorted incorrectly.");
+        var count = source.DrawingObjects.Count;
+        var draft = CharacterRigBuilder.CreateDraft(source, profile, -1);
+        AssertTimeline(source.DrawingObjects.Count == count && draft.FrameCount == 2,
+            "Character preview changed the source project or duplicated an angle.");
+        var rig = CharacterRigBuilder.Build(source, profile, -1);
+        var package = DrawingObjectSymbolPackageService.CreatePackage(source, rig.Id);
+        var target = VectorProject.CreateEmpty();
+        var imported = DrawingObjectSymbolPackageService.Import(target, DrawingObjectSymbolPackage.Decode(package.Encode()));
+        for (var index = 0; index < 2; index++)
+        {
+            var visible = imported.Instances.Where(item => item.EvaluateState(index).Visible)
+                .Select(item => target.DrawingObjects.Single(symbol => symbol.Id == item.DrawingObjectId).Name).ToHashSet();
+            AssertTimeline(visible.SetEquals(index == 0 ? new[] { front.Name, torso.Name } : new[] { left.Name, turned.Name }),
+                "The character package lost direction matching or exposed another pose.");
+        }
+        var hand = CharacterRigBuilder.CreateDraft(source, profile, Array.FindIndex(profile.Parts, p => p.Name == "Gesture"));
+        AssertTimeline(hand.FrameCount == 3 && hand.Instances.Single().EvaluateState(2) is
+            { PlaybackMode: DrawingObjectPlaybackMode.HoldFrame, HoldFrame: 2 },
+            "The original multi-frame symbol was not held on the selected frame.");
+
+        var face = Add("Head");
+        var glasses = Add("Glasses", 2);
+        var state = new DrawingObjectInstanceDefinition().EvaluateState(0);
+        var intake = new CharacterIntake(source, []);
+        var originalCount = source.DrawingObjects.Count;
+        intake.AddStage([.. new[] { 200, 0, 100 }.SelectMany(x => new CharacterLayer[]
+        {
+            new(glasses.Id, glasses.Name, 1, state with { X = x + 3, Y = -4, ScaleX = .75f },
+                new RectangleF(x - 5, -8, 16, 8), 0),
+            new(face.Id, face.Name, 0, state with { X = x }, new RectangleF(x - 10, -16, 20, 32), 1)
+        })], null);
+        AssertTimeline(intake.Rows.Select(p => p.Angle).SequenceEqual(new int?[] { -90, 0, 90 })
+            && intake.Rows.Select(p => p.Layers[1].Center).SequenceEqual(new float[] { 0, 100, 200 }),
+            "Repeated stage symbols lost their positions, layers or directional order.");
+        intake.Split(1);
+        intake.Stack([1, 2]);
+        intake.Rows[1].Angle = 0;
+        var confirmed = intake.Confirm().Single();
+        var stack = confirmed.Parts.Single().Frames[1].Stack!.Symbol;
+        AssertTimeline(source.DrawingObjects.Count == originalCount && stack.Instances.Count == 2 &&
+            stack.Instances[0].DrawingObjectId == glasses.Id && stack.Instances[0].EvaluateState(0) is
+            { X: 3, Y: -4, ScaleX: .75f, HoldFrame: 1, PlaybackMode: DrawingObjectPlaybackMode.HoldFrame },
+            "Review changed the project or displaced a held overlay.");
+        var stackedPackage = DrawingObjectSymbolPackageService.CaptureRoots(source, [stack]);
+        var copied = DrawingObjectSymbolPackageService.Import(target, DrawingObjectSymbolPackage.Decode(stackedPackage.Encode()));
+        AssertTimeline(copied.Scene.LayerCount == 2 && copied.Instances[0].DrawingObjectId != glasses.Id &&
+            copied.Instances[0].EvaluateState(0).HoldFrame == 1 && copied.Instances[1].Name == face.Name,
+            "Layer order or references changed during character stack package import.");
     }
 
     private static void RunLocalPluginRegression()

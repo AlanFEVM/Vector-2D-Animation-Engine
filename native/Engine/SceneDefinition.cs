@@ -16,11 +16,13 @@ internal sealed class SceneLayerDefinition
     public bool Outline { get; set; }
     public float ParallaxDepth { get; internal set; }
     public bool ParallaxEnabled { get; internal set; } = true;
+    public McParticleEffect? Particle { get; internal set; }
     internal VectorScene? MaskScene { get; set; }
 }
 
 internal sealed record SceneLayerSnapshot
 {
+    public RectangleF[] ParticleColliders { get; init; } = [];
     public DrawingObjectSnapPointDefinition[] SnapPoints { get; init; } = [];
     public VectorSceneSnapshot? DrawingScene { get; init; }
     public SceneLayerSnapshotItem[] Layers { get; init; } = [];
@@ -42,6 +44,8 @@ internal sealed record SceneLayerSnapshotItem(
     public VectorSceneSnapshot? MaskScene { get; init; }
     public float ParallaxDepth { get; init; }
     public bool ParallaxEnabled { get; init; } = true;
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public McParticleEffect? Particle { get; init; }
 }
 
 internal sealed partial class SceneDefinition : ITimelineContext, ICompositionDefinition, IEditableSnapPointOwner
@@ -125,6 +129,7 @@ internal sealed partial class SceneDefinition : ITimelineContext, ICompositionDe
         }
     }
     public SceneCameraDefinition Camera { get; set; } = new();
+    public RectangleF[] ParticleColliders { get; internal set; } = [];
     public IReadOnlyList<SceneLayerDefinition> Layers => _layerView;
     public IReadOnlyList<DrawingObjectInstanceDefinition> Instances => _instanceView;
     internal void WatchPlacements(CompositionWatch watch) => _instanceIndex.Watch(watch);
@@ -192,6 +197,9 @@ internal sealed partial class SceneDefinition : ITimelineContext, ICompositionDe
             {
                 var key = track.Keyframes[index];
                 if (!key.HasContent) continue;
+                // Removing the final visible face still leaves an editable grid exposure.
+                // A blank drawing key would discard the captured (possibly empty) block Cel.
+                if (!isMask && key.BlockCel is not null) continue;
                 if (isMask)
                 {
                     if (!MaskSceneHasContent(layer!.MaskScene, key.Frame))
@@ -907,12 +915,14 @@ internal sealed partial class SceneDefinition : ITimelineContext, ICompositionDe
         return true;
     }
 
-    internal SceneLayerSnapshot CreateLayerSnapshot()
+    internal SceneLayerSnapshot CreateLayerSnapshot(IReadOnlySet<string>? projectImageIds = null)
     {
         NormalizeLayers();
+        var instanceLayers = _instances.ToDictionary(instance => instance.Id, instance => instance.SceneLayerId, StringComparer.Ordinal);
         return new SceneLayerSnapshot
         {
             DrawingScene = DrawingScene.CreateSnapshot(),
+            ParticleColliders = ParticleColliders.ToArray(),
             SnapPoints = _snapPoints.ToArray(),
             Layers = _layers.Select(layer => new SceneLayerSnapshotItem(
                 layer.Id,
@@ -926,17 +936,27 @@ internal sealed partial class SceneDefinition : ITimelineContext, ICompositionDe
                 ParentLayerId = layer.ParentLayerId,
                 MaskLayerId = layer.MaskLayerId,
                 MaskScene = layer.MaskScene?.CreateSnapshot(),
+                Particle = ParticleSnapshot(layer.Particle),
                 ParallaxDepth = layer.ParallaxDepth,
                 ParallaxEnabled = layer.ParallaxEnabled
             }).ToArray(),
             ActiveLayerId = ActiveLayerId,
-            InstanceLayerIds = _instances.ToDictionary(instance => instance.Id, instance => instance.SceneLayerId, StringComparer.Ordinal)
+            InstanceLayerIds = instanceLayers
         };
+
+        McParticleEffect? ParticleSnapshot(McParticleEffect? effect)
+        {
+            if (effect?.ArtworkLayerId is { } source && FindLayer(source) is not { Kind: SceneLayerKind.Content, Particle: null })
+                effect = effect with { ArtworkLayerId = null };
+            return projectImageIds is null ? effect : effect?.ForProjectSnapshot(projectImageIds, instanceLayers);
+        }
     }
 
     internal void RestoreLayerSnapshot(SceneLayerSnapshot snapshot)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
+        McParticleEffect.ValidateSnapshot(snapshot);
+        ParticleColliders = snapshot.ParticleColliders.ToArray();
         RestoreDrawingSnapPoints(snapshot.SnapPoints);
         if (snapshot.DrawingScene is not null) DrawingScene.RestoreSnapshot(snapshot.DrawingScene);
         else DrawingScene.CreateEmpty();
@@ -956,6 +976,7 @@ internal sealed partial class SceneDefinition : ITimelineContext, ICompositionDe
                 ParentLayerId = layer.ParentLayerId ?? "",
                 MaskLayerId = layer.MaskLayerId ?? "",
                 MaskScene = RestoreMaskScene(layer.Kind, layer.MaskScene),
+                Particle = layer.Particle,
                 ParallaxDepth = float.IsFinite(layer.ParallaxDepth)
                     ? Math.Clamp(layer.ParallaxDepth, -SceneShotSettings.MaximumPosition, SceneShotSettings.MaximumPosition) : 0,
                 ParallaxEnabled = layer.ParallaxEnabled
@@ -1723,6 +1744,14 @@ internal sealed partial class SceneDefinition : ITimelineContext, ICompositionDe
                 throw new InvalidOperationException("The scene instance reference or identifier is invalid for this project.");
             if (layersById.GetValueOrDefault(instance.SceneLayerId ?? "")?.Kind != SceneLayerKind.Content)
                 instance.SceneLayerId = ResolveContentLayerId(instance.SceneLayerId);
+        }
+
+        foreach (var layer in _layers)
+        {
+            if (layer.Particle is not { } effect) continue;
+            if (effect.InstanceId is { } target && !instanceIds.Contains(target)
+                || effect.TextureId is { } texture && project.FindImageAsset(texture) is null)
+                throw new InvalidDataException($"Missing particle source on layer '{layer.Id}'.");
         }
 
         // The caller restores the authoritative timeline after publishing all

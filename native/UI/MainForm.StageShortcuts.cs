@@ -301,7 +301,8 @@ internal sealed partial class MainForm
         { _duplicateSelectionKey = null; return DuplicateStageSelection(linked: true); }
         if (keyData == (Keys.Control | Keys.D)) return DuplicateStageSelection();
         if (keyData == (Keys.Control | Keys.G)) return GroupStageSelection();
-        if (keyData == (Keys.Control | Keys.Shift | Keys.V)) return PasteCopiedObjectsWithOffset(PointF.Empty, preserveOverlap: true);
+        if (keyData == (Keys.Control | Keys.Shift | Keys.V))
+            return TryPasteClipboardResource(inPlace: true) || PasteCopiedObjectsWithOffset(PointF.Empty, preserveOverlap: true);
         if (keyData == (Keys.Control | Keys.B))
         {
             if ((!IsDrawingWorkspaceContext && !IsSceneDrawingContext()) || DrawingToolsBlocked()) return false;

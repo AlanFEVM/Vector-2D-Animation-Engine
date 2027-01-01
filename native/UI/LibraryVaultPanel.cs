@@ -480,10 +480,27 @@ internal sealed partial class LibraryVaultPanel : UserControl
             Theme.PaintUiSurface(e.Graphics, surface, edge, _contentHost.ClientRectangle);
         };
         layout.Controls.Add(_contentHost, 0, 2);
-        layout.Controls.Add(BuildAssetFooter(), 0, 3);
+        var footer = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
+        var characters = new Button
+        {
+            Text = PluginUi.Text("Characters", "角色工作台"),
+            Dock = DockStyle.Right, Width = 96, Margin = Padding.Empty
+        };
+        Theme.StyleToolbarButton(characters);
+        characters.Click += (_, _) => CharactersRequested?.Invoke();
+        footer.Controls.Add(BuildAssetFooter());
+        footer.Controls.Add(characters);
+        layout.Controls.Add(footer, 0, 3);
         ConfigureContentLists();
 
         ActivateSource(VaultSource.Project, refresh: false);
+    }
+
+    internal event Action? CharactersRequested;
+    internal Func<bool>? SelectingCharacterAssets { get; set; }
+    internal void ShowCharacterAssets()
+    {
+        if (_activeSource != VaultSource.Project) ActivateSource(VaultSource.Project);
     }
 
     private void ConfigureContentLists()
@@ -909,6 +926,16 @@ internal sealed partial class LibraryVaultPanel : UserControl
             _treeSelectionAnchor = node;
             ProjectTreeSelectionChanged();
         }
+        if (_multiSelectedNodes.Count > 1 && SelectingCharacterAssets?.Invoke() == true
+            && _multiSelectedNodes.Any(n => n.Tag is VaultRow { Folder: not null }))
+        {
+            var folders = _multiSelectedNodes.Select(n => (n.Tag as VaultRow)?.Folder?.Id)
+                .OfType<string>().ToArray();
+            var selected = _multiSelectedNodes.Select(n => (n.Tag as VaultRow)?.DrawingObject?.Id)
+                .OfType<string>().ToArray();
+            _projectObjects.DoDragDrop(new CharacterSelectionDrag(_project.Id, selected, folders), DragDropEffects.Copy);
+            return;
+        }
         if (_multiSelectedNodes.Count > 1 && row.Folder is null)
         {
             if (SelectedStageAssets() is not { Count: > 1 } batch) return;
@@ -943,7 +970,7 @@ internal sealed partial class LibraryVaultPanel : UserControl
             data.SetData(
                 typeof(ProjectAssetFolderDragData),
                 new ProjectAssetFolderDragData(_project.Id, row.Folder.Id));
-            DragProjectItem(data, DragDropEffects.Move);
+            DragProjectItem(data, DragDropEffects.Move | DragDropEffects.Copy);
             return;
         }
         if (row.DrawingObject is null) return;
