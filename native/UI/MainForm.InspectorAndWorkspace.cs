@@ -65,7 +65,9 @@ internal sealed partial class MainForm : Form
                 RefreshTweenCurveInspector();
             UpdateInspectorContents(refreshLineEndpointStyles);
             RefreshNativeExtensionInspector();
+#if !EXCLUDE_BENCHMARKS
             SyncCharacterSelection();
+#endif
             RefreshNativeEnvironmentInspector();
             _inspectorPresentation = ResolveInspectorPresentation(_inspectorCategory);
             if (transitionStarted) CompleteInspectorTransition();

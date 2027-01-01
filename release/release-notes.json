@@ -2,6 +2,65 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "0.4.4",
+      "releaseDate": "2027-01-01",
+      "showInApplication": true,
+      "locales": {
+        "en": {
+          "title": "Version 0.4.4",
+          "summary": "Insert keyframes on camera and artwork layers together. Edit supported glow effects after opening a Flash project and open your four most recent projects from the welcome screen.",
+          "sections": [
+            {
+              "heading": "Stage and timeline",
+              "items": [
+                "Fills and strokes in a selection of ungrouped shapes share one outer box. Hold Shift to move horizontally, vertically or diagonally at 45°. In Free Transform, hold it to rotate in 45° steps.",
+                "In the All view of the timeline, select camera and artwork layers together to insert frames or keyframes. V2D skips locked cameras. When you return to an artwork layer, the viewfinder stays aligned with camera parallax."
+              ]
+            },
+            {
+              "heading": "Flash import and glow",
+              "items": [
+                "Open FLA, XFL or DOMDocument.xml directly from File → Open. V2D preserves glow order and settings where possible. Supported effects remain editable.",
+                "Use Spread to set the halo size and Gamma to adjust its falloff. New outer glows use Additive light by default."
+              ]
+            },
+            {
+              "heading": "Startup and recent projects",
+              "items": [
+                "Open any of your four most recent projects from the welcome screen. Double-click a .v2d or .v2dProject file to go straight to the project."
+              ]
+            }
+          ]
+        },
+        "zh-CN": {
+          "title": "版本 0.4.4",
+          "summary": "时间轴支持同时为相机和普通图层插入关键帧。打开 Flash 工程后，可继续调整支持的发光效果。欢迎页可直接打开最近使用的 4 个工程。",
+          "sections": [
+            {
+              "heading": "舞台与时间轴",
+              "items": [
+                "选中打散的图形时，填色和描边共用一个外框。按住 Shift 可沿水平、垂直或 45° 斜线移动，也可在任意变形工具中按 45° 步进旋转。",
+                "时间轴的「全部」视图支持同时为相机和普通图层插入帧或关键帧，锁定的相机会跳过。切回普通图层时，取景框保持与相机视差对齐。"
+              ]
+            },
+            {
+              "heading": "Flash 导入与发光",
+              "items": [
+                "可从「文件 → 打开」直接打开 FLA、XFL 或 DOMDocument.xml。导入时会尽量保留发光滤镜的顺序和参数，支持的效果可继续编辑。",
+                "用「扩散」调整光晕范围，用「伽马值」调整边缘明暗。新建外发光默认开启「混合光」。"
+              ]
+            },
+            {
+              "heading": "启动与最近工程",
+              "items": [
+                "欢迎页可以直接打开最近使用的 4 个工程。双击 .v2d 或 .v2dProject 文件会直接进入工程。"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
       "version": "0.4.2",
       "releaseDate": "2026-12-26",
       "showInApplication": true,

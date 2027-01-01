@@ -12,7 +12,7 @@
     <TieredCompilation>false</TieredCompilation>
   </PropertyGroup>
   <ItemGroup>
-    <EmbeddedResource Include="..\scripts\animate\*.jsfl;..\scripts\animate\V2D.xml"
+    <EmbeddedResource Condition="'$(IncludeBenchmarks)' != 'false'" Include="..\scripts\animate\*.jsfl;..\scripts\animate\V2D.xml"
                       LogicalName="VectorAnimationEngine.Animate.%(Filename)%(Extension)" WithCulture="false" />
     <EmbeddedResource Include="Rendering\SymbolFilters.hlsl" LogicalName="SymbolFilters.hlsl" />
     <EmbeddedResource Include="Rendering\StageGpuGlow.hlsl" LogicalName="StageGpuGlow.hlsl" />
@@ -101,15 +101,20 @@
     <DefineConstants>$(DefineConstants);EXCLUDE_BENCHMARKS</DefineConstants>
   </PropertyGroup>
   <ItemGroup Condition="'$(IncludeBenchmarks)' == 'false'">
+    <Compile Remove="App\AnimateClipboardSetup.cs;App\CharacterLibraryStore.cs" />
+    <Compile Remove="Engine\CharacterCatalog.cs;Engine\CharacterIntake.cs;Engine\CharacterRigBuilder.cs" />
+    <Compile Remove="UI\CharacterStudio*.cs;UI\MainForm.CharacterStudio.cs;UI\CharacterDirectionDial.cs;UI\CharacterFrameStrip.cs" />
     <Compile Remove="App\Benchmark*.cs" />
     <Compile Remove="UI\FlaDiagnosticsPanel.cs;UI\MainForm.FlaDiagnostics.cs" />
     <Compile Remove="Extensions\MinecraftScene\Benchmark*.cs" />
     <Compile Remove="Extensions\MinecraftScene\Diagnostics.MinecraftBlockBrushDrag.cs" />
   </ItemGroup>
-  <ItemGroup>
+  <ItemGroup Condition="'$(IncludeBenchmarks)' != 'false'">
     <EmbeddedResource Include="..\assets\branding\character-pair.svg" LogicalName="CharacterStudio.Pair.svg" />
     <EmbeddedResource Include="..\assets\branding\character-weapon.svg" LogicalName="CharacterStudio.Weapon.svg" />
     <EmbeddedResource Include="..\assets\branding\character-misc.svg" LogicalName="CharacterStudio.Misc.svg" />
+  </ItemGroup>
+  <ItemGroup>
     <EmbeddedResource Include="..\assets\branding\startup\*.png"
                       LogicalName="Startup.%(Filename).png" />
     <EmbeddedResource Include="$(BrandingIcon)"

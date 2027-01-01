@@ -49,8 +49,10 @@ internal sealed partial class MainForm
             groups.Add(new(InspectorCategory.Extension, "Extensions", SvgIconKind.MinecraftScene,
                 pages.Count > 1 ? new Panel() : null, [.. pages]));
         }
+#if !EXCLUDE_BENCHMARKS
         groups.Add(new(new InspectorRegistry.Page(InspectorCategory.Characters, "Character Studio",
             SvgIconKind.CharacterStudio, CreateCharacterStudio())));
+#endif
         return new(_inspectorUnavailablePage, [.. groups]);
     }
 

@@ -428,6 +428,8 @@ Inspector numeric fields scroll their surrounding column by default. With Window
 
 ### 角色工作台 / Character Studio
 
+仅开发版提供。 / Available in development builds only.
+
 1. 导入 FLA 后，点击右边栏的头像标签打开 **角色工作台**。它与 MC 标签同级，未安装 MC 时也可使用。素材库底部的 **角色工作台** 和 **扩展 → 角色工作台** 都会切到同一页。点首页的 **＋ 添加** 后会打开素材库，用 `Ctrl` 或 `Shift` 在素材库中多选元件，直接拖进面板。也可以拖入角色文件夹，或用选择箭头框选舞台上的多个元件后，从总选框拖进面板。**读取舞台选区** 也可添加单个元件。切换标签会保留草稿，只有角色页可见且正在添加角色时才会接管舞台多选拖动。独立路径、文字或图片需先转换为元件。
 2. 在 **确认导入 · 部件与帧** 选择 **同一角色**，填写一次角色名。只框选了一排头部时，点 **全选 → 添加分类 → 头部**。如果选了整张素材表，按住 `Ctrl` 逐张点选，或用 `Shift` 选一段，再点 **添加分类**，依次指定头部、手部、躯体组、身体、脚部等，也可自定义分类。点 **选同类** 选中本批里同一部件的帧。要分别导入多名角色、武器或杂物时，选 **按素材分组**，再检查素材名、类型和分类。
 
@@ -2382,6 +2384,10 @@ Copy a stage selection in Animate for Windows with `Ctrl+C`. Select a visible, u
 V2D prefers the `Flash 11 Picture` data supplied by Animate 2024. Supported vectors remain editable, and nested symbols retain their references and transforms. V2D groups split layers in an **Animate Selection** symbol to preserve stacking and effects. Review any conversion warnings. Invalid native data triggers an error without substituting a bitmap. Image-only clipboard data follows the regular image workflow. Import the FLA for a full timeline.
 
 #### 从 Animate 复制帧和图层 / Copy frames and layers from Animate
+
+以下命令和快捷键仅随开发版安装。正式版不会修改 Animate 设置。
+
+Only development builds install these commands and shortcuts. The standard release leaves Animate settings unchanged.
 
 Windows 上先运行过一次 Animate 2024，再启动 V2D。V2D 会为当前用户安装两个 An 命令。使用 An 默认键盘方案且没有自定义方案时，V2D 会备份 An 设置并选用 V2D 快捷键方案。若 An 已打开，请保持 V2D 运行，保存工作并退出 An，再打开 An。也可以在 An 关闭时重新启动 V2D。
 

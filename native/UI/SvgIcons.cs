@@ -145,8 +145,10 @@ internal enum SvgIconKind
     MediaGrid,
     MediaFilter,
     MediaSort,
+#if !EXCLUDE_BENCHMARKS
     FlaDiagnostics,
     CharacterStudio,
+#endif
     MinecraftParticles
 }
 
@@ -289,6 +291,7 @@ internal static partial class SvgIcons
                 g.FillRectangle(fill, Rect(r, 16, 15, 4, 4));
                 g.FillRectangle(fill, Rect(r, 4, 6, 3, 3));
                 break;
+#if !EXCLUDE_BENCHMARKS
             case SvgIconKind.CharacterStudio:
                 g.FillEllipse(fill, Rect(r, 6, 2, 12, 12));
                 g.DrawEllipse(pen, Rect(r, 6, 2, 12, 12));
@@ -296,6 +299,7 @@ internal static partial class SvgIcons
                 g.DrawLine(thinPen, P(r, 7, 8), P(r, 17, 8));
                 g.DrawBezier(pen, P(r, 3, 21), P(r, 3, 14), P(r, 21, 14), P(r, 21, 21));
                 break;
+#endif
             case SvgIconKind.MinecraftScene:
             {
                 const float cellHeight = 10f / 3;
@@ -1006,6 +1010,7 @@ internal static partial class SvgIcons
                 g.DrawLine(thinPen, P(r, 5, 5), P(r, 19, 19));
                 g.DrawLine(thinPen, P(r, 19, 5), P(r, 5, 19));
                 break;
+#if !EXCLUDE_BENCHMARKS
             case SvgIconKind.FlaDiagnostics:
                 g.DrawLines(pen, new[] { P(r, 3, 6), P(r, 3, 2), P(r, 15, 2), P(r, 21, 8), P(r, 15, 8), P(r, 15, 2) });
                 g.DrawLines(pen, new[] { P(r, 3, 20), P(r, 3, 22), P(r, 21, 22), P(r, 21, 20) });
@@ -1015,6 +1020,7 @@ internal static partial class SvgIcons
                 g.DrawLines(pen, new[] { P(r, 15, 17), P(r, 18, 10), P(r, 21, 17) });
                 g.DrawLine(pen, P(r, 16, 15), P(r, 20, 15));
                 break;
+#endif
             case SvgIconKind.PropertiesPanel:
                 DrawRectangle(g, pen, Rect(r, 3, 4, 18, 16));
                 g.FillRectangle(fill, Rect(r, 14, 5, 6, 14));
@@ -1495,7 +1501,10 @@ internal static partial class SvgIcons
             or SvgIconKind.InspectorPhysics or SvgIconKind.InspectorCamera
             or SvgIconKind.InspectorScene or SvgIconKind.InspectorColor
             or SvgIconKind.MinecraftScene or SvgIconKind.MinecraftImportFile or SvgIconKind.MinecraftEnvironment
-            or SvgIconKind.CharacterStudio or SvgIconKind.MinecraftParticles
+#if !EXCLUDE_BENCHMARKS
+            or SvgIconKind.CharacterStudio
+#endif
+            or SvgIconKind.MinecraftParticles
             or SvgIconKind.DirectSelect
             or SvgIconKind.PolygonLasso
             or SvgIconKind.FreehandLasso

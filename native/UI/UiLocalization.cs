@@ -2339,7 +2339,9 @@ internal static class UiLocalization
             ["This extension requires a different engine interface."] = "当前引擎无法提供此扩展需要的接口版本。",
             ["The MC extension signature is invalid."] = "MC 扩展签名无效。",
             ["Minecraft Scene"] = "MC 场景生成",
+#if !EXCLUDE_BENCHMARKS
             ["Character Studio"] = "角色工作台",
+#endif
             ["MC Environment"] = "MC 环境",
             ["MC Particles"] = "MC 粒子",
             ["Use an artwork layer with one object per frame."] = "请使用每帧只有一个对象的图稿层。",

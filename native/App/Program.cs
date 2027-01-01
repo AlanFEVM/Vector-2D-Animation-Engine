@@ -68,7 +68,9 @@ internal static class Program
                 settings.AccentBrightnessPercent);
             UiLocalization.SetLanguage(settings.Language);
             ProjectFileAssociation.Ensure();
+#if !EXCLUDE_BENCHMARKS
             if (settings.AutoConfigureAnimateClipboard) _ = Task.Run(AnimateClipboardSetup.EnsureAsync);
+#endif
             ProjectPackageStore.CleanupStaleWorkspaces();
             var inputFocusDismissalFilter = new InputFocusDismissalFilter();
             Application.AddMessageFilter(inputFocusDismissalFilter);

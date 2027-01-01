@@ -481,6 +481,8 @@ internal sealed partial class LibraryVaultPanel : UserControl
         };
         layout.Controls.Add(_contentHost, 0, 2);
         var footer = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
+        footer.Controls.Add(BuildAssetFooter());
+#if !EXCLUDE_BENCHMARKS
         var characters = new Button
         {
             Text = PluginUi.Text("Characters", "角色工作台"),
@@ -488,20 +490,22 @@ internal sealed partial class LibraryVaultPanel : UserControl
         };
         Theme.StyleToolbarButton(characters);
         characters.Click += (_, _) => CharactersRequested?.Invoke();
-        footer.Controls.Add(BuildAssetFooter());
         footer.Controls.Add(characters);
+#endif
         layout.Controls.Add(footer, 0, 3);
         ConfigureContentLists();
 
         ActivateSource(VaultSource.Project, refresh: false);
     }
 
+#if !EXCLUDE_BENCHMARKS
     internal event Action? CharactersRequested;
     internal Func<bool>? SelectingCharacterAssets { get; set; }
     internal void ShowCharacterAssets()
     {
         if (_activeSource != VaultSource.Project) ActivateSource(VaultSource.Project);
     }
+#endif
 
     private void ConfigureContentLists()
     {
@@ -926,6 +930,7 @@ internal sealed partial class LibraryVaultPanel : UserControl
             _treeSelectionAnchor = node;
             ProjectTreeSelectionChanged();
         }
+#if !EXCLUDE_BENCHMARKS
         if (_multiSelectedNodes.Count > 1 && SelectingCharacterAssets?.Invoke() == true
             && _multiSelectedNodes.Any(n => n.Tag is VaultRow { Folder: not null }))
         {
@@ -936,6 +941,7 @@ internal sealed partial class LibraryVaultPanel : UserControl
             _projectObjects.DoDragDrop(new CharacterSelectionDrag(_project.Id, selected, folders), DragDropEffects.Copy);
             return;
         }
+#endif
         if (_multiSelectedNodes.Count > 1 && row.Folder is null)
         {
             if (SelectedStageAssets() is not { Count: > 1 } batch) return;

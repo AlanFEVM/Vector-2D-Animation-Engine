@@ -1969,9 +1969,11 @@ internal sealed partial class MainForm : Form, IMessageFilter
         extensions.Available = _applicationSettings.ExtensionsMenuVisible
             ?? (hasNativePlugins || PluginStore.Default.List().Count != 0);
         showExtensions.Checked = extensions.Available;
+#if !EXCLUDE_BENCHMARKS
         _libraryVaultPanel.CharactersRequested += ShowCharacterStudio;
         _libraryVaultPanel.SelectingCharacterAssets = () => _characterStudio is { AcceptsSelection: true, Visible: true };
         extensions.DropDownItems.Add(Command("Character Studio", ShowCharacterStudio));
+#endif
         extensions.DropDownItems.Add(Command("Plugin Manager…", ShowPluginManager));
         extensions.DropDownItems.Add(Command("Import Extension…", () => ShowExtensionImportDialog(this)));
         AddNativeExtensionCommands(extensions);

@@ -234,8 +234,10 @@ internal sealed partial class MainForm : Form
 
         if (IsBasicDrawingOnlyTool(_tool)) EnsureSceneDrawingSurface();
         if (TryBeginModifiedStageInstanceMarquee(e)) return;
+#if !EXCLUDE_BENCHMARKS
         if (_characterStudio is { AcceptsSelection: true } && e.Button == MouseButtons.Left && !IsShotDirectorContext()
             && CanDragSelectionToCharacterStudio(e.Location) && TryDragSelectedCharacterParts()) return;
+#endif
         if (TryBeginProjectedScenePointer(e)) return;
         if (TryBeginMultiSelectionMove(e)) return;
 

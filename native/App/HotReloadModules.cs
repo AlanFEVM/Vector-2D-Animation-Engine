@@ -379,6 +379,7 @@ internal static class HotReloadModuleResolver
             or nameof(ModernDialogForm)
             or nameof(HelloPage)
             or nameof(PluginManagerDialog)
+#if !EXCLUDE_BENCHMARKS
             or nameof(CharacterStudio)
             or nameof(CharacterDirectionDial)
             or nameof(CharacterFrameStrip)
@@ -388,6 +389,7 @@ internal static class HotReloadModuleResolver
             or nameof(CharacterStack)
             or nameof(CharacterLayer)
             or nameof(CharacterRigBuilder)
+#endif
             or nameof(PluginCommandDialog)
             or nameof(PluginUi)
             or nameof(PluginStore)

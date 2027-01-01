@@ -83,8 +83,10 @@ internal sealed partial class MainForm
         && !IsShiftPressed() && !IsControlPressed() && !IsAltPressed()
         && _selectedObjects.Count + _selectedSceneInstanceIds.Count >= 2;
 
+#if !EXCLUDE_BENCHMARKS
     private bool CanDragSelectionToCharacterStudio(Point screen) =>
         CanDragMultiSelection && _stage.HitTestSelectionExtent(screen);
+#endif
 
     private bool CanMoveMultiSelectionAt(Point screen)
     {

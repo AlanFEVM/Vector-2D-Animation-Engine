@@ -499,6 +499,7 @@ try {
         "-r", $rid,
         "--self-contained", "false",
         "-p:PublishReadyToRun=false",
+        "-p:IncludeMinecraftSceneExtension=$includeMinecraft",
         "-p:BundleMinecraftSceneExtension=$includeMinecraft",
         "-p:BundledPluginDirectory=$bundledDirectory",
         "-p:MinecraftResourcePackage=$minecraftResource",
