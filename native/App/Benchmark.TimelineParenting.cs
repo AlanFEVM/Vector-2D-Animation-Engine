@@ -135,6 +135,67 @@ internal static partial class Benchmark
         AssertTimeline(scene.Instances.Single(instance => instance.Id == parent.Id).EvaluateState(0).X == 0
             && scene.Instances.Single(instance => instance.Id == child!.Id).EvaluateState(0).X == 200,
             "Cancel did not restore the parent and child scene instances.");
+        void Move()
+        {
+            RequireMethod(typeof(MainForm), "SetSceneInstanceSelection",
+                [typeof(DrawingObjectInstanceDefinition), typeof(bool)]).Invoke(form, [parent, false]);
+            RequireMethod(typeof(MainForm), "BeginSpatialTransformEdit", [typeof(bool)]).Invoke(form, [true]);
+            RequireMethod(typeof(MainForm), "ApplySpatialPointerStates",
+                [typeof(Func<InstanceFrameState, string, InstanceFrameState>)]).Invoke(form, [translate]);
+            RequireMethod(typeof(MainForm), "CompleteSpatialTransformEdit").Invoke(form, null);
+        }
+        void Replay(string method) => AssertTimeline((bool)RequireMethod(typeof(MainForm), method, Type.EmptyTypes)
+            .Invoke(form, null)!, $"Scene transform history failed in {method}.");
+        Move();
+        Replay("UndoLastEdit");
+        AssertTimeline(ReferenceEquals(scene.FindInstance(parent.Id), parent) && parent.X == 0 && child!.X == 200,
+            "Undo replaced the parent or failed to restore its motion child.");
+        Replay("RedoLastEdit");
+        AssertTimeline(parent.X == 50 && child!.X == 250, "Redo lost parent motion.");
+        Replay("UndoLastEdit");
+
+        AssertTimeline(project.TryAddSceneInstance(scene.Id, project.DrawingObjects[0].Id,
+            new PointF(300, 0), 0, parentLayer, out var sibling), "Missing same-layer Auto Key fixture.");
+        var track = scene.Timeline.FindTrackByTargetId(parentLayer)!;
+        timeline.BoundTimeline.SetTrackDuration(track.Id, 10);
+        timeline.BoundTimeline.InsertKeyframe(track.Id, 2);
+        parent.SetPositionAtFrame(2, new(10, 0));
+        sibling!.SetPositionAtFrame(7, new(380, 0));
+        RequireMethod(typeof(MainForm), "SetFrame").Invoke(form, [4, true, true, false]);
+        Move();
+        AssertTimeline(parent.X == 0 && parent.EvaluateState(2).X == 60 && parent.CaptureExplicitState(4) is null,
+            "Editing a held exposure must update its source without inserting another key.");
+        Replay("UndoLastEdit");
+        AssertTimeline(parent.EvaluateState(2).X == 10 && ReferenceEquals(scene.FindInstance(sibling.Id), sibling)
+            && sibling.StateKeyframes.Count == 1, "Undo on a held exposure modified a sibling.");
+        timeline.AutoKeyframeEnabled = true;
+        Move();
+        AssertTimeline(parent.CaptureExplicitState(4)?.X == 60 && sibling.CaptureExplicitState(4)?.X == 300
+            && timeline.BoundTimeline.EvaluateTargetExposure(parentLayer, 4).IsKeyframe,
+            "Auto Key did not materialize the full layer.");
+        Replay("UndoLastEdit");
+        AssertTimeline(parent.CaptureExplicitState(4) is null && sibling.CaptureExplicitState(4) is null
+            && sibling.EvaluateState(7).X == 380 && !timeline.BoundTimeline.EvaluateTargetExposure(parentLayer, 4).IsKeyframe,
+            "Auto Key undo left explicit keys or discarded an unrelated key.");
+        Replay("RedoLastEdit");
+        AssertTimeline(parent.CaptureExplicitState(4)?.X == 60 && sibling.CaptureExplicitState(4)?.X == 300
+            && sibling.EvaluateState(7).X == 380, "Auto Key redo lost the layer's key state.");
+
+        var after = scene.CreateInstanceSnapshot();
+        AssertTimeline(scene.RemoveInstance(sibling)
+            && !(bool)RequireMethod(typeof(MainForm), "UndoLastEdit", Type.EmptyTypes).Invoke(form, null)!
+            && parent.CaptureExplicitState(4)?.X == 60, "Incomplete group was partially undone.");
+        scene.RestoreInstanceSnapshot(after);
+        Replay("UndoLastEdit");
+        var before = scene.CreateInstanceSnapshot();
+        AssertTimeline(scene.RemoveInstance(scene.FindInstance(sibling.Id)!)
+            && !(bool)RequireMethod(typeof(MainForm), "RedoLastEdit", Type.EmptyTypes).Invoke(form, null)!
+            && scene.FindInstance(parent.Id)!.CaptureExplicitState(4) is null, "Incomplete group was partially redone.");
+        scene.RestoreInstanceSnapshot(before);
+        Replay("RedoLastEdit");
+        AssertTimeline(scene.FindInstance(parent.Id)!.CaptureExplicitState(4)?.X == 60
+            && scene.FindInstance(sibling.Id)!.CaptureExplicitState(4)?.X == 300,
+            "History did not resolve restored placements by stable ID.");
     }
 
     private static void RunMotionParentTransformRegression()

@@ -1134,37 +1134,67 @@ internal sealed partial class MainForm : Form
 
     private DrawingObjectInstanceDefinition? SelectedSceneInstance()
     {
-        if (string.IsNullOrWhiteSpace(_selectedSceneInstanceId)) return null;
-        return ActiveEditableInstances().FirstOrDefault(instance =>
-            string.Equals(instance.Id, _selectedSceneInstanceId, StringComparison.Ordinal));
+        if (string.IsNullOrWhiteSpace(_selectedSceneInstanceId) || IsSceneMaskEditing()) return null;
+        if (IsSceneCompositionContext() && ActiveScene() is { } scene)
+            return EditableSceneInstance(scene, _selectedSceneInstanceId);
+        return EnumerateEditableInstances().FirstOrDefault(instance => instance.Id == _selectedSceneInstanceId);
+    }
+
+    private static DrawingObjectInstanceDefinition? EditableSceneInstance(SceneDefinition scene, string id)
+    {
+        if (scene.FindInstance(id) is not { EditorHidden: false, EditorLocked: false } instance) return null;
+        var layer = Array.IndexOf(scene.DrawingScene.LayerIds, instance.SceneLayerId);
+        return layer >= 0 && !scene.DrawingScene.IsLayerEffectivelyLocked(layer) ? instance : null;
     }
 
     private IReadOnlyList<DrawingObjectInstanceDefinition> SelectedSceneInstances()
     {
         if (_selectedSceneInstanceIds.Count == 0) return [];
-        return ActiveEditableInstances()
-            .Where(instance => _selectedSceneInstanceIds.Contains(instance.Id))
-            .ToArray();
+        return EnumerateEditableInstances(_selectedSceneInstanceIds).ToArray();
     }
 
     private IReadOnlyList<DrawingObjectInstanceDefinition> ActiveEditableInstances() =>
         EnumerateEditableInstances().ToArray();
 
-    private IEnumerable<DrawingObjectInstanceDefinition> EnumerateEditableInstances()
+    private IEnumerable<DrawingObjectInstanceDefinition> EnumerateEditableInstances(HashSet<string>? ids = null)
     {
         if (IsSceneMaskEditing()) yield break;
         var composition = IsSceneCompositionContext();
         var sceneDefinition = composition ? ActiveScene() : null;
-        IReadOnlyList<DrawingObjectInstanceDefinition> instances = composition
+        IEnumerable<DrawingObjectInstanceDefinition> instances = composition
             ? sceneDefinition?.Instances ?? []
             : ActiveDrawingObject()?.Instances ?? [];
+        if (sceneDefinition is not null && ids is not null && ids.Count < sceneDefinition.Instances.Count / 4)
+        {
+            // Multi-selection follows scene order, even after reordering or undo.
+            if (ids.Count == 1)
+            {
+                if (EditableSceneInstance(sceneDefinition, ids.First()) is { } match) yield return match;
+                yield break;
+            }
+            instances = ids.Select(sceneDefinition.InstanceIndex).Where(i => i >= 0).Order()
+                .Select(i => sceneDefinition.Instances[i]);
+            ids = null;
+        }
+        // Check a layer's inherited locks only once per query. Never retain the
+        // result across edits to the hierarchy or the current editing context.
+        Dictionary<string, bool>? editableLayers = null;
+        if (sceneDefinition is not null) editableLayers = new(StringComparer.Ordinal);
         foreach (var instance in instances)
         {
+            if (ids is not null && !ids.Contains(instance.Id)) continue;
             if (instance.EditorHidden || instance.EditorLocked) continue;
             if (sceneDefinition is not null)
             {
-                var layer = Array.IndexOf(sceneDefinition.DrawingScene.LayerIds, instance.SceneLayerId);
-                if (layer < 0 || sceneDefinition.DrawingScene.IsLayerEffectivelyLocked(layer)) continue;
+                var layerId = instance.SceneLayerId;
+                if (layerId is null) continue;
+                if (editableLayers is null || !editableLayers.TryGetValue(layerId, out var editable))
+                {
+                    var layer = Array.IndexOf(sceneDefinition.DrawingScene.LayerIds, layerId);
+                    editable = layer >= 0 && !sceneDefinition.DrawingScene.IsLayerEffectivelyLocked(layer);
+                    if (editableLayers is not null) editableLayers[layerId] = editable;
+                }
+                if (!editable) continue;
             }
             yield return instance;
         }
@@ -1174,7 +1204,8 @@ internal sealed partial class MainForm : Form
         IReadOnlyCollection<string> instanceIds,
         string? primaryInstanceId)
     {
-        var resolved = ResolveTimelineInstanceSelection(ActiveEditableInstances(), instanceIds, primaryInstanceId);
+        var candidates = EnumerateEditableInstances(instanceIds.ToHashSet(StringComparer.Ordinal)).ToArray();
+        var resolved = ResolveTimelineInstanceSelection(candidates, instanceIds, primaryInstanceId);
         if (resolved.Instances.Length == 0) return;
         SetSceneInstanceSelection(resolved.Instances, resolved.Primary);
     }
@@ -1211,10 +1242,11 @@ internal sealed partial class MainForm : Form
     private bool TryResolveSceneInstanceAt(PointF world, out DrawingObjectInstanceDefinition instance)
     {
         var compositionScene = ActiveInstanceCompositionScene();
+        var scene = IsSceneCompositionContext() ? ActiveScene() : null;
         if (!TryResolveCompositionInstance(
             compositionScene,
             ActiveInstanceCompositionResult(),
-            ActiveEditableInstances(),
+            scene?.Instances ?? ActiveEditableInstances(),
             world,
             0,
             SelectionToleranceWorld(),
@@ -1222,7 +1254,7 @@ internal sealed partial class MainForm : Form
             UsesFlatSceneMaskSelectionClipping(compositionScene)
                 ? _stage.SceneCompositionMaskClips
                 : null,
-            _stage)) return false;
+            _stage, scene)) return false;
         if (IsSceneCompositionContext() && !IsSceneDrawingContext()) return true;
 
         var localHit = _scene.HitTestElement(world, _frame, SelectionToleranceWorld());
@@ -1242,7 +1274,8 @@ internal sealed partial class MainForm : Form
         float toleranceWorld,
         out DrawingObjectInstanceDefinition instance,
         IReadOnlyList<SceneCompositionMaskClip>? maskClips = null,
-        StageControl? maskStage = null)
+        StageControl? maskStage = null,
+        SceneDefinition? editableScene = null)
     {
         ArgumentNullException.ThrowIfNull(compositionScene);
         ArgumentNullException.ThrowIfNull(compositionResult);
@@ -1261,7 +1294,7 @@ internal sealed partial class MainForm : Form
                 return clip is null || clip.IsVisible(screen);
             });
             return hit.IsValid && TryResolveCompositionObjectOwner(
-                compositionResult, instances, hit.Key.ObjectIndex, out instance);
+                compositionResult, instances, hit.Key.ObjectIndex, out instance, editableScene);
         }
         if (!SceneMaskSelectionHasClips(compositionScene, maskClips))
         {
@@ -1271,7 +1304,7 @@ internal sealed partial class MainForm : Form
                     compositionResult,
                     instances,
                     hit.Key.ObjectIndex,
-                    out instance);
+                    out instance, editableScene);
         }
 
         var visibleHit = compositionScene.HitTestElement(
@@ -1288,7 +1321,7 @@ internal sealed partial class MainForm : Form
                 compositionResult,
                 instances,
                 visibleHit.Key.ObjectIndex,
-                out instance);
+                out instance, editableScene);
     }
 
     internal static IReadOnlyList<DrawingObjectInstanceDefinition> FindCompositionInstancesInsideBounds(
@@ -1379,15 +1412,16 @@ internal sealed partial class MainForm : Form
         SceneCompositionResult compositionResult,
         IReadOnlyList<DrawingObjectInstanceDefinition> instances,
         int objectIndex,
-        out DrawingObjectInstanceDefinition instance)
+        out DrawingObjectInstanceDefinition instance,
+        SceneDefinition? editableScene = null)
     {
         instance = null!;
         if (!compositionResult.TryGetOwner(objectIndex, out var owner)) return false;
         var rootInstanceId = string.IsNullOrWhiteSpace(owner.RootInstanceId)
             ? owner.InstanceId
             : owner.RootInstanceId;
-        instance = instances.FirstOrDefault(candidate =>
-            string.Equals(candidate.Id, rootInstanceId, StringComparison.Ordinal))!;
+        instance = editableScene is not null ? EditableSceneInstance(editableScene, rootInstanceId)!
+            : instances.FirstOrDefault(candidate => candidate.Id == rootInstanceId)!;
         return instance is not null;
     }
 
@@ -1688,7 +1722,7 @@ internal sealed partial class MainForm : Form
         foreach (var index in _selectedSceneInstanceObjectIndices)
         {
             if ((uint)index >= compositionScene.ObjectCount) continue;
-            var objectBounds = compositionScene.GetObjectWorldBounds(index);
+            var objectBounds = compositionScene.CompositionBounds?[index] ?? compositionScene.GetObjectWorldBounds(index);
             bounds = found ? RectangleF.Union(bounds, objectBounds) : objectBounds;
             found = true;
         }

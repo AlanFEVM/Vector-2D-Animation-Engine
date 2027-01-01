@@ -306,7 +306,8 @@ internal static partial class SceneCompositionBuilder
         decimal parentFps = 30m,
         bool includeDirectDrawing = true,
         bool compositeWithHostLayers = false,
-        IReadOnlySet<string>? sceneLayerFilter = null)
+        IReadOnlySet<string>? sceneLayerFilter = null,
+        DrawingObjectInstanceDefinition? onlyRoot = null)
     {
         ArgumentNullException.ThrowIfNull(destination);
         ArgumentNullException.ThrowIfNull(drawingObjects);
@@ -341,6 +342,7 @@ internal static partial class SceneCompositionBuilder
         }
         foreach (var sceneLayer in sceneDefinition.Layers)
         {
+            if (onlyRoot is not null && onlyRoot.SceneLayerId != sceneLayer.Id) continue;
             if (sceneLayerFilter is not null && !sceneLayerFilter.Contains(sceneLayer.Id)) continue;
             if (sceneLayer.Kind == SceneLayerKind.Folder || !sceneDefinition.IsLayerVisible(sceneLayer)
                 || !timeline.EvaluateTargetExposure(sceneLayer.Id, localFrame).HasContent)
@@ -354,6 +356,7 @@ internal static partial class SceneCompositionBuilder
             var firstLayer = layers.Count;
             foreach (var instance in sceneDefinition.InstancesInLayer(sceneLayer.Id))
             {
+                if (onlyRoot is not null && !ReferenceEquals(instance, onlyRoot)) continue;
                 var state = instance.EvaluateState(localFrame);
                 if (instance.EditorHidden || !state.Visible
                     || !definitionsById.TryGetValue(instance.DrawingObjectId, out var drawingObject))

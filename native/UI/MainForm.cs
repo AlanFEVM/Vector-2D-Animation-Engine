@@ -403,7 +403,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
     private bool _sceneInstanceMoveActive;
     private bool _sceneInstancePreviewDirty;
     private readonly Dictionary<string, SceneInstanceTransformPreview> _sceneInstanceTransformPreviews = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _sceneInstanceTimelineKeyframeEnsuredIds = new(StringComparer.Ordinal);
+    private readonly HashSet<(string LayerId, int Frame)> _sceneInstanceTimelineEnsuredKeys = [];
     private readonly HashSet<int> _sceneInstanceTimelineEditedFrames = [];
     private bool _sceneInstanceTimelineDirty;
     private string _dragPreviewDrawingObjectId = "";
@@ -706,7 +706,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
 
     private sealed record SceneTimelineUndoEntry(
         SceneDefinition Scene,
-        AnimationTimelineSnapshot Snapshot,
+        AnimationTimelineSnapshot? Snapshot,
         SceneLayerSnapshot? LayerSnapshot = null,
         DrawingObjectInstanceDefinition[]? InstanceSnapshot = null,
         int? PlayheadFrame = null,
@@ -718,6 +718,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         SceneShotSnapshot[]? ShotSnapshot = null)
     {
         public string[] CreatedDrawingObjectIds { get; init; } = [];
+        public Dictionary<string, InstanceFrameEdit>? InstanceEdits { get; init; }
     }
 
     private sealed class OnionSkinRangeEditSession
@@ -3706,7 +3707,8 @@ internal sealed partial class MainForm : Form, IMessageFilter
     private void RebuildSceneCompositionCore(
         bool refreshScenePanels,
         bool reuseCachedComposition,
-        bool preserveWorkspaceFrameCache)
+        bool preserveWorkspaceFrameCache,
+        SceneTranslation? translation = null)
     {
         using var navigationTrace = NavigationTrace.Measure();
         if (!IsSceneBuildingContext()) return;
@@ -3741,7 +3743,8 @@ internal sealed partial class MainForm : Form, IMessageFilter
                 destination.CompositionCurves = _editorCurves;
             try
             {
-                _sceneCompositionResult = SceneCompositionBuilder.Build(
+                var translated = translation is null ? null : TryRecomposeTranslation(sceneDefinition, translation);
+                _sceneCompositionResult = translated ?? SceneCompositionBuilder.Build(
                     destination,
                     sceneDefinition,
                     _drawingObjects,

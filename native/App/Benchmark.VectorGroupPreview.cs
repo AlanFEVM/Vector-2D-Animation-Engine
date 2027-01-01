@@ -66,6 +66,7 @@ internal static partial class Benchmark
         RunRectangularSelectionRegression();
         RunDenseOutlineRegression();
         RunInstanceClickRegression();
+        RunSceneTranslationHistoryRegression();
         RunDrawingUnderlayFrameRegression();
         RunDrawingFramePresentationRegression();
         RunFilteredVectorTransformRegression();
@@ -577,6 +578,86 @@ internal static partial class Benchmark
             && scene.Instances.All(item => item.EvaluatePosition(0) == starts[item.Id]),
             "One undo must restore the six placements.");
         Console.WriteLine("instance_click=ok clear=ok undo=ok marquee=ok mixed_drag=ok frame_drag=ok");
+    }
+
+    private static void RunSceneTranslationHistoryRegression()
+    {
+        using var form = CreateOffscreenSnapPointForm();
+        var type = typeof(MainForm);
+        var project = (VectorProject)RequireField(type, "_project").GetValue(form)!;
+        var stage = (StageControl)RequireField(type, "_stage").GetValue(form)!;
+        var scene = project.Scenes[0];
+        scene.Dimension = SceneDimension.TwoD;
+        scene.DrawingScene.AddObject(0, new PointF(-2400, -1800), new SizeF(400, 300),
+            0, 0, Color.Coral, Color.Transparent, 4, ShapeKind.Rectangle);
+        var symbol = project.DrawingObjects[0];
+        symbol.Scene.CreateEmpty();
+        symbol.Scene.AddPathObject(0, [new(-500, -400), new(500, -400), new(500, 400), new(-500, 400)],
+            0, Color.Teal, Color.Transparent, 4);
+        symbol.Scene.AddFreehandStroke(0, [new(-80, -200), new(20, -330), new(160, -250)], 32, Color.Gold, false, 3);
+        var other = project.AddDrawingObject("Stationary artwork");
+        for (int i = 0; i < 512; i++)
+        {
+            var x = 3400 + i % 32 * 25;
+            var y = i / 32 * 25;
+            other.Scene.AddPathObject(0, [new(x, y), new(x + 21, y), new(x, y + 20)],
+                0, Color.Sienna, Color.Transparent, 3);
+        }
+        AssertTimeline(project.TryAddSceneInstance(scene.Id, other.Id, PointF.Empty, 0, out var sibling),
+            "Missing static placement.");
+        AssertTimeline(project.TryAddSceneInstance(scene.Id, symbol.Id, new(.375f, .625f), 0, out var root),
+            "Missing fractional placement.");
+        ((WorkspaceTabs)RequireField(type, "_workspaceTabs").GetValue(form)!).SelectedView = WorkspaceView.SceneEditor;
+        form.Show();
+        Application.DoEvents();
+        RequireMethod(type, "BindSceneEditStage", [typeof(bool)]).Invoke(form, [true]);
+        ((TimelineStrip)RequireField(type, "_timeline").GetValue(form)!).AutoKeyframeEnabled = false;
+        RequireField(type, "_tool").SetValue(form, ToolMode.ObjectSelect);
+        stage.RestoreViewState(stage.CaptureViewState() with { Zoom = 1, CameraX = 0, CameraY = 0 });
+        var result = RequireField(type, "_sceneCompositionResult");
+        SceneCompositionResult Current() => (SceneCompositionResult)result.GetValue(form)!;
+        var original = Current();
+        var center = Point.Round(stage.WorldToScreen(0, 0));
+        void Mouse(string method, int dx) => RequireMethod(type, method).Invoke(form,
+            [stage, new MouseEventArgs(MouseButtons.Left, 1, center.X + dx, center.Y, 0)]);
+        void Check(bool expectReuse)
+        {
+            var actual = stage.UnderlayScene!;
+            var fresh = VectorScene.CreateForImport();
+            var expected = SceneCompositionBuilder.Build(fresh, scene, project.DrawingObjects, 0,
+                includeDirectDrawing: false, compositeWithHostLayers: true);
+            AssertTimeline(ReferenceEquals(Current().ObjectPoses, original.ObjectPoses) == expectReuse
+                && actual.ObjectCount == fresh.ObjectCount && actual.VirtualAtomCount == fresh.VirtualAtomCount
+                && actual.LayerCount == fresh.LayerCount && actual.MaxHalfExtent == fresh.MaxHalfExtent,
+                "Scene translation failed to reuse or invalidate the derived frame.");
+            for (var i = 0; i < actual.ObjectCount; i++)
+            {
+                AssertTimeline(actual.ObjectLayer[i] == fresh.ObjectLayer[i] && actual.ObjectOrder[i] == fresh.ObjectOrder[i]
+                    && actual.X[i] == fresh.X[i] && actual.Y[i] == fresh.Y[i]
+                    && (actual.CompositionBounds?[i] ?? actual.GetObjectWorldBounds(i)) == fresh.GetObjectWorldBounds(i)
+                    && actual.GetObjectBoundaryContours(i).SelectMany(c => c)
+                        .SequenceEqual(fresh.GetObjectBoundaryContours(i).SelectMany(c => c))
+                    && Current().ObjectOwners[i] == expected.ObjectOwners[i],
+                    $"Partial composition diverged from a full build at object {i}.");
+            }
+        }
+        Mouse("StageMouseDown", 0);
+        Mouse("StageMouseMove", 40);
+        Mouse("StageMouseMove", 70);
+        Mouse("StageMouseUp", 70);
+        AssertTimeline(root!.X > 1, "Translation fixture missed the selected placement.");
+        Check(true);
+        RequireMethod(type, "UndoLastEdit", Type.EmptyTypes).Invoke(form, null);
+        AssertTimeline(root.X == .375f && root.Y == .625f, "Undo lost sub-unit precision.");
+        Check(true);
+        RequireMethod(type, "RedoLastEdit", Type.EmptyTypes).Invoke(form, null);
+        Check(true);
+        RequireMethod(type, "UndoLastEdit", Type.EmptyTypes).Invoke(form, null);
+        Mouse("StageMouseDown", 0);
+        Mouse("StageMouseMove", 50);
+        sibling!.X += 200;
+        Mouse("StageMouseUp", 50);
+        Check(false);
     }
 
     private static void RunDrawingUnderlayFrameRegression()

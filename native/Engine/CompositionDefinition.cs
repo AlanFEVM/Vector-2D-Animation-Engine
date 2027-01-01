@@ -6,6 +6,7 @@ namespace VectorAnimationEngine;
 internal sealed class CompositionWatch
 {
     internal bool Changed { get; private set; }
+    private WeakReference<DrawingObjectInstanceDefinition>? _onlyPlacement;
 
     internal void Attach(ref CompositionWatch? slot)
     {
@@ -14,7 +15,19 @@ internal sealed class CompositionWatch
         slot = this;
     }
 
-    internal void Invalidate() => Changed = true;
+    // Large graphs do not keep an array of all placement revisions. Remember
+    // a single writer without extending the lifetime of a removed placement.
+    // Any other writer, structural edit or watch handoff revokes this proof.
+    internal void Invalidate(DrawingObjectInstanceDefinition? placement = null)
+    {
+        if (placement is null) _onlyPlacement = null;
+        else if (!Changed) _onlyPlacement = new(placement);
+        else if (!ChangedOnly(placement)) _onlyPlacement = null;
+        Changed = true;
+    }
+
+    internal bool ChangedOnly(DrawingObjectInstanceDefinition placement) =>
+        _onlyPlacement is not null && _onlyPlacement.TryGetTarget(out var changed) && ReferenceEquals(changed, placement);
 }
 
 internal interface ICompositionDefinition : ITimelineContext

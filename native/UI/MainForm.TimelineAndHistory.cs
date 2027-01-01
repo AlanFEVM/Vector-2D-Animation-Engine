@@ -4666,6 +4666,65 @@ internal sealed partial class MainForm : Form
         }
     }
 
+    private sealed record InstanceFrameEdit(int Frame, InstanceFrameState? State);
+
+    // A transform writes one source key per placement. Auto Key additionally
+    // materializes that key for the other placements on the same layer.
+    private SceneTimelineUndoEntry CaptureSceneInstanceEdit(
+        SceneDefinition scene, IReadOnlyList<DrawingObjectInstanceDefinition> instances,
+        int? playhead, TimelineSelectionSnapshot? selection, bool structural = false)
+    {
+        var timeline = SceneInstanceEditTimeline(scene)!;
+        if (structural || scene.BlockGrid is not null || timeline.Tracks.Any(track =>
+                track.Tweens.Count != 0 || track.InterruptedTweens.Count != 0))
+            return new(scene, timeline.CreateSnapshot(), InstanceSnapshot: scene.CreateInstanceSnapshot(),
+                PlayheadFrame: playhead, TimelineSelection: selection);
+
+        var auto = _timeline.AutoKeyframeEnabled;
+        var edits = new Dictionary<string, InstanceFrameEdit>(StringComparer.Ordinal);
+        foreach (var group in instances.GroupBy(instance => instance.SceneLayerId, StringComparer.Ordinal))
+        {
+            var frame = ResolveInstanceStateEditFrame(timeline, group.Key, _frame, auto);
+            IEnumerable<DrawingObjectInstanceDefinition> affected = auto && frame > 0
+                ? scene.InstancesInLayer(group.Key) : group;
+            foreach (var instance in affected)
+                edits.Add(instance.Id, new(frame, instance.CaptureExplicitState(frame)));
+        }
+        return new(scene, auto ? timeline.CreateSnapshot() : null,
+            PlayheadFrame: playhead, TimelineSelection: selection) { InstanceEdits = edits };
+    }
+
+    // Validate the entire edit before moving either history stack. A missing
+    // member must never leave the rest of a group partially restored.
+    private static bool CanReplayInstanceEdits(SceneTimelineUndoEntry history) =>
+        history.InstanceEdits is not { } edits || edits.Keys.All(id => history.Scene.InstanceIndex(id) >= 0);
+
+    private static Dictionary<string, InstanceFrameEdit>? CaptureInverseInstanceEdits(SceneTimelineUndoEntry history)
+    {
+        if (history.InstanceEdits is not { } edits) return null;
+        var inverse = new Dictionary<string, InstanceFrameEdit>(edits.Count, StringComparer.Ordinal);
+        foreach (var (id, edit) in edits)
+        {
+            var instance = history.Scene.FindInstance(id)!;
+            inverse.Add(id, new(edit.Frame, instance.CaptureExplicitState(edit.Frame)));
+        }
+        return inverse;
+    }
+
+    private static void RestoreInstanceEdits(SceneTimelineUndoEntry history)
+    {
+        if (history.InstanceSnapshot is { } snapshot) history.Scene.RestoreInstanceSnapshot(snapshot);
+        if (history.InstanceEdits is not { } edits) return;
+        // A later structural operation may have restored clones. Resolve stable
+        // IDs against the current scene, without replacing unrelated instances.
+        foreach (var (id, edit) in edits)
+        {
+            if (history.Scene.FindInstance(id) is not { } instance) continue;
+            if (edit.State is { } state) instance.SetStateAtFrame(edit.Frame, state);
+            else instance.RemoveStateKeyframe(edit.Frame);
+        }
+    }
+
     private void PushSceneTimelineUndo(
         SceneDefinition scene,
         AnimationTimelineSnapshot snapshot,
@@ -4679,8 +4738,6 @@ internal sealed partial class MainForm : Form
         SceneShotSnapshot[]? shotSnapshot = null,
         bool preserveCurrentComposition = false)
     {
-        MarkProjectDirtyCore(preserveCurrentComposition);
-        PruneUndoSequenceEntries();
         var entry = new SceneTimelineUndoEntry(
             scene,
             snapshot,
@@ -4692,6 +4749,13 @@ internal sealed partial class MainForm : Form
             lightSnapshot,
             selectedLightId ?? (lightSnapshot is null ? null : _selectedSceneLightId),
             ShotSnapshot: shotSnapshot);
+        PushSceneEditHistory(entry, preserveCurrentComposition);
+    }
+
+    private void PushSceneEditHistory(SceneTimelineUndoEntry entry, bool preserveCurrentComposition = false)
+    {
+        MarkProjectDirtyCore(preserveCurrentComposition);
+        PruneUndoSequenceEntries();
         _sceneTimelineUndoStack.Push(entry);
         RecordUndoSequence(entry);
         while (_sceneTimelineUndoStack.Count > MaxUndoSnapshots)
@@ -4854,6 +4918,8 @@ internal sealed partial class MainForm : Form
         if (undoSceneTimeline)
         {
             var sceneUndo = timelineUndo!;
+            if (!CanReplayInstanceEdits(sceneUndo)) return false;
+            var translation = CaptureSceneTranslation(sceneUndo);
             CaptureDocumentRedo(sceneUndo);
             var activeScene = sceneUndo.Scene;
             var wasSceneMaskEditing = IsSceneMaskEditing();
@@ -4862,7 +4928,7 @@ internal sealed partial class MainForm : Form
             _undoSequenceByEntry.Remove(sceneUndo);
             // Drop newly pasted instances before layer normalization can turn
             // their missing layer IDs into extra legacy scene layers.
-            if (sceneUndo.InstanceSnapshot is not null) activeScene.RestoreInstanceSnapshot(sceneUndo.InstanceSnapshot);
+            RestoreInstanceEdits(sceneUndo);
             if (sceneUndo.LayerSnapshot is not null) activeScene.RestoreLayerSnapshot(sceneUndo.LayerSnapshot);
             if (sceneUndo.LightSnapshot is not null)
             {
@@ -4878,8 +4944,11 @@ internal sealed partial class MainForm : Form
                 activeScene.RestoreShotSnapshot(sceneUndo.ShotSnapshot);
                 _shotDirectorFingerprint = int.MinValue;
             }
-            activeScene.Timeline.RestoreSnapshot(sceneUndo.Snapshot);
-            activeScene.SynchronizeTimelineTracks();
+            if (sceneUndo.Snapshot is { } timelineSnapshot)
+            {
+                activeScene.Timeline.RestoreSnapshot(timelineSnapshot);
+                activeScene.SynchronizeTimelineTracks();
+            }
             if (sceneUndo.CreatedDrawingObjectId is { Length: > 0 } createdDrawingObjectId
                 && !_project.TryRemoveDrawingObject(createdDrawingObjectId, out _))
             {
@@ -4896,11 +4965,17 @@ internal sealed partial class MainForm : Form
                     _undoStack.Push(retainedCanvasUndo[index]);
                 }
             }
-            _timeline.RefreshTimeline();
-            RefreshShotDirector();
-            RebuildOnionSkinPreview();
-            ApplyBoundTimelineDuration(previousLastFrame, refreshClampedFrame: false);
-            SetFrame(sceneUndo.PlayheadFrame ?? _frame);
+            if (sceneUndo.Snapshot is not null)
+            {
+                _timeline.RefreshTimeline();
+                RefreshShotDirector();
+                RebuildOnionSkinPreview();
+                ApplyBoundTimelineDuration(previousLastFrame, refreshClampedFrame: false);
+            }
+            if (sceneUndo.Snapshot is null) MarkProjectDirty();
+            SetFrameCore(sceneUndo.PlayheadFrame ?? _frame, invalidate: true,
+                refreshScenePanels: sceneUndo.Snapshot is not null || sceneUndo.PlayheadFrame != _frame,
+                reuseCachedSceneComposition: false, translation: translation);
             ClearSelection();
             if (sceneUndo.TimelineSelection is { } sceneTimelineSelection)
             {
@@ -4908,7 +4983,7 @@ internal sealed partial class MainForm : Form
             }
             UpdateInspector();
             if (sceneUndo.CreatedDrawingObjectId is not null || sceneUndo.CreatedDrawingObjectIds.Length > 0) RefreshDrawingObjectAssetPresentation();
-            MarkProjectDirty();
+            if (sceneUndo.Snapshot is not null) MarkProjectDirty();
             return true;
         }
 
@@ -5533,7 +5608,7 @@ internal sealed partial class MainForm : Form
         var centerX = bounds.Left + bounds.Width * 0.5f;
         var centerY = bounds.Top + bounds.Height * 0.5f;
         var changed = false;
-        _sceneInstanceTimelineKeyframeEnsuredIds.Clear();
+        _sceneInstanceTimelineEnsuredKeys.Clear();
         _sceneInstanceTimelineEditedFrames.Clear();
         foreach (var instance in instances)
         {

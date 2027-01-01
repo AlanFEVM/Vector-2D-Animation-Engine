@@ -25,9 +25,8 @@ internal sealed partial class MainForm : Form
     private sealed class SpatialTransformEditSession
     {
         public required SceneDefinition Scene { get; init; }
-        public required AnimationTimelineSnapshot TimelineSnapshot { get; init; }
-        public required DrawingObjectInstanceDefinition[] InstanceSnapshot { get; init; }
-        public required TimelineSelectionSnapshot TimelineSelection { get; init; }
+        public required SceneTimelineUndoEntry History { get; init; }
+        public SceneTranslation? Translation { get; init; }
         public required string[] SelectedInstanceIds { get; init; }
         public required string PrimaryInstanceId { get; init; }
         public required Dictionary<string, int> EditFrames { get; init; }
@@ -341,12 +340,13 @@ internal sealed partial class MainForm : Form
         }
 
         ClearSceneSnapQueryCache();
+        var history = CaptureSceneInstanceEdit(scene, instances, _frame, _timeline.CaptureSelectionSnapshot(),
+            structural: _duplicateProjectedDragArmed || IsAltPressed() || IsMovingBlockSceneLayer());
         _spatialTransformEditSession = new SpatialTransformEditSession
         {
             Scene = scene,
-            TimelineSnapshot = scene.Timeline.CreateSnapshot(),
-            InstanceSnapshot = scene.CreateInstanceSnapshot(),
-            TimelineSelection = _timeline.CaptureSelectionSnapshot(),
+            History = history,
+            Translation = CaptureSceneTranslation(history),
             SelectedInstanceIds = instances.Select(instance => instance.Id).ToArray(),
             PrimaryInstanceId = _selectedSceneInstanceId,
             EditFrames = editFrames,
@@ -419,7 +419,7 @@ internal sealed partial class MainForm : Form
         if (session is null) return;
 
         var changed = session.Changed || _sceneInstanceTimelineDirty;
-        if (changed) RefreshEditedInstanceTimelineTweens();
+        if (changed && session.History.InstanceEdits is null) RefreshEditedInstanceTimelineTweens();
         _sceneInstanceTimelineDirty = false;
         ClearInstanceTimelineEditTracking();
         if (!changed)
@@ -433,28 +433,19 @@ internal sealed partial class MainForm : Form
             return;
         }
 
-        PushSceneTimelineUndo(
-            session.Scene,
-            session.TimelineSnapshot,
-            layerSnapshot: session.DrawingLayers,
-            instanceSnapshot: session.InstanceSnapshot,
-            playheadFrame: _frame,
-            timelineSelection: session.TimelineSelection);
-        if (session.CreatedDrawingObjectIds.Length > 0)
+        PushSceneEditHistory(session.History with
         {
-            var entry = _sceneTimelineUndoStack.Pop();
-            _undoSequenceByEntry.Remove(entry);
-            var replacement = entry with { CreatedDrawingObjectIds = session.CreatedDrawingObjectIds };
-            _sceneTimelineUndoStack.Push(replacement);
-            RecordUndoSequence(replacement);
-        }
-        _timeline.RefreshTimeline();
-        InvalidateSceneCompositionCache();
-        RebuildSceneComposition();
+            LayerSnapshot = session.DrawingLayers,
+            CreatedDrawingObjectIds = session.CreatedDrawingObjectIds
+        });
+        if (session.History.Snapshot is not null) _timeline.RefreshTimeline();
+        RebuildSceneCompositionCore(refreshScenePanels: session.History.Snapshot is not null,
+            reuseCachedComposition: false, preserveWorkspaceFrameCache: false, translation: session.Translation);
         if (session.DrawingLayers is not null) SelectCurrentBlockSceneLayerContents();
         else RestoreTimelineInstanceSelection(session.SelectedInstanceIds, session.PrimaryInstanceId);
         UpdateInspector();
-        _sceneEditorPanel.BindProject(_scenes, _activeSceneIndex, _drawingObjects);
+        if (session.History.InstanceEdits is null)
+            _sceneEditorPanel.BindProject(_scenes, _activeSceneIndex, _drawingObjects);
     }
 
     private void CancelSpatialTransformEdit()
@@ -483,8 +474,7 @@ internal sealed partial class MainForm : Form
         if (session.OriginalSelectedInstanceIds is not null) return true;
         foreach (var instanceId in session.SelectedInstanceIds)
         {
-            var instance = session.Scene.Instances.FirstOrDefault(candidate =>
-                string.Equals(candidate.Id, instanceId, StringComparison.Ordinal));
+            var instance = session.Scene.FindInstance(instanceId);
             if (instance is null
                 || !session.StartStates.TryGetValue(instanceId, out var start)
                 || !session.EditFrames.TryGetValue(instanceId, out var editFrame)
@@ -500,14 +490,17 @@ internal sealed partial class MainForm : Form
     {
         _retainedTransformFrame = default;
         if (session.DrawingLayers is { } layers) session.Scene.RestoreLayerSnapshot(layers);
-        session.Scene.RestoreInstanceSnapshot(session.InstanceSnapshot);
-        session.Scene.Timeline.RestoreSnapshot(session.TimelineSnapshot);
-        session.Scene.SynchronizeTimelineTracks();
+        RestoreInstanceEdits(session.History);
+        if (session.History.Snapshot is { } snapshot)
+        {
+            session.Scene.Timeline.RestoreSnapshot(snapshot);
+            session.Scene.SynchronizeTimelineTracks();
+        }
         foreach (var id in session.CreatedDrawingObjectIds) _project.TryRemoveDrawingObject(id, out _);
         _sceneInstanceTimelineDirty = false;
         ClearInstanceTimelineEditTracking();
-        _timeline.RefreshTimeline();
-        _timeline.RestoreSelectionSnapshot(session.TimelineSelection);
+        if (session.History.Snapshot is not null) _timeline.RefreshTimeline();
+        _timeline.RestoreSelectionSnapshot(session.History.TimelineSelection!);
         InvalidateSceneCompositionCache();
         RebuildSceneComposition();
         RestoreTimelineInstanceSelection(session.OriginalSelectedInstanceIds ?? session.SelectedInstanceIds,
@@ -1140,8 +1133,7 @@ internal sealed partial class MainForm : Form
         var changed = false;
         foreach (var instanceId in session.SelectedInstanceIds)
         {
-            var instance = session.Scene.Instances.FirstOrDefault(candidate =>
-                string.Equals(candidate.Id, instanceId, StringComparison.Ordinal));
+            var instance = session.Scene.FindInstance(instanceId);
             if (instance is null || !session.StartStates.TryGetValue(instanceId, out var start)) continue;
             var next = transform(start, instanceId);
             if (session.EditFrames.TryGetValue(instanceId, out var currentFrame)

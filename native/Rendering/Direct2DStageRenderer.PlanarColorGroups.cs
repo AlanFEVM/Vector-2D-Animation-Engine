@@ -143,12 +143,7 @@ internal sealed partial class Direct2DStageRenderer
                     while (position - first < 15 && first > 0 && children[folder][first] > range.Start
                         && children[folder][first - 1] == children[folder][first] - 1 && IsPlain(children[folder][first - 1]))
                         first--;
-                    var low = children[folder][first];
-                    var eligible = DescribeVectorGroup(stage, scene, layer, low, null, out var count);
-                    if (count > 0 && eligible && DrawVectorGroup(stage, scene, context, stage.WorldToScreen(0, 0), layer, low))
-                        drawn += count;
-                    else if (count > 0)
-                        for (var index = layer; index >= low; index--) DrawLayer(index);
+                    DrawPlainRange(layer, children[folder][first]);
                     position = first;
                     continue;
                 }
@@ -173,6 +168,24 @@ internal sealed partial class Direct2DStageRenderer
                 else if (clip is not null) DrawSelectionMoveOpacity(1f, clip, () => DrawLayer(layer));
                 else DrawLayer(layer);
             }
+        }
+
+        void DrawPlainRange(int high, int low)
+        {
+            var eligible = DescribeVectorGroup(stage, scene, high, low, null, out var count);
+            if (count == 0) return;
+            // One gradient or an oversized path need not evict ordinary
+            // siblings. Split only at layer boundaries, in painter order.
+            if (!eligible && high > low)
+            {
+                var middle = (high + low) / 2;
+                DrawPlainRange(high, middle + 1);
+                DrawPlainRange(middle, low);
+            }
+            else if (eligible && DrawVectorGroup(stage, scene, context, stage.WorldToScreen(0, 0), high, low))
+                drawn += count;
+            else
+                for (var index = high; index >= low; index--) DrawLayer(index);
         }
 
         bool CanReuseSubtree(int layer, out int count)

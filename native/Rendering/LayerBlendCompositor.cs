@@ -15,8 +15,22 @@ internal sealed partial class LayerBlendCompositor : IDisposable
     private readonly SymbolFilterGpuRasterizer _filterAccelerator;
     private readonly Dictionary<Bitmap, Rectangle> _filterBounds = new();
     private readonly VectorLayerCache _vectors = new();
+    private readonly SurfaceCache<IsolatedTile, GroupEffects> _isolated = new(128, 16 * 1024 * 1024);
+    private readonly List<int> _groupKey = [];
+    private readonly List<SymbolFilters> _groupFilters = [];
+    private sealed record IsolatedTile(Rectangle Area, Bitmap Image) : IDisposable
+    {
+        public void Dispose() => Image.Dispose();
+    }
+
+    private readonly struct GroupEffects(IReadOnlyList<SymbolFilters> values) : IEquatable<GroupEffects>
+    {
+        private readonly IReadOnlyList<SymbolFilters> _values = values;
+        public bool Equals(GroupEffects other) => _values.SequenceEqual(other._values);
+    }
     internal RadialGradientCache Gradients { get; } = new();
     internal int VectorLayerHits => _vectors.Hits;
+    internal int IsolatedLayerHits { get; private set; }
     private (float X, float Y, float Zoom, int Frame)? _lastView;
     internal bool RetainVectorLayers { get; private set; }
 
@@ -30,6 +44,7 @@ internal sealed partial class LayerBlendCompositor : IDisposable
         if (_lastView != view)
         {
             _vectors.Clear();
+            _isolated.Clear();
             Gradients.Clear();
         }
         _lastView = view;
@@ -82,11 +97,12 @@ internal sealed partial class LayerBlendCompositor : IDisposable
     internal void CompositeRangeOnto(Bitmap destination, VectorScene scene, int firstLayer, int layerCount,
         Region clip, Action<Graphics, int> drawLayer, Func<int, Region?>? createLayerClip,
         Func<int, bool> hasContent, Rectangle? output, Func<int, Rectangle?>? vectorBounds = null,
-        Func<int, List<int>, bool>? describeVector = null)
+        Func<int, List<int>, bool>? describeVector = null, bool retainIsolated = false)
     {
         var children = BuildLayerTree(scene);
         CompositeChildren(scene, children, scene.LayerCount, destination, drawLayer,
-            firstLayer, firstLayer + layerCount, clip, createLayerClip, hasContent, output, vectorBounds, describeVector);
+            firstLayer, firstLayer + layerCount, clip, createLayerClip, hasContent, output, vectorBounds, describeVector,
+            retainIsolated: retainIsolated);
     }
 
     public void CompositeTo(Graphics destination, VectorScene scene, Action<Graphics, int> drawLayer,
@@ -183,7 +199,7 @@ internal sealed partial class LayerBlendCompositor : IDisposable
         Func<int, bool>? hasContent = null,
         Rectangle? output = null,
         Func<int, Rectangle?>? vectorBounds = null, Func<int, List<int>, bool>? describeVector = null,
-        bool onlyBoundGlow = false)
+        bool onlyBoundGlow = false, bool retainIsolated = false)
     {
         var siblings = children[parent];
         for (var siblingIndex = siblings.Count - 1; siblingIndex >= 0; siblingIndex--)
@@ -238,11 +254,30 @@ internal sealed partial class LayerBlendCompositor : IDisposable
             }
             var mode = BlendModeFor(scene, layer);
             var opacity = OpacityFor(scene, layer);
-            // A flattened source-over tile cannot carry the separate light contribution.
+            // Cache the isolated source, never its blend with the backdrop.
+            // Additive glow has a second light contribution and cannot be flattened.
             var mixLight = FiltersEnabled && filters.UsesAdditiveGlow;
+            // Nested blends and bitmaps require the original surface origin
+            // and filter support. Keep the final isolated pixels of a root,
+            // without changing how its children draw on a cache miss.
+            var group = retainIsolated && !mixLight && pass is null && vectorBounds is not null
+                && describeVector is not null && (folder || filters.HasEnabled);
+            var extent = output ?? new Rectangle(-Padding.Left, -Padding.Top, _width, _height);
+            if (group)
+            {
+                _groupKey.Clear();
+                _groupFilters.Clear();
+                group = DescribePass(layer, _groupKey);
+                if (group && _isolated.Find(layer, extent, new(_groupFilters), CollectionsMarshal.AsSpan(_groupKey))
+                    is { } tile)
+                {
+                    IsolatedLayerHits++;
+                    CompositeRegion(destination, tile.Image, mode, opacity, GetDissolveSeed(scene, layer),
+                        tile.Area, Point.Empty);
+                    continue;
+                }
+            }
             var retain = !mixLight && pass.HasValue && describeVector is not null
-                && (opacity == 1f && mode is (LayerBlendMode.Normal or LayerBlendMode.Isolate)
-                    || mode == LayerBlendMode.LinearDodge && IsLocalEffect(filters))
                 && _vectors.Describe(layer, pass.Value.Output, filters, DescribePass);
             if (pass is { } local)
             {
@@ -250,7 +285,7 @@ internal sealed partial class LayerBlendCompositor : IDisposable
                 target.Offset(Padding.Left, Padding.Top);
                 if (retain && _vectors.Find(layer) is { } cached)
                 {
-                    CompositeRegion(destination, cached, mode, opacity, 0, target, Point.Empty);
+                    CompositeRegion(destination, cached, mode, opacity, GetDissolveSeed(scene, layer), target, Point.Empty);
                     continue;
                 }
                 // A single ordinary drawing has no internal blend dependency.
@@ -321,6 +356,18 @@ internal sealed partial class LayerBlendCompositor : IDisposable
                     if (_filterBounds.TryGetValue(source, out var affected)) visible.Intersect(affected);
                     _filterBounds[source] = visible;
                 }
+                if (group)
+                {
+                    var area = _filterBounds.GetValueOrDefault(source, new Rectangle(0, 0, _width, _height));
+                    if (area.Width > 0 && area.Height > 0)
+                    {
+                        var crop = SymbolFilterRasterizer.FindAlphaBounds(source, area);
+                        if (crop.Width > 0 && crop.Height > 0 && (long)crop.Width * crop.Height <= 256 * 1024)
+                            _isolated.Store(layer, extent, new(_groupFilters.ToArray()), CollectionsMarshal.AsSpan(_groupKey),
+                                crop.Width * crop.Height * 4 + _groupFilters.Count * System.Runtime.CompilerServices.Unsafe.SizeOf<SymbolFilters>(),
+                                () => new(crop, source.Clone(crop, PixelFormat.Format32bppPArgb)));
+                    }
+                }
                 CompositeSurface(
                     destination,
                     source,
@@ -361,6 +408,18 @@ internal sealed partial class LayerBlendCompositor : IDisposable
 
             bool DescribeContents(int node, List<int> key)
             {
+                if (group)
+                {
+                    var effect = scene.GetLayerSymbolFilters(node);
+                    if (effect.UsesAdditiveGlow || _groupFilters.Count >= 512 || key.Count > 1024 * 1024) return false;
+                    _groupFilters.Add(effect);
+                    key.Add(node);
+                    key.Add((int)scene.GetLayerKind(node));
+                    var blend = BlendModeFor(scene, node);
+                    key.Add((int)blend);
+                    if (blend == LayerBlendMode.Dissolve) key.Add((int)GetDissolveSeed(scene, node));
+                    key.Add(BitConverter.SingleToInt32Bits(OpacityFor(scene, node)));
+                }
                 if (scene.GetLayerKind(node) != DrawingLayerKind.Folder) return describeVector!(node, key);
                 // A nested group changes premultiplied rounding. Encode its
                 // boundaries as well as the ordered child clips and artwork.
@@ -1095,6 +1154,8 @@ internal sealed partial class LayerBlendCompositor : IDisposable
     private void ReleaseSurfaces()
     {
         _vectors.Clear();
+        _isolated.Clear();
+        _groupFilters.Clear();
         Gradients.Clear();
         _filterBounds.Clear();
         foreach (var surface in _surfaces) surface.Dispose();

@@ -49,6 +49,9 @@ internal sealed partial class MainForm
             _statusBar.Items.Insert(1, cancel);
             timer.Start();
             failureStage = "Reading and converting the Flash document";
+            // Use the conversion window for the existing UI-thread batches.
+            // The import worker never creates controls or waits for the inspector.
+            if (IsHandleCreated && !_instanceFieldsScheduled) PrepareInstanceFields();
             clock.Restart();
             imported = await Task.Run(() => FlashProjectImport.Load(sourcePath, progress, animationOnly), token);
             var converted = clock.Elapsed.TotalMilliseconds;

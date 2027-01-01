@@ -587,7 +587,7 @@ internal sealed partial class MainForm : Form
         if (IsSceneBuildingContext() && !IsSceneDrawingContext()
             || e.Button != MouseButtons.Left
             || _tool is not (ToolMode.ObjectSelect or ToolMode.Select or ToolMode.Transform or ToolMode.Distort)
-            || ActiveEditableInstances().Count == 0)
+            || !EnumerateEditableInstances().Any())
         {
             return false;
         }
@@ -1109,10 +1109,12 @@ internal sealed partial class MainForm : Form
 
     private int PrepareInstanceStateTimelineEdit(DrawingObjectInstanceDefinition instance)
     {
-        var editFrame = ResolveInstanceStateEditFrameForCurrentContext(instance);
+        var editFrame = _spatialTransformEditSession is { } session
+            && session.EditFrames.TryGetValue(instance.Id, out var capturedFrame)
+            ? capturedFrame : ResolveInstanceStateEditFrameForCurrentContext(instance);
         _sceneInstanceTimelineEditedFrames.Add(editFrame);
         if (!_timeline.AutoKeyframeEnabled
-            || !_sceneInstanceTimelineKeyframeEnsuredIds.Add(instance.Id))
+            || !_sceneInstanceTimelineEnsuredKeys.Add((instance.SceneLayerId, editFrame)))
         {
             return editFrame;
         }
@@ -1120,13 +1122,14 @@ internal sealed partial class MainForm : Form
         if (IsSceneCompositionContext())
         {
             var scene = ActiveScene();
-            var track = scene?.Timeline.FindTrackByTargetId(instance.SceneLayerId);
-            if (scene is null || track is null) return editFrame;
-            if (editFrame >= track.Duration) scene.Timeline.SetTrackDuration(track.Id, editFrame + 1);
+            var timeline = SceneInstanceEditTimeline(scene);
+            var track = timeline?.FindTrackByTargetId(instance.SceneLayerId);
+            if (scene is null || timeline is null || track is null) return editFrame;
+            if (editFrame >= track.Duration) timeline.SetTrackDuration(track.Id, editFrame + 1);
             var exposure = track.EvaluateExposure(editFrame);
             if (!exposure.IsKeyframe || !exposure.HasContent)
             {
-                _sceneInstanceTimelineDirty |= scene.Timeline.InsertKeyframe(track.Id, editFrame);
+                _sceneInstanceTimelineDirty |= timeline.InsertKeyframe(track.Id, editFrame);
             }
             _sceneInstanceTimelineDirty |= CaptureInstanceStateKeyframes(scene, instance.SceneLayerId, editFrame);
             return editFrame;
@@ -1144,10 +1147,13 @@ internal sealed partial class MainForm : Form
         return editFrame;
     }
 
+    private AnimationTimeline? SceneInstanceEditTimeline(SceneDefinition? scene) =>
+        scene is not null && ReferenceEquals(_timeline.Context, scene) ? _timeline.BoundTimeline : scene?.Timeline;
+
     private int ResolveInstanceStateEditFrameForCurrentContext(DrawingObjectInstanceDefinition instance)
     {
         var timeline = IsSceneCompositionContext()
-            ? ActiveScene()?.Timeline
+            ? SceneInstanceEditTimeline(ActiveScene())
             : ActiveDrawingObject()?.Timeline;
         return timeline is null
             ? Math.Max(0, _frame)
@@ -1191,7 +1197,7 @@ internal sealed partial class MainForm : Form
 
     private void ClearInstanceTimelineEditTracking()
     {
-        _sceneInstanceTimelineKeyframeEnsuredIds.Clear();
+        _sceneInstanceTimelineEnsuredKeys.Clear();
         _sceneInstanceTimelineEditedFrames.Clear();
     }
 
@@ -3505,7 +3511,7 @@ internal sealed partial class MainForm : Form
         _mixedSelectionMove = null;
         _sceneInstanceTransformPreviews.Clear();
         _instancePreviewObjects = [];
-        _sceneInstanceTimelineKeyframeEnsuredIds.Clear();
+        _sceneInstanceTimelineEnsuredKeys.Clear();
         if (_sceneInstanceTimelineDirty)
         {
             if (RefreshEditedInstanceTimelineTweens())

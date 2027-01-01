@@ -192,11 +192,12 @@ internal sealed partial class MainForm
         var primary = selected.FirstOrDefault(instance => instance.Id == _selectedSceneInstanceId);
         var existingSceneUndo = _inspectorGeometryGesture ? _inspectorGeometryUndo as SceneTimelineUndoEntry : null;
         var existingDrawingUndo = _inspectorGeometryGesture ? _inspectorGeometryUndo as DrawingUndoEntry : null;
-        var instanceSnapshot = existingSceneUndo?.InstanceSnapshot ?? existingDrawingUndo?.InstanceSnapshot
-            ?? (scene is not null ? scene.CreateInstanceSnapshot() : container!.CreateInstanceSnapshot());
-        var timelineSnapshot = existingSceneUndo?.Snapshot ?? scene?.Timeline.CreateSnapshot();
+        var instanceSnapshot = existingDrawingUndo?.InstanceSnapshot ?? container?.CreateInstanceSnapshot();
         var drawingSnapshot = scene is null ? existingDrawingUndo?.Snapshot ?? _scene.CreateSnapshot() : null;
         var timelineSelection = _timeline.CaptureSelectionSnapshot();
+        var sceneUndo = existingSceneUndo ?? (scene is null ? null :
+            CaptureSceneInstanceEdit(scene, instances, _frame, timelineSelection));
+        var translation = sceneUndo is null ? null : CaptureSceneTranslation(sceneUndo);
         ClearInstanceTimelineEditTracking();
         foreach (var instance in instances)
         {
@@ -219,28 +220,27 @@ internal sealed partial class MainForm
             next = next with { X = VectorUnits.Quantize(next.X + moveX), Y = VectorUnits.Quantize(next.Y + moveY) };
             instance.SetStateAtFrame(editFrame, next);
         }
-        RefreshEditedInstanceTimelineTweens();
+        if (sceneUndo?.InstanceEdits is null) RefreshEditedInstanceTimelineTweens();
         ClearInstanceTimelineEditTracking();
         _sceneInstanceTimelineDirty = false;
         if (_inspectorGeometryGesture)
         {
-            _inspectorGeometryUndo ??= scene is not null
-                ? new SceneTimelineUndoEntry(scene, timelineSnapshot!, InstanceSnapshot: instanceSnapshot,
-                    PlayheadFrame: _frame, TimelineSelection: timelineSelection)
+            _inspectorGeometryUndo ??= sceneUndo is not null
+                ? sceneUndo
                 : new DrawingUndoEntry(drawingSnapshot!, container, instanceSnapshot,
                     PlayheadFrame: _frame, TimelineSelection: timelineSelection,
                     MemoryBytes: drawingSnapshot!.EstimateMemoryBytes());
         }
-        else if (scene is not null)
-            PushSceneTimelineUndo(scene, timelineSnapshot!, instanceSnapshot: instanceSnapshot,
-                playheadFrame: _frame, timelineSelection: timelineSelection);
+        else if (sceneUndo is not null) PushSceneEditHistory(sceneUndo);
         else PushUndoSnapshot(drawingSnapshot!, container, instanceSnapshot, playheadFrame: _frame, timelineSelection: timelineSelection);
-        _timeline.RefreshTimeline();
-        RebuildEditableInstanceComposition();
+        if (sceneUndo is not { Snapshot: null }) _timeline.RefreshTimeline();
+        if (sceneUndo is not null && _inspectorGeometryGesture) MarkProjectDirty();
+        if (translation is null) RebuildEditableInstanceComposition();
+        else RebuildSceneCompositionCore(false, false, false, translation);
         SetSceneInstanceSelection(selected, primary);
         _hierarchyPanel.RefreshScene();
         UpdateInspector();
         _stage.Invalidate();
-        MarkProjectDirty();
+        if (sceneUndo is null) MarkProjectDirty();
     }
 }

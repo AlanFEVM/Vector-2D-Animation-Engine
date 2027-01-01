@@ -7,6 +7,7 @@ internal sealed class LayeredInstanceIndex
 
     private readonly IReadOnlyList<DrawingObjectInstanceDefinition> _instances;
     private IReadOnlyDictionary<string, IReadOnlyList<DrawingObjectInstanceDefinition>>? _instancesByLayer;
+    private Dictionary<string, int>? _positions;
 
     public LayeredInstanceIndex(IReadOnlyList<DrawingObjectInstanceDefinition> instances)
     {
@@ -36,10 +37,22 @@ internal sealed class LayeredInstanceIndex
         foreach (var instance in _instances) watch.Attach(ref instance.CompositionObserver);
     }
 
+    internal int IndexOf(string id)
+    {
+        if (_positions is null)
+        {
+            var positions = new Dictionary<string, int>(_instances.Count, StringComparer.Ordinal);
+            for (var i = 0; i < _instances.Count; i++) positions.TryAdd(_instances[i].Id, i);
+            _positions = positions;
+        }
+        return _positions.GetValueOrDefault(id, -1);
+    }
+
     public void Invalidate()
     {
         _compositionObserver?.Invalidate();
         _instancesByLayer = null;
+        _positions = null;
     }
 
     public Dictionary<int, DrawingObjectInstanceDefinition> CreateMovePlan(

@@ -192,7 +192,9 @@ internal sealed partial class StageControl : Control
             var retain = compositor.RetainVectorLayers && !RenderingCanvasOutput && !SelectionFillDragFrontActive
                 && !HasSceneCompositionMaskClips(scene);
             compositor.CompositeRangeOnto(destinationSurface, scene, selectedRange.Start, selectedRange.Count,
-                clip, DrawLayer, LayerClip, HasContent, output, bounded ? VectorBounds : null, retain ? DescribeVector : null);
+                clip, DrawLayer, LayerClip, HasContent, output, bounded ? VectorBounds : null, retain ? DescribeVector : null,
+                retainIsolated: retain && bounded && BlockChunkGrid is null
+                    && scene.HasSymbolFilters && !HasDistortPreview && !SelectionDragPreviewActive);
         }
         else
         {
@@ -224,11 +226,69 @@ internal sealed partial class StageControl : Control
             for (var i = starts[layer]; i < objects.Count; i++)
             {
                 var index = objects[i];
-                if (IsObjectHiddenForRendering(scene, index) || !VectorLayerCache.AppendPaint(key, scene, index)
+                if (IsObjectHiddenForRendering(scene, index)) return false;
+                if (scene.ShapeKind[index] == ShapeKind.Bitmap)
+                {
+                    if (!DescribeImage(index, key)) return false;
+                    continue;
+                }
+                if (TryGetObjectDistortionsForRendering(scene, index, out _)
+                    || !VectorLayerCache.AppendPaint(key, scene, index)
                     || scene.GetHiddenBoundaryStrokeParts(index) is not null) return false;
                 key.Add(scene.IsPathOpen(index) ? 1 : 0);
                 if (!VectorLayerCache.AppendObject(key, scene, index, wordLimit: 1024 * 1024, allowPolygons: true)) return false;
             }
+            return true;
+        }
+
+        bool DescribeImage(int index, List<int> key)
+        {
+            // The decoder key includes import settings after the content hash.
+            // Missing assets must be retried, not cached as transparent pixels.
+            if (!scene.TryGetBitmapObjectData(index, out var data) || data.UsesAlignedTileEdges
+                || data.VisibleContours is not null || data.IsBrokenApart || data.ShadowCorners != 0
+                || data.WarmLightCorners != 0 || data.BiomeTintArgb.HasValue || data.BiomeTintGrassSide
+                || data.LeafTextureVariant != 0 || !TryDecodeBitmapImage(data, out var image)
+                || image.Key.ContentSha256 is not { Length: > 0 } source
+                || source.Length > 1024 * 1024 - key.Count - 16) return false;
+            key.Add(-4);
+            key.Add(image.PixelWidth);
+            key.Add(image.PixelHeight);
+            key.Add(source.Length);
+            foreach (var c in source) key.Add(c);
+            var sampling = BitmapImageSampling(data.ImageAssetId);
+            key.Add((int)sampling);
+            key.Add(scene.Argb[index]);
+            if (TryGetBitmapAffineScreenFrame(scene, index, out var frame))
+            {
+                key.Add(1);
+                key.Add(BitConverter.SingleToInt32Bits(frame.Origin.X));
+                key.Add(BitConverter.SingleToInt32Bits(frame.Origin.Y));
+                key.Add(BitConverter.SingleToInt32Bits(frame.AxisX.X));
+                key.Add(BitConverter.SingleToInt32Bits(frame.AxisX.Y));
+                key.Add(BitConverter.SingleToInt32Bits(frame.AxisY.X));
+                key.Add(BitConverter.SingleToInt32Bits(frame.AxisY.Y));
+                return true;
+            }
+            if (TryGetObjectDistortionsForRendering(scene, index, out var warps))
+            {
+                // Only retain a finished native bake. The viewport preview can
+                // be replaced by a background result without an edit revision.
+                var state = new DistortResultState(GetDistortObjectGeometryState(scene, index, warps), image.Key, sampling);
+                if (FindCommittedBake((scene, index), state, out _)?.Result is not { } baked) return false;
+                var id = baked.Raster.Key.ContentSha256;
+                if (id.Length > 1024 * 1024 - key.Count - 2) return false;
+                key.Add(2);
+                key.Add(id.Length);
+                foreach (var c in id) key.Add(c);
+                return true;
+            }
+            key.Add(0);
+            key.Add(BitConverter.SingleToInt32Bits(scene.X[index]));
+            key.Add(BitConverter.SingleToInt32Bits(scene.Y[index]));
+            key.Add(BitConverter.SingleToInt32Bits(scene.Width[index]));
+            key.Add(BitConverter.SingleToInt32Bits(scene.Height[index]));
+            key.Add(BitConverter.SingleToInt32Bits(scene.Angle[index]));
             return true;
         }
 

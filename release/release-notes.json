@@ -2,6 +2,67 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "0.4.5",
+      "releaseDate": "2027-01-01",
+      "showInApplication": true,
+      "locales": {
+        "en": {
+          "title": "Version 0.4.5",
+          "summary": "You can select and drag symbols more smoothly in large scenes imported from FLA files. Undo and redo also take less time and use less memory.",
+          "sections": [
+            {
+              "heading": "Editing large scenes",
+              "items": [
+                "V2D prepares the position controls during Flash import, so you can start adjusting a symbol sooner.",
+                "In the 2D front view, V2D reuses selection bounds and snapping information as you drag. When you release the mouse, it can often update just the symbol you moved."
+              ]
+            },
+            {
+              "heading": "Undo and redo",
+              "items": [
+                "For common transforms, V2D records only the affected instances and their source frames. This reduces memory use when you make a series of adjustments.",
+                "When you move several symbols together, V2D checks that all of them are still in the scene before undoing or redoing the move. This prevents partial restores."
+              ]
+            },
+            {
+              "heading": "Stage preview",
+              "items": [
+                "While you drag, the GPU can reuse unchanged vector layers even when nearby layers contain gradients or complex paths.",
+                "When the stage falls back to GDI, it can reuse nested layers with filters and previously distorted images until their content or settings change."
+              ]
+            }
+          ]
+        },
+        "zh-CN": {
+          "title": "版本 0.4.5",
+          "summary": "导入大型 FLA 工程后，选择元件响应更快，拖动更跟手。撤销和重做元件变换时，等待时间更短，内存占用更低。",
+          "sections": [
+            {
+              "heading": "大型场景编辑",
+              "items": [
+                "导入 Flash 文件时，V2D 会提前准备位置控件，减少首次调整元件位置时的等待。",
+                "在 2D 正视图中拖动元件时，V2D 会复用选区边界和吸附信息。松开鼠标后，如果只有单个元件的位置发生变化，通常只需更新该元件。"
+              ]
+            },
+            {
+              "heading": "撤销与重做",
+              "items": [
+                "常规变换只记录受影响的元件实例和对应的源帧，连续调整时占用的内存更少。",
+                "撤销或重做多个元件的移动操作前，V2D 会检查这些元件是否都还在场景中，避免只恢复其中一部分。"
+              ]
+            },
+            {
+              "heading": "舞台预览",
+              "items": [
+                "拖动元件时，即使相邻图层包含渐变或复杂路径，GPU 也能复用未变化的矢量图层，减少重复绘制。",
+                "舞台使用 GDI 渲染时，可复用带滤镜的嵌套图层和扭曲后的位图。内容或设置变化后会重新绘制。"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
       "version": "0.4.4",
       "releaseDate": "2027-01-01",
       "showInApplication": true,

@@ -65,9 +65,17 @@ internal sealed partial class MainForm
                 "set_" + nameof(TimelineStrip.CurrentFrame), "InvalidateFrameTransition", "TryPaintPlayheadStrip");
             // Compile the first seek and shortcut branches on this worker.
             // Never send a synthetic edit or advance the real playhead.
-            StageInputPreparation.Compile(typeof(MainForm), nameof(HandleTimelineShortcut), nameof(SetFrame),
+            StageInputPreparation.Compile(typeof(MainForm), nameof(HandleTimelineShortcut), nameof(SetFrame), nameof(SetFrameCore),
                 nameof(StopPlayback), nameof(UpdateTimelineFrameStatus), nameof(PrepareSceneFrameCompositionCache),
                 nameof(BindDerivedSceneFrame), nameof(BindSceneDrawingUnderlay), nameof(SceneCompositionHostMatches));
+            StageInputPreparation.Compile(typeof(MainForm),
+                nameof(CaptureSceneInstanceEdit), nameof(CaptureSceneTranslation), nameof(TryRecomposeTranslation),
+                nameof(CompleteSpatialTransformEdit), nameof(ApplyInspectorInstanceTransform),
+                nameof(CaptureDocumentRedo), nameof(CaptureInverseInstanceEdits), nameof(RestoreInstanceEdits),
+                nameof(RedoLastEdit), nameof(TryGetSelectedSceneInstanceFrame), nameof(TryGetInspectorObjectGeometry));
+            StageInputPreparation.Compile(typeof(VectorScene), nameof(VectorScene.ReplaceComposedRange));
+            StageInputPreparation.Compile(typeof(DrawingObjectInstancePanel), nameof(DrawingObjectInstancePanel.SetInstance));
+            StageInputPreparation.Compile(typeof(ObjectGeometryPanel), nameof(ObjectGeometryPanel.SetGeometry));
             StageInputPreparation.Compile(typeof(UnderlaySources), nameof(UnderlaySources.Matches),
                 nameof(UnderlaySources.ImageKeyFor));
             StageInputPreparation.Compile(typeof(VectorScene), "HitTestElementCore", "CollectHitCandidates",

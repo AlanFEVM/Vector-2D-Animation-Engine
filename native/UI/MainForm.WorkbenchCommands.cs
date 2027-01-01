@@ -1214,7 +1214,7 @@ internal sealed partial class MainForm : Form
             }
         }
 
-        if (!IsScene3DView() && IsSelectionArrow(_tool) && ActiveEditableInstances().Count > 0)
+        if (!IsScene3DView() && IsSelectionArrow(_tool) && EnumerateEditableInstances().Any())
         {
             var world = _stage.ScreenToWorld(screen);
             var localHit = !IsEditableDrawingContext()
@@ -3050,8 +3050,12 @@ internal sealed partial class MainForm : Form
         bool invalidate = true,
         bool refreshScenePanels = true,
         bool reuseCachedSceneComposition = false)
+        => SetFrameCore(frame, invalidate, refreshScenePanels, reuseCachedSceneComposition, null);
+
+    private bool SetFrameCore(int frame, bool invalidate, bool refreshScenePanels,
+        bool reuseCachedSceneComposition, SceneTranslation? translation)
     {
-        using var navigationTrace = NavigationTrace.Measure();
+        using var navigationTrace = NavigationTrace.Measure(nameof(SetFrame));
         var timelineLastFrame = Math.Max(0, _timeline.Context.FrameCount - 1);
         var post = _postWorkspace ? _timeline.Context as SceneDefinition : null;
         var output = Math.Clamp(frame, 0, post == null ? timelineLastFrame : _timeline.EndFrame);
@@ -3145,7 +3149,8 @@ internal sealed partial class MainForm : Form
                 }
                 else
                 {
-                    RebuildSceneComposition(refreshScenePanels, reuseCachedSceneComposition);
+                    RebuildSceneCompositionCore(refreshScenePanels, reuseCachedSceneComposition,
+                        preserveWorkspaceFrameCache: false, translation: translation);
                 }
             }
             else

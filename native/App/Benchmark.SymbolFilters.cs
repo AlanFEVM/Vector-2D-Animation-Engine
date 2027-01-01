@@ -831,6 +831,7 @@ internal static partial class Benchmark
 
     private static void AssertBoundedFilterCompositing()
     {
+        AssertIsolatedBitmapReplay();
         var scene = new VectorScene();
         scene.CreateEmpty(3);
         scene.LayerKinds[0] = DrawingLayerKind.Folder;
@@ -858,13 +859,90 @@ internal static partial class Benchmark
             {
                 using var actual = new Bitmap(full.Width, full.Height, PixelFormat.Format32bppPArgb);
                 compositor.CompositeRangeOnto(actual, scene, 0, 3, clip, Draw, Mask, _ => true, viewport,
-                    layer => Bounds(layer), (layer, key) => { key.Add(layer); return true; });
+                    layer => Bounds(layer), (layer, key) => { key.Add(layer); return true; }, retainIsolated: true);
                 for (var y = 0; y < full.Height; y++)
                 for (var x = 0; x < full.Width; x++)
                     AssertTimeline(full.GetPixel(x, y) == actual.GetPixel(x, y), "Bounded shadow or mask changed pixels.");
             }
         }
         Console.WriteLine("bounded_filter_pixels=ok");
+    }
+
+    private static void AssertIsolatedBitmapReplay()
+    {
+        var host = new VectorScene();
+        host.CreateEmpty();
+        var art = new VectorScene();
+        art.CreateEmpty(3);
+        art.LayerKinds[0] = art.LayerKinds[1] = DrawingLayerKind.Folder;
+        art.LayerParentIds[1] = art.LayerIds[0];
+        art.LayerParentIds[2] = art.LayerIds[1];
+        art.LayerBlendModes[0] = LayerBlendMode.LinearDodge;
+        art.LayerBlendModes[1] = LayerBlendMode.Isolate;
+        art.SetLayerSymbolFilters(1, new() { Blur = SymbolBlurFilter.Default });
+        var bitmap = art.AddBitmapObject(2, PointF.Empty, new BitmapObjectData
+            { ImageAssetId = "smoke", PlacedSize = new SizeF(750, 600) });
+        var sampling = BitmapSampling.Linear;
+        var image = Pattern("first", 170);
+        static BitmapImageRaster Pattern(string id, byte red)
+        {
+            var raster = new BitmapImageRaster(new(id, 8, 8));
+            for (int i = 0; i < raster.Pixels.Length; i += 4)
+            {
+                raster.Pixels[i + 2] = i % 8 == 0 ? red : (byte)0;
+                raster.Pixels[i + 3] = 192;
+            }
+            return raster;
+        }
+        StageControl CreateStage()
+        {
+            var stage = new StageControl(host)
+            {
+                Size = new Size(128, 96), WorldGridOpacity = 0, BackColor = Color.Black,
+                BitmapImageResolver = _ => image, BitmapImageSamplingProvider = _ => sampling
+            };
+            stage.BindUnderlayScene(art, new Dictionary<int, (int, int)> { [0] = (0, art.LayerCount) });
+            stage.RestoreViewState(stage.CaptureViewState() with { Zoom = 1, CameraX = 0, CameraY = 0 });
+            return stage;
+        }
+        using var editor = CreateStage();
+        using var initial = editor.RenderBaseBitmap().Bitmap;
+        var compositor = RequireField(typeof(StageControl), "_layerBlendCompositor");
+        int Hits() => ((LayerBlendCompositor)compositor.GetValue(editor)!).IsolatedLayerHits;
+        void Check(string operation, bool reuse)
+        {
+            var before = Hits();
+            using var actual = editor.RenderBaseBitmap().Bitmap;
+            using var cold = CreateStage();
+            using var expected = cold.RenderBaseBitmap().Bitmap;
+            AssertTimeline(Hits() == before + (reuse ? 1 : 0)
+                && ReadFilterPixels(actual).AsSpan().SequenceEqual(ReadFilterPixels(expected)),
+                $"Unexpected isolated bitmap replay or pixels after {operation}.");
+        }
+        Check("repeat", true);
+        sampling = BitmapSampling.Point;
+        Check("sampling change", false);
+        image = Pattern("second", 65);
+        Check("image replacement", false);
+        art.TranslateObjectsForPreview([bitmap], 175, 0);
+        Check("translation", false);
+        art.LayerOpacity[1] = .52f;
+        Check("child opacity", false);
+        art.SetLayerSymbolFilters(1, new() { Blur = SymbolBlurFilter.Default with { BlurX = 2 } });
+        Check("child filter", false);
+        Check("unchanged nested filter", true);
+        var box = art.GetRawObjectWorldBounds(bitmap);
+        var envelope = DistortEnvelope.FromBounds(box);
+        var anchor = envelope.GetAnchors(DistortSide.Top)[0];
+        var handle = new DistortHandleRef(DistortSide.Top, anchor.Id, DistortHandleKind.OutgoingControl);
+        var bent = envelope.WithHandle(handle, anchor.OutgoingControl, new PointF(anchor.OutgoingControl.X, box.Top - 100));
+        art.SetObjectDistortions(bitmap, [new DistortWarp(TransformOverlayFrame.FromBounds(box), bent)]);
+        Check("warp", false);
+        Check("completed warp", false);
+        Check("retained warp", true);
+        art.SetLayerSymbolFilters(1, new() { Glow = SymbolGlowFilter.NewLight });
+        Check("additive light", false);
+        Check("repeated additive light", false);
     }
 
     private static void AssertBoundedVectorCompositing()

@@ -73,8 +73,8 @@ internal sealed partial class MainForm
         internal static UnderlaySources? Capture(SceneDefinition scene, IReadOnlyList<DrawingObjectDefinition> symbols)
         {
             // A large graph can still use the same invalidation watch without
-            // retaining a second copy of all placement identities. On the first
-            // change it must rebuild rather than trying an incremental match.
+            // retaining a second copy of all placement identities. Multiple
+            // writers then require a full rebuild.
             if (scene.Layers.Count > MaximumStates || symbols.Count > MaximumStates) return null;
             var count = 0;
             long states = 0;
@@ -120,7 +120,8 @@ internal sealed partial class MainForm
             return key;
         }
 
-        internal bool Matches(SceneDefinition scene, IReadOnlyList<DrawingObjectDefinition> symbols)
+        internal bool Matches(SceneDefinition scene, IReadOnlyList<DrawingObjectDefinition> symbols,
+            DrawingObjectInstanceDefinition? movedRoot = null)
         {
             if (_timeline != scene.TimelineRevision || _drawingTimeline != scene.DrawingScene.Timeline.Revision
                 || _host != SceneCompositionDirectRevisions(scene) || _layers.Length != scene.Layers.Count
@@ -130,7 +131,7 @@ internal sealed partial class MainForm
             // Project membership may change independently of any symbol.
             // While the watch is intact compare only the ordered references,
             // avoiding the scattered scene, track and placement reads.
-            if (!_watch.Changed)
+            if (!_watch.Changed || movedRoot is not null && _watch.ChangedOnly(movedRoot))
             {
                 for (var i = 0; i < _sources.Length; i++)
                     if (!ReferenceEquals(_sources[i].Symbol, symbols[i])) return false;

@@ -101,7 +101,7 @@ internal class DrawingObjectInstanceDefinition
     internal long StateRevision
     {
         get => _stateRevision;
-        private set { _stateRevision = value; CompositionObserver?.Invalidate(); }
+        private set { _stateRevision = value; CompositionObserver?.Invalidate(this); }
     }
     private string _sceneLayerId = "";
     private string _name = "Instance";
@@ -241,8 +241,25 @@ internal class DrawingObjectInstanceDefinition
             PlaybackMode = PlaybackMode,
             HoldFrame = HoldFrame
         };
-        clone.RestoreStateKeyframes(StateKeyframes);
+        // The private list is already normalized, sorted and unique. Import
+        // validation and sorting are unnecessary when copying a live instance.
+        clone._stateKeyframes.EnsureCapacity(_stateKeyframes.Count);
+        foreach (var key in _stateKeyframes)
+            clone._stateKeyframes.Add(new(key.Frame, CopyKeyState(key.State)));
         return clone;
+    }
+
+    private static InstanceFrameState CopyKeyState(InstanceFrameState state) =>
+        state.Distortion is { } warp ? state with { Distortion = warp.DeepClone() } : state;
+
+    // History must distinguish an absent key on a held exposure from an
+    // explicit key whose value happens to equal the preceding state.
+    internal InstanceFrameState? CaptureExplicitState(int frame)
+    {
+        if (frame == 0) return BaseState();
+        var index = LowerBoundStateKeyframe(frame);
+        return index < _stateKeyframes.Count && _stateKeyframes[index].Frame == frame
+            ? CopyKeyState(_stateKeyframes[index].State) : null;
     }
 
     internal int ResolvePlaybackFrame(int parentFrame, decimal parentFps, int sourceFrameCount)

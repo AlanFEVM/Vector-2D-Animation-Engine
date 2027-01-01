@@ -118,9 +118,8 @@ internal sealed partial class MainForm
         _spatialTransformEditSession = new SpatialTransformEditSession
         {
             Scene = original.Scene,
-            TimelineSnapshot = original.TimelineSnapshot,
-            InstanceSnapshot = original.InstanceSnapshot,
-            TimelineSelection = original.TimelineSelection,
+            History = original.History.InstanceSnapshot is not null ? original.History
+                : paste with { TimelineSelection = original.History.TimelineSelection, PlayheadFrame = _frame },
             SelectedInstanceIds = instances.Select(instance => instance.Id).ToArray(),
             PrimaryInstanceId = _selectedSceneInstanceId,
             EditFrames = frames,

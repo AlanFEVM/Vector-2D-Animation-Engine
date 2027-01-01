@@ -28,8 +28,7 @@ internal sealed partial class MainForm
             RestoreMixedMoveSelection(move);
             if (move.PendingSceneUndo is { } undo)
             {
-                PushSceneTimelineUndo(undo.Scene, undo.Snapshot, undo.LayerSnapshot,
-                    undo.InstanceSnapshot, undo.PlayheadFrame, undo.TimelineSelection);
+                PushSceneEditHistory(undo);
                 move.PendingSceneUndo = null;
             }
             BeginSceneInstanceTransformPreview();

@@ -53,14 +53,15 @@ internal sealed partial class MainForm
         {
             var scene = timeline.Scene;
             scope = scene;
-            after = new SceneTimelineUndoEntry(scene, scene.Timeline.CreateSnapshot(),
+            after = new SceneTimelineUndoEntry(scene, timeline.Snapshot is null ? null : scene.Timeline.CreateSnapshot(),
                 timeline.LayerSnapshot is not null ? scene.CreateLayerSnapshot() : null,
                 timeline.InstanceSnapshot is not null ? scene.CreateInstanceSnapshot() : null,
                 _frame, _timeline.CaptureSelectionSnapshot(),
                 LightSnapshot: timeline.LightSnapshot is not null ? scene.Lights.Select(light => light.Clone()).ToArray() : null,
                 SelectedLightId: _selectedSceneLightId,
                 OnionSkinState: timeline.OnionSkinState is not null ? scene.CreateOnionSkinState() : null,
-                ShotSnapshot: timeline.ShotSnapshot is not null ? scene.CreateShotSnapshot() : null);
+                ShotSnapshot: timeline.ShotSnapshot is not null ? scene.CreateShotSnapshot() : null)
+                { InstanceEdits = CaptureInverseInstanceEdits(timeline) };
             if (timeline.CreatedDrawingObjectId is { } drawingId) createdIds.Add(drawingId);
             createdIds.AddRange(timeline.CreatedDrawingObjectIds);
         }
@@ -87,7 +88,7 @@ internal sealed partial class MainForm
         else if (before is PanelCommandHistory panel) { scope = _project; after = panel; }
         else if (before is CanvasSettingsUndo canvas) { scope = canvas.Scene; after = canvas; }
         else return;
-        var definitions = _project.DrawingObjects.Select((definition, index) => (Definition: definition, Index: index))
+        var definitions = createdIds.Count == 0 ? [] : _project.DrawingObjects.Select((definition, index) => (Definition: definition, Index: index))
             .Where(item => createdIds.Contains(item.Definition.Id)).ToArray();
         _documentRedo.Push(new(_project, scope, before, after, definitions));
         long bytes = 0;
@@ -128,6 +129,7 @@ internal sealed partial class MainForm
             if (!ActivatePanelRedoScope(redo.Scope)) return false;
             if (redo.Before is DrawingUndoEntry && (IsSceneCompositionContext() || !ReferenceEquals(redo.Scope, _scene))) return false;
             if (redo.Before is SceneTimelineUndoEntry or CanvasSettingsUndo && !ReferenceEquals(redo.Scope, ActiveScene())) return false;
+            if (redo.After is SceneTimelineUndoEntry timeline && !CanReplayInstanceEdits(timeline)) return false;
             foreach (var (definition, index) in redo.CreatedDefinitions)
                 if (!_project.TryRestoreHistoryDrawingObject(definition, index)) return false;
             if (redo.Before is PanelCommandHistory panel)
@@ -148,7 +150,8 @@ internal sealed partial class MainForm
             }
             _documentRedo.Pop();
             ClearRetainedTransformFrameAfterHistoryEdit();
-            RefreshDrawingObjectAssetPresentation();
+            if (redo.Before is not SceneTimelineUndoEntry { InstanceEdits: not null })
+                RefreshDrawingObjectAssetPresentation();
             return true;
         }
         finally { _replayingDocumentHistory = previous; _applyingDocumentRedo = false; }

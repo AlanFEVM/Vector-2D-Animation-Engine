@@ -28,6 +28,10 @@ internal sealed partial class DrawingObjectInstancePanel
 
     public event EventHandler<SymbolFiltersChangedEventArgs>? ColorEffectChanged;
 
+    internal bool IsColorEffectParameter(Control control) =>
+        _colorEffectFields.Any(field => ReferenceEquals(field.Input, control)
+            || ReferenceEquals(_fieldLabels[field.LabelIndex].Label, control));
+
     private void BuildColorEffects()
     {
         _colorEffectLabelIndex = _fieldLabels.Count;

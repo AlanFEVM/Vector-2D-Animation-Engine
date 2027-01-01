@@ -35,6 +35,30 @@ internal sealed partial class VectorScene
         else _compositionBounds = null;
     }
 
+    // The builder has re-evaluated this root from its source curves. Keep the
+    // global layer and stack indices, and rebuild the index and summaries with
+    // the same bounds calculation as a complete composition.
+    internal void ReplaceComposedRange(int first, VectorScene replacement, RectangleF[]? originalBounds)
+    {
+        _compositionBoundsRevision = -1;
+        _compositionBounds = originalBounds is not null ? (RectangleF[])originalBounds.Clone()
+            : ObjectCount is >= 64 and <= 65000 ? new RectangleF[ObjectCount] : null;
+        for (int i = 0; i < replacement.ObjectCount; i++)
+        {
+            var index = first + i;
+            var layer = ObjectLayer[index];
+            var order = ObjectOrder[index];
+            var subOrder = ObjectSubOrder[index];
+            CopyObjectDataFrom(replacement, i, index);
+            ObjectLayer[index] = layer;
+            ObjectOrder[index] = order;
+            ObjectSubOrder[index] = subOrder;
+            if (_compositionBounds is not null) _compositionBounds[index] = default;
+        }
+        CompleteDeferredBuild();
+        _compositionBoundsRevision = GeometryRevision;
+    }
+
     // Quantization and adaptive sampling depend only on this object's world
     // coordinates. The ordered append still decides cache hits and ownership.
     internal sealed record PreparedCurve(PathBezierNode[][] LocalNodes, PointF[][] LocalSamples, RectangleF Bounds)

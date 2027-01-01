@@ -7,7 +7,8 @@ internal sealed partial class MainForm
         var selected = SelectedSceneInstances();
         if (IsSceneMaskEditing()
             || IsSceneCompositionContext() && ActiveSceneViewDimension() != SceneDimension.TwoD) return selected;
-        var timeline = _timeline.Context.Timeline;
+        var timeline = _timeline.BoundTimeline;
+        if (!timeline.HasMotionParents || selected.Count == 0) return selected;
         var descendants = timeline.MotionDescendantTargets(selected.Select(instance => instance.SceneLayerId));
         if (descendants.Count == 0) return selected;
         return selected.Concat(ActiveEditableInstances().Where(instance => descendants.Contains(instance.SceneLayerId)))

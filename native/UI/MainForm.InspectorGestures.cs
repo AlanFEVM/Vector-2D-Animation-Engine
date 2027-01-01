@@ -42,12 +42,15 @@ internal sealed partial class MainForm
         }
         else if (history is SceneTimelineUndoEntry timeline)
         {
-            if (timeline.InstanceSnapshot is { } instances) timeline.Scene.RestoreInstanceSnapshot(instances);
-            timeline.Scene.Timeline.RestoreSnapshot(timeline.Snapshot);
-            timeline.Scene.SynchronizeTimelineTracks();
+            RestoreInstanceEdits(timeline);
+            if (timeline.Snapshot is { } snapshot)
+            {
+                timeline.Scene.Timeline.RestoreSnapshot(snapshot);
+                timeline.Scene.SynchronizeTimelineTracks();
+            }
         }
         RebuildEditableInstanceComposition();
-        RebuildDrawingObjectUnderlay();
+        if (history is not SceneTimelineUndoEntry { InstanceEdits: not null }) RebuildDrawingObjectUnderlay();
         InvalidatePointerTopologyQueries();
         ClearSceneSnapQueryCache();
         SyncSelectionToStage();

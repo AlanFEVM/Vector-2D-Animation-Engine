@@ -253,6 +253,14 @@ internal sealed partial class SceneDefinition : ITimelineContext, ICompositionDe
         return _instanceIndex.Get(layerId);
     }
 
+    internal int InstanceIndex(string id) => _instanceIndex.IndexOf(id);
+
+    internal DrawingObjectInstanceDefinition? FindInstance(string id)
+    {
+        var index = InstanceIndex(id);
+        return index >= 0 ? _instances[index] : null;
+    }
+
     public SceneLightDefinition? FindLight(string lightId)
     {
         if (string.IsNullOrWhiteSpace(lightId)) return null;

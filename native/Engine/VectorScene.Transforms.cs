@@ -44,14 +44,14 @@ internal sealed partial class VectorScene
             wholeInstance ? [] : CaptureLinkedFillBoundariesForTransform(targets));
     }
 
-    // Only the most recent, contiguous preview edit can be applied to an
-    // existing bounds buffer. Never keep a session (and its source scene) alive.
+    // Coalesced mouse moves can advance the same rigid session several times
+    // before WM_PAINT. Retain only the index array, never the source scene.
     private long _previewBoundsRevision = -1;
     private long _previewBoundsStart = -1;
     private int[] _previewBoundsObjects = [];
 
     internal ReadOnlySpan<int> PreviewBoundsChangesSince(long revision) =>
-        GeometryRevision == _previewBoundsRevision && revision == _previewBoundsStart
+        GeometryRevision == _previewBoundsRevision && revision >= _previewBoundsStart && revision < GeometryRevision
             ? _previewBoundsObjects : [];
 
     private long _rigidPreviewRevision = -1;
@@ -62,7 +62,9 @@ internal sealed partial class VectorScene
     {
         GeometryRevision++;
         if (session is null || session.LinkedBoundaries.Length != 0) return;
-        _previewBoundsStart = GeometryRevision - 1;
+        if (!rigid || session.LocalGeometryReplaced || _rigidPreviewRevision != GeometryRevision - 1
+            || !ReferenceEquals(_previewBoundsObjects, session.ObjectIndices))
+            _previewBoundsStart = GeometryRevision - 1;
         _previewBoundsRevision = GeometryRevision;
         if (rigid && !session.LocalGeometryReplaced) _rigidPreviewRevision = GeometryRevision;
         _previewBoundsObjects = session.ObjectIndices;

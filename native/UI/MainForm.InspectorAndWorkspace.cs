@@ -13,8 +13,9 @@ internal sealed partial class MainForm : Form
         // The first inspector edit used to create every native editor and then
         // resize it. Prepare small groups on low-priority UI timer messages.
         _instanceFieldsScheduled = true;
-        var pending = new Queue<Control>([_objectInspector, _layerBlendModePanel,
-            _drawingObjectInstancePanel, _objectGeometryPanel]);
+        var pending = new Queue<Control>([_objectGeometryPanel, _drawingObjectInstancePanel,
+            _objectInspector, _layerBlendModePanel]);
+        var optional = new Queue<Control>();
         var timer = new System.Windows.Forms.Timer { Interval = 10 };
         Disposed += Stop;
         timer.Tick += (_, _) =>
@@ -22,7 +23,7 @@ internal sealed partial class MainForm : Form
             if (Disposing || IsDisposed || _stage.Capture || _timeline.Capture) return;
             var started = Stopwatch.GetTimestamp();
             var budget = _playing ? 1 : 3;
-            while (pending.TryDequeue(out var field))
+            while (pending.TryDequeue(out var field) || optional.TryDequeue(out field))
             {
                 if (field.IsDisposed || field.Parent is not { } parent) continue;
                 if (!field.Visible && ReferenceEquals(field, _layerBlendModePanel))
@@ -39,7 +40,14 @@ internal sealed partial class MainForm : Form
                     if (width > 0) field.Width = width;
                 }
                 if (!field.IsHandleCreated) _ = field.Handle;
-                foreach (Control child in field.Controls) pending.Enqueue(child);
+                // Prepare position editors and their native children before
+                // the optional rows of the advanced color effect.
+                foreach (Control child in field.Controls)
+                {
+                    if (ReferenceEquals(field, _drawingObjectInstancePanel)
+                        && _drawingObjectInstancePanel.IsColorEffectParameter(child)) optional.Enqueue(child);
+                    else pending.Enqueue(child);
+                }
                 if (Stopwatch.GetElapsedTime(started).TotalMilliseconds >= budget) return;
             }
             Stop(null, EventArgs.Empty);

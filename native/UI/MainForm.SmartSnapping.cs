@@ -134,7 +134,7 @@ internal sealed partial class MainForm
     // Visual bounds include the stroke, but remove the query system's artificial 1-vu hit margin.
     private static RectangleF SmartObjectBounds(VectorScene scene, int index)
     {
-        var b = scene.GetObjectWorldBounds(index);
+        var b = scene.CompositionBounds?[index] ?? scene.GetObjectWorldBounds(index);
         var artificialMargin = Math.Max(scene.Stroke[index] * 0.5f, 1) - scene.Stroke[index] * 0.5f;
         if (artificialMargin > 0 && b.Width >= 2 * artificialMargin && b.Height >= 2 * artificialMargin) b.Inflate(-artificialMargin, -artificialMargin);
         return b;

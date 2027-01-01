@@ -190,6 +190,17 @@ internal sealed partial class StageControl
         }
     }
 
+    // Both the layer cache and the draw must resolve the same finished pixels.
+    // A lookup must never queue work or promote a temporary preview to a bake.
+    private DistortResultCacheEntry? FindCommittedBake((VectorScene Scene, int ObjectIndex) key,
+        DistortResultState state, out DistortResultCacheEntry? previous)
+    {
+        if (_distortResultCache.TryGetValue(key, out previous) && previous.State == state) return previous;
+        return !Capture && !PlaybackActive && !VectorTransformPreviewActive
+            && ReferenceEquals(key.Scene, UnderlayScene) && CachedDrawingFrame.Key is not null
+            ? FindEquivalentBake(state) : null;
+    }
+
     internal bool TryGetCommittedBitmapDistortion(VectorScene scene, int objectIndex,
         IReadOnlyList<DistortWarp> distortions, out BitmapDistortRaster result, out BitmapSampling sampling)
     {
@@ -203,21 +214,12 @@ internal sealed partial class StageControl
         var key = (scene, objectIndex);
         var state = new DistortResultState(GetDistortObjectGeometryState(scene, objectIndex, distortions), source.Key, sampling);
         BitmapDistortRaster? raster;
-        if (_distortResultCache.TryGetValue(key, out var cached) && cached.State == state)
+        if (FindCommittedBake(key, state, out var cached) is { } finished)
         {
-            cached.LastUse = ++_distortResultCacheSequence;
-            raster = cached.Result;
+            finished.LastUse = ++_distortResultCacheSequence;
+            raster = finished.Result;
             if (raster is null) return false;
             LastGdiDistortResultReuses++;
-        }
-        else if (!Capture && !PlaybackActive && !VectorTransformPreviewActive
-            && ReferenceEquals(scene, UnderlayScene) && CachedDrawingFrame.Key is not null
-            && FindEquivalentBake(state) is { Result: { } borrowed } equivalent)
-        {
-            equivalent.LastUse = ++_distortResultCacheSequence;
-            LastGdiDistortResultReuses++;
-            result = borrowed;
-            return true;
         }
         else if (VectorTransformPreviewActive && !PlaybackActive && ReferenceEquals(scene, UnderlayScene)
             && TryTranslateDistortion(cached, state, out var moved))
