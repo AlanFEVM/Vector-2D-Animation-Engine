@@ -2028,6 +2028,10 @@ New content layers store a name in the current interface language, starting at �
 
 机制：洋葱皮只用于参考，不可选择，不会写入当前 Cel。
 
+开启洋葱皮和自动关键帧后，在延续上一关键帧内容的帧上拖动元件实例，前一帧的残影会在拖动时显示，无需松开鼠标。请将 `Prev` 设为至少 1 帧。
+
+With Onion Skin and Auto Key enabled and `Prev` set to at least 1, dragging a symbol instance on a held exposure shows the previous pose as soon as the drag creates a keyframe.
+
 在 `Scene & Animation` 工作区，洋葱皮按当前场景独立保存：`Onion` / `Prev` / `Next` 控制场景自己的开关与范围，预览内容为相邻帧的场景合成结果。相邻帧与当前帧解析到相同曝光时不会重复显示；范围上限与其他时间轴一致，设置随工程保存、编辑器重启快照和 Vault 场景数据保留。
 
 ### 运动轨（Motion）

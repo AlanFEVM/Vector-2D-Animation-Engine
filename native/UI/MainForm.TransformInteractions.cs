@@ -1107,6 +1107,8 @@ internal sealed partial class MainForm : Form
         _stage.Invalidate();
     }
 
+    private bool _instanceOnionSkinRefreshPending;
+
     private int PrepareInstanceStateTimelineEdit(DrawingObjectInstanceDefinition instance)
     {
         var editFrame = _spatialTransformEditSession is { } session
@@ -1129,7 +1131,9 @@ internal sealed partial class MainForm : Form
             var exposure = track.EvaluateExposure(editFrame);
             if (!exposure.IsKeyframe || !exposure.HasContent)
             {
-                _sceneInstanceTimelineDirty |= timeline.InsertKeyframe(track.Id, editFrame);
+                var inserted = timeline.InsertKeyframe(track.Id, editFrame);
+                _sceneInstanceTimelineDirty |= inserted;
+                _instanceOnionSkinRefreshPending |= inserted;
             }
             _sceneInstanceTimelineDirty |= CaptureInstanceStateKeyframes(scene, instance.SceneLayerId, editFrame);
             return editFrame;
@@ -1140,7 +1144,9 @@ internal sealed partial class MainForm : Form
         var layer = Array.IndexOf(drawingObject.Scene.LayerIds, instance.SceneLayerId);
         if (layer >= 0)
         {
-            _sceneInstanceTimelineDirty |= drawingObject.Scene.InsertTimelineKeyframe(layer, editFrame);
+            var inserted = drawingObject.Scene.InsertTimelineKeyframe(layer, editFrame);
+            _sceneInstanceTimelineDirty |= inserted;
+            _instanceOnionSkinRefreshPending |= inserted;
             _sceneInstanceTimelineDirty |= CaptureInstanceStateKeyframes(drawingObject, instance.SceneLayerId, editFrame);
         }
 
@@ -1199,6 +1205,7 @@ internal sealed partial class MainForm : Form
     {
         _sceneInstanceTimelineEnsuredKeys.Clear();
         _sceneInstanceTimelineEditedFrames.Clear();
+        _instanceOnionSkinRefreshPending = false;
     }
 
     private bool PreviewTransformSelectedSceneInstance(Func<PointF, PointF> transform)
@@ -1246,12 +1253,20 @@ internal sealed partial class MainForm : Form
 
     private bool PreviewSelectedSceneInstanceStates(bool translationOnly = false)
     {
-        if (_sceneInstanceTransformPreviews.Count == 0) return false;
-        if (IsProjectedScene2DTransformView())
+        if (_sceneInstanceTransformPreviews.Count != 0 && IsProjectedScene2DTransformView())
         {
+            _instanceOnionSkinRefreshPending = false;
             RebuildSceneComposition(refreshScenePanels: false);
             return true;
         }
+        // Auto Key split a held exposure. Refresh once after all selected layers are keyed,
+        // including when the caller will translate the composed selection directly.
+        if (_instanceOnionSkinRefreshPending)
+        {
+            _instanceOnionSkinRefreshPending = false;
+            if (IsTimelineOnionSkinEnabled()) RebuildOnionSkinPreviewCore();
+        }
+        if (_sceneInstanceTransformPreviews.Count == 0) return false;
         var compositionScene = ActiveInstanceCompositionScene();
         var changed = false;
         var startRevision = compositionScene.GeometryRevision;
@@ -3511,7 +3526,6 @@ internal sealed partial class MainForm : Form
         _mixedSelectionMove = null;
         _sceneInstanceTransformPreviews.Clear();
         _instancePreviewObjects = [];
-        _sceneInstanceTimelineEnsuredKeys.Clear();
         if (_sceneInstanceTimelineDirty)
         {
             if (RefreshEditedInstanceTimelineTweens())
@@ -3521,7 +3535,7 @@ internal sealed partial class MainForm : Form
             _sceneInstanceTimelineDirty = false;
             _timeline.RefreshTimeline();
         }
-        _sceneInstanceTimelineEditedFrames.Clear();
+        ClearInstanceTimelineEditTracking();
         if (_sceneInstancePreviewDirty)
         {
             RebuildEditableInstanceComposition();

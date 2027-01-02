@@ -68,7 +68,7 @@ internal static partial class Benchmark
             "Dragging parent 001's fill did not move child 002.");
     }
 
-    private static void RunMotionParentNestedPointerRegression()
+    private static void RunMotionParentNestedPointerRegression(bool autoKey)
     {
         using var form = new MainForm();
         var project = (VectorProject)RequireField(typeof(MainForm), "_project").GetValue(form)!;
@@ -88,12 +88,37 @@ internal static partial class Benchmark
         container.Timeline.SetMotionParent(container.Scene.LayerIds[2], container.Scene.LayerIds[1]);
         var timeline = (TimelineStrip)RequireField(typeof(MainForm), "_timeline").GetValue(form)!;
         timeline.BindContext(container);
-        timeline.AutoKeyframeEnabled = false;
+        timeline.AutoKeyframeEnabled = autoKey;
+        var stage = (StageControl)RequireField(typeof(MainForm), "_stage").GetValue(form)!;
+        if (autoKey)
+        {
+            container.Scene.SetOnionSkinEnabled(true);
+            container.Scene.SetOnionSkinRange(1, 0);
+            RequireField(typeof(MainForm), "_frame").SetValue(form, 1);
+            container.Scene.EditFrame = 1;
+            RequireMethod(typeof(MainForm), "RebuildDrawingObjectUnderlay").Invoke(form, null);
+            AssertTimeline(stage.OnionSkinScene is null, "A held exposure duplicated itself before dragging.");
+        }
         RequireMethod(typeof(MainForm), "SetSceneInstanceSelection",
             [typeof(DrawingObjectInstanceDefinition), typeof(bool)]).Invoke(form, [instances[1], false]);
         RequireField(typeof(MainForm), "_transformLastPointer").SetValue(form, new PointF(200, 0));
-        RequireMethod(typeof(MainForm), "MoveSelectedSceneInstance", [typeof(PointF)])
-            .Invoke(form, [new PointF(250, 25)]);
+        if (autoKey) RequireMethod(typeof(MainForm), "BeginSceneInstanceTransformPreview").Invoke(form, null);
+        var move = RequireMethod(typeof(MainForm), "MoveSelectedSceneInstance", [typeof(PointF)]);
+        move.Invoke(form, [new PointF(250, 25)]);
+        if (autoKey)
+        {
+            var onion = stage.OnionSkinScene;
+            AssertTimeline(onion is { ObjectCount: 2 }
+                && onion.X.Take(2).Order().SequenceEqual([200f, 400f])
+                && instances[1].EvaluateState(1).X == 250 && instances[2].EvaluateState(1).X == 450,
+                "The first drag preview must show both previous poses before pointer release.");
+            var revision = onion!.GeometryRevision;
+            move.Invoke(form, [new PointF(275, 25)]);
+            AssertTimeline(ReferenceEquals(stage.OnionSkinScene, onion) && onion.GeometryRevision == revision
+                && instances[1].EvaluateState(1).X == 275 && instances[1].EvaluateState(0).X == 200,
+                "Continued dragging rebuilt the onion skin or changed the held source.");
+            return;
+        }
         AssertTimeline(instances[0].EvaluateState(0).X == 0 && instances[1].EvaluateState(0).X == 250
             && instances[2].EvaluateState(0).X == 450 && instances[2].EvaluateState(0).Y == 25,
             "Nested child 002 did not follow parent 001 or incorrectly moved ancestor 000.");
@@ -344,7 +369,8 @@ internal static partial class Benchmark
         RunMotionParentTransformRegression();
         RunMotionParentPointerRegression();
         RunMotionParentPartPointerRegression();
-        RunMotionParentNestedPointerRegression();
+        RunMotionParentNestedPointerRegression(autoKey: false);
+        RunMotionParentNestedPointerRegression(autoKey: true);
         RunMotionParentScenePointerRegression();
         RunMotionParentDetachMenuRegression();
         var project = VectorProject.CreateEmpty();
